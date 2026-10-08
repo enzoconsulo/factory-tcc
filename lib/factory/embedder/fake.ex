@@ -1,9 +1,9 @@
 defmodule Factory.Embedder.Fake do
   @moduledoc """
-  Deterministic hash vectors: no model, no network, no cost. The test suite uses it wherever
-  an embedding is needed. Two properties matter and are tested: the same text always yields
-  the same vector, and different texts yield different vectors. There is no semantics:
-  similar texts do not produce close vectors.
+  Deterministic hash vectors: no model, no network, no cost. The test suite uses it to
+  exercise the whole hybrid search. Two properties matter and are tested: the same text
+  always yields the same vector, and different texts yield different vectors. There is no
+  semantics: similar texts do not produce close vectors.
 
   The default of 384 dimensions matches small sentence-transformer models. It is
   configurable so the memory stack can be exercised at another dimension; the database

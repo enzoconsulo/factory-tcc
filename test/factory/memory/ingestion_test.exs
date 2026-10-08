@@ -3,8 +3,9 @@ defmodule Factory.Memory.IngestionTest do
   Structural split, incremental ingestion by chunk hash (only new/changed chunks are embedded
   and written), the HNSW and GIN indexes exist and are used, and one pass is ONE embedder call.
 
-  Also: the column is created aligned with the configured embedder, and the dimension guard
-  refuses a mismatch BEFORE calling the embedder.
+  Also: the column is created aligned with the configured embedder, the dimension guard refuses
+  a mismatch BEFORE calling the embedder, and the whole stack (ingestion + indexes + hybrid
+  search) works with a dimension other than 384.
   """
 
   use Factory.DataCase, async: false
@@ -14,6 +15,7 @@ defmodule Factory.Memory.IngestionTest do
   alias Factory.Memory.Chunk
   alias Factory.Memory.Dimension
   alias Factory.Memory.Ingestion
+  alias Factory.Memory.Search
   alias Factory.Projects.Project
 
   # Counts `embed/1` calls without touching global application config.
@@ -296,6 +298,38 @@ defmodule Factory.Memory.IngestionTest do
 
       assert OtherDimensionEmbedder.calls() == 0
       assert Repo.aggregate(Chunk, :count) == 0
+    end
+  end
+
+  describe "the stack works with a dimension other than 384" do
+    test "with Embedder.Fake configured at 768, ingestion writes and hybrid search finds the right chunk",
+         %{project: project} do
+      previous = Application.get_env(:factory, Fake)
+      Application.put_env(:factory, Fake, dimensions: 768)
+
+      on_exit(fn ->
+        if previous do
+          Application.put_env(:factory, Fake, previous)
+        else
+          Application.delete_env(:factory, Fake)
+        end
+      end)
+
+      assert :ok = Dimension.align!()
+      assert Dimension.current() == 768
+
+      sources = [%{path: "_management/DECISIONS.md", content: @markdown}]
+      result = Ingestion.process(project.id, sources)
+
+      assert result == %{
+               inserted: 3,
+               updated: 0,
+               unchanged: 0,
+               embedder_calls: 1
+             }
+
+      [first | _] = Search.search(project.id, "Decision 6.3")
+      assert first.source == "_management/DECISIONS.md#Decision 6.3"
     end
   end
 end
