@@ -10,7 +10,7 @@ Each task is one package of the development plan. Below is a summary of every ta
 | **E2** System foundation | The test suite runs with no network access and without consuming the model service. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 5/5 |
 | **E3** The agent and its tools | An agent solves a real task with its cost recorded, and switching providers does not touch the core. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 6/6 |
 | **E4** Task production line | A task goes through the six states, is rejected on purpose, is reworked and completes. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 8/8 |
-| **E5** Parallelism and fault tolerance | Three tasks in parallel; killing one midway does not affect the others, and it returns to the queue. | ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/6 |
+| **E5** Parallelism and fault tolerance | Three tasks in parallel; killing one midway does not affect the others, and it returns to the queue. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 6/6 |
 | **E6** Project memory | The agent cites the earlier decision, with the right source, instead of deciding again. | ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/6 |
 | **E7** Dashboard and automation | A whole project followed on screen, from request to delivery, with live cost. | ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/8 |
 
@@ -81,16 +81,16 @@ Each task is one package of the development plan. Below is a summary of every ta
 ## E5 — Parallelism and fault tolerance
 
 **Stage goal:** Three tasks in parallel; killing one midway does not affect the others, and it returns to the queue.  
-**Progress:** ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/6
+**Progress:** 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 6/6
 
 | Key | Title | What it did | Status |
 |---|---|---|---|
-| [FAB-501](E5-parallelism-and-fault-tolerance/FAB-501-one-supervised-process-per-task.md) | **One supervised process per task** | Supervision tree and registry of running agents; one crashing does not affect the others. | ⬜ To do |
-| [FAB-502](E5-parallelism-and-fault-tolerance/FAB-502-durable-queue-in-the-database.md) | **Durable queue in the database** | Enqueue work and change the task state in the same transaction (Oban). | ⬜ To do |
-| [FAB-503](E5-parallelism-and-fault-tolerance/FAB-503-parallel-tasks-without-file-contention.md) | **Parallel tasks without file contention** | Each task's declared areas act as mutual exclusion; the number in flight respects the 8 GB profile. | ⬜ To do |
-| [FAB-504](E5-parallelism-and-fault-tolerance/FAB-504-recognise-the-provider-usage-limit-and-resume.md) | **Recognise the provider usage limit and resume** | On hitting the quota, pause without losing anything, sleep until the announced reset and re-arm automatically. | ⬜ To do |
-| [FAB-505](E5-parallelism-and-fault-tolerance/FAB-505-recover-interrupted-work.md) | **Recover interrupted work** | After a crash, find orphan tasks, restore their state and commit their partial work on behalf of the task. | ⬜ To do |
-| [FAB-506](E5-parallelism-and-fault-tolerance/FAB-506-milestone-e5-three-in-parallel-killing-one-does-no.md) | **MILESTONE E5 — three in parallel, killing one does not bring down the others** | Permanent test with real processes: three agents in flight, one is killed, the others continue and the killed one returns to the queue. | ⬜ To do |
+| [FAB-501](E5-parallelism-and-fault-tolerance/FAB-501-one-supervised-process-per-task.md) | **One supervised process per task** | Supervision tree and registry of running agents; one crashing does not affect the others. | ✅ Done |
+| [FAB-502](E5-parallelism-and-fault-tolerance/FAB-502-durable-queue-in-the-database.md) | **Durable queue in the database** | Enqueue work and change the task state in the same transaction (Oban). | ✅ Done |
+| [FAB-503](E5-parallelism-and-fault-tolerance/FAB-503-parallel-tasks-without-file-contention.md) | **Parallel tasks without file contention** | Each task's declared areas act as mutual exclusion; the number in flight respects the 8 GB profile. | ✅ Done |
+| [FAB-504](E5-parallelism-and-fault-tolerance/FAB-504-recognise-the-provider-usage-limit-and-resume.md) | **Recognise the provider usage limit and resume** | On hitting the quota, pause without losing anything, sleep until the announced reset and re-arm automatically. | ✅ Done |
+| [FAB-505](E5-parallelism-and-fault-tolerance/FAB-505-recover-interrupted-work.md) | **Recover interrupted work** | After a crash, find orphan tasks, restore their state and commit their partial work on behalf of the task. | ✅ Done |
+| [FAB-506](E5-parallelism-and-fault-tolerance/FAB-506-milestone-e5-three-in-parallel-killing-one-does-no.md) | **MILESTONE E5 — three in parallel, killing one does not bring down the others** | Permanent test with real processes: three agents in flight, one is killed, the others continue and the killed one returns to the queue. | ✅ Done |
 
 ## E6 — Project memory
 

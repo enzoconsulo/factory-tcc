@@ -1,6 +1,6 @@
 # FAB-504 · Reconhecer o limite de uso do fornecedor e retomar
 
-> ⬜ A fazer · Etapa **E5 — Paralelismo e tolerância a falhas** · Pacote 5.4 · História
+> ✅ Concluída · Etapa **E5 — Paralelismo e tolerância a falhas** · Pacote 5.4 · História
 
 ## A ideia
 
@@ -37,9 +37,9 @@ Sob assinatura o recurso escasso é cota, não dinheiro; sem isso, cada parede d
 
 ## Critérios de aceite
 
-- [ ] A parede de cota é reconhecida pelo evento estruturado
-- [ ] Trabalho enfileirado não é cancelado
-- [ ] O despacho que bateu na parede não é julgado como reprovação
+- [x] A parede de cota é reconhecida pelo evento estruturado
+- [x] Trabalho enfileirado não é cancelado
+- [x] O despacho que bateu na parede não é julgado como reprovação
 
 ## Como verificar
 
@@ -50,3 +50,8 @@ mix test test/factory/quota_test.exs
 ## Onde está no código
 
 `Factory.Quota`
+
+## Commits
+
+- feat(quota): recognise the usage wall, pause the queues and re-arm on its own (FAB-504)
+- feat(queue): snooze a dispatch that hit the wall instead of judging it (FAB-504)

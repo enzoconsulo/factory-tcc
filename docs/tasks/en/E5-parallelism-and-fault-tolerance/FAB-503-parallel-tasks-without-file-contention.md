@@ -1,6 +1,6 @@
 # FAB-503 · Parallel tasks without file contention
 
-> ⬜ To do · Stage **E5 — Parallelism and fault tolerance** · Package 5.3 · Story · R6, R9
+> ✅ Done · Stage **E5 — Parallelism and fault tolerance** · Package 5.3 · Story · R6, R9
 
 ## The idea
 
@@ -35,8 +35,8 @@ Guarantees R6 (safe parallelism) and R9 (fits the target machine): the rule belo
 
 ## Acceptance criteria
 
-- [ ] Two tasks with overlapping areas never run together
-- [ ] The in-flight limit comes from the machine profile
+- [x] Two tasks with overlapping areas never run together
+- [x] The in-flight limit comes from the machine profile
 
 ## How to verify
 
@@ -47,3 +47,8 @@ mix test test/factory/queue/exclusion_test.exs
 ## Where it lives in the code
 
 `Factory.Queue.Exclusion` · `Factory.Tasks.Scheduler` · `Factory.Tools.Files`
+
+## Commits
+
+- feat(queue): batch builders with disjoint areas under the machine's in-flight limit (FAB-503)
+- feat(tools): refuse writes outside the task areas (FAB-503)

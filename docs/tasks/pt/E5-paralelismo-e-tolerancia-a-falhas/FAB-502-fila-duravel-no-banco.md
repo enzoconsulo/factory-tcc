@@ -1,6 +1,6 @@
 # FAB-502 · Fila durável no banco
 
-> ⬜ A fazer · Etapa **E5 — Paralelismo e tolerância a falhas** · Pacote 5.2 · História
+> ✅ Concluída · Etapa **E5 — Paralelismo e tolerância a falhas** · Pacote 5.2 · História
 
 ## A ideia
 
@@ -34,8 +34,8 @@ Evita o estado impossível 'em execução sem ninguém executando': ou o job e a
 
 ## Critérios de aceite
 
-- [ ] Enfileirar e mudar estado é atômico
-- [ ] Trabalho enfileirado sobrevive a reinício
+- [x] Enfileirar e mudar estado é atômico
+- [x] Trabalho enfileirado sobrevive a reinício
 
 ## Como verificar
 
@@ -46,3 +46,8 @@ mix test test/factory/queue/worker_test.exs
 ## Onde está no código
 
 `Factory.Queue.Worker` · `Factory.Queue.Rescue`
+
+## Commits
+
+- feat(queue): add Oban on the same database with a rescue for stuck jobs (FAB-502)
+- feat(queue): enqueue and transition in one transaction and run the agent from the queue (FAB-502)

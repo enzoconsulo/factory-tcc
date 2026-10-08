@@ -1,6 +1,6 @@
 # FAB-506 · MARCO E5 — três em paralelo, e matar uma não derruba as outras
 
-> ⬜ A fazer · Etapa **E5 — Paralelismo e tolerância a falhas** · Pacote Marco · Marco · R6, R13
+> ✅ Concluída · Etapa **E5 — Paralelismo e tolerância a falhas** · Pacote Marco · Marco · R6, R13
 
 ## A ideia
 
@@ -36,8 +36,8 @@ Prova R6 e R13 pela composição: supervisor, exclusão por áreas, recuperaçã
 
 ## Critérios de aceite
 
-- [ ] `mix test test/factory/milestone_e5_test.exs` passa
-- [ ] A tarefa morta volta à fila com o motivo, sem perder consumo
+- [x] `mix test test/factory/milestone_e5_test.exs` passa
+- [x] A tarefa morta volta à fila com o motivo, sem perder consumo
 
 ## Como verificar
 
@@ -48,3 +48,7 @@ mix test test/factory/milestone_e5_test.exs
 ## Onde está no código
 
 `Factory.Agents.Supervisor` · `Factory.Queue.Exclusion` · `Factory.Recovery` · `Factory.Quota` · `Factory.Queue.Worker`
+
+## Commits
+
+- test: prove three agents run in parallel and killing one spares the others (FAB-506)

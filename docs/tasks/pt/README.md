@@ -10,7 +10,7 @@ Cada tarefa corresponde a um pacote do plano de desenvolvimento. Abaixo, o resum
 | **E2** Fundação do sistema | Os testes rodam sem internet e sem consumir o serviço do modelo. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 5/5 |
 | **E3** O agente e as ferramentas | Um agente resolve uma tarefa real com o custo gravado, e trocar de fornecedor não mexe no núcleo. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 6/6 |
 | **E4** Linha de produção de tarefas | Uma tarefa percorre os seis estados, é reprovada de propósito, é refeita e conclui. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 8/8 |
-| **E5** Paralelismo e tolerância a falhas | Três tarefas em paralelo; encerrar uma no meio não afeta as outras, e ela volta à fila. | ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/6 |
+| **E5** Paralelismo e tolerância a falhas | Três tarefas em paralelo; encerrar uma no meio não afeta as outras, e ela volta à fila. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 6/6 |
 | **E6** Memória do projeto | O agente cita a decisão anterior, com a fonte certa, em vez de decidir de novo. | ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/6 |
 | **E7** Painel e automação | Um projeto inteiro acompanhado na tela, do pedido à entrega, com o custo em tempo real. | ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/8 |
 
@@ -81,16 +81,16 @@ Cada tarefa corresponde a um pacote do plano de desenvolvimento. Abaixo, o resum
 ## E5 — Paralelismo e tolerância a falhas
 
 **Proposta da etapa:** Três tarefas em paralelo; encerrar uma no meio não afeta as outras, e ela volta à fila.  
-**Progresso:** ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/6
+**Progresso:** 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 6/6
 
 | Chave | Título | O que fez | Status |
 |---|---|---|---|
-| [FAB-501](E5-paralelismo-e-tolerancia-a-falhas/FAB-501-um-processo-supervisionado-por-tarefa.md) | **Um processo supervisionado por tarefa** | Árvore de supervisão e registro dos agentes em voo; a queda de um não afeta os outros. | ⬜ A fazer |
-| [FAB-502](E5-paralelismo-e-tolerancia-a-falhas/FAB-502-fila-duravel-no-banco.md) | **Fila durável no banco** | Enfileirar o trabalho e mudar o estado da tarefa na mesma transação (Oban). | ⬜ A fazer |
-| [FAB-503](E5-paralelismo-e-tolerancia-a-falhas/FAB-503-tarefas-em-paralelo-sem-disputar-arquivo.md) | **Tarefas em paralelo sem disputar arquivo** | As áreas declaradas de cada tarefa funcionam como exclusão mútua; o número em voo respeita o perfil de 8 GB. | ⬜ A fazer |
-| [FAB-504](E5-paralelismo-e-tolerancia-a-falhas/FAB-504-reconhecer-o-limite-de-uso-do-fornecedor-e-retomar.md) | **Reconhecer o limite de uso do fornecedor e retomar** | Ao bater na cota, pausar sem perder nada, dormir até a reabertura anunciada e rearmar sozinho. | ⬜ A fazer |
-| [FAB-505](E5-paralelismo-e-tolerancia-a-falhas/FAB-505-recuperar-trabalho-interrompido.md) | **Recuperar trabalho interrompido** | Depois de uma queda, achar as tarefas órfãs, devolver o estado delas e commitar o trabalho parcial em nome da tarefa. | ⬜ A fazer |
-| [FAB-506](E5-paralelismo-e-tolerancia-a-falhas/FAB-506-marco-e5-tres-em-paralelo-e-matar-uma-nao-derruba-.md) | **MARCO E5 — três em paralelo, e matar uma não derruba as outras** | Teste permanente com processos reais: três agentes em voo, um é morto, os outros seguem e o morto volta à fila. | ⬜ A fazer |
+| [FAB-501](E5-paralelismo-e-tolerancia-a-falhas/FAB-501-um-processo-supervisionado-por-tarefa.md) | **Um processo supervisionado por tarefa** | Árvore de supervisão e registro dos agentes em voo; a queda de um não afeta os outros. | ✅ Concluída |
+| [FAB-502](E5-paralelismo-e-tolerancia-a-falhas/FAB-502-fila-duravel-no-banco.md) | **Fila durável no banco** | Enfileirar o trabalho e mudar o estado da tarefa na mesma transação (Oban). | ✅ Concluída |
+| [FAB-503](E5-paralelismo-e-tolerancia-a-falhas/FAB-503-tarefas-em-paralelo-sem-disputar-arquivo.md) | **Tarefas em paralelo sem disputar arquivo** | As áreas declaradas de cada tarefa funcionam como exclusão mútua; o número em voo respeita o perfil de 8 GB. | ✅ Concluída |
+| [FAB-504](E5-paralelismo-e-tolerancia-a-falhas/FAB-504-reconhecer-o-limite-de-uso-do-fornecedor-e-retomar.md) | **Reconhecer o limite de uso do fornecedor e retomar** | Ao bater na cota, pausar sem perder nada, dormir até a reabertura anunciada e rearmar sozinho. | ✅ Concluída |
+| [FAB-505](E5-paralelismo-e-tolerancia-a-falhas/FAB-505-recuperar-trabalho-interrompido.md) | **Recuperar trabalho interrompido** | Depois de uma queda, achar as tarefas órfãs, devolver o estado delas e commitar o trabalho parcial em nome da tarefa. | ✅ Concluída |
+| [FAB-506](E5-paralelismo-e-tolerancia-a-falhas/FAB-506-marco-e5-tres-em-paralelo-e-matar-uma-nao-derruba-.md) | **MARCO E5 — três em paralelo, e matar uma não derruba as outras** | Teste permanente com processos reais: três agentes em voo, um é morto, os outros seguem e o morto volta à fila. | ✅ Concluída |
 
 ## E6 — Memória do projeto
 
