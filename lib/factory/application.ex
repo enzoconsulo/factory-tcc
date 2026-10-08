@@ -10,6 +10,8 @@ defmodule Factory.Application do
     children = [
       FactoryWeb.Telemetry,
       Factory.Repo,
+      # Same Postgres as the tasks, so enqueuing and changing status share one transaction.
+      {Oban, Application.fetch_env!(:factory, Oban)},
       {DNSCluster, query: Application.get_env(:factory, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Factory.PubSub},
       # The Registry must start before the Supervisor: agents register during `init/1`.

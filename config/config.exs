@@ -22,6 +22,22 @@ config :factory, FactoryWeb.Endpoint,
   pubsub_server: Factory.PubSub,
   live_view: [signing_salt: "tmUecKMb"]
 
+# Durable queue (Oban). The PG notifier and global peer use Erlang process groups instead of
+# Postgres LISTEN/NOTIFY: the system runs on a single node, and a separate Postgres connection
+# would live outside the Ecto sandbox used by the tests.
+#
+# `Factory.Queue.Rescue` returns jobs stuck in `executing` (the process died) to `available`.
+# `Oban.Lifeline` is not used because, with `max_attempts: 1`, it discards such jobs instead.
+#
+# The verifier queue is 1-wide: running the full suite on a tree that another agent is editing
+# produces false failures.
+config :factory, Oban,
+  repo: Factory.Repo,
+  notifier: Oban.Notifiers.PG,
+  peer: Oban.Peers.Global,
+  plugins: [Factory.Queue.Rescue],
+  queues: [builder: 2, verifier: 1, reviewer: 1]
+
 # Configure LiveView
 config :phoenix_live_view,
   # the attribute set on all root tags. Used for Phoenix.LiveView.ColocatedCSS.

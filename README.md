@@ -36,7 +36,7 @@ na `main`.
 
 - Elixir 1.19 / Erlang/OTP 28, Phoenix 1.8 + LiveView
 - PostgreSQL 18 (state and cost accounting)
-- Req (HTTP adapter)
+- Oban (durable queue in the same database), Req (HTTP adapter)
 - Model providers: provider CLI (default), token API, and a deterministic fake for tests
 
 ## Running
