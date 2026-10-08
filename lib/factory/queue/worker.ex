@@ -18,12 +18,13 @@ defmodule Factory.Queue.Worker do
   the SAME job is rescheduled without consuming an attempt. Errors that belong to the work
   (`:timeout`, `:outside_confinement`, the turn cap) are judged as usual.
 
-  `perform/1` loads the task, marks `ready -> in_progress` for the builder, starts the agent
-  under `Factory.Agents.Supervisor` running `Factory.Agents.Loop.run/1` with the task as its
-  initial message, and waits for either `{ref, :finished, result}` or the `:on_crash` message
-  `{ref, :dead, reason}`. Then it judges by role, applies the transition through
-  `dispatch/3` (recording cycle, dispatch, usages and the reports the agent sent via
-  `report_result` during the loop) and emits `[:factory, :dispatch, :stop]`:
+  `perform/1` loads the task, marks `ready -> in_progress` for the builder, builds the initial
+  message with `Factory.Dispatch.build/4` and the role's doctrine, starts the agent under
+  `Factory.Agents.Supervisor` running `Factory.Agents.Loop.run/1`, and waits for either
+  `{ref, :finished, result}` or the `:on_crash` message `{ref, :dead, reason}`. Then it judges
+  by role, applies the transition through `dispatch/3` (recording cycle, dispatch, usages and
+  the reports the agent sent via `report_result` during the loop) and emits
+  `[:factory, :dispatch, :stop]`:
 
     * `builder` — not judged; the task moves on to `in_testing`.
     * `verifier` — the mechanical pass (`Factory.Criteria`) judged by
@@ -47,8 +48,10 @@ defmodule Factory.Queue.Worker do
   alias Ecto.Multi
   alias Factory.Agents.Loop
   alias Factory.Agents.Supervisor, as: AgentSupervisor
+  alias Factory.Agents.Tools, as: AgentTools
   alias Factory.Cost.Usage, as: CostUsage
   alias Factory.Criteria
+  alias Factory.Dispatch
   alias Factory.Events
   alias Factory.Gates.Reviewer
   alias Factory.Gates.Verifier
@@ -61,6 +64,12 @@ defmodule Factory.Queue.Worker do
   alias Factory.Tools.ReportResult
 
   @roles [:builder, :verifier, :reviewer]
+
+  @doctrine_by_role %{
+    builder: "builder.md",
+    verifier: "verifier.md",
+    reviewer: "reviewer.md"
+  }
 
   @model "sonnet-5"
   @max_turns 30
@@ -194,7 +203,7 @@ defmodule Factory.Queue.Worker do
   defp load(task_id) do
     Task
     |> Repo.get!(task_id)
-    |> Repo.preload([:project, :criteria])
+    |> Repo.preload([:project, :specialist, :areas, :criteria])
   end
 
   # Only the builder of a still `ready` task marks the start of execution (and spends the
@@ -209,7 +218,7 @@ defmodule Factory.Queue.Worker do
   defp run_agent(task, role) do
     owner = self()
     ref = make_ref()
-    messages = [%{role: :user, content: initial_message(task)}]
+    messages = [%{role: :user, content: initial_message(task, role)}]
 
     # In-memory collector for `report_result` calls: the `cycles` row only exists at the END
     # of the dispatch. It lives and dies with this dispatch.
@@ -223,7 +232,7 @@ defmodule Factory.Queue.Worker do
           role: Atom.to_string(role),
           messages: messages,
           max_turns: @max_turns,
-          tools: tools_for(collector)
+          tools: tools_for(task, role, collector)
         )
 
       send(owner, {ref, :finished, result})
@@ -248,15 +257,31 @@ defmodule Factory.Queue.Worker do
   defp attach_reports(summary, collector),
     do: Map.put(summary, :reports, ReportResult.reports(collector))
 
-  # The agent's tool here is `report_result`, bound to this dispatch's collector.
-  defp tools_for(collector) do
-    %{"report_result" => fn args, _root -> ReportResult.append(collector, args) end}
+  # `role in @roles` is always known to the catalog, so `{:ok, _}` is an assertion.
+  defp tools_for(task, role, collector) do
+    {:ok, tools} =
+      AgentTools.build(
+        Atom.to_string(role),
+        task.project.path,
+        task.areas,
+        collector
+      )
+
+    tools
   end
 
-  defp initial_message(task) do
-    ["#{task.code}: #{task.title}", task.goal]
-    |> Enum.reject(&(&1 in [nil, ""]))
-    |> Enum.join("\n\n")
+  defp initial_message(task, role) do
+    {:ok, prefix} = Dispatch.build(task, role, doctrine_for(role), model: @model)
+    Enum.map_join(prefix.blocks, "\n\n", & &1.text)
+  end
+
+  defp doctrine_for(role) do
+    file = Map.fetch!(@doctrine_by_role, role)
+
+    :factory
+    |> Application.app_dir("priv")
+    |> Path.join("doctrine/#{file}")
+    |> File.read!()
   end
 
   defp finish(task, role, summary) do

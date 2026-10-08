@@ -25,6 +25,7 @@ defmodule Factory.Queue.WorkerTest do
   alias Factory.Provider.Fake
   alias Factory.Queue.Worker
   alias Factory.Quota
+  alias Factory.Tasks.Area
   alias Factory.Tasks.Cycle
   alias Factory.Tasks.Dispatch
   alias Factory.Tasks.Scheduler
@@ -194,6 +195,53 @@ defmodule Factory.Queue.WorkerTest do
       assert meta.task_id == task.id
       assert meta.outcome == :end_turn
       assert is_float(meta.spent_usd)
+    end
+
+    test "wires the REAL tools: a 'write' request really writes to disk",
+         %{project: _project} do
+      root =
+        Path.join(System.tmp_dir!(), "worker-tools-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(Path.join(root, "lib"))
+      on_exit(fn -> File.rm_rf(root) end)
+
+      real_project =
+        %Project{}
+        |> Project.changeset(%{
+          name: "real-project-#{System.unique_integer([:positive])}",
+          path: root
+        })
+        |> Repo.insert!()
+
+      task = task!(real_project, %{status: :ready})
+
+      %Area{}
+      |> Area.changeset(%{task_id: task.id, path: "lib/output.txt"})
+      |> Repo.insert!()
+
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(
+              blocks: [
+                %{
+                  type: :tool_use,
+                  id: "1",
+                  name: "write",
+                  arguments: %{"path" => "lib/output.txt", "content" => "real proof"}
+                }
+              ],
+              stop_reason: :tool_use
+            ),
+            Fake.response()
+          ]
+        )
+
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert File.read!(Path.join(root, "lib/output.txt")) == "real proof"
     end
 
     test "report_result called mid-loop is attached to the SAME cycle the transition creates",
