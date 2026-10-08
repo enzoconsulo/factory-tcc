@@ -1,0 +1,498 @@
+defmodule Factory.Autopilot.Server do
+  @moduledoc """
+  The autopilot's mechanics: listen for the end of a round, consult
+  `Factory.Autopilot.Decision`, persist the state and schedule the wake-up. The decision itself
+  lives in `Decision`, which is pure; this module is the I/O around it.
+
+  ## `build_round/1` is the same path as the "Work" button
+
+  `build_round/1` composes `Factory.Queue.Exclusion.batch/2` (builder cap, disjoint `areas`,
+  verifier only on a quiet project), which picks WHICH step to dispatch, with
+  `Factory.Queue.Worker.dispatch/3`, which records `ready -> in_progress` on the durable queue.
+  There is no second scheduling algorithm here. It is public and callable outside any process;
+  the server calls the same function when the decision is to continue. Later steps
+  (`in_testing`/`in_review`) are enqueued by the transitions themselves.
+
+  ## End of round: the `[:factory, :dispatch, :stop]` event
+
+  The server subscribes to `Factory.Events` and reacts only to the stop event of the task IT
+  dispatched (`in_flight_task_id`). Outcome `:end_turn` counts as finished; a `{:wall, _}`
+  outcome (quota hit before any work) does not count as a round without progress; anything
+  else does. No event carries a replanning signal yet, so `replan_requested?` is always `false`
+  from events. `round_finished/2` is the same entry point for callers that report the result
+  directly.
+
+  ## Waking up after a quota hit, without a hot loop
+
+  While sleeping on a quota hit the autopilot wakes either on `[:factory, :quota, :rearm]`
+  (the normal path) or on a `:wake_up` scheduled at `reopens_at` as a safety net.
+  `Factory.Quota` only rearms at `reopens_at + margin`, so `wake_delay/2` never schedules a
+  delay `<= 0` — it falls back to a floor (`min_rewake_ms`) when the time has passed.
+
+  ## Naming and persistence
+
+  One autopilot per project, registered with `{:global, ...}` (`name/1`) so it can be found
+  again between LiveView mounts without a supervised `Registry`; tests pass `name: nil`. State
+  is persisted as one JSON file per `project_id` under `directory/0` and reloaded in `init/1`,
+  so it survives restarts.
+  """
+
+  use GenServer
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Factory.Autopilot.Decision
+  alias Factory.Events
+  alias Factory.Queue.Exclusion
+  alias Factory.Queue.Worker
+  alias Factory.Repo
+  alias Factory.Tasks.Task
+
+  @default_directory "priv/autopilot"
+  # Deliberately WITHOUT `:in_progress`: a task that just finished a round stays
+  # `in_progress` until the verifier moves it, and it alone must not keep the autopilot from
+  # ever deciding `:no_ready_task`.
+  @waiting_states [:ready, :in_testing, :in_review]
+  @mutex_wait_ms :timer.seconds(5)
+  @unknown_time_wait_ms :timer.minutes(1)
+  # Safety net against a hot loop between `reopens_at` and `Factory.Quota.margin/0`.
+  @default_min_rewake :timer.seconds(30)
+
+  @typedoc "What the UI shows: both caps, what was consumed, and the wake-up when sleeping."
+  @type public_state :: %{
+          enabled?: boolean(),
+          spend_cap: number() | nil,
+          max_rounds: pos_integer() | nil,
+          total_spent: number(),
+          rounds_done: non_neg_integer(),
+          rounds_without_progress: non_neg_integer(),
+          sleeping_until: DateTime.t() | nil,
+          stop_reason: atom() | nil
+        }
+
+  defstruct project_id: nil,
+            directory: nil,
+            min_rewake_ms: @default_min_rewake,
+            enabled?: false,
+            spend_cap: nil,
+            max_rounds: nil,
+            total_spent: 0,
+            rounds_done: 0,
+            rounds_without_progress: 0,
+            sleeping_until: nil,
+            stop_reason: nil,
+            in_flight_task_id: nil,
+            wall_attempts: 0
+
+  ## Public API
+
+  @doc "The stable (`:global`) name of a project's autopilot."
+  @spec name(term()) :: {:global, {module(), term()}}
+  def name(project_id), do: {:global, {__MODULE__, project_id}}
+
+  @doc """
+  Starts a project's autopilot. `opts` requires `:project_id`; accepts `:name` (`nil` for an
+  unregistered process), `:dir` (persistence, default `directory/0`) and `:min_rewake_ms`
+  (hot-loop floor, default #{@default_min_rewake}ms).
+  """
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts) do
+    project_id = Keyword.fetch!(opts, :project_id)
+
+    case Keyword.get(opts, :name, name(project_id)) do
+      nil -> GenServer.start_link(__MODULE__, opts)
+      registered_name -> GenServer.start_link(__MODULE__, opts, name: registered_name)
+    end
+  end
+
+  @doc "The autopilot state directory, configurable — default `#{@default_directory}`."
+  @spec directory() :: Path.t()
+  def directory, do: Application.get_env(:factory, :autopilot_dir) || @default_directory
+
+  @doc """
+  Enables the autopilot with both mandatory brakes (`Factory.Autopilot.Decision.enable/2`).
+  On success it evaluates the decision right away, starting the first round if there is work.
+  """
+  @spec enable(GenServer.server(), number() | nil, pos_integer() | nil) ::
+          {:ok, public_state()} | {:error, [atom(), ...]}
+  def enable(server, spend_cap, max_rounds) do
+    GenServer.call(server, {:enable, spend_cap, max_rounds})
+  end
+
+  @doc "Disables the autopilot. Does NOT cut the round in flight; its end finds `enabled?: false`."
+  @spec disable(GenServer.server()) :: :ok
+  def disable(server), do: GenServer.call(server, :disable)
+
+  @doc "The current public state — what the UI shows."
+  @spec state(GenServer.server()) :: public_state()
+  def state(server), do: GenServer.call(server, :state)
+
+  @doc """
+  Reports the end of a round directly. `result` accepts `:spent` (default 0), `:finished?`,
+  `:failed?`, `:wall?` (a round stopped by a quota hit before any work does not count as a
+  round without progress) and `:replan_requested?` (all default `false`). Consults the decision
+  and acts — the same path the `[:factory, :dispatch, :stop]` event uses.
+  """
+  @spec round_finished(GenServer.server(), map()) :: public_state()
+  def round_finished(server, result \\ %{}) do
+    GenServer.call(server, {:round_finished, result})
+  end
+
+  @doc """
+  Builds one round — see `@moduledoc`. `:no_work` means nothing is dispatchable NOW: either no
+  ready task, or the `areas`/quiet-verifier lock is holding the next builder for now.
+  """
+  @spec build_round(term()) :: {:ok, Task.t()} | :no_work | {:error, term()}
+  def build_round(project_id) do
+    case next_dispatch(project_id) do
+      nil -> :no_work
+      step -> Worker.dispatch(step.task.id, :in_progress)
+    end
+  end
+
+  defp next_dispatch(project_id) do
+    project_id
+    |> load_tasks()
+    |> Exclusion.batch()
+    |> Enum.find(&(&1.role == :builder and &1.task.status == :ready))
+  end
+
+  defp load_tasks(project_id) do
+    Repo.all(
+      from(t in Task, where: t.project_id == ^project_id, preload: [:areas, :dependencies])
+    )
+  end
+
+  defp work_pending?(project_id) do
+    Enum.any?(load_tasks(project_id), &(&1.status in @waiting_states))
+  end
+
+  ## GenServer
+
+  @impl GenServer
+  def init(opts) do
+    project_id = Keyword.fetch!(opts, :project_id)
+    directory = Keyword.get(opts, :dir, directory())
+    min_rewake_ms = Keyword.get(opts, :min_rewake_ms, @default_min_rewake)
+
+    _ = Events.subscribe()
+
+    state =
+      %__MODULE__{
+        project_id: project_id,
+        directory: directory,
+        min_rewake_ms: min_rewake_ms
+      }
+      |> load_persisted()
+
+    {:ok, state, {:continue, :resume}}
+  end
+
+  @impl GenServer
+  # A persisted `in_flight_task_id` means the previous round had not ended when the process
+  # died. `decide/1` is only valid BETWEEN rounds, so do not decide blindly here.
+  def handle_continue(:resume, %{enabled?: true, in_flight_task_id: id} = state)
+      when not is_nil(id) do
+    {:noreply, resume_with_round_in_flight(state, id)}
+  end
+
+  # A persisted sleep: keep sleeping until then WITHOUT re-reading the live quota, which is
+  # memory-only and may have forgotten the hit across a restart.
+  def handle_continue(:resume, %{enabled?: true, sleeping_until: time} = state)
+      when not is_nil(time) do
+    {:noreply, resume_sleeping(state, time)}
+  end
+
+  def handle_continue(:resume, %{enabled?: true} = state) do
+    {:noreply, evaluate_and_act(state)}
+  end
+
+  def handle_continue(:resume, state), do: {:noreply, state}
+
+  # Still `in_progress`: the round is genuinely in flight; only its real stop event moves the
+  # autopilot on.
+  defp resume_with_round_in_flight(state, task_id) do
+    case Repo.get(Task, task_id) do
+      %Task{status: :in_progress} -> state
+      _other_status_or_gone -> evaluate_and_act(%{state | in_flight_task_id: nil})
+    end
+  end
+
+  # In the future: only reschedule the `:wake_up` and keep `sleeping_until` (not a new wall
+  # attempt). Already past: the saved sleep expired, follow the normal path.
+  defp resume_sleeping(state, time) do
+    if DateTime.compare(time, DateTime.utc_now()) == :gt do
+      schedule_wake_up(state, time)
+      state
+    else
+      evaluate_and_act(%{state | sleeping_until: nil})
+    end
+  end
+
+  @impl GenServer
+  def handle_call({:enable, spend_cap, max_rounds}, _from, state) do
+    case Decision.enable(spend_cap, max_rounds) do
+      {:ok, config} ->
+        new_state =
+          %{
+            state
+            | enabled?: true,
+              spend_cap: config.spend_cap,
+              max_rounds: config.max_rounds,
+              stop_reason: nil,
+              sleeping_until: nil
+          }
+          |> evaluate_and_act()
+
+        {:reply, {:ok, public(new_state)}, new_state}
+
+      {:error, reasons} ->
+        {:reply, {:error, reasons}, state}
+    end
+  end
+
+  @impl GenServer
+  def handle_call(:disable, _from, state) do
+    new_state = persist(%{state | enabled?: false, sleeping_until: nil})
+    {:reply, :ok, new_state}
+  end
+
+  @impl GenServer
+  def handle_call(:state, _from, state), do: {:reply, public(state), state}
+
+  @impl GenServer
+  def handle_call({:round_finished, result}, _from, state) do
+    new_state = apply_round_finished(state, result)
+    {:reply, public(new_state), new_state}
+  end
+
+  @impl GenServer
+  def handle_info(
+        {:factory, [:factory, :dispatch, :stop], _measurements, metadata},
+        %{in_flight_task_id: in_flight} = state
+      )
+      when not is_nil(in_flight) do
+    if Map.get(metadata, :task_id) == in_flight do
+      {:noreply, apply_round_finished(state, result_from_event(metadata))}
+    else
+      {:noreply, state}
+    end
+  end
+
+  # The main wake-up path after a quota hit: only when actually sleeping.
+  def handle_info(
+        {:factory, [:factory, :quota, :rearm], _measurements, _metadata},
+        %{enabled?: true, sleeping_until: time} = state
+      )
+      when not is_nil(time) do
+    {:noreply, evaluate_and_act(%{state | sleeping_until: nil})}
+  end
+
+  def handle_info({:factory, _name, _measurements, _metadata}, state), do: {:noreply, state}
+
+  def handle_info(:wake_up, state),
+    do: {:noreply, evaluate_and_act(%{state | sleeping_until: nil})}
+
+  def handle_info(:retry, state), do: {:noreply, evaluate_and_act(state)}
+
+  defp result_from_event(metadata) do
+    outcome = Map.get(metadata, :outcome)
+
+    %{
+      spent: Map.get(metadata, :spent_usd, 0),
+      finished?: outcome == :end_turn,
+      failed?: outcome == :error,
+      wall?: wall_outcome?(outcome),
+      replan_requested?: false
+    }
+  end
+
+  defp wall_outcome?({:wall, _reason}), do: true
+  defp wall_outcome?(_other), do: false
+
+  defp apply_round_finished(state, result) do
+    finished? = Map.get(result, :finished?, false)
+    wall? = Map.get(result, :wall?, false)
+
+    # A quota wall is not the "spinning without output" signal of rule 5; counting it would
+    # let a wall plus ONE genuine empty round stop the autopilot as stalled.
+    without_progress =
+      cond do
+        finished? -> 0
+        wall? -> state.rounds_without_progress
+        true -> state.rounds_without_progress + 1
+      end
+
+    %{
+      state
+      | total_spent: state.total_spent + Map.get(result, :spent, 0),
+        rounds_done: state.rounds_done + 1,
+        rounds_without_progress: without_progress,
+        in_flight_task_id: nil
+    }
+    |> evaluate_and_act(result)
+  end
+
+  defp evaluate_and_act(state, result \\ %{}) do
+    situation = build_situation(state, result)
+
+    case Decision.decide(situation) do
+      :continue -> start_round(state)
+      {:sleep, time} -> sleep(state, time)
+      {:stop, reason} -> stop(state, reason)
+    end
+  end
+
+  defp build_situation(state, result) do
+    %{
+      enabled?: state.enabled?,
+      spend_cap: state.spend_cap,
+      max_rounds: state.max_rounds,
+      total_spent: state.total_spent,
+      rounds_done: state.rounds_done,
+      rounds_without_progress: state.rounds_without_progress,
+      ready_task?: work_pending?(state.project_id),
+      replan_requested?: Map.get(result, :replan_requested?, false),
+      failed?: Map.get(result, :failed?, false),
+      quota: quota_now()
+    }
+  end
+
+  defp quota_now do
+    case Process.whereis(Factory.Quota) do
+      nil -> %{hit?: false, reopens_at: nil}
+      pid -> pid |> Factory.Quota.state() |> Map.take([:hit?, :reopens_at])
+    end
+  end
+
+  defp start_round(state) do
+    case build_round(state.project_id) do
+      {:ok, task} ->
+        persist(%{state | in_flight_task_id: task.id, sleeping_until: nil})
+
+      :no_work ->
+        # There is work pending (otherwise Decision would have stopped); only the
+        # areas/quiet-verifier lock is holding the next builder. Retry soon, not a round.
+        Process.send_after(self(), :retry, @mutex_wait_ms)
+        persist(state)
+
+      {:error, _reason} ->
+        state
+    end
+  end
+
+  defp sleep(state, time) do
+    schedule_wake_up(state, time)
+
+    # Reset on the first sleep of this wall; count consecutive re-evaluations without a real
+    # wake-up in between (the hot-loop symptom).
+    attempts = if is_nil(state.sleeping_until), do: 1, else: state.wall_attempts + 1
+
+    persist(%{state | sleeping_until: time, wall_attempts: attempts})
+  end
+
+  defp stop(state, reason) do
+    persist(%{
+      state
+      | enabled?: false,
+        stop_reason: reason,
+        sleeping_until: nil,
+        in_flight_task_id: nil
+    })
+  end
+
+  defp schedule_wake_up(_state, nil),
+    do: Process.send_after(self(), :wake_up, @unknown_time_wait_ms)
+
+  defp schedule_wake_up(state, time) do
+    delay = wake_delay(time, state.min_rewake_ms)
+    Process.send_after(self(), :wake_up, delay)
+  end
+
+  @doc """
+  The delay (ms) until the next `:wake_up`, given the announced reopen time. Never returns a
+  delay `<= 0`: when `time` has passed (or is now), returns `floor` instead.
+  """
+  @spec wake_delay(DateTime.t(), pos_integer()) :: pos_integer()
+  def wake_delay(time, floor) do
+    case DateTime.diff(time, DateTime.utc_now(), :millisecond) do
+      delay when delay > 0 -> delay
+      _past_or_now -> floor
+    end
+  end
+
+  defp public(state) do
+    %{
+      enabled?: state.enabled?,
+      spend_cap: state.spend_cap,
+      max_rounds: state.max_rounds,
+      total_spent: state.total_spent,
+      rounds_done: state.rounds_done,
+      rounds_without_progress: state.rounds_without_progress,
+      sleeping_until: state.sleeping_until,
+      stop_reason: state.stop_reason
+    }
+  end
+
+  ## Persistence
+
+  defp path(state), do: Path.join(state.directory, "#{state.project_id}.json")
+
+  defp persist(state) do
+    File.mkdir_p!(state.directory)
+    File.write!(path(state), Jason.encode!(serialize(state)))
+    state
+  end
+
+  defp serialize(state) do
+    %{
+      enabled?: state.enabled?,
+      spend_cap: state.spend_cap,
+      max_rounds: state.max_rounds,
+      total_spent: state.total_spent,
+      rounds_done: state.rounds_done,
+      rounds_without_progress: state.rounds_without_progress,
+      sleeping_until: state.sleeping_until && DateTime.to_iso8601(state.sleeping_until),
+      stop_reason: state.stop_reason,
+      in_flight_task_id: state.in_flight_task_id
+    }
+  end
+
+  defp load_persisted(state) do
+    with {:ok, content} <- File.read(path(state)),
+         {:ok, data} <- Jason.decode(content) do
+      apply_persisted(state, data)
+    else
+      _ -> state
+    end
+  end
+
+  defp apply_persisted(state, data) do
+    %{
+      state
+      | enabled?: Map.get(data, "enabled?", false),
+        spend_cap: Map.get(data, "spend_cap"),
+        max_rounds: Map.get(data, "max_rounds"),
+        total_spent: Map.get(data, "total_spent", 0),
+        rounds_done: Map.get(data, "rounds_done", 0),
+        rounds_without_progress: Map.get(data, "rounds_without_progress", 0),
+        sleeping_until: data |> Map.get("sleeping_until") |> parse_datetime(),
+        stop_reason: data |> Map.get("stop_reason") |> parse_reason(),
+        in_flight_task_id: Map.get(data, "in_flight_task_id")
+    }
+  end
+
+  defp parse_datetime(nil), do: nil
+
+  defp parse_datetime(text) do
+    case DateTime.from_iso8601(text) do
+      {:ok, dt, _} -> dt
+      _ -> nil
+    end
+  end
+
+  # `String.to_existing_atom/1`, never `to_atom/1`: reasons come from the closed type
+  # `Factory.Autopilot.Decision.stop_reason/0`, already loaded through `Decision`.
+  defp parse_reason(nil), do: nil
+  defp parse_reason(text), do: String.to_existing_atom(text)
+end

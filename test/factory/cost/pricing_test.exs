@@ -334,7 +334,8 @@ defmodule Factory.Cost.PricingTest do
   end
 
   describe "the CLI's short aliases are priced" do
-    # An unpriced alias would count as zero cost per turn.
+    # An unpriced alias would count as zero cost per turn and the autopilot's spend cap would
+    # silently stop braking.
     for {alias_name, internal} <- [
           {"sonnet", "sonnet-5"},
           {"opus", "opus-5"},

@@ -859,7 +859,7 @@ defmodule Factory.Provider.ClaudeCLI do
     end
   end
 
-  # Usage of a real dispatch, from the `result` event. This becomes the recorded spend, so
+  # Usage of a real dispatch, from the `result` event. This becomes the autopilot's spend, so
   # under-counting here means spending past the cap. Tokens come from `modelUsage` (which also
   # counts the CLI's auxiliary calls), falling back to `usage`; the TTL from
   # `usage.cache_creation`.

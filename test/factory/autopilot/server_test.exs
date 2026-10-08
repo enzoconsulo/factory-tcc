@@ -1,0 +1,621 @@
+defmodule Factory.Autopilot.ServerTest do
+  @moduledoc """
+  The end of a round starts the next one when the decision says continue, the round is built
+  by the same path from both entry points, and the state survives a restart.
+
+  `async: false`: the server queries the `Repo` from its own process, which needs the
+  sandbox's shared mode.
+  """
+
+  use Factory.DataCase, async: false
+  use Oban.Testing, repo: Factory.Repo
+
+  alias Factory.Autopilot.Server
+  alias Factory.Projects.Project
+  alias Factory.Quota
+  alias Factory.Tasks.Area
+  alias Factory.Tasks.Task
+
+  # Quota-wall provider double: returns the exact signal ClaudeCLI and MessagesAPI return on
+  # a real hit. It is the CONFIGURED provider because the queue job takes none by parameter.
+  defmodule WallProvider do
+    @moduledoc false
+    @behaviour Factory.Provider
+
+    @impl Factory.Provider
+    def chat(_request, _opts),
+      do: {:error, {:quota, Application.fetch_env!(:factory, :test_reopens_at_wall)}}
+  end
+
+  setup do
+    project =
+      %Project{}
+      |> Project.changeset(%{
+        name: "autopilot-#{System.unique_integer([:positive])}",
+        path: "C:/tmp/autopilot"
+      })
+      |> Repo.insert!()
+
+    directory =
+      Path.join(System.tmp_dir!(), "autopilot-test-#{System.unique_integer([:positive])}")
+
+    on_exit(fn -> File.rm_rf!(directory) end)
+
+    %{project: project, directory: directory}
+  end
+
+  defp task!(project, attrs) do
+    defaults = %{
+      project_id: project.id,
+      code: "T-#{100 + System.unique_integer([:positive])}",
+      title: "a task"
+    }
+
+    %Task{}
+    |> Task.changeset(Map.merge(defaults, attrs))
+    |> Repo.insert!()
+  end
+
+  defp autopilot!(project, directory, opts \\ []) do
+    defaults = [project_id: project.id, dir: directory, name: nil]
+    {:ok, pid} = Server.start_link(Keyword.merge(defaults, opts))
+    pid
+  end
+
+  defp area!(task, path) do
+    %Area{}
+    |> Area.changeset(%{task_id: task.id, path: path})
+    |> Repo.insert!()
+  end
+
+  defp finish!(task), do: task |> Task.changeset(%{status: :done}) |> Repo.update!()
+
+  describe "build_round/1 — the same path as the Work button" do
+    test "dispatches the ready task to in_progress through Factory.Queue.Worker",
+         %{project: project} do
+      task = task!(project, %{status: :ready})
+
+      assert {:ok, moved} = Server.build_round(project.id)
+      assert moved.id == task.id
+      assert moved.status == :in_progress
+      assert Repo.get!(Task, task.id).status == :in_progress
+
+      assert_enqueued(
+        worker: Factory.Queue.Worker,
+        args: %{task_id: task.id, role: "builder"}
+      )
+    end
+
+    test "without a ready task, returns :no_work", %{project: project} do
+      task!(project, %{status: :backlog})
+
+      assert Server.build_round(project.id) == :no_work
+    end
+
+    test "two ready tasks with overlapping areas: only the first (priority, then code) goes",
+         %{project: project} do
+      _first = task!(project, %{status: :ready, code: "T-200", priority: :high})
+      second = task!(project, %{status: :ready, code: "T-201", priority: :low})
+
+      assert {:ok, moved} = Server.build_round(project.id)
+      assert moved.code == "T-200"
+      assert Repo.get!(Task, second.id).status == :ready
+    end
+  end
+
+  describe "the autopilot and the button call the SAME path" do
+    test "dispatching manually (build_round/1) and through the enabled autopilot has the same effect",
+         %{project: project, directory: directory} do
+      manual = task!(project, %{status: :ready, code: "T-300"})
+      automatic = task!(project, %{status: :ready, code: "T-999", priority: :low})
+      # Disjoint areas, so the mutex lets both go and the test compares the paths.
+      area!(manual, "lib/one.ex")
+      area!(automatic, "lib/two.ex")
+
+      # "Click the button": call build_round/1 directly, no autopilot running.
+      assert {:ok, %{status: :in_progress}} = Server.build_round(project.id)
+      assert Repo.get!(Task, manual.id).status == :in_progress
+
+      assert_enqueued(
+        worker: Factory.Queue.Worker,
+        args: %{task_id: manual.id, role: "builder"}
+      )
+
+      # The enabled autopilot starts the next round by the SAME path.
+      pid = autopilot!(project, directory)
+      assert {:ok, public} = Server.enable(pid, 50.0, 10)
+      assert public.enabled?
+
+      assert Repo.get!(Task, automatic.id).status == :in_progress
+
+      assert_enqueued(
+        worker: Factory.Queue.Worker,
+        args: %{task_id: automatic.id, role: "builder"}
+      )
+    end
+  end
+
+  describe "enable/3" do
+    test "refuses without both brakes, delegating to Factory.Autopilot.Decision.enable/2", %{
+      project: project,
+      directory: directory
+    } do
+      pid = autopilot!(project, directory)
+
+      assert {:error, [:no_spend_cap, :no_max_rounds]} = Server.enable(pid, nil, nil)
+      refute Server.state(pid).enabled?
+    end
+
+    test "with no ready task, enables and immediately stops with :no_ready_task", %{
+      project: project,
+      directory: directory
+    } do
+      pid = autopilot!(project, directory)
+
+      assert {:ok, public} = Server.enable(pid, 50.0, 10)
+      refute public.enabled?
+      assert public.stop_reason == :no_ready_task
+    end
+  end
+
+  describe "the end of a round consults the decision and starts the next when it says continue" do
+    test "round_finished/2 with finished?: true and another ready task starts the next", %{
+      project: project,
+      directory: directory
+    } do
+      first = task!(project, %{status: :ready, code: "T-400"})
+      second = task!(project, %{status: :backlog, code: "T-401"})
+
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      assert Repo.get!(Task, first.id).status == :in_progress
+
+      # The second becomes ready during the first's round; the first leaves `in_progress`.
+      second |> Task.changeset(%{status: :ready}) |> Repo.update!()
+      finish!(first)
+
+      public = Server.round_finished(pid, %{finished?: true, spent: 3.5})
+
+      assert public.enabled?
+      assert public.rounds_done == 1
+      assert public.rounds_without_progress == 0
+      assert_in_delta public.total_spent, 3.5, 0.0001
+      assert Repo.get!(Task, second.id).status == :in_progress
+    end
+
+    test "two consecutive rounds without finishing stop the autopilot (stalled)", %{
+      project: project,
+      directory: directory
+    } do
+      task!(project, %{status: :ready, code: "T-410"})
+      task!(project, %{status: :ready, code: "T-411"})
+      task!(project, %{status: :ready, code: "T-412"})
+
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+
+      Server.round_finished(pid, %{finished?: false})
+      public = Server.round_finished(pid, %{finished?: false})
+
+      refute public.enabled?
+      assert public.stop_reason == :stalled
+    end
+
+    test "with no ready task left, stops with :no_ready_task instead of continuing", %{
+      project: project,
+      directory: directory
+    } do
+      task!(project, %{status: :ready, code: "T-420"})
+
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+
+      public = Server.round_finished(pid, %{finished?: true})
+
+      refute public.enabled?
+      assert public.stop_reason == :no_ready_task
+    end
+
+    test "the [:factory, :dispatch, :stop] event of the in-flight task also starts the next round",
+         %{project: project, directory: directory} do
+      first = task!(project, %{status: :ready, code: "T-430"})
+      second = task!(project, %{status: :ready, code: "T-431", priority: :low})
+
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      assert Repo.get!(Task, first.id).status == :in_progress
+      finish!(first)
+
+      Factory.Events.dispatch_stop(%{
+        task_id: first.id,
+        outcome: :end_turn,
+        turns: 3,
+        spent_usd: 1.2
+      })
+
+      # The event arrives by message; wait for it to be processed.
+      :sys.get_state(pid)
+
+      assert Repo.get!(Task, second.id).status == :in_progress
+      public = Server.state(pid)
+      assert public.rounds_done == 1
+      assert_in_delta public.total_spent, 1.2, 0.0001
+    end
+
+    test "a dispatch_stop event of ANOTHER task is ignored", %{
+      project: project,
+      directory: directory
+    } do
+      task!(project, %{status: :ready, code: "T-440"})
+
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+
+      Factory.Events.dispatch_stop(%{
+        task_id: -1,
+        outcome: :end_turn,
+        turns: 1,
+        spent_usd: 9.0
+      })
+
+      :sys.get_state(pid)
+
+      public = Server.state(pid)
+      assert public.rounds_done == 0
+    end
+  end
+
+  describe "a quota wall does not count as a round without progress" do
+    test "wall + empty round + wall does not lead to {:stop, :stalled}", %{
+      project: project,
+      directory: directory
+    } do
+      task!(project, %{status: :ready, code: "T-540"})
+      task!(project, %{status: :ready, code: "T-541"})
+      task!(project, %{status: :ready, code: "T-542"})
+
+      pid = autopilot!(project, directory)
+      {:ok, initial} = Server.enable(pid, 50.0, 10)
+      assert initial.enabled?
+
+      after_wall_1 = Server.round_finished(pid, %{wall?: true})
+      assert after_wall_1.enabled?
+      assert after_wall_1.rounds_without_progress == 0
+
+      after_failure = Server.round_finished(pid, %{finished?: false})
+      assert after_failure.enabled?
+      assert after_failure.rounds_without_progress == 1
+
+      after_wall_2 = Server.round_finished(pid, %{wall?: true})
+
+      assert after_wall_2.enabled?
+      refute after_wall_2.stop_reason
+      assert after_wall_2.rounds_without_progress == 1
+    end
+
+    test "a [:factory, :dispatch, :stop] event with outcome {:wall, reason} does not increment either",
+         %{project: project, directory: directory} do
+      first = task!(project, %{status: :ready, code: "T-545"})
+      task!(project, %{status: :ready, code: "T-546"})
+
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      assert Repo.get!(Task, first.id).status == :in_progress
+
+      Factory.Events.dispatch_stop(%{
+        task_id: first.id,
+        outcome: {:wall, {:quota, DateTime.add(DateTime.utc_now(), 3600, :second)}},
+        turns: 0,
+        spent_usd: 0.0
+      })
+
+      :sys.get_state(pid)
+
+      public = Server.state(pid)
+      assert public.rounds_without_progress == 0
+    end
+  end
+
+  describe "disabling does not cut the round in flight" do
+    test "disable only changes enabled?; the end of the in-flight round finds enabled?: false", %{
+      project: project,
+      directory: directory
+    } do
+      task!(project, %{status: :ready, code: "T-450"})
+
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+
+      :ok = Server.disable(pid)
+      refute Server.state(pid).enabled?
+
+      public = Server.round_finished(pid, %{finished?: true})
+      refute public.enabled?
+      assert public.stop_reason == :disabled
+    end
+  end
+
+  describe "the state survives an application restart" do
+    test "a new process with the same project_id and directory reloads what was persisted",
+         %{project: project, directory: directory} do
+      task!(project, %{status: :ready, code: "T-460"})
+      task!(project, %{status: :backlog, code: "T-461"})
+
+      pid = autopilot!(project, directory)
+      {:ok, before} = Server.enable(pid, 42.0, 7)
+      _ = Server.round_finished(pid, %{finished?: true, spent: 2.0})
+
+      GenServer.stop(pid)
+
+      after_pid = autopilot!(project, directory)
+      after_state = Server.state(after_pid)
+
+      assert after_state.spend_cap == before.spend_cap
+      assert after_state.max_rounds == before.max_rounds
+      assert after_state.rounds_done == 1
+      assert_in_delta after_state.total_spent, 2.0, 0.0001
+    end
+
+    test "with a round genuinely IN FLIGHT (task still in_progress), the new process does not stop claiming no ready task",
+         %{project: project, directory: directory} do
+      task = task!(project, %{status: :ready, code: "T-470"})
+
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      assert Repo.get!(Task, task.id).status == :in_progress
+
+      GenServer.stop(pid)
+
+      after_pid = autopilot!(project, directory)
+      after_state = Server.state(after_pid)
+
+      assert after_state.enabled?
+      refute after_state.stop_reason
+      assert Repo.get!(Task, task.id).status == :in_progress
+    end
+
+    test "if the in-flight round ended while the process was down, the restart evaluates normally and dispatches the next",
+         %{project: project, directory: directory} do
+      first = task!(project, %{status: :ready, code: "T-480"})
+      second = task!(project, %{status: :ready, code: "T-481", priority: :low})
+
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      assert Repo.get!(Task, first.id).status == :in_progress
+
+      GenServer.stop(pid)
+
+      # While the process was down, the verifier finished the in-flight task.
+      finish!(first)
+
+      after_pid = autopilot!(project, directory)
+      after_state = Server.state(after_pid)
+
+      assert after_state.enabled?
+      assert Repo.get!(Task, second.id).status == :in_progress
+    end
+
+    defp write_persisted_state(directory, project, sleeping_until) do
+      File.mkdir_p!(directory)
+
+      content =
+        Jason.encode!(%{
+          "enabled?" => true,
+          "spend_cap" => 50.0,
+          "max_rounds" => 10,
+          "total_spent" => 0,
+          "rounds_done" => 0,
+          "rounds_without_progress" => 0,
+          "sleeping_until" => sleeping_until && DateTime.to_iso8601(sleeping_until),
+          "stop_reason" => nil,
+          "in_flight_task_id" => nil
+        })
+
+      File.write!(Path.join(directory, "#{project.id}.json"), content)
+    end
+
+    test "sleeping_until persisted in the FUTURE: the restarted autopilot keeps sleeping, no dispatch",
+         %{project: project, directory: directory} do
+      task = task!(project, %{status: :ready, code: "T-551"})
+      future = DateTime.utc_now() |> DateTime.add(3600, :second) |> DateTime.truncate(:second)
+
+      write_persisted_state(directory, project, future)
+
+      pid = autopilot!(project, directory)
+      after_state = Server.state(pid)
+
+      assert after_state.enabled?
+      assert after_state.sleeping_until == future
+      assert Repo.get!(Task, task.id).status == :ready
+    end
+
+    test "sleeping_until persisted in the PAST: the restarted autopilot follows the normal path and dispatches",
+         %{project: project, directory: directory} do
+      task = task!(project, %{status: :ready, code: "T-552"})
+      past = DateTime.utc_now() |> DateTime.add(-10, :second) |> DateTime.truncate(:second)
+
+      write_persisted_state(directory, project, past)
+
+      pid = autopilot!(project, directory)
+      after_state = Server.state(pid)
+
+      refute after_state.sleeping_until
+      assert after_state.enabled?
+      assert Repo.get!(Task, task.id).status == :in_progress
+    end
+  end
+
+  describe "wake_delay/2 — never schedules a delay <= 0" do
+    test "time in the future: the delay is the real difference" do
+      time = DateTime.add(DateTime.utc_now(), 10, :second)
+
+      assert_in_delta Server.wake_delay(time, 1_000), 10_000, 50
+    end
+
+    test "time already past: uses the floor, never a delay <= 0" do
+      time = DateTime.add(DateTime.utc_now(), -5, :second)
+
+      assert Server.wake_delay(time, 1_000) == 1_000
+    end
+
+    test "time is right now: also uses the floor" do
+      assert Server.wake_delay(DateTime.utc_now(), 2_000) == 2_000
+    end
+  end
+
+  describe "quota hit with reopens_at in the past: no hot loop" do
+    test "the autopilot sleeps with the configured floor instead of re-evaluating nonstop", %{
+      project: project,
+      directory: directory
+    } do
+      task!(project, %{status: :ready, code: "T-500"})
+      past_reopens_at = DateTime.add(DateTime.utc_now(), -5, :second)
+
+      :ok = Quota.hit(Factory.Quota, past_reopens_at)
+      on_exit(fn -> if Quota.hit?(Factory.Quota), do: :ok = Quota.rearm(Factory.Quota) end)
+
+      pid = autopilot!(project, directory, min_rewake_ms: 80)
+      {:ok, public} = Server.enable(pid, 50.0, 10)
+
+      assert public.enabled?
+      assert public.sleeping_until == past_reopens_at
+
+      Process.sleep(110)
+
+      # With an 80ms floor in a 110ms window, at most one extra re-evaluation happens after
+      # the first; without the floor it would be dozens.
+      attempts = :sys.get_state(pid).wall_attempts
+
+      assert attempts <= 2,
+             "autopilot re-evaluated #{attempts} times in 110ms while sleeping - hot loop"
+    end
+  end
+
+  describe "the [:factory, :quota, :rearm] event wakes a sleeping autopilot" do
+    test "enabled and sleeping: the quota rearm wakes it and it dispatches the next ready task",
+         %{project: project, directory: directory} do
+      task = task!(project, %{status: :ready, code: "T-510"})
+      reopens_at = DateTime.add(DateTime.utc_now(), 3600, :second)
+
+      :ok = Quota.hit(Factory.Quota, reopens_at)
+      on_exit(fn -> if Quota.hit?(Factory.Quota), do: :ok = Quota.rearm(Factory.Quota) end)
+
+      pid = autopilot!(project, directory)
+      {:ok, public} = Server.enable(pid, 50.0, 10)
+
+      assert public.enabled?
+      assert public.sleeping_until == reopens_at
+      assert Repo.get!(Task, task.id).status == :ready
+
+      :ok = Quota.rearm(Factory.Quota)
+      :sys.get_state(pid)
+
+      after_state = Server.state(pid)
+      assert after_state.enabled?
+      refute after_state.sleeping_until
+      assert Repo.get!(Task, task.id).status == :in_progress
+    end
+
+    test "disabled: the rearm event does not make the autopilot react", %{
+      project: project,
+      directory: directory
+    } do
+      task!(project, %{status: :ready, code: "T-520"})
+      pid = autopilot!(project, directory)
+
+      Factory.Events.quota_rearm()
+      :sys.get_state(pid)
+
+      refute Server.state(pid).enabled?
+    end
+
+    test "enabled but NOT sleeping: the rearm event does not re-evaluate needlessly", %{
+      project: project,
+      directory: directory
+    } do
+      task!(project, %{status: :ready, code: "T-530"})
+      pid = autopilot!(project, directory)
+
+      {:ok, public} = Server.enable(pid, 50.0, 10)
+      assert public.enabled?
+      refute public.sleeping_until
+
+      Factory.Events.quota_rearm()
+      :sys.get_state(pid)
+
+      assert Server.state(pid) == public
+    end
+  end
+
+  describe "Factory.Quota in the application supervision tree" do
+    test "starts as Factory.Quota, a child of Factory.Supervisor" do
+      pid = Process.whereis(Factory.Quota)
+
+      assert is_pid(pid), "Factory.Quota is not running with the application"
+      assert Process.alive?(pid)
+
+      # A child of the APPLICATION tree, not a loose process some test started.
+      assert {Factory.Quota, ^pid, :worker, [Factory.Quota]} =
+               List.keyfind(Supervisor.which_children(Factory.Supervisor), Factory.Quota, 0)
+    end
+  end
+
+  describe "a real quota wall: the autopilot SLEEPS until reopening, it does not stop on failure" do
+    # The whole production path with the GLOBAL `Factory.Quota`: the autopilot dispatches ->
+    # the `Factory.Queue.Worker` job runs the loop with the configured provider -> the provider
+    # hits the wall -> the loop notifies `Factory.Quota` -> the worker emits the stop event ->
+    # the autopilot decides. Touches global state, so `on_exit` restores it.
+    setup do
+      provider_before = Application.get_env(:factory, :provider)
+
+      reopens_at =
+        DateTime.utc_now() |> DateTime.add(3600, :second) |> DateTime.truncate(:second)
+
+      Application.put_env(:factory, :provider, WallProvider)
+      Application.put_env(:factory, :test_reopens_at_wall, reopens_at)
+
+      on_exit(fn ->
+        if Process.whereis(Factory.Quota), do: :ok = Quota.rearm(Factory.Quota)
+
+        case provider_before do
+          nil -> Application.delete_env(:factory, :provider)
+          module -> Application.put_env(:factory, :provider, module)
+        end
+
+        Application.delete_env(:factory, :test_reopens_at_wall)
+      end)
+
+      %{reopens_at: reopens_at}
+    end
+
+    @tag :capture_log
+    test "the in-flight round ends at the wall: sleeping_until is the signal's time, enabled, no stop_reason",
+         %{project: project, directory: directory, reopens_at: reopens_at} do
+      task = task!(project, %{status: :ready, code: "T-490"})
+
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      assert Repo.get!(Task, task.id).status == :in_progress
+
+      # The job the autopilot just enqueued, run as Oban would. A wall is not judged:
+      # `perform/1` returns `{:snooze, seconds}`.
+      assert {:snooze, seconds} =
+               perform_job(Factory.Queue.Worker, %{task_id: task.id, role: "builder"})
+
+      assert is_integer(seconds) and seconds > 0
+
+      :sys.get_state(pid)
+
+      public = Server.state(pid)
+
+      assert public.stop_reason == nil,
+             "the autopilot stopped (#{inspect(public.stop_reason)}) instead of sleeping at the wall"
+
+      assert public.enabled?
+      assert public.sleeping_until == reopens_at
+
+      # The wall is recorded in the application's `Factory.Quota`, as the loop left it.
+      assert %{hit?: true, reopens_at: ^reopens_at} = Quota.state(Factory.Quota)
+    end
+  end
+end

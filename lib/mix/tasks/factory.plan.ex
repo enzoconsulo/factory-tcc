@@ -8,7 +8,7 @@ defmodule Mix.Tasks.Factory.Plan do
       mix factory.plan "<request>" --project <name>
       mix factory.plan "<request>" --project <name> --domain <domain>
 
-  This is the only human entry point.
+  This is the only human entry point: afterwards the autopilot dispatches on its own.
 
   An existing project (same `name`) is reused as is, keeping its `path`. A new project is
   created inside this repository, at `generated-projects/<name>` relative to the current

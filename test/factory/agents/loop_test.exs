@@ -497,6 +497,8 @@ defmodule Factory.Agents.LoopTest do
   end
 
   describe "a provider error that already spent is accounted for" do
+    # The summary's `spent_usd` feeds the `[:factory, :dispatch, :stop]` event, which the
+    # autopilot adds against its spend cap.
     @sample "priv/probes/samples/session-with-tool.jsonl"
 
     setup do
@@ -650,7 +652,8 @@ defmodule Factory.Agents.LoopQuotaTest do
 
       assert {:ok, summary} = run_wall(reopens_at, quota)
 
-      # The outcome does NOT change: the wall is told apart through `error_reason`.
+      # The round outcome does NOT change: the autopilot checks "quota hit -> sleep" before
+      # "failure", so `:error` still works.
       assert summary.outcome == :error
       assert summary.spent_usd == 0.0
 
