@@ -1,0 +1,107 @@
+defmodule Factory.Agents.Tools do
+  @moduledoc """
+  Builds the real tool map an agent receives.
+
+  `Factory.Tools.Catalog.for_role/1` decides WHICH tool names each role gets; this module
+  only binds each name to the function the loop calls, in the shape `Factory.Agents.Loop`
+  expects: `%{"name" => fn args, root -> result end}`.
+
+  The closures capture `root` and the task `areas` at build time. `write` and `edit` refuse
+  any path outside the task areas (the rule itself lives in `Factory.Tools.Files`).
+  `report_result` captures a collector (`Factory.Tools.ReportResult.start_collector/0`)
+  instead: the caller reads `ReportResult.reports/1` from the same collector after the loop
+  ends, and persists it together with the cycle.
+
+  `run` executes any program, so a builder can call `git` directly, bypassing
+  `Factory.Publishing.Git.commit/3` and its area confinement. This is a known operational
+  risk; no command allowlist is applied here, since it could be bypassed through a shell.
+  """
+
+  alias Factory.Tasks.Area
+  alias Factory.Tools.Catalog
+  alias Factory.Tools.Command
+  alias Factory.Tools.Files
+  alias Factory.Tools.ReportResult
+
+  @typedoc "A tool ready for `Factory.Agents.Loop.run(tools: ...)`."
+  @type tool :: (map(), Path.t() -> term())
+
+  @doc """
+  Builds `%{"name" => tool}` for `role`, confined to `root` and `areas`.
+
+  `collector` is the pid from `Factory.Tools.ReportResult.start_collector/0`. An unknown role
+  returns `{:error, :unknown_role}`, never an empty map: an agent with no tools would run
+  silently until it hit the turn cap.
+  """
+  @spec build(String.t(), Path.t(), [Area.t()], pid()) ::
+          {:ok, %{String.t() => tool()}} | {:error, :unknown_role}
+  def build(role, root, areas, collector) do
+    with {:ok, role_tools} <- Catalog.for_role(role) do
+      map =
+        role_tools
+        |> Map.keys()
+        |> Map.new(&{&1, build_tool(&1, root, areas, collector)})
+
+      {:ok, map}
+    end
+  end
+
+  defp build_tool("read", root, _areas, _collector) do
+    fn args, _root -> Files.read(root, fetch(args, "path")) end
+  end
+
+  defp build_tool("list", root, _areas, _collector) do
+    fn args, _root -> Files.list(root, fetch(args, "pattern", "**/*")) end
+  end
+
+  defp build_tool("search", root, _areas, _collector) do
+    fn args, _root ->
+      opts = [
+        pattern: fetch(args, "pattern", "**/*"),
+        limit: fetch(args, "limit", 200)
+      ]
+
+      Files.search(root, fetch(args, "text"), opts)
+    end
+  end
+
+  defp build_tool("write", root, areas, _collector) do
+    fn args, _root ->
+      Files.write(
+        root,
+        fetch(args, "path"),
+        fetch(args, "content", ""),
+        areas
+      )
+    end
+  end
+
+  defp build_tool("edit", root, areas, _collector) do
+    fn args, _root ->
+      Files.edit(
+        root,
+        fetch(args, "path"),
+        fetch(args, "target"),
+        fetch(args, "new", ""),
+        areas
+      )
+    end
+  end
+
+  defp build_tool("run", root, _areas, _collector) do
+    fn args, _root ->
+      Command.run(root, fetch(args, "program"), fetch(args, "args", []))
+    end
+  end
+
+  defp build_tool("report_result", _root, _areas, collector) do
+    fn args, _root -> ReportResult.append(collector, args) end
+  end
+
+  defp fetch(args, key, default \\ nil)
+
+  defp fetch(args, key, default) when is_map(args),
+    do: Map.get(args, key, default)
+
+  defp fetch(_args, _key, default), do: default
+end
