@@ -12,6 +12,9 @@ defmodule Factory.Application do
       Factory.Repo,
       {DNSCluster, query: Application.get_env(:factory, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Factory.PubSub},
+      # The Registry must start before the Supervisor: agents register during `init/1`.
+      {Registry, keys: :unique, name: Factory.Agents.Supervisor.registry()},
+      Factory.Agents.Supervisor,
       # Start to serve requests, typically the last entry
       FactoryWeb.Endpoint
     ]
