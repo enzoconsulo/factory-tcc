@@ -12,6 +12,9 @@ defmodule Factory.Memory.Search do
   own half; `:text` never calls the embedder.
 
   The default (`default_mode/0`) is `:hybrid`, overridable with `config :factory, :search_mode`.
+  It was chosen by measurement on the evaluation answer key (recall@8: hybrid 0.667, vector
+  0.619, text 0.048; hybrid and vector tie on recall@1). The text half stays even though it
+  scores worst alone, because it is what finds proper names.
 
   Each mode is a single SQL statement. Queries touching `embedding` start with a
   `MATERIALIZED` CTE that filters by `project_id` first: otherwise the planner may scan the
@@ -138,7 +141,7 @@ defmodule Factory.Memory.Search do
     run(sql, [project_id, term, @result_limit])
   end
 
-  # Same shape as the text half of `:hybrid`.
+  # Same shape as the text half of `:hybrid` (and the baseline in `Factory.Memory.Evaluation`).
   defp search_text(project_id, term) do
     sql = """
     SELECT id, project_id, source, body, hash
