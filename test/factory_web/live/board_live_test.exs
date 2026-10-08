@@ -1,0 +1,174 @@
+defmodule FactoryWeb.BoardLiveTest do
+  use FactoryWeb.ConnCase
+
+  import Phoenix.LiveViewTest
+
+  alias Factory.Events
+  alias Factory.Projects.Project
+  alias Factory.Projects.Specialist
+  alias Factory.Repo
+  alias Factory.Tasks.Cycle
+  alias Factory.Tasks.Dispatch
+  alias Factory.Tasks.Task, as: TaskSchema
+  alias Factory.Tasks.Usage
+
+  defp project_fixture(attrs \\ %{}) do
+    number = System.unique_integer([:positive])
+
+    base = %{name: "Project #{number}", path: "C:/projects/p#{number}"}
+
+    %Project{}
+    |> Project.changeset(Map.merge(base, attrs))
+    |> Repo.insert!()
+  end
+
+  defp specialist_fixture(project, attrs \\ %{}) do
+    number = System.unique_integer([:positive])
+
+    base = %{
+      project_id: project.id,
+      identifier: "builder-#{number}",
+      name: "Builder #{number}",
+      prompt: "do the work"
+    }
+
+    %Specialist{}
+    |> Specialist.changeset(Map.merge(base, attrs))
+    |> Repo.insert!()
+  end
+
+  defp task_fixture(project, attrs) do
+    number = System.unique_integer([:positive])
+
+    base = %{
+      project_id: project.id,
+      code: "T-#{String.pad_leading(to_string(number), 3, "0")}",
+      title: "Task #{number}",
+      status: :backlog,
+      attempts: 0
+    }
+
+    %TaskSchema{}
+    |> TaskSchema.changeset(Map.merge(base, attrs))
+    |> Repo.insert!()
+  end
+
+  defp spend(task, cost_usd) do
+    cycle =
+      Repo.insert!(Cycle.changeset(%Cycle{}, %{task_id: task.id, number: 1, role: "builder"}))
+
+    dispatch =
+      Repo.insert!(
+        Dispatch.changeset(%Dispatch{}, %{
+          cycle_id: cycle.id,
+          provider: "claude_cli",
+          model: "sonnet"
+        })
+      )
+
+    Repo.insert!(
+      Usage.changeset(%Usage{}, %{
+        dispatch_id: dispatch.id,
+        turn: 1,
+        cost_usd: cost_usd
+      })
+    )
+
+    task
+  end
+
+  describe "no project selected" do
+    test "shows a readable empty state and lists the existing projects", %{conn: conn} do
+      project = project_fixture()
+
+      {:ok, view, _html} = live(conn, ~p"/board")
+
+      assert has_element?(view, "#board-empty")
+      assert render(view) =~ project.name
+    end
+  end
+
+  describe "unknown project" do
+    test "shows a readable error state", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=999999")
+
+      assert has_element?(view, "#board-error")
+    end
+
+    test "a malformed (non-numeric) id also shows the error state without crashing",
+         %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=abc")
+
+      assert has_element?(view, "#board-error")
+    end
+  end
+
+  describe "with a project selected" do
+    test "renders tasks grouped by the six states plus blocked, with counts", %{conn: conn} do
+      project = project_fixture()
+      specialist = specialist_fixture(project)
+
+      task_fixture(project, %{status: :backlog})
+      task_fixture(project, %{status: :ready})
+
+      in_progress_task =
+        task_fixture(project, %{
+          status: :in_progress,
+          attempts: 2,
+          specialist_id: specialist.id
+        })
+
+      task_fixture(project, %{status: :in_testing})
+      task_fixture(project, %{status: :in_review})
+      task_fixture(project, %{status: :done})
+      task_fixture(project, %{status: :blocked})
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+
+      html = render_async(view)
+
+      for state <- TaskSchema.states() ++ [:blocked] do
+        assert has_element?(view, "#column-#{state}")
+      end
+
+      assert has_element?(view, "#column-backlog .badge", "1")
+      assert has_element?(view, "#column-in_progress .badge", "1")
+      assert has_element?(view, "#column-blocked .badge", "1")
+
+      assert html =~ in_progress_task.code
+      assert html =~ specialist.name
+      assert html =~ "2"
+    end
+
+    test "shows the task's accumulated cost, summed over its turns", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :in_progress})
+      spend(task, Decimal.new("0.42"))
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+
+      assert render_async(view) =~ "0.42"
+    end
+
+    test "a transition emitted on the bus updates the screen without reloading", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :backlog})
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+
+      render_async(view)
+
+      assert has_element?(view, "#column-backlog .badge", "1")
+      assert has_element?(view, "#column-ready .badge", "0")
+
+      task
+      |> TaskSchema.changeset(%{status: :ready})
+      |> Repo.update!()
+
+      Events.task_transition(%{task_id: task.id, from: :backlog, to: :ready})
+
+      assert has_element?(view, "#column-backlog .badge", "0")
+      assert has_element?(view, "#column-ready .badge", "1")
+    end
+  end
+end

@@ -34,7 +34,7 @@ na `main`.
 
 ## Stack
 
-- Elixir 1.19 / Erlang/OTP 28, Phoenix 1.8 + LiveView
+- Elixir 1.19 / Erlang/OTP 28, Phoenix 1.8 + LiveView (board and console)
 - PostgreSQL 18 with pgvector (state, cost accounting, hybrid memory search)
 - Oban (durable queue in the same database), Req (HTTP adapters)
 - Model providers: provider CLI (default), token API, and a deterministic fake for tests
@@ -46,7 +46,7 @@ Requires PostgreSQL on `127.0.0.1:5432`. The `pg_dump`/`pg_restore` location is 
 
 ```
 mix setup          # dependencies, database and assets
-mix phx.server     # http://localhost:4000
+mix phx.server     # http://localhost:4000  (/board, /console)
 ```
 
 ## Verifying
