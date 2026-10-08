@@ -3,13 +3,18 @@ defmodule Factory.Embedder do
   The embedding contract. The local embedding model is the only heavy piece of the design,
   so embedding is an adapter:
 
-    * `Factory.Embedder.Fake` — deterministic hash vectors; what the test suite always uses.
+    * `Factory.Embedder.Fake` — deterministic hash vectors; what the test suite always uses;
+    * `Factory.Embedder.Ollama` — a local model through Ollama (`embeddinggemma`), no API key;
+      the default chosen by measurement;
+    * `Factory.Embedder.Service` — an HTTP call to a paid service (left unconfigured);
+    * `Factory.Embedder.Local` — Bumblebee in-process; optional, behind
+      `FACTORY_EMBEDDER_LOCAL=1`, because EXLA has no Windows binary.
 
   `embed/1` always takes a batch: ingestion embeds a whole project history at once.
 
   ## Documents vs queries
 
-  Some embedding models need different prefixes for indexed documents and for search queries.
+  `embeddinggemma` needs different prefixes for indexed documents and for search queries.
   `embed/1` is the document path. The query path is the optional callback `embed_query/1`;
   adapters without per-kind prefixes skip it and `embed_query/2` falls back to `embed/1`.
   """

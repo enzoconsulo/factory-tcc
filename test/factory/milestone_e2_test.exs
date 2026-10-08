@@ -8,8 +8,8 @@ defmodule Factory.MilestoneE2Test do
   library":
 
     * every `Req` request goes to a Plug that raises (`Factory.NoNetwork`);
-    * only the network owner (`MessagesAPI`) may reference `Req`, and no production file
-      opens sockets by hand;
+    * only the network owners (`MessagesAPI`, `Embedder.Service`, `Embedder.Ollama`) may
+      reference `Req`, and no production file opens sockets by hand;
     * exactly ONE module reads credentials (`MessagesAPI`), and the credential variables are
       not even set in the suite's environment;
     * the configured adapters are the fakes, and no embedding model library is loadable.
@@ -30,7 +30,13 @@ defmodule Factory.MilestoneE2Test do
   @network_owner "lib/factory/provider/messages_api.ex"
 
   # Modules allowed to speak HTTP (reference `Req`). They all run under the raising double.
-  @network_owners [@network_owner]
+  # `Embedder.Service` reads configuration, never `System.get_env`; `Embedder.Ollama` talks to
+  # a local server and has no credential.
+  @network_owners [
+    @network_owner,
+    "lib/factory/embedder/service.ex",
+    "lib/factory/embedder/ollama.ex"
+  ]
 
   defp production_sources, do: Path.wildcard("lib/**/*.ex")
 
