@@ -12,7 +12,7 @@ Cada tarefa corresponde a um pacote do plano de desenvolvimento. Abaixo, o resum
 | **E4** Linha de produção de tarefas | Uma tarefa percorre os seis estados, é reprovada de propósito, é refeita e conclui. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 8/8 |
 | **E5** Paralelismo e tolerância a falhas | Três tarefas em paralelo; encerrar uma no meio não afeta as outras, e ela volta à fila. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 6/6 |
 | **E6** Memória do projeto | O agente cita a decisão anterior, com a fonte certa, em vez de decidir de novo. | 🟩🟩🟩🟩🟩🟩🟩🟩⬜⬜ 5/6 |
-| **E7** Painel e automação | Um projeto inteiro acompanhado na tela, do pedido à entrega, com o custo em tempo real. | ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/8 |
+| **E7** Painel e automação | Um projeto inteiro acompanhado na tela, do pedido à entrega, com o custo em tempo real. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩⬜ 7/8 |
 
 ## E1 — Planejamento e arquitetura
 
@@ -113,15 +113,15 @@ Cada tarefa corresponde a um pacote do plano de desenvolvimento. Abaixo, o resum
 ## E7 — Painel e automação
 
 **Proposta da etapa:** Um projeto inteiro acompanhado na tela, do pedido à entrega, com o custo em tempo real.  
-**Progresso:** ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/8
+**Progresso:** 🟩🟩🟩🟩🟩🟩🟩🟩🟩⬜ 7/8
 
 | Chave | Título | O que fez | Status |
 |---|---|---|---|
-| [FAB-701](E7-painel-e-automacao/FAB-701-medidas-de-cada-execucao.md) | **Medidas de cada execução** | Barramento de eventos do motor: início e fim de cada despacho, cada volta (tokens e custo), mudança de estado e cota. | ⬜ A fazer |
-| [FAB-702](E7-painel-e-automacao/FAB-702-quadro-de-tarefas-e-console-ao-vivo-com-custo.md) | **Quadro de tarefas e console ao vivo, com custo** | LiveView com o quadro por estado (com o custo de cada tarefa) e o console com os agentes em execução, o custo e a cota. | ⬜ A fazer |
-| [FAB-703](E7-painel-e-automacao/FAB-703-parar-e-retomar.md) | **Parar e retomar** | Um botão encerra o processo supervisionado da tarefa, que volta à fila sem perder o trabalho. | ⬜ A fazer |
-| [FAB-704](E7-painel-e-automacao/FAB-704-rodadas-automaticas-com-teto-de-gasto.md) | **Rodadas automáticas com teto de gasto** | Piloto automático: encadeia rodadas até um critério de parada, com teto de gasto e de rodadas obrigatórios. | ⬜ A fazer |
-| [FAB-705](E7-painel-e-automacao/FAB-705-entregas-que-nao-sao-codigo.md) | **Entregas que não são código** | Trilha genérica: o artefato tem gerador e verificador próprios, e todo critério recebe um grau de prova obrigatório. | ⬜ A fazer |
-| [FAB-706](E7-painel-e-automacao/FAB-706-busca-de-segredos-antes-de-publicar.md) | **Busca de segredos antes de publicar** | Varredura de chaves e credenciais no que vai ser commitado ou publicado. | ⬜ A fazer |
-| [FAB-707](E7-painel-e-automacao/FAB-707-o-agente-real-de-ponta-a-ponta.md) | **O agente real de ponta a ponta** | Despacho montado a partir da tarefa e da doutrina de cada papel; a fila sobe o agente real e fecha o laço com os portões. | ⬜ A fazer |
-| [FAB-708](E7-painel-e-automacao/FAB-708-marco-e7-um-projeto-inteiro-sem-intervencao-acompa.md) | **MARCO E7 — um projeto inteiro, sem intervenção, acompanhado na tela** | Do pedido à entrega com uma única intervenção humana (o pedido), com teto de gasto e custo ao vivo. | ⬜ A fazer |
+| [FAB-701](E7-painel-e-automacao/FAB-701-medidas-de-cada-execucao.md) | **Medidas de cada execução** | Barramento de eventos do motor: início e fim de cada despacho, cada volta (tokens e custo), mudança de estado e cota. | ✅ Concluída |
+| [FAB-702](E7-painel-e-automacao/FAB-702-quadro-de-tarefas-e-console-ao-vivo-com-custo.md) | **Quadro de tarefas e console ao vivo, com custo** | LiveView com o quadro por estado (com o custo de cada tarefa) e o console com os agentes em execução, o custo e a cota. | ✅ Concluída |
+| [FAB-703](E7-painel-e-automacao/FAB-703-parar-e-retomar.md) | **Parar e retomar** | Um botão encerra o processo supervisionado da tarefa, que volta à fila sem perder o trabalho. | ✅ Concluída |
+| [FAB-704](E7-painel-e-automacao/FAB-704-rodadas-automaticas-com-teto-de-gasto.md) | **Rodadas automáticas com teto de gasto** | Piloto automático: encadeia rodadas até um critério de parada, com teto de gasto e de rodadas obrigatórios. | ✅ Concluída |
+| [FAB-705](E7-painel-e-automacao/FAB-705-entregas-que-nao-sao-codigo.md) | **Entregas que não são código** | Trilha genérica: o artefato tem gerador e verificador próprios, e todo critério recebe um grau de prova obrigatório. | ✅ Concluída |
+| [FAB-706](E7-painel-e-automacao/FAB-706-busca-de-segredos-antes-de-publicar.md) | **Busca de segredos antes de publicar** | Varredura de chaves e credenciais no que vai ser commitado ou publicado. | ✅ Concluída |
+| [FAB-707](E7-painel-e-automacao/FAB-707-o-agente-real-de-ponta-a-ponta.md) | **O agente real de ponta a ponta** | Despacho montado a partir da tarefa e da doutrina de cada papel; a fila sobe o agente real e fecha o laço com os portões. | ✅ Concluída |
+| [FAB-708](E7-painel-e-automacao/FAB-708-marco-e7-um-projeto-inteiro-sem-intervencao-acompa.md) | **MARCO E7 — um projeto inteiro, sem intervenção, acompanhado na tela** | Do pedido à entrega com uma única intervenção humana (o pedido), com teto de gasto e custo ao vivo. | 🔄 Em andamento |

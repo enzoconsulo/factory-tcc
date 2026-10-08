@@ -1,6 +1,6 @@
 # FAB-704 · Automatic rounds with a spending ceiling
 
-> ⬜ To do · Stage **E7 — Dashboard and automation** · Package 7.4 · Story
+> ✅ Done · Stage **E7 — Dashboard and automation** · Package 7.4 · Story
 
 ## The idea
 
@@ -39,9 +39,9 @@ Allows unattended operation with bounded spend. Disabling never cuts work in fli
 
 ## Acceptance criteria
 
-- [ ] The continue decision is a tested pure function
-- [ ] Stops on ceiling, no work left or no progress
-- [ ] Hitting the quota sleeps and re-arms instead of stopping
+- [x] The continue decision is a tested pure function
+- [x] Stops on ceiling, no work left or no progress
+- [x] Hitting the quota sleeps and re-arms instead of stopping
 
 ## How to verify
 
@@ -53,3 +53,8 @@ mix test test/factory/autopilot/server_test.exs
 ## Where it lives in the code
 
 `Factory.Autopilot.Decision` · `Factory.Autopilot.Server` · `FactoryWeb.Components.Autopilot`
+
+## Commits
+
+- feat(autopilot): add the pure round decision with both mandatory brakes (FAB-704)
+- feat(autopilot): chain rounds under a spending ceiling and add its panel component (FAB-704)

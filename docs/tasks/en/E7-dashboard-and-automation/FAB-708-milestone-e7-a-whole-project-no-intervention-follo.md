@@ -1,6 +1,6 @@
 # FAB-708 · MILESTONE E7 — a whole project, no intervention, followed on screen
 
-> ⬜ To do · Stage **E7 — Dashboard and automation** · Package Marco · Milestone · R8
+> 🔄 In progress · Stage **E7 — Dashboard and automation** · Package Marco · Milestone · R8
 
 ## The idea
 

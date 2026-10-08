@@ -1,6 +1,6 @@
 # FAB-704 · Rodadas automáticas com teto de gasto
 
-> ⬜ A fazer · Etapa **E7 — Painel e automação** · Pacote 7.4 · História
+> ✅ Concluída · Etapa **E7 — Painel e automação** · Pacote 7.4 · História
 
 ## A ideia
 
@@ -39,9 +39,9 @@ Permite operar sem intervenção com gasto limitado. Desligar nunca corta trabal
 
 ## Critérios de aceite
 
-- [ ] A decisão de continuar é uma função pura testada
-- [ ] Para por teto, falta de trabalho ou falta de progresso
-- [ ] Cota batida faz dormir e rearmar, não parar
+- [x] A decisão de continuar é uma função pura testada
+- [x] Para por teto, falta de trabalho ou falta de progresso
+- [x] Cota batida faz dormir e rearmar, não parar
 
 ## Como verificar
 
@@ -53,3 +53,8 @@ mix test test/factory/autopilot/server_test.exs
 ## Onde está no código
 
 `Factory.Autopilot.Decision` · `Factory.Autopilot.Server` · `FactoryWeb.Components.Autopilot`
+
+## Commits
+
+- feat(autopilot): add the pure round decision with both mandatory brakes (FAB-704)
+- feat(autopilot): chain rounds under a spending ceiling and add its panel component (FAB-704)

@@ -1,6 +1,6 @@
 # FAB-701 · Medidas de cada execução
 
-> ⬜ A fazer · Etapa **E7 — Painel e automação** · Pacote 7.1 · História
+> ✅ Concluída · Etapa **E7 — Painel e automação** · Pacote 7.1 · História
 
 ## A ideia
 
@@ -37,8 +37,8 @@ A contabilidade não depende de alguém lembrar de registrar, e a tela lê exata
 
 ## Critérios de aceite
 
-- [ ] Todo despacho emite início e fim com o custo
-- [ ] A tela lê os mesmos eventos do motor
+- [x] Todo despacho emite início e fim com o custo
+- [x] A tela lê os mesmos eventos do motor
 
 ## Como verificar
 
@@ -49,3 +49,8 @@ mix test test/factory/events_test.exs
 ## Onde está no código
 
 `Factory.Events` · `Factory.Telemetry`
+
+## Commits
+
+- feat(events): add the event bus forwarded from telemetry to PubSub (FAB-701)
+- feat(events): emit dispatch start/stop and quota hit/rearm on the bus (FAB-701)

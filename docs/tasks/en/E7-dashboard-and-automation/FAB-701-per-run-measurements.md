@@ -1,6 +1,6 @@
 # FAB-701 · Per-run measurements
 
-> ⬜ To do · Stage **E7 — Dashboard and automation** · Package 7.1 · Story
+> ✅ Done · Stage **E7 — Dashboard and automation** · Package 7.1 · Story
 
 ## The idea
 
@@ -37,8 +37,8 @@ Accounting does not depend on someone remembering to record it, and the UI reads
 
 ## Acceptance criteria
 
-- [ ] Every dispatch emits start and end with its cost
-- [ ] The screen reads the same events as the engine
+- [x] Every dispatch emits start and end with its cost
+- [x] The screen reads the same events as the engine
 
 ## How to verify
 
@@ -49,3 +49,8 @@ mix test test/factory/events_test.exs
 ## Where it lives in the code
 
 `Factory.Events` · `Factory.Telemetry`
+
+## Commits
+
+- feat(events): add the event bus forwarded from telemetry to PubSub (FAB-701)
+- feat(events): emit dispatch start/stop and quota hit/rearm on the bus (FAB-701)

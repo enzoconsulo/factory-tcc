@@ -1,6 +1,6 @@
 # FAB-703 · Parar e retomar
 
-> ⬜ A fazer · Etapa **E7 — Painel e automação** · Pacote 7.3 · História
+> ✅ Concluída · Etapa **E7 — Painel e automação** · Pacote 7.3 · História
 
 ## A ideia
 
@@ -37,8 +37,8 @@ Dá controle humano sem perder trabalho e sem punir a tarefa: uma parada do oper
 
 ## Critérios de aceite
 
-- [ ] Parar encerra só o processo escolhido
-- [ ] A tarefa parada pode ser retomada
+- [x] Parar encerra só o processo escolhido
+- [x] A tarefa parada pode ser retomada
 
 ## Como verificar
 
@@ -49,3 +49,7 @@ mix test test/factory_web/controls_test.exs
 ## Onde está no código
 
 `FactoryWeb.Components.Controls` · `Factory.Agents.Supervisor` · `Factory.Recovery`
+
+## Commits
+
+- feat(web): add stop and resume controls for a single task (FAB-703)

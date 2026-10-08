@@ -1,6 +1,6 @@
 # FAB-705 · Entregas que não são código
 
-> ⬜ A fazer · Etapa **E7 — Painel e automação** · Pacote 7.x · História
+> ✅ Concluída · Etapa **E7 — Painel e automação** · Pacote 7.x · História
 
 ## A ideia
 
@@ -38,8 +38,8 @@ Fora do software não há prova mecânica de graça; o rótulo obrigatório impe
 
 ## Critérios de aceite
 
-- [ ] Domínio do projeto escolhe a trilha
-- [ ] Todo critério sai rotulado: executado, inspecionado ou julgado
+- [x] Domínio do projeto escolhe a trilha
+- [x] Todo critério sai rotulado: executado, inspecionado ou julgado
 
 ## Como verificar
 
@@ -50,3 +50,7 @@ mix test test/factory/tracks_test.exs
 ## Onde está no código
 
 `Factory.Tracks` · `Factory.Criteria.ProofLevel`
+
+## Commits
+
+- feat(tracks): route non-code deliverables to the generic track with a proof level per criterion (FAB-705)

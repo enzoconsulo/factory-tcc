@@ -1,6 +1,6 @@
 # FAB-706 · Secret scanning before publishing
 
-> ⬜ To do · Stage **E7 — Dashboard and automation** · Package 7.5 · Story
+> ✅ Done · Stage **E7 — Dashboard and automation** · Package 7.5 · Story
 
 ## The idea
 
@@ -36,8 +36,8 @@ The system commits on its own; a leaked secret stays in git history and is pract
 
 ## Acceptance criteria
 
-- [ ] A known secret in content to be published is refused
-- [ ] A common false positive does not block
+- [x] A known secret in content to be published is refused
+- [x] A common false positive does not block
 
 ## How to verify
 
@@ -48,3 +48,7 @@ mix test test/factory/security_test.exs
 ## Where it lives in the code
 
 `Factory.Security`
+
+## Commits
+
+- feat(security): scan for secrets and refuse to publish what leaks them (FAB-706)

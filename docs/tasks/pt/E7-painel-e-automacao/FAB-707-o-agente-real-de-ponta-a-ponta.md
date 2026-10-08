@@ -1,6 +1,6 @@
 # FAB-707 · O agente real de ponta a ponta
 
-> ⬜ A fazer · Etapa **E7 — Painel e automação** · Pacote Integração · História
+> ✅ Concluída · Etapa **E7 — Painel e automação** · Pacote Integração · História
 
 ## A ideia
 
@@ -38,9 +38,9 @@ Fecha o laço de ponta a ponta: sem esta integração, cada mecanismo funcionava
 
 ## Critérios de aceite
 
-- [ ] Construtor, verificador e revisor têm doutrina própria
-- [ ] A fila despacha o agente real e grava o resultado
-- [ ] Verificação de sintaxe sem executar o arquivo
+- [x] Construtor, verificador e revisor têm doutrina própria
+- [x] A fila despacha o agente real e grava o resultado
+- [x] Verificação de sintaxe sem executar o arquivo
 
 ## Como verificar
 
@@ -54,3 +54,10 @@ mix test test/factory/queue/worker_test.exs
 ## Onde está no código
 
 `Factory.Dispatch` · `Factory.Agents.Tools` · `Factory.Queue.Worker` · `Mix.Tasks.Factory.Syntax`
+
+## Commits
+
+- feat(agents): bind each role's catalog to the real tools, confined to the task areas (FAB-707)
+- feat(dispatch): assemble the agent's initial message from the four prompt bands and memory (FAB-707)
+- feat(queue): run the real agent with its role doctrine, dispatch prefix and tools (FAB-707)
+- feat(mix): add mix factory.syntax and list the E7 checks in the README (FAB-707)

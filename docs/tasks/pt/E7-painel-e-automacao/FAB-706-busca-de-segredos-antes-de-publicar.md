@@ -1,6 +1,6 @@
 # FAB-706 · Busca de segredos antes de publicar
 
-> ⬜ A fazer · Etapa **E7 — Painel e automação** · Pacote 7.5 · História
+> ✅ Concluída · Etapa **E7 — Painel e automação** · Pacote 7.5 · História
 
 ## A ideia
 
@@ -36,8 +36,8 @@ O sistema commita sozinho; um segredo vazado fica no histórico do git e é prat
 
 ## Critérios de aceite
 
-- [ ] Segredo conhecido no conteúdo a publicar é recusado
-- [ ] Falso positivo comum não bloqueia
+- [x] Segredo conhecido no conteúdo a publicar é recusado
+- [x] Falso positivo comum não bloqueia
 
 ## Como verificar
 
@@ -48,3 +48,7 @@ mix test test/factory/security_test.exs
 ## Onde está no código
 
 `Factory.Security`
+
+## Commits
+
+- feat(security): scan for secrets and refuse to publish what leaks them (FAB-706)

@@ -12,7 +12,7 @@ Each task is one package of the development plan. Below is a summary of every ta
 | **E4** Task production line | A task goes through the six states, is rejected on purpose, is reworked and completes. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 8/8 |
 | **E5** Parallelism and fault tolerance | Three tasks in parallel; killing one midway does not affect the others, and it returns to the queue. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 6/6 |
 | **E6** Project memory | The agent cites the earlier decision, with the right source, instead of deciding again. | 🟩🟩🟩🟩🟩🟩🟩🟩⬜⬜ 5/6 |
-| **E7** Dashboard and automation | A whole project followed on screen, from request to delivery, with live cost. | ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/8 |
+| **E7** Dashboard and automation | A whole project followed on screen, from request to delivery, with live cost. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩⬜ 7/8 |
 
 ## E1 — Planning and architecture
 
@@ -113,15 +113,15 @@ Each task is one package of the development plan. Below is a summary of every ta
 ## E7 — Dashboard and automation
 
 **Stage goal:** A whole project followed on screen, from request to delivery, with live cost.  
-**Progress:** ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/8
+**Progress:** 🟩🟩🟩🟩🟩🟩🟩🟩🟩⬜ 7/8
 
 | Key | Title | What it did | Status |
 |---|---|---|---|
-| [FAB-701](E7-dashboard-and-automation/FAB-701-per-run-measurements.md) | **Per-run measurements** | The engine's event bus: start and stop of each dispatch, each turn (tokens and cost), state changes and quota. | ⬜ To do |
-| [FAB-702](E7-dashboard-and-automation/FAB-702-live-task-board-and-console-with-cost.md) | **Live task board and console, with cost** | LiveView with the board by state (with each task's cost) and the console with agents in flight, cost and quota. | ⬜ To do |
-| [FAB-703](E7-dashboard-and-automation/FAB-703-stop-and-resume.md) | **Stop and resume** | A button stops the task's supervised process, which returns to the queue without losing work. | ⬜ To do |
-| [FAB-704](E7-dashboard-and-automation/FAB-704-automatic-rounds-with-a-spending-ceiling.md) | **Automatic rounds with a spending ceiling** | Autopilot: chains rounds until a stop criterion, with mandatory spending and round ceilings. | ⬜ To do |
-| [FAB-705](E7-dashboard-and-automation/FAB-705-non-code-deliverables.md) | **Non-code deliverables** | Generic track: the artifact has its own generator and verifier, and every criterion gets a mandatory proof grade. | ⬜ To do |
-| [FAB-706](E7-dashboard-and-automation/FAB-706-secret-scanning-before-publishing.md) | **Secret scanning before publishing** | Scan for keys and credentials in what is about to be committed or published. | ⬜ To do |
-| [FAB-707](E7-dashboard-and-automation/FAB-707-the-real-agent-end-to-end.md) | **The real agent end to end** | Dispatch built from the task and each role's doctrine; the queue starts the real agent and closes the loop with the gates. | ⬜ To do |
-| [FAB-708](E7-dashboard-and-automation/FAB-708-milestone-e7-a-whole-project-no-intervention-follo.md) | **MILESTONE E7 — a whole project, no intervention, followed on screen** | From request to delivery with a single human intervention (the request), with a spending ceiling and live cost. | ⬜ To do |
+| [FAB-701](E7-dashboard-and-automation/FAB-701-per-run-measurements.md) | **Per-run measurements** | The engine's event bus: start and stop of each dispatch, each turn (tokens and cost), state changes and quota. | ✅ Done |
+| [FAB-702](E7-dashboard-and-automation/FAB-702-live-task-board-and-console-with-cost.md) | **Live task board and console, with cost** | LiveView with the board by state (with each task's cost) and the console with agents in flight, cost and quota. | ✅ Done |
+| [FAB-703](E7-dashboard-and-automation/FAB-703-stop-and-resume.md) | **Stop and resume** | A button stops the task's supervised process, which returns to the queue without losing work. | ✅ Done |
+| [FAB-704](E7-dashboard-and-automation/FAB-704-automatic-rounds-with-a-spending-ceiling.md) | **Automatic rounds with a spending ceiling** | Autopilot: chains rounds until a stop criterion, with mandatory spending and round ceilings. | ✅ Done |
+| [FAB-705](E7-dashboard-and-automation/FAB-705-non-code-deliverables.md) | **Non-code deliverables** | Generic track: the artifact has its own generator and verifier, and every criterion gets a mandatory proof grade. | ✅ Done |
+| [FAB-706](E7-dashboard-and-automation/FAB-706-secret-scanning-before-publishing.md) | **Secret scanning before publishing** | Scan for keys and credentials in what is about to be committed or published. | ✅ Done |
+| [FAB-707](E7-dashboard-and-automation/FAB-707-the-real-agent-end-to-end.md) | **The real agent end to end** | Dispatch built from the task and each role's doctrine; the queue starts the real agent and closes the loop with the gates. | ✅ Done |
+| [FAB-708](E7-dashboard-and-automation/FAB-708-milestone-e7-a-whole-project-no-intervention-follo.md) | **MILESTONE E7 — a whole project, no intervention, followed on screen** | From request to delivery with a single human intervention (the request), with a spending ceiling and live cost. | 🔄 In progress |

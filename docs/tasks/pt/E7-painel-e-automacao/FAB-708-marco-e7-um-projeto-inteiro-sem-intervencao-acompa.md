@@ -1,6 +1,6 @@
 # FAB-708 · MARCO E7 — um projeto inteiro, sem intervenção, acompanhado na tela
 
-> ⬜ A fazer · Etapa **E7 — Painel e automação** · Pacote Marco · Marco · R8
+> 🔄 Em andamento · Etapa **E7 — Painel e automação** · Pacote Marco · Marco · R8
 
 ## A ideia
 

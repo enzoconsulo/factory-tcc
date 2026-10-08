@@ -1,6 +1,6 @@
 # FAB-702 · Live task board and console, with cost
 
-> ⬜ To do · Stage **E7 — Dashboard and automation** · Package 7.2 · Story · R8
+> ✅ Done · Stage **E7 — Dashboard and automation** · Package 7.2 · Story · R8
 
 ## The idea
 
@@ -36,8 +36,8 @@ Guarantees R8 (follow the work in real time with cost): the operator sees what i
 
 ## Acceptance criteria
 
-- [ ] The board updates by itself when a task changes state
-- [ ] The console shows agents in flight, cost per task and the quota
+- [x] The board updates by itself when a task changes state
+- [x] The console shows agents in flight, cost per task and the quota
 
 ## How to verify
 
@@ -49,3 +49,8 @@ mix test test/factory_web/live/console_live_test.exs
 ## Where it lives in the code
 
 `FactoryWeb.BoardLive` · `FactoryWeb.ConsoleLive`
+
+## Commits
+
+- feat(web): add the live task board with cost per task (FAB-702)
+- feat(web): add the live console with agents in flight, quota and cost (FAB-702)

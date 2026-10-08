@@ -1,6 +1,6 @@
 # FAB-703 · Stop and resume
 
-> ⬜ To do · Stage **E7 — Dashboard and automation** · Package 7.3 · Story
+> ✅ Done · Stage **E7 — Dashboard and automation** · Package 7.3 · Story
 
 ## The idea
 
@@ -37,8 +37,8 @@ Gives human control without losing work and without penalising the task: an oper
 
 ## Acceptance criteria
 
-- [ ] Stopping ends only the chosen process
-- [ ] A stopped task can be resumed
+- [x] Stopping ends only the chosen process
+- [x] A stopped task can be resumed
 
 ## How to verify
 
@@ -49,3 +49,7 @@ mix test test/factory_web/controls_test.exs
 ## Where it lives in the code
 
 `FactoryWeb.Components.Controls` · `Factory.Agents.Supervisor` · `Factory.Recovery`
+
+## Commits
+
+- feat(web): add stop and resume controls for a single task (FAB-703)

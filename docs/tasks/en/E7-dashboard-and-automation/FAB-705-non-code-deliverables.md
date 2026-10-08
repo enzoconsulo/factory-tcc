@@ -1,6 +1,6 @@
 # FAB-705 · Non-code deliverables
 
-> ⬜ To do · Stage **E7 — Dashboard and automation** · Package 7.x · Story
+> ✅ Done · Stage **E7 — Dashboard and automation** · Package 7.x · Story
 
 ## The idea
 
@@ -38,8 +38,8 @@ Outside software there is no free mechanical proof; the mandatory label stops th
 
 ## Acceptance criteria
 
-- [ ] The project domain selects the track
-- [ ] Every criterion is labelled: executed, inspected or judged
+- [x] The project domain selects the track
+- [x] Every criterion is labelled: executed, inspected or judged
 
 ## How to verify
 
@@ -50,3 +50,7 @@ mix test test/factory/tracks_test.exs
 ## Where it lives in the code
 
 `Factory.Tracks` · `Factory.Criteria.ProofLevel`
+
+## Commits
+
+- feat(tracks): route non-code deliverables to the generic track with a proof level per criterion (FAB-705)
