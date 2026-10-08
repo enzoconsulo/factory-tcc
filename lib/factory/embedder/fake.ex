@@ -6,7 +6,8 @@ defmodule Factory.Embedder.Fake do
   similar texts do not produce close vectors.
 
   The default of 384 dimensions matches small sentence-transformer models. It is
-  configurable so callers can be exercised at another dimension.
+  configurable so the memory stack can be exercised at another dimension; the database
+  column itself is governed by `Factory.Memory.Dimension`.
 
       config :factory, Factory.Embedder.Fake, dimensions: 768
   """
@@ -48,7 +49,7 @@ defmodule Factory.Embedder.Fake do
     |> normalize()
   end
 
-  # Unit vectors make cosine distance comparable across any pair. A numeric guard
+  # Unit vectors make pgvector's cosine distance comparable across any pair. A numeric guard
   # is used because matching `0.0` only matches `+0.0` since OTP 27.
   defp normalize(vector) do
     norm = :math.sqrt(Enum.reduce(vector, 0.0, fn value, sum -> sum + value * value end))
