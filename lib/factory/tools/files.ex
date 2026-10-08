@@ -5,11 +5,17 @@ defmodule Factory.Tools.Files do
   All of them are confined to the project directory through `Factory.Tools.Confinement`;
   none has another way to reach the file system.
 
+  The two WRITE tools receive the current task's `areas` and refuse any path outside them
+  with `{:error, :outside_areas}` (via `Factory.Queue.Exclusion.allow?/2`). The `areas`
+  argument is mandatory on purpose, so the rule cannot be skipped by omission; an empty list
+  explicitly allows any path.
+
   `edit` is an EXACT replacement: it refuses when the target appears zero times (the agent was
   looking at another version of the file) or more than once (it does not know which one will
   change).
   """
 
+  alias Factory.Queue.Exclusion
   alias Factory.Tools.Confinement
 
   @max_size 2_000_000
@@ -17,6 +23,7 @@ defmodule Factory.Tools.Files do
   @typedoc "Named error."
   @type error ::
           Confinement.reason()
+          | Exclusion.reason()
           | :file_missing
           | :file_too_large
           | :target_missing
@@ -36,10 +43,17 @@ defmodule Factory.Tools.Files do
     end
   end
 
-  @doc "Writes a project file, creating missing directories."
-  @spec write(Path.t(), Path.t(), String.t()) :: {:ok, Path.t()} | {:error, error()}
-  def write(root, path, content) do
-    with {:ok, absolute} <- Confinement.resolve(root, path) do
+  @doc """
+  Writes a project file, creating missing directories.
+
+  Refuses with `{:error, :outside_areas}` when the task `areas` do not contain `path`. Empty
+  `areas` allow any path.
+  """
+  @spec write(Path.t(), Path.t(), String.t(), [Factory.Tasks.Area.t()]) ::
+          {:ok, Path.t()} | {:error, error()}
+  def write(root, path, content, areas) do
+    with {:ok, absolute} <- Confinement.resolve(root, path),
+         :ok <- Exclusion.allow?(areas, path) do
       File.mkdir_p!(Path.dirname(absolute))
       File.write!(absolute, content)
       {:ok, absolute}
@@ -49,12 +63,15 @@ defmodule Factory.Tools.Files do
   @doc """
   Replaces ONE exact occurrence of `target` with `new`.
 
-  Refuses with `:target_missing` when not found and `:target_ambiguous` when found more
-  than once.
+  Refuses with `:target_missing` when not found, `:target_ambiguous` when found more than
+  once, and `{:error, :outside_areas}` when `path` is not in the task `areas`. Empty `areas`
+  allow any path.
   """
-  @spec edit(Path.t(), Path.t(), String.t(), String.t()) :: {:ok, Path.t()} | {:error, error()}
-  def edit(root, path, target, new) do
+  @spec edit(Path.t(), Path.t(), String.t(), String.t(), [Factory.Tasks.Area.t()]) ::
+          {:ok, Path.t()} | {:error, error()}
+  def edit(root, path, target, new, areas) do
     with {:ok, absolute} <- Confinement.resolve(root, path),
+         :ok <- Exclusion.allow?(areas, path),
          {:ok, content} <- read(root, path),
          {:ok, replaced} <- replace(content, target, new) do
       File.write!(absolute, replaced)

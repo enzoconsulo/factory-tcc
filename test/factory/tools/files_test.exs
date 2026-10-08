@@ -6,6 +6,7 @@ defmodule Factory.Tools.FilesTest do
 
   use ExUnit.Case, async: true
 
+  alias Factory.Tasks.Area
   alias Factory.Tools.Files
 
   setup do
@@ -47,25 +48,41 @@ defmodule Factory.Tools.FilesTest do
 
   describe "write" do
     test "writes and creates missing directories", %{root: root} do
-      assert {:ok, _} = Files.write(root, "new/deep/x.ex", "hi")
+      assert {:ok, _} = Files.write(root, "new/deep/x.ex", "hi", [])
       assert {:ok, "hi"} = Files.read(root, "new/deep/x.ex")
     end
 
     test "overwrites an existing file", %{root: root} do
       create(root, "x.ex", "old")
-      assert {:ok, _} = Files.write(root, "x.ex", "new")
+      assert {:ok, _} = Files.write(root, "x.ex", "new", [])
       assert {:ok, "new"} = Files.read(root, "x.ex")
     end
 
     test "refuses to write outside the confinement", %{root: root} do
       assert {:error, :outside_confinement} =
-               Files.write(root, "../outside.txt", "should not")
+               Files.write(root, "../outside.txt", "should not", [])
 
       refute File.exists?(Path.join(Path.dirname(root), "outside.txt"))
     end
 
     test "refuses to write to a device", %{root: root} do
-      assert {:error, :device} = Files.write(root, "NUL", "swallowed")
+      assert {:error, :device} = Files.write(root, "NUL", "swallowed", [])
+    end
+
+    test "refuses to write outside the task areas and does not create the file", %{root: root} do
+      areas = [%Area{path: "lib/allowed.ex"}]
+
+      assert {:error, :outside_areas} =
+               Files.write(root, "lib/forbidden.ex", "should not", areas)
+
+      refute File.exists?(Path.join(root, "lib/forbidden.ex"))
+    end
+
+    test "allows writing a path declared in the task areas", %{root: root} do
+      areas = [%Area{path: "lib/allowed.ex"}]
+
+      assert {:ok, _} = Files.write(root, "lib/allowed.ex", "content", areas)
+      assert {:ok, "content"} = Files.read(root, "lib/allowed.ex")
     end
   end
 
@@ -73,19 +90,19 @@ defmodule Factory.Tools.FilesTest do
     test "replaces a single occurrence", %{root: root} do
       create(root, "x.ex", "before the target after")
 
-      assert {:ok, _} = Files.edit(root, "x.ex", "target", "replaced")
+      assert {:ok, _} = Files.edit(root, "x.ex", "target", "replaced", [])
       assert {:ok, "before the replaced after"} = Files.read(root, "x.ex")
     end
 
     test "refuses when the target appears ZERO times", %{root: root} do
       create(root, "x.ex", "any content")
 
-      assert {:error, :target_missing} = Files.edit(root, "x.ex", "not here", "new")
+      assert {:error, :target_missing} = Files.edit(root, "x.ex", "not here", "new", [])
     end
 
     test "zero occurrences do NOT change the file", %{root: root} do
       create(root, "x.ex", "original")
-      Files.edit(root, "x.ex", "missing", "new")
+      Files.edit(root, "x.ex", "missing", "new", [])
 
       assert {:ok, "original"} = Files.read(root, "x.ex")
     end
@@ -93,34 +110,44 @@ defmodule Factory.Tools.FilesTest do
     test "refuses when the target appears MORE THAN ONCE", %{root: root} do
       create(root, "x.ex", "repeat repeat")
 
-      assert {:error, :target_ambiguous} = Files.edit(root, "x.ex", "repeat", "replaced")
+      assert {:error, :target_ambiguous} = Files.edit(root, "x.ex", "repeat", "replaced", [])
     end
 
     test "an ambiguous target does NOT change the file", %{root: root} do
       create(root, "x.ex", "def add\ndef add")
-      Files.edit(root, "x.ex", "def add", "def subtract")
+      Files.edit(root, "x.ex", "def add", "def subtract", [])
 
       assert {:ok, "def add\ndef add"} = Files.read(root, "x.ex")
     end
 
     test "counts occurrences that overlap in the text", %{root: root} do
       create(root, "x.ex", "aaa")
-      assert {:error, :target_ambiguous} = Files.edit(root, "x.ex", "a", "b")
+      assert {:error, :target_ambiguous} = Files.edit(root, "x.ex", "a", "b", [])
     end
 
     test "a multi-line target works", %{root: root} do
       create(root, "x.ex", "line1\nline2\nline3")
 
-      assert {:ok, _} = Files.edit(root, "x.ex", "line1\nline2", "replaced")
+      assert {:ok, _} = Files.edit(root, "x.ex", "line1\nline2", "replaced", [])
       assert {:ok, "replaced\nline3"} = Files.read(root, "x.ex")
     end
 
     test "editing a missing file returns the file error, not the target error", %{root: root} do
-      assert {:error, :file_missing} = Files.edit(root, "does-not-exist.ex", "a", "b")
+      assert {:error, :file_missing} = Files.edit(root, "does-not-exist.ex", "a", "b", [])
     end
 
     test "refuses to edit outside the confinement", %{root: root} do
-      assert {:error, :outside_confinement} = Files.edit(root, "../x.ex", "a", "b")
+      assert {:error, :outside_confinement} = Files.edit(root, "../x.ex", "a", "b", [])
+    end
+
+    test "refuses to edit outside the task areas and leaves the file untouched", %{root: root} do
+      create(root, "lib/forbidden.ex", "before the target after")
+      areas = [%Area{path: "lib/allowed.ex"}]
+
+      assert {:error, :outside_areas} =
+               Files.edit(root, "lib/forbidden.ex", "target", "replaced", areas)
+
+      assert {:ok, "before the target after"} = Files.read(root, "lib/forbidden.ex")
     end
   end
 
