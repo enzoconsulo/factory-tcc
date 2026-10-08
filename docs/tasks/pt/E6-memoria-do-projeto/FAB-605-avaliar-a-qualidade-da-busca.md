@@ -1,6 +1,6 @@
 # FAB-605 · Avaliar a qualidade da busca
 
-> ⬜ A fazer · Etapa **E6 — Memória do projeto** · Pacote 6.5 · História
+> ✅ Concluída · Etapa **E6 — Memória do projeto** · Pacote 6.5 · História
 
 ## A ideia
 
@@ -37,8 +37,8 @@ Memória ruim é pior que nenhuma: contexto errado leva o agente a decidir errad
 
 ## Critérios de aceite
 
-- [ ] Métricas calculadas sobre o conjunto de avaliação
-- [ ] Abaixo da linha de base, o bloco não é enviado
+- [x] Métricas calculadas sobre o conjunto de avaliação
+- [x] Abaixo da linha de base, o bloco não é enviado
 
 ## Como verificar
 
@@ -49,3 +49,9 @@ mix test test/factory/memory/evaluation_test.exs
 ## Onde está no código
 
 `Factory.Memory.Evaluation` · `Factory.Memory.Search` · `Factory.Memory.Context`
+
+## Commits
+
+- feat(memory): evaluate search with recall and MRR and switch the block off below baseline (FAB-605)
+- docs(memory): record the measured numbers behind the hybrid default (FAB-605)
+- docs: describe the memory stack and its proof in the README (FAB-605)

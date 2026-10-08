@@ -1,6 +1,6 @@
 # FAB-604 · Entregar o contexto com a fonte citada
 
-> ⬜ A fazer · Etapa **E6 — Memória do projeto** · Pacote 6.4 · História · R7
+> ✅ Concluída · Etapa **E6 — Memória do projeto** · Pacote 6.4 · História · R7
 
 ## A ideia
 
@@ -32,9 +32,9 @@ Prepara R7 (o agente usa a memória do projeto com fonte): a citação permite c
 
 ## Critérios de aceite
 
-- [ ] O bloco cita a fonte de cada trecho
-- [ ] Sem trechos, o prompt não muda
-- [ ] O bloco fica fora da faixa cacheada
+- [x] O bloco cita a fonte de cada trecho
+- [x] Sem trechos, o prompt não muda
+- [x] O bloco fica fora da faixa cacheada
 
 ## Como verificar
 
@@ -45,3 +45,7 @@ mix test test/factory/memory/context_test.exs
 ## Onde está no código
 
 `Factory.Memory.Context`
+
+## Commits
+
+- feat(memory): build the context block citing each source after the cached prefix (FAB-604)

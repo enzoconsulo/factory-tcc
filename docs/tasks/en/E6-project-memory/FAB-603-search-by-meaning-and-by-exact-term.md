@@ -1,6 +1,6 @@
 # FAB-603 · Search by meaning and by exact term
 
-> ⬜ To do · Stage **E6 — Project memory** · Package 6.3 · Story
+> ✅ Done · Stage **E6 — Project memory** · Package 6.3 · Story
 
 ## The idea
 
@@ -37,8 +37,8 @@ Vectors miss proper names (like an option name) and text search misses synonyms;
 
 ## Acceptance criteria
 
-- [ ] Hybrid, vector and text modes available
-- [ ] The project filter does not lose chunks in the approximate index
+- [x] Hybrid, vector and text modes available
+- [x] The project filter does not lose chunks in the approximate index
 
 ## How to verify
 
@@ -49,3 +49,7 @@ mix test test/factory/memory/search_test.exs
 ## Where it lives in the code
 
 `Factory.Memory.Search`
+
+## Commits
+
+- feat(memory): add hybrid search with rank fusion filtered by project first (FAB-603)

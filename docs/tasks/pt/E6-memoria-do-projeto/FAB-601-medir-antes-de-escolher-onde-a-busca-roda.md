@@ -1,6 +1,6 @@
 # FAB-601 · Medir antes de escolher onde a busca roda
 
-> ⬜ A fazer · Etapa **E6 — Memória do projeto** · Pacote 6.1 · Investigação · R9
+> ✅ Concluída · Etapa **E6 — Memória do projeto** · Pacote 6.1 · Investigação · R9
 
 ## A ideia
 
@@ -38,9 +38,9 @@ Contribui para R9 (roda numa máquina de 8 GB): o embedding é a única peça pe
 
 ## Critérios de aceite
 
-- [ ] Decisão registrada com os números medidos
-- [ ] Adaptador de embedding local funcionando
-- [ ] A dimensão do índice segue o embedder configurado
+- [x] Decisão registrada com os números medidos
+- [x] Adaptador de embedding local funcionando
+- [x] A dimensão do índice segue o embedder configurado
 
 ## Como verificar
 
@@ -54,3 +54,8 @@ mix run priv/probes/ollama_real.exs
 ## Onde está no código
 
 `Factory.Embedder.Ollama` · `Factory.Embedder.Local` · `Factory.Embedder.Service` · `Factory.Memory.Dimension`
+
+## Commits
+
+- feat(embedder): add the Ollama, service and local embedding adapters (FAB-601)
+- feat(memory): add the chunks table with its dimension checked against the embedder (FAB-601)

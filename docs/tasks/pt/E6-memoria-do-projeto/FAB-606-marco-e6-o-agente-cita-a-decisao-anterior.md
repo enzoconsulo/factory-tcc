@@ -1,6 +1,6 @@
 # FAB-606 · MARCO E6 — o agente cita a decisão anterior
 
-> ⬜ A fazer · Etapa **E6 — Memória do projeto** · Pacote Marco · Marco · R7
+> ⛔ Bloqueada · Etapa **E6 — Memória do projeto** · Pacote Marco · Marco · R7
 
 ## A ideia
 
