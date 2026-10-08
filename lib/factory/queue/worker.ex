@@ -12,7 +12,11 @@ defmodule Factory.Queue.Worker do
   previous job finished.
 
   `max_attempts: 1` is deliberate: retries belong to the rework ladder, which counts
-  `attempts`. A blind Oban retry would spin the task without `attempts` ever rising.
+  `attempts`. A blind Oban retry would spin the task without `attempts` ever rising. The only
+  exception is `{:snooze, seconds}`: when a turn is interrupted by a quota hit or an
+  unavailable sandbox, nothing was produced, so the task is neither judged nor transitioned and
+  the SAME job is rescheduled without consuming an attempt. Errors that belong to the work
+  (`:timeout`, `:outside_confinement`, the turn cap) are judged as usual.
 
   `perform/1` loads the task, marks `ready -> in_progress` for the builder, starts the agent
   under `Factory.Agents.Supervisor` running `Factory.Agents.Loop.run/1` with the task as its
@@ -126,14 +130,20 @@ defmodule Factory.Queue.Worker do
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"task_id" => task_id, "role" => role}}) do
-    execute(task_id, String.to_existing_atom(role))
+    case execute(task_id, String.to_existing_atom(role)) do
+      :ok -> :ok
+      {:wall, seconds} -> {:snooze, seconds}
+    end
   end
 
   @doc """
   The body of `perform/1`, with the role already an atom: starts the agent, judges and
   transitions. `role` is one of `roles/0`.
+
+  Returns `{:wall, seconds}` when the turn was interrupted by something that is NOT the work
+  (quota hit, unavailable sandbox); `perform/1` turns it into `{:snooze, seconds}`.
   """
-  @spec execute(integer(), atom()) :: :ok
+  @spec execute(integer(), atom()) :: :ok | {:wall, pos_integer()}
   def execute(task_id, role) when role in @roles do
     Logger.info("queue: starting #{role} agent for task #{task_id}")
 
@@ -142,7 +152,11 @@ defmodule Factory.Queue.Worker do
 
     case run_agent(task, role) do
       {:finished, summary} ->
-        finish(task, role, summary)
+        if wall?(summary) do
+          hold(task, role, summary)
+        else
+          finish(task, role, summary)
+        end
 
       {:dead, reason} ->
         # Death in flight: the task stays `in_progress` (already dispatchable), so returning
@@ -254,6 +268,37 @@ defmodule Factory.Queue.Worker do
 
     :ok
   end
+
+  # A wall only when the outcome IS `:error` and the reason is a quota hit or an unavailable
+  # sandbox: the turn stopped before producing any work.
+  defp wall?(%{outcome: :error, error_reason: reason}), do: wall_reason?(reason)
+  defp wall?(_summary), do: false
+
+  defp wall_reason?({:quota, _reopens_at}), do: true
+  defp wall_reason?(:sandbox_unavailable), do: true
+  defp wall_reason?(_other), do: false
+
+  # No transition, no judgement, no cycle: only `{:wall, seconds}` for `perform/1` to snooze.
+  defp hold(task, role, summary) do
+    Logger.warning(
+      "queue: task #{task.id} (#{role}) hit a wall (#{inspect(summary.error_reason)}); " <>
+        "returned to the queue without judgement"
+    )
+
+    {:wall, wait_seconds(summary.error_reason)}
+  end
+
+  @default_wait_after_wall_seconds 300
+  @min_wait_after_wall_seconds 30
+
+  # With a reopen time (quota), honour it with a floor; without one, use the default.
+  defp wait_seconds({:quota, %DateTime{} = reopens_at}) do
+    reopens_at
+    |> DateTime.diff(DateTime.utc_now(), :second)
+    |> max(@min_wait_after_wall_seconds)
+  end
+
+  defp wait_seconds(_other), do: @default_wait_after_wall_seconds
 
   defp judge(:builder, _task, _summary), do: {:in_testing, :end_turn}
 

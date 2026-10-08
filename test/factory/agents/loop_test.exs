@@ -583,3 +583,122 @@ defmodule Factory.Agents.LoopTest do
     end
   end
 end
+
+defmodule Factory.Agents.LoopQuotaTest do
+  @moduledoc """
+  The quota wall returned by the provider becomes SYSTEM STATE through `Factory.Quota.hit/2`.
+
+  Each test uses its OWN `Factory.Quota` instance (unique name, stubbed `pause`/`resume`), so
+  the application's quota server and the Oban queues are untouched.
+  """
+
+  use ExUnit.Case, async: false
+
+  @moduletag :capture_log
+
+  import ExUnit.CaptureLog
+
+  alias Factory.Agents.Loop
+  alias Factory.Provider.Fake
+  alias Factory.Quota
+
+  # Returns the EXACT signal `ClaudeCLI`/`MessagesAPI` return, with the `reopens_at` the test
+  # passed as the needle.
+  defmodule WallProvider do
+    @moduledoc false
+    @behaviour Factory.Provider
+
+    @impl Factory.Provider
+    def chat(_request, opts), do: {:error, {:quota, Keyword.fetch!(opts, :needle)}}
+  end
+
+  defp own_quota! do
+    name = :"loop-quota-#{System.unique_integer([:positive])}"
+    test = self()
+
+    start_supervised!(
+      {Quota,
+       name: name, pause: fn -> send(test, :paused) end, resume: fn -> send(test, :resumed) end}
+    )
+
+    name
+  end
+
+  defp run_wall(reopens_at, quota) do
+    Loop.run(
+      provider: WallProvider,
+      needle: reopens_at,
+      quota: quota,
+      model: "haiku-4.5",
+      root: ".",
+      tools: %{}
+    )
+  end
+
+  defp in_one_hour,
+    do: DateTime.utc_now() |> DateTime.add(3600, :second) |> DateTime.truncate(:second)
+
+  describe "the provider's quota wall becomes system state" do
+    test "Loop calls Quota.hit/2 with the signal: the server is hit until the signal's time" do
+      quota = own_quota!()
+      reopens_at = in_one_hour()
+
+      refute Quota.hit?(quota)
+
+      assert {:ok, summary} = run_wall(reopens_at, quota)
+
+      # The outcome does NOT change: the wall is told apart through `error_reason`.
+      assert summary.outcome == :error
+      assert summary.spent_usd == 0.0
+
+      assert %{hit?: true, reopens_at: ^reopens_at} = Quota.state(quota)
+      # The hit paused the queues — through the injected closure, never the global Oban.
+      assert_received :paused
+    end
+
+    test "a wall without a readable time (reopens_at nil) also hits: Quota falls back to backoff" do
+      quota = own_quota!()
+
+      assert {:ok, %{outcome: :error}} = run_wall(nil, quota)
+
+      assert %{hit?: true, reopens_at: nil, next_attempt_at: backoff} = Quota.state(quota)
+      assert is_integer(backoff) and backoff > 0
+    end
+
+    test "a provider error that is NOT a wall does not touch the Quota" do
+      quota = own_quota!()
+      # Empty script: `Fake` returns `{:error, :script_exhausted}` on the first turn.
+      {:ok, needle} = Fake.start(script: [])
+
+      assert {:ok, %{outcome: :error}} =
+               Loop.run(
+                 needle: needle,
+                 quota: quota,
+                 model: "haiku-4.5",
+                 root: ".",
+                 tools: %{}
+               )
+
+      refute Quota.hit?(quota)
+      refute_received :paused
+    end
+
+    test "with no quota server running, the Loop ends as before, without an exception" do
+      missing = :"quota-not-started-#{System.unique_integer([:positive])}"
+      refute Process.whereis(missing)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, summary} = run_wall(in_one_hour(), missing)
+          assert summary.outcome == :error
+          assert summary.turns == 0
+        end)
+
+      assert log =~ "with no quota server to record it"
+    end
+
+    test "quota: nil disables the report: only the log" do
+      assert {:ok, %{outcome: :error}} = run_wall(in_one_hour(), nil)
+    end
+  end
+end

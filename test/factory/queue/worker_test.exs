@@ -23,6 +23,7 @@ defmodule Factory.Queue.WorkerTest do
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
   alias Factory.Queue.Worker
+  alias Factory.Quota
   alias Factory.Tasks.Cycle
   alias Factory.Tasks.Dispatch
   alias Factory.Tasks.Scheduler
@@ -52,6 +53,11 @@ defmodule Factory.Queue.WorkerTest do
           case Application.get_env(:factory, :test_mode, :respond) do
             :hang -> Process.sleep(:infinity)
             :respond -> {:ok, Fake.response()}
+            # The two WALL signals (neither is a work error); the loop records no usage.
+            :quota_wall -> {:error, {:quota, Application.get_env(:factory, :test_reopens_at)}}
+            :sandbox_unavailable -> {:error, :sandbox_unavailable}
+            # Counter-example: an error that IS the work's, so it must not become a wall.
+            :timeout -> {:error, :timeout}
           end
 
         # When the model must REQUEST a tool, follow the `Fake.start/1` script instead.
@@ -111,6 +117,10 @@ defmodule Factory.Queue.WorkerTest do
       Application.put_env(:factory, :test_controller, self())
 
       on_exit(fn ->
+        # The quota-wall modes mark the GLOBAL `Factory.Quota` as hit and pause the Oban
+        # queues; rearm so the wall does not leak into later test files. No-op when not hit.
+        if Process.whereis(Factory.Quota), do: :ok = Quota.rearm(Factory.Quota)
+
         case provider_before do
           nil -> Application.delete_env(:factory, :provider)
           module -> Application.put_env(:factory, :provider, module)
@@ -120,6 +130,7 @@ defmodule Factory.Queue.WorkerTest do
         Application.delete_env(:factory, :test_mode)
         Application.delete_env(:factory, :test_needle)
         Application.delete_env(:factory, :hang_after_needle)
+        Application.delete_env(:factory, :test_reopens_at)
       end)
 
       :ok
@@ -351,6 +362,92 @@ defmodule Factory.Queue.WorkerTest do
 
       assert Repo.get!(TaskSchema, task.id).status == :blocked
       assert count_usages(task.id) == 0
+    end
+
+    test "BUILDER hitting a quota wall: not moved to in_testing, attempts unchanged, redispatchable",
+         %{project: project} do
+      reopens_at = DateTime.add(DateTime.utc_now(), 120, :second)
+      Application.put_env(:factory, :test_mode, :quota_wall)
+      Application.put_env(:factory, :test_reopens_at, reopens_at)
+      task = task!(project, %{status: :ready})
+
+      assert {:wall, seconds} = Worker.execute(task.id, :builder)
+      assert is_integer(seconds) and seconds > 0
+
+      # `ready -> in_progress` (and the attempt) happened BEFORE the agent started; the wall
+      # prevents any further transition or increment.
+      task_after = Repo.get!(TaskSchema, task.id)
+      assert task_after.status == :in_progress
+      assert task_after.attempts == 1
+      assert Scheduler.role_by_status()[task_after.status] == :builder
+
+      # Not judged: no cycle, no usage.
+      assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
+      assert count_usages(task.id) == 0
+    end
+
+    test "VERIFIER hitting a quota wall: neither moves to in_review nor fails back",
+         %{project: project} do
+      Application.put_env(:factory, :test_mode, :quota_wall)
+      Application.put_env(:factory, :test_reopens_at, nil)
+      task = task!(project, %{status: :in_testing, attempts: 1})
+
+      assert {:wall, seconds} = Worker.execute(task.id, :verifier)
+      assert is_integer(seconds) and seconds > 0
+
+      task_after = Repo.get!(TaskSchema, task.id)
+      assert task_after.status == :in_testing
+      assert task_after.attempts == 1
+      assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
+    end
+
+    test "REVIEWER hitting a quota wall: neither moves to done nor back to in_progress",
+         %{project: project} do
+      Application.put_env(:factory, :test_mode, :quota_wall)
+      Application.put_env(:factory, :test_reopens_at, nil)
+      task = task!(project, %{status: :in_review, attempts: 1})
+
+      assert {:wall, seconds} = Worker.execute(task.id, :reviewer)
+      assert is_integer(seconds) and seconds > 0
+
+      task_after = Repo.get!(TaskSchema, task.id)
+      assert task_after.status == :in_review
+      assert task_after.attempts == 1
+      assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
+    end
+
+    for {role, status_before, expected_status_after} <- [
+          {:builder, :ready, :in_progress},
+          {:verifier, :in_testing, :in_testing},
+          {:reviewer, :in_review, :in_review}
+        ] do
+      @role role
+      @status_before status_before
+      @expected_status_after expected_status_after
+
+      test "#{role}: an unavailable sandbox behaves like a wall, without judgement",
+           %{project: project} do
+        Application.put_env(:factory, :test_mode, :sandbox_unavailable)
+        task = task!(project, %{status: @status_before})
+
+        assert {:wall, seconds} = Worker.execute(task.id, @role)
+        assert is_integer(seconds) and seconds > 0
+
+        task_after = Repo.get!(TaskSchema, task.id)
+        assert task_after.status == @expected_status_after
+        assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
+      end
+    end
+
+    test "an error that IS the work's (:timeout) is not a wall: it is judged as usual",
+         %{project: project} do
+      Application.put_env(:factory, :test_mode, :timeout)
+      task = task!(project, %{status: :in_review, attempts: 1})
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      # Unlike the wall: the gate really judged and recorded a cycle.
+      assert [_cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
     end
   end
 
