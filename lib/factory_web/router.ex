@@ -19,6 +19,7 @@ defmodule FactoryWeb.Router do
 
     get "/", PageController, :home
     live "/board", BoardLive
+    live "/console", ConsoleLive
   end
 
   # Other scopes may use custom stacks.

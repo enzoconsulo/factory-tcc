@@ -1,0 +1,266 @@
+defmodule FactoryWeb.ConsoleLive do
+  @moduledoc """
+  The live console: who is running now, what each turn cost, and the quota wall — while it
+  happens.
+
+  Three blocks, each with its own source of truth:
+
+    * **in flight** — `Factory.Agents.Supervisor.list/0`, which queries the real `Registry`.
+      Agent death is not emitted on the bus, so the list is refreshed by a periodic tick as
+      well as on every task transition.
+    * **cost per task** — `Factory.Tasks.Usage` summed per task (never per dispatch), with the
+      input / cache-write / cache-read / output split shown.
+    * **quota wall** — subscribes to `[:factory, :quota, :hit]` and `[:factory, :quota, :rearm]`.
+      The initial state is best effort (`Process.whereis/1` before asking `Factory.Quota`),
+      since that process may not be running.
+
+  Turns arriving on `[:factory, :dispatch, :turn]` for the selected agent are kept in a bounded
+  in-memory list (`@console_limit_per_agent`). The optional `:tool` metadata is shown when
+  present.
+  """
+
+  use FactoryWeb, :live_view
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Factory.Agents.Supervisor, as: AgentSupervisor
+  alias Factory.Events
+  alias Factory.Quota
+  alias Factory.Repo
+  alias Factory.Tasks.Task
+
+  @in_flight_interval :timer.seconds(3)
+  @console_limit_per_agent 200
+
+  @impl true
+  def mount(_params, _session, socket) do
+    _ =
+      if connected?(socket) do
+        _ = Events.subscribe()
+        schedule_refresh()
+      end
+
+    {:ok,
+     socket
+     |> assign(selected: nil, console: [], quota: quota_now())
+     |> refresh_in_flight()
+     |> refresh_costs()}
+  end
+
+  @impl true
+  def handle_event("select", %{"task_id" => task_id}, socket) do
+    {:noreply, assign(socket, selected: task_id, console: [])}
+  end
+
+  @impl true
+  def handle_info(:refresh_in_flight, socket) do
+    schedule_refresh()
+    {:noreply, refresh_in_flight(socket)}
+  end
+
+  def handle_info({:factory, [:factory, :task, :transition], _measurements, _metadata}, socket) do
+    {:noreply, socket |> refresh_in_flight() |> refresh_costs()}
+  end
+
+  def handle_info({:factory, [:factory, :dispatch, :turn], measurements, metadata}, socket) do
+    {:noreply, socket |> refresh_costs() |> record_turn(measurements, metadata)}
+  end
+
+  def handle_info({:factory, [:factory, :quota, :hit], _measurements, metadata}, socket) do
+    {:noreply, assign(socket, quota: %{hit?: true, reopens_at: Map.get(metadata, :reopens_at)})}
+  end
+
+  def handle_info({:factory, [:factory, :quota, :rearm], _measurements, _metadata}, socket) do
+    {:noreply, assign(socket, quota: %{hit?: false, reopens_at: nil})}
+  end
+
+  def handle_info({:factory, _name, _measurements, _metadata}, socket), do: {:noreply, socket}
+
+  defp schedule_refresh,
+    do: Process.send_after(self(), :refresh_in_flight, @in_flight_interval)
+
+  defp refresh_in_flight(socket) do
+    in_flight = AgentSupervisor.list() |> Enum.map(&with_task/1)
+    assign(socket, in_flight: in_flight)
+  end
+
+  defp with_task(%{task_id: task_id} = agent) do
+    Map.put(agent, :task, task_id |> numeric_id() |> fetch_task())
+  end
+
+  defp numeric_id(id) when is_integer(id), do: id
+
+  defp numeric_id(id) when is_binary(id) do
+    case Integer.parse(id) do
+      {number, ""} -> number
+      _ -> nil
+    end
+  end
+
+  defp numeric_id(_id), do: nil
+
+  defp fetch_task(nil), do: nil
+  defp fetch_task(id), do: Repo.get(Task, id)
+
+  defp refresh_costs(socket), do: assign(socket, costs: costs_per_task())
+
+  defp costs_per_task do
+    Repo.all(
+      from(t in Task,
+        join: c in assoc(t, :cycles),
+        join: d in assoc(c, :dispatches),
+        join: u in assoc(d, :usages),
+        group_by: [t.id, t.code, t.title],
+        select: %{
+          task_id: t.id,
+          code: t.code,
+          title: t.title,
+          input_tokens: sum(u.input_tokens),
+          cache_write_tokens: sum(u.cache_write_tokens),
+          cache_read_tokens: sum(u.cache_read_tokens),
+          output_tokens: sum(u.output_tokens),
+          cost_usd: sum(u.cost_usd)
+        },
+        order_by: [desc: sum(u.cost_usd)]
+      )
+    )
+  end
+
+  defp quota_now do
+    case Process.whereis(Quota) do
+      nil -> %{hit?: false, reopens_at: nil}
+      pid -> pid |> Quota.state() |> Map.take([:hit?, :reopens_at])
+    end
+  end
+
+  defp record_turn(socket, measurements, metadata) do
+    task_id = Map.get(metadata, :task_id)
+
+    if socket.assigns.selected != nil and to_string(task_id) == socket.assigns.selected do
+      entry = %{
+        turn: Map.get(metadata, :turn),
+        tool: Map.get(metadata, :tool, "—"),
+        input_tokens: Map.get(measurements, :input_tokens, 0),
+        cache_write_tokens: Map.get(measurements, :cache_write_tokens, 0),
+        cache_read_tokens: Map.get(measurements, :cache_read_tokens, 0),
+        output_tokens: Map.get(measurements, :output_tokens, 0),
+        cost_usd: Map.get(measurements, :cost_usd, 0)
+      }
+
+      console = [entry | socket.assigns.console] |> Enum.take(@console_limit_per_agent)
+      assign(socket, :console, console)
+    else
+      socket
+    end
+  end
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <Layouts.app flash={@flash}>
+      <div class="mx-auto max-w-7xl px-4 py-8">
+        <.header>
+          Console
+          <:subtitle>Agents in flight, cost per task and the quota wall, live</:subtitle>
+        </.header>
+
+        <div
+          :if={@quota.hit?}
+          id="quota-hit"
+          class="mt-6 rounded-lg border border-warning/40 bg-warning/10 p-4 text-warning"
+        >
+          <p class="font-semibold">The subscription quota has been hit.</p>
+          <p class="text-sm">
+            Reopens at {if @quota.reopens_at,
+              do: Calendar.strftime(@quota.reopens_at, "%d/%m %H:%M UTC"),
+              else: "unknown time"}.
+          </p>
+        </div>
+
+        <div class="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-3">
+          <div id="in-flight" class="rounded-lg border border-base-300 bg-base-100 p-4">
+            <h3 class="mb-3 text-sm font-semibold uppercase tracking-wide">In flight</h3>
+            <p :if={@in_flight == []} id="in-flight-empty" class="text-xs text-base-content/50">
+              No agent in flight right now.
+            </p>
+            <ul class="flex flex-col gap-2">
+              <li :for={agent <- @in_flight} id={"agent-#{agent.task_id}"}>
+                <button
+                  type="button"
+                  phx-click="select"
+                  phx-value-task_id={agent.task_id}
+                  class={[
+                    "w-full rounded border p-2 text-left text-sm",
+                    (to_string(agent.task_id) == @selected && "border-primary bg-primary/10") ||
+                      "border-base-200"
+                  ]}
+                >
+                  <div class="font-mono text-xs font-semibold">
+                    {if agent.task, do: agent.task.code, else: inspect(agent.task_id)}
+                  </div>
+                  <div class="truncate text-xs text-base-content/60">
+                    {if agent.task, do: agent.task.title, else: "unknown task"} · {agent.role}
+                  </div>
+                </button>
+              </li>
+            </ul>
+          </div>
+
+          <div id="console" class="rounded-lg border border-base-300 bg-base-100 p-4 lg:col-span-2">
+            <h3 class="mb-3 text-sm font-semibold uppercase tracking-wide">Console</h3>
+            <p :if={@selected == nil} id="console-select" class="text-xs text-base-content/50">
+              Select an agent in flight to see its turns.
+            </p>
+            <p
+              :if={@selected != nil and @console == []}
+              id="console-empty"
+              class="text-xs text-base-content/50"
+            >
+              No turn recorded yet for this agent.
+            </p>
+            <ul :if={@selected != nil and @console != []} class="flex flex-col gap-2">
+              <li :for={entry <- @console} class="rounded border border-base-200 p-2 text-xs">
+                <span class="font-mono font-semibold">turn {entry.turn}</span>
+                · tool: {entry.tool} · input {entry.input_tokens} · cache-write {entry.cache_write_tokens} · cache-read {entry.cache_read_tokens} · output {entry.output_tokens} · US$ {entry.cost_usd}
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <div id="cost-per-task" class="mt-6 rounded-lg border border-base-300 bg-base-100 p-4">
+          <h3 class="mb-3 text-sm font-semibold uppercase tracking-wide">Cost per task</h3>
+          <p :if={@costs == []} id="cost-empty" class="text-xs text-base-content/50">
+            No spend recorded yet.
+          </p>
+          <table :if={@costs != []} class="w-full text-left text-xs">
+            <thead>
+              <tr class="text-base-content/60">
+                <th class="pb-2">Task</th>
+                <th class="pb-2">Input</th>
+                <th class="pb-2">Cache write</th>
+                <th class="pb-2">Cache read</th>
+                <th class="pb-2">Output</th>
+                <th class="pb-2">Cost (US$)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                :for={row <- @costs}
+                id={"cost-#{row.task_id}"}
+                class="border-t border-base-200"
+              >
+                <td class="py-1 font-mono">{row.code} — {row.title}</td>
+                <td class="py-1">{row.input_tokens}</td>
+                <td class="py-1">{row.cache_write_tokens}</td>
+                <td class="py-1">{row.cache_read_tokens}</td>
+                <td class="py-1">{row.output_tokens}</td>
+                <td class="py-1">{row.cost_usd}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </Layouts.app>
+    """
+  end
+end

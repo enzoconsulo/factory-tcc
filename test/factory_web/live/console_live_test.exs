@@ -1,0 +1,200 @@
+defmodule FactoryWeb.ConsoleLiveTest do
+  @moduledoc """
+  The "in flight" list comes from the `Registry` and disappears when the agent finishes, cost
+  is shown PER TASK with the cache split, and the quota wall appears (and disappears) from
+  events, without depending on `Factory.Quota` running.
+  """
+
+  use FactoryWeb.ConnCase
+
+  import Phoenix.LiveViewTest
+
+  alias Factory.Agents.Supervisor, as: AgentSupervisor
+  alias Factory.Events
+  alias Factory.Projects.Project
+  alias Factory.Repo
+  alias Factory.Tasks.Cycle
+  alias Factory.Tasks.Dispatch
+  alias Factory.Tasks.Task, as: TaskSchema
+  alias Factory.Tasks.Usage
+
+  defp project_fixture do
+    number = System.unique_integer([:positive])
+
+    %Project{}
+    |> Project.changeset(%{name: "Project #{number}", path: "C:/projects/p#{number}"})
+    |> Repo.insert!()
+  end
+
+  defp task_fixture(project, attrs \\ %{}) do
+    number = System.unique_integer([:positive])
+
+    base = %{
+      project_id: project.id,
+      code: "T-#{String.pad_leading(to_string(number), 3, "0")}",
+      title: "Task #{number}",
+      status: :in_progress,
+      attempts: 0
+    }
+
+    %TaskSchema{}
+    |> TaskSchema.changeset(Map.merge(base, attrs))
+    |> Repo.insert!()
+  end
+
+  defp spend(task, attrs) do
+    cycle =
+      Repo.insert!(Cycle.changeset(%Cycle{}, %{task_id: task.id, number: 1, role: "builder"}))
+
+    dispatch =
+      Repo.insert!(
+        Dispatch.changeset(%Dispatch{}, %{
+          cycle_id: cycle.id,
+          provider: "claude_cli",
+          model: "sonnet"
+        })
+      )
+
+    base = %{dispatch_id: dispatch.id, turn: 1}
+
+    Repo.insert!(Usage.changeset(%Usage{}, Map.merge(base, attrs)))
+
+    task
+  end
+
+  # An agent that only finishes when told `:finish_normally`.
+  defp wait_for_order do
+    fn ->
+      receive do
+        :finish_normally -> :ok
+      end
+    end
+  end
+
+  describe "in flight" do
+    test "comes from the Registry and disappears when the agent finishes", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project)
+
+      {:ok, pid} = AgentSupervisor.start_agent(task.id, :builder, wait_for_order())
+
+      {:ok, view, _html} = live(conn, ~p"/console")
+      send(view.pid, :refresh_in_flight)
+
+      assert has_element?(view, "#agent-#{task.id}")
+      assert render(view) =~ task.code
+
+      ref = Process.monitor(pid)
+      send(pid, :finish_normally)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+
+      send(view.pid, :refresh_in_flight)
+
+      refute has_element?(view, "#agent-#{task.id}")
+    end
+
+    test "shows the empty state when there is no agent", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/console")
+
+      assert has_element?(view, "#in-flight-empty")
+    end
+  end
+
+  describe "cost per task" do
+    test "is shown per task, with the cache write/read split visible", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project)
+
+      spend(task, %{
+        input_tokens: 1000,
+        cache_write_tokens: 321,
+        cache_read_tokens: 4500,
+        output_tokens: 77,
+        cost_usd: Decimal.new("0.1234")
+      })
+
+      {:ok, view, _html} = live(conn, ~p"/console")
+
+      assert has_element?(view, "#cost-#{task.id}")
+
+      html = render(view)
+      assert html =~ task.code
+      assert html =~ "321"
+      assert html =~ "4500"
+      assert html =~ "0.1234"
+    end
+
+    test "shows the empty state when no task has spent anything", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/console")
+
+      assert has_element?(view, "#cost-empty")
+    end
+  end
+
+  describe "quota wall" do
+    # The LiveView reads the GLOBAL `Factory.Quota` on mount; rearm it first so the test does
+    # not depend on another test having left the wall hit.
+    setup do
+      if pid = Process.whereis(Factory.Quota) do
+        if Factory.Quota.hit?(pid), do: :ok = Factory.Quota.rearm(pid)
+      end
+
+      :ok
+    end
+
+    test "appears with the reopen time when active and disappears on rearm", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/console")
+
+      refute has_element?(view, "#quota-hit")
+
+      reopens_at = DateTime.add(DateTime.utc_now(), 3600, :second)
+      Events.quota_hit(%{reopens_at: reopens_at})
+
+      assert has_element?(view, "#quota-hit")
+      assert render(view) =~ Calendar.strftime(reopens_at, "%H:%M")
+
+      Events.quota_rearm()
+
+      refute has_element?(view, "#quota-hit")
+    end
+  end
+
+  describe "selected agent console" do
+    test "shows the turn and the tool called after selecting the agent", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project)
+
+      {:ok, pid} = AgentSupervisor.start_agent(task.id, :builder, wait_for_order())
+
+      {:ok, view, _html} = live(conn, ~p"/console")
+      send(view.pid, :refresh_in_flight)
+
+      assert has_element?(view, "#console-select")
+
+      view
+      |> element("#agent-#{task.id} button")
+      |> render_click()
+
+      refute has_element?(view, "#console-select")
+      assert has_element?(view, "#console-empty")
+
+      Events.dispatch_turn(
+        %{
+          input_tokens: 10,
+          cache_write_tokens: 2,
+          cache_read_tokens: 100,
+          output_tokens: 5,
+          cost_usd: 0.01
+        },
+        %{task_id: task.id, turn: 1, tool: "Bash"}
+      )
+
+      html = render(view)
+      refute html =~ "console-empty"
+      assert html =~ "turn 1"
+      assert html =~ "Bash"
+
+      send(pid, :finish_normally)
+    end
+  end
+end
