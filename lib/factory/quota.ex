@@ -1,0 +1,308 @@
+defmodule Factory.Quota do
+  @moduledoc """
+  The quota hit: recognise it, sleep, and rearm on its own without losing queued work.
+
+  Under a subscription the factory consumes quota rather than paying per token, so hitting
+  the limit must be a system state, not the failure of one dispatch:
+
+  1. **Recognise.** The providers already turn a vendor quota response into
+     `{:error, {:quota, reopens_at}}`. `hit/2` accepts that, and `reopen_time/1` also
+     tolerates a human-readable time (`"5:30pm (America/Sao_Paulo)"`) taken from free text.
+  2. **Sleep.** `hit/2` pauses the Oban queues (`Oban.pause_all_queues/0` by default) without
+     touching `oban_jobs`: queued work stays where it is, nothing is cancelled.
+  3. **Rearm.** A timer fires at the reopening time plus `margin/0` (clock skew). Without a
+     readable time it falls back to a capped exponential backoff instead of hanging.
+
+  `state/1` answers what the UI needs: is the quota hit now, and until when?
+
+  The pause/resume actions are injectable closures so tests can prove the backoff and the
+  parsing without a running Oban. A small fixed map of time zones is enough here; unknown
+  zones fall back to UTC (waking a little early beats never waking).
+  """
+
+  use GenServer
+
+  @typedoc "What is known about the quota hit now: whether it is hit and until when."
+  @type state :: %{
+          hit?: boolean(),
+          reopens_at: DateTime.t() | nil,
+          next_attempt_at: non_neg_integer() | nil
+        }
+
+  @default_margin :timer.minutes(2)
+  @default_initial_backoff :timer.minutes(1)
+  @default_max_backoff :timer.hours(1)
+
+  @known_time_zones %{
+    "UTC" => 0,
+    "GMT" => 0,
+    "America/Sao_Paulo" => -3 * 3600,
+    "America/New_York" => -4 * 3600,
+    "America/Los_Angeles" => -7 * 3600,
+    "Europe/London" => 0,
+    "Asia/Tokyo" => 9 * 3600
+  }
+
+  @human_time_regex ~r/(\d{1,2})(?::(\d{2}))?\s*([AaPp][Mm])?\s*(?:\(([^)]+)\))?/
+
+  defstruct [
+    :timer,
+    pause: &Oban.pause_all_queues/0,
+    resume: &Oban.resume_all_queues/0,
+    reopens_at: nil,
+    next_attempt_at: nil,
+    hit?: false,
+    attempt: 0,
+    margin: @default_margin,
+    initial_backoff: @default_initial_backoff,
+    max_backoff: @default_max_backoff
+  ]
+
+  ## Public API
+
+  @doc """
+  Starts the process holding the quota state.
+
+  Accepts `:name` (default `#{inspect(__MODULE__)}`) and the struct keys `:pause`, `:resume`,
+  `:margin`, `:initial_backoff`, `:max_backoff`, so tests can avoid Oban.
+  """
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts \\ []) do
+    {name, opts} = Keyword.pop(opts, :name, __MODULE__)
+    GenServer.start_link(__MODULE__, opts, name: name)
+  end
+
+  @doc """
+  Records a quota hit. Accepts `{:error, {:quota, reopens_at}}`, `{:quota, reopens_at}` or the
+  raw `reopens_at` (`DateTime.t()`, epoch, ISO 8601, human text or `nil`).
+
+  Only the first call (the transition to hit) pauses the queues; later calls just reschedule
+  the rearm.
+  """
+  @spec hit(GenServer.server(), term()) :: :ok
+  def hit(server \\ __MODULE__, signal)
+  def hit(server, {:error, {:quota, reopens_at}}), do: hit(server, reopens_at)
+  def hit(server, {:quota, reopens_at}), do: hit(server, reopens_at)
+  def hit(server, reopens_at), do: GenServer.call(server, {:wall, reopens_at})
+
+  @doc "Whether the quota is hit now, and until when."
+  @spec state(GenServer.server()) :: state()
+  def state(server \\ __MODULE__), do: GenServer.call(server, :state)
+
+  @doc "Shortcut for `state/1`.hit?."
+  @spec hit?(GenServer.server()) :: boolean()
+  def hit?(server \\ __MODULE__), do: state(server).hit?
+
+  @doc """
+  Rearms now, without waiting for the timer: resumes the queues. No effect when the quota is
+  not hit.
+  """
+  @spec rearm(GenServer.server()) :: :ok
+  def rearm(server \\ __MODULE__), do: GenServer.call(server, :rearm)
+
+  @doc "Margin added to the reported time to tolerate clock skew."
+  @spec margin() :: pos_integer()
+  def margin, do: @default_margin
+
+  @doc """
+  Parses `value` as the reopening time, tolerantly. Returns `nil` when it cannot be
+  understood; never raises.
+
+  Accepts, in order: `DateTime.t()`, `nil`, Unix epoch (integer), ISO 8601 and a human format
+  (`"5:30pm (America/Sao_Paulo)"`, `"17:30 (UTC)"`, `"9am (America/Sao_Paulo)"`). A human
+  time has no date: it means the next occurrence of that time in the given zone, since a quota
+  reset is always in the future.
+  """
+  @spec reopen_time(term()) :: DateTime.t() | nil
+  def reopen_time(%DateTime{} = value), do: value
+  def reopen_time(nil), do: nil
+
+  def reopen_time(value) when is_integer(value) do
+    case DateTime.from_unix(value) do
+      {:ok, at} -> at
+      _ -> nil
+    end
+  end
+
+  def reopen_time(value) when is_binary(value) do
+    case DateTime.from_iso8601(value) do
+      {:ok, at, _} -> at
+      _ -> human_time(value)
+    end
+  end
+
+  def reopen_time(_value), do: nil
+
+  @doc """
+  Capped exponential backoff for attempt `n` (from 0): `2^n * initial`, never above `cap`.
+  """
+  @spec exponential_backoff(non_neg_integer(), pos_integer(), pos_integer()) :: pos_integer()
+  def exponential_backoff(
+        attempt,
+        initial \\ @default_initial_backoff,
+        cap \\ @default_max_backoff
+      )
+      when attempt >= 0 do
+    (initial * :math.pow(2, attempt))
+    |> round()
+    |> min(cap)
+  end
+
+  ## Tolerant parsing of the human format
+
+  defp human_time(text) do
+    case Regex.run(@human_time_regex, text) do
+      [_full, hour, minute, meridiem, zone] ->
+        build_human_time(
+          hour,
+          minute_or_zero(minute),
+          empty_to_nil(meridiem),
+          empty_to_nil(zone)
+        )
+
+      _no_match ->
+        nil
+    end
+  end
+
+  # A whole hour ("9am") leaves the optional minutes group as "", not nil.
+  defp minute_or_zero(""), do: "0"
+  defp minute_or_zero(minute), do: minute
+
+  defp empty_to_nil(""), do: nil
+  defp empty_to_nil(value), do: value
+
+  defp build_human_time(hour_text, minute_text, meridiem, zone) do
+    with {hour, ""} <- Integer.parse(hour_text),
+         {minute, ""} <- Integer.parse(minute_text),
+         hour24 when not is_nil(hour24) <- hour_24(hour, meridiem),
+         {:ok, time_of_day} <- Time.new(hour24, minute, 0) do
+      offset = Map.get(@known_time_zones, zone && String.trim(zone), 0)
+      in_future(time_of_day, offset)
+    else
+      _ -> nil
+    end
+  end
+
+  defp hour_24(12, meridiem) when is_binary(meridiem) do
+    case String.downcase(meridiem) do
+      "am" -> 0
+      "pm" -> 12
+      _ -> nil
+    end
+  end
+
+  defp hour_24(hour, meridiem) when is_binary(meridiem) and hour in 1..11 do
+    case String.downcase(meridiem) do
+      "am" -> hour
+      "pm" -> hour + 12
+      _ -> nil
+    end
+  end
+
+  defp hour_24(hour, nil) when hour in 0..23, do: hour
+  defp hour_24(_hour, _meridiem), do: nil
+
+  defp in_future(time_of_day, offset_seconds) do
+    now = DateTime.utc_now()
+    local_date = now |> DateTime.add(offset_seconds, :second) |> DateTime.to_date()
+
+    {:ok, naive} = NaiveDateTime.new(local_date, time_of_day)
+
+    target =
+      naive |> DateTime.from_naive!("Etc/UTC") |> DateTime.add(-offset_seconds, :second)
+
+    if DateTime.compare(target, now) == :lt do
+      DateTime.add(target, 86_400, :second)
+    else
+      target
+    end
+  end
+
+  ## GenServer
+
+  @impl GenServer
+  def init(opts), do: {:ok, struct!(__MODULE__, opts)}
+
+  @impl GenServer
+  def handle_call({:wall, signal}, _from, state) do
+    at = reopen_time(signal)
+    cancel_timer(state.timer)
+
+    if not state.hit? do
+      state.pause.()
+    end
+
+    new_state =
+      case at do
+        nil -> schedule_backoff(state)
+        date -> schedule_at(state, date)
+      end
+
+    {:reply, :ok, %{new_state | hit?: true, reopens_at: at}}
+  end
+
+  @impl GenServer
+  def handle_call(:state, _from, state) do
+    reply = %{
+      hit?: state.hit?,
+      reopens_at: state.reopens_at,
+      next_attempt_at: state.next_attempt_at
+    }
+
+    {:reply, reply, state}
+  end
+
+  @impl GenServer
+  def handle_call(:rearm, _from, state), do: {:reply, :ok, rearm_state(state)}
+
+  @impl GenServer
+  def handle_info(:rearm, state), do: {:noreply, rearm_state(state)}
+
+  @impl GenServer
+  def terminate(_reason, state) do
+    cancel_timer(state.timer)
+    :ok
+  end
+
+  defp rearm_state(%__MODULE__{hit?: false} = state), do: state
+
+  defp rearm_state(state) do
+    cancel_timer(state.timer)
+    state.resume.()
+
+    %{
+      state
+      | hit?: false,
+        reopens_at: nil,
+        attempt: 0,
+        timer: nil,
+        next_attempt_at: nil
+    }
+  end
+
+  defp schedule_backoff(state) do
+    delay = exponential_backoff(state.attempt, state.initial_backoff, state.max_backoff)
+    ref = Process.send_after(self(), :rearm, delay)
+    %{state | timer: ref, attempt: state.attempt + 1, next_attempt_at: delay}
+  end
+
+  defp schedule_at(state, at) do
+    delay =
+      at
+      |> DateTime.diff(DateTime.utc_now(), :millisecond)
+      |> Kernel.+(state.margin)
+      |> max(0)
+
+    ref = Process.send_after(self(), :rearm, delay)
+    %{state | timer: ref, attempt: 0, next_attempt_at: delay}
+  end
+
+  defp cancel_timer(nil), do: :ok
+
+  # Always :ok so callers need no `_ =` (avoids Dialyzer unmatched_return).
+  defp cancel_timer(ref) do
+    _ = Process.cancel_timer(ref)
+    :ok
+  end
+end

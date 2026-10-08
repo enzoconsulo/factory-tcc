@@ -12,6 +12,9 @@ defmodule Factory.Application do
       Factory.Repo,
       # Same Postgres as the tasks, so enqueuing and changing status share one transaction.
       {Oban, Application.fetch_env!(:factory, Oban)},
+      # Quota wall as system state. Starts after Oban because hitting the wall pauses its
+      # queues and rearming resumes them.
+      Factory.Quota,
       {DNSCluster, query: Application.get_env(:factory, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Factory.PubSub},
       # The Registry must start before the Supervisor: agents register during `init/1`.
