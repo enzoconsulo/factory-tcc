@@ -55,7 +55,7 @@ defmodule Factory.Tasks.Scheduler do
 
   @doc """
   Default limit of parallel builders, read from `config :factory, :max_builders` — the single
-  source used by `next_steps/2`.
+  source shared by `next_steps/2` and `Factory.Queue.Exclusion.batch/2`.
   """
   @spec default_max_builders() :: pos_integer()
   def default_max_builders, do: Application.get_env(:factory, :max_builders, 2)

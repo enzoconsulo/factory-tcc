@@ -31,12 +31,20 @@ config :factory, FactoryWeb.Endpoint,
 #
 # The verifier queue is 1-wide: running the full suite on a tree that another agent is editing
 # produces false failures.
+#
+# `max_builders` is the single source of the builder concurrency limit: it sizes the Oban queue
+# here and is read at runtime by `Factory.Tasks.Scheduler.default_max_builders/0` (and,
+# through it, by `Factory.Queue.Exclusion`). The default targets an 8 GB machine; change only
+# this number on a larger one.
+max_builders = 2
+config :factory, :max_builders, max_builders
+
 config :factory, Oban,
   repo: Factory.Repo,
   notifier: Oban.Notifiers.PG,
   peer: Oban.Peers.Global,
   plugins: [Factory.Queue.Rescue],
-  queues: [builder: 2, verifier: 1, reviewer: 1]
+  queues: [builder: max_builders, verifier: 1, reviewer: 1]
 
 # Configure LiveView
 config :phoenix_live_view,
