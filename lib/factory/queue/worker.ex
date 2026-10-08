@@ -21,9 +21,9 @@ defmodule Factory.Queue.Worker do
   `perform/1` loads the task, marks `ready -> in_progress` for the builder, starts the agent
   under `Factory.Agents.Supervisor` running `Factory.Agents.Loop.run/1` with the task as its
   initial message, and waits for either `{ref, :finished, result}` or the `:on_crash` message
-  `{ref, :dead, reason}`. Then it judges by role and applies the transition through
+  `{ref, :dead, reason}`. Then it judges by role, applies the transition through
   `dispatch/3` (recording cycle, dispatch, usages and the reports the agent sent via
-  `report_result` during the loop):
+  `report_result` during the loop) and emits `[:factory, :dispatch, :stop]`:
 
     * `builder` — not judged; the task moves on to `in_testing`.
     * `verifier` — the mechanical pass (`Factory.Criteria`) judged by
@@ -49,6 +49,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Agents.Supervisor, as: AgentSupervisor
   alias Factory.Cost.Usage, as: CostUsage
   alias Factory.Criteria
+  alias Factory.Events
   alias Factory.Gates.Reviewer
   alias Factory.Gates.Verifier
   alias Factory.Provider
@@ -157,6 +158,8 @@ defmodule Factory.Queue.Worker do
     task = load(task_id)
     _ = ensure_in_progress(task, role)
 
+    Events.dispatch_start(%{task_id: task_id, role: role, model: @model})
+
     try do
       case run_agent(task, role) do
         {:finished, summary} ->
@@ -169,10 +172,12 @@ defmodule Factory.Queue.Worker do
         {:dead, reason} ->
           # Death in flight: the task stays `in_progress` (already dispatchable), so returning
           # to the queue needs no new transition, only the reason recorded.
-          Logger.warning(
-            "queue: #{role} agent of task #{task_id} died (#{inspect(reason)}); " <>
-              "returned to the queue"
-          )
+          Events.dispatch_stop(%{
+            task_id: task_id,
+            outcome: {:dead, reason},
+            turns: 0,
+            spent_usd: 0.0
+          })
 
           :ok
       end
@@ -271,18 +276,30 @@ defmodule Factory.Queue.Worker do
 
     case dispatch(task.id, to, opts) do
       {:ok, _} ->
-        :ok
+        emit_stop(task, summary.outcome, summary)
 
       {:error, reason} ->
         # The target transition became illegal while the agent was in flight (the task was
         # blocked or cancelled) and the whole transaction rolled back, usages included.
+        # Emitting the stop event anyway keeps the measured spend in telemetry.
         Logger.warning(
           "queue: end of task #{task.id} (#{role}) did not apply the transition to " <>
-            "#{to}: #{inspect(reason)}; spend of the dispatch: US$ #{summary.spent_usd}"
+            "#{to}: #{inspect(reason)}; emitting stop with outcome :error to keep the spend"
         )
+
+        emit_stop(task, :error, summary)
     end
 
     :ok
+  end
+
+  defp emit_stop(task, outcome, summary) do
+    Events.dispatch_stop(%{
+      task_id: task.id,
+      outcome: outcome,
+      turns: summary.turns,
+      spent_usd: summary.spent_usd
+    })
   end
 
   # A wall only when the outcome IS `:error` and the reason is a quota hit or an unavailable
@@ -294,13 +311,15 @@ defmodule Factory.Queue.Worker do
   defp wall_reason?(:sandbox_unavailable), do: true
   defp wall_reason?(_other), do: false
 
-  # No transition, no judgement, no cycle: only `{:wall, seconds}` for `perform/1` to snooze.
+  # No transition, no judgement, no cycle: only the stop event, so the turn's spend is not
+  # lost, and `{:wall, seconds}` for `perform/1` to snooze.
   defp hold(task, role, summary) do
     Logger.warning(
       "queue: task #{task.id} (#{role}) hit a wall (#{inspect(summary.error_reason)}); " <>
         "returned to the queue without judgement"
     )
 
+    emit_stop(task, {:wall, summary.error_reason}, summary)
     {:wall, wait_seconds(summary.error_reason)}
   end
 
@@ -376,6 +395,8 @@ defmodule Factory.Queue.Worker do
             inspect(reason)
         )
     end
+
+    emit_stop(task, :error, %{turns: 0, spent_usd: 0.0})
   end
 
   # What the engine observed, merged with what the agent reported via `report_result`.

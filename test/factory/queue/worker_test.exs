@@ -19,6 +19,7 @@ defmodule Factory.Queue.WorkerTest do
   use Oban.Testing, repo: Factory.Repo
 
   alias Factory.Agents.Supervisor, as: AgentSupervisor
+  alias Factory.Events
   alias Factory.Gates.Reviewer
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
@@ -156,6 +157,7 @@ defmodule Factory.Queue.WorkerTest do
     test "killing the agent in flight returns the task to the queue with a reason, no usage lost",
          %{project: project} do
       Application.put_env(:factory, :test_mode, :hang)
+      :ok = Events.subscribe()
       task = task!(project, %{status: :ready})
 
       # `execute/2` blocks until the agent finishes or dies, so it runs in its own process.
@@ -165,6 +167,10 @@ defmodule Factory.Queue.WorkerTest do
       assert Enum.any?(in_flight, &(&1.task_id == task.id))
 
       assert :ok = AgentSupervisor.stop_agent(task.id)
+
+      assert_receive {:factory, [:factory, :dispatch, :stop], _measurements, meta}, 2_000
+      assert meta.task_id == task.id
+      assert match?({:dead, _reason}, meta.outcome)
       assert :ok = Task.await(async)
 
       # `in_progress` is already dispatchable as :builder — no new transition needed.
@@ -174,6 +180,20 @@ defmodule Factory.Queue.WorkerTest do
 
       # The agent died BEFORE reporting: nothing half-written.
       assert count_usages(task.id) == 0
+    end
+
+    test "on finish, emits [:factory, :dispatch, :stop] with task_id, outcome and spent_usd",
+         %{project: project} do
+      Application.put_env(:factory, :test_mode, :respond)
+      :ok = Events.subscribe()
+      task = task!(project, %{status: :ready})
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert_receive {:factory, [:factory, :dispatch, :stop], _measurements, meta}, 2_000
+      assert meta.task_id == task.id
+      assert meta.outcome == :end_turn
+      assert is_float(meta.spent_usd)
     end
 
     test "report_result called mid-loop is attached to the SAME cycle the transition creates",
@@ -228,6 +248,7 @@ defmodule Factory.Queue.WorkerTest do
 
       Application.put_env(:factory, :test_needle, needle)
       Application.put_env(:factory, :hang_after_needle, true)
+      :ok = Events.subscribe()
       task = task!(project, %{status: :ready})
 
       async = Task.async(fn -> Worker.execute(task.id, :builder) end)
@@ -239,6 +260,9 @@ defmodule Factory.Queue.WorkerTest do
       assert Enum.any?(in_flight, &(&1.task_id == task.id))
 
       assert :ok = AgentSupervisor.stop_agent(task.id)
+
+      assert_receive {:factory, [:factory, :dispatch, :stop], _measurements, meta}, 2_000
+      assert match?({:dead, _reason}, meta.outcome)
       assert :ok = Task.await(async)
 
       assert Repo.get!(TaskSchema, task.id).status == :in_progress
@@ -351,14 +375,20 @@ defmodule Factory.Queue.WorkerTest do
     end
 
     @tag :capture_log
-    test "if the transition became illegal in flight, the whole transaction rolls back",
+    test "if the transition became illegal in flight, the stop event still carries the spend",
          %{project: project} do
       # The task was blocked while the builder was in flight; `blocked -> in_testing` is
       # illegal and the whole transaction rolls back.
       Application.put_env(:factory, :test_mode, :respond)
+      :ok = Events.subscribe()
       task = task!(project, %{status: :blocked})
 
       assert :ok = Worker.execute(task.id, :builder)
+
+      assert_receive {:factory, [:factory, :dispatch, :stop], _measurements, meta}, 2_000
+      assert meta.task_id == task.id
+      assert meta.outcome == :error
+      assert is_float(meta.spent_usd)
 
       assert Repo.get!(TaskSchema, task.id).status == :blocked
       assert count_usages(task.id) == 0
@@ -451,6 +481,7 @@ defmodule Factory.Queue.WorkerTest do
       reopens_at = DateTime.add(DateTime.utc_now(), 120, :second)
       Application.put_env(:factory, :test_mode, :quota_wall)
       Application.put_env(:factory, :test_reopens_at, reopens_at)
+      :ok = Events.subscribe()
       task = task!(project, %{status: :ready})
 
       assert {:wall, seconds} = Worker.execute(task.id, :builder)
@@ -462,6 +493,12 @@ defmodule Factory.Queue.WorkerTest do
       assert task_after.status == :in_progress
       assert task_after.attempts == 1
       assert Scheduler.role_by_status()[task_after.status] == :builder
+
+      # The stop event carries the spend (zero here: the wall hit before any usage).
+      assert_receive {:factory, [:factory, :dispatch, :stop], _measurements, meta}, 2_000
+      assert meta.task_id == task.id
+      assert match?({:wall, {:quota, _}}, meta.outcome)
+      assert meta.spent_usd == 0.0
 
       # Not judged: no cycle, no usage.
       assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []

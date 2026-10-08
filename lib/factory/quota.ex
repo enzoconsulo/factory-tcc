@@ -22,6 +22,8 @@ defmodule Factory.Quota do
 
   use GenServer
 
+  alias Factory.Events
+
   @typedoc "What is known about the quota hit now: whether it is hit and until when."
   @type state :: %{
           hit?: boolean(),
@@ -76,8 +78,8 @@ defmodule Factory.Quota do
   Records a quota hit. Accepts `{:error, {:quota, reopens_at}}`, `{:quota, reopens_at}` or the
   raw `reopens_at` (`DateTime.t()`, epoch, ISO 8601, human text or `nil`).
 
-  Only the first call (the transition to hit) pauses the queues; later calls just reschedule
-  the rearm.
+  Only the first call (the transition to hit) pauses the queues and emits
+  `[:factory, :quota, :hit]`; later calls just reschedule the rearm.
   """
   @spec hit(GenServer.server(), term()) :: :ok
   def hit(server \\ __MODULE__, signal)
@@ -94,8 +96,8 @@ defmodule Factory.Quota do
   def hit?(server \\ __MODULE__), do: state(server).hit?
 
   @doc """
-  Rearms now, without waiting for the timer: resumes the queues. No effect when the quota is
-  not hit.
+  Rearms now, without waiting for the timer: resumes the queues and emits
+  `[:factory, :quota, :rearm]`. No effect when the quota is not hit.
   """
   @spec rearm(GenServer.server()) :: :ok
   def rearm(server \\ __MODULE__), do: GenServer.call(server, :rearm)
@@ -231,6 +233,7 @@ defmodule Factory.Quota do
 
     if not state.hit? do
       state.pause.()
+      Events.quota_hit(%{reopens_at: at})
     end
 
     new_state =
@@ -270,6 +273,7 @@ defmodule Factory.Quota do
   defp rearm_state(state) do
     cancel_timer(state.timer)
     state.resume.()
+    Events.quota_rearm()
 
     %{
       state

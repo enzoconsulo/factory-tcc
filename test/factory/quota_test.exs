@@ -8,6 +8,7 @@ defmodule Factory.QuotaTest do
   # async: false: the first describe pauses/resumes the real Oban.
   use Factory.DataCase, async: false
 
+  alias Factory.Events
   alias Factory.Projects.Project
   alias Factory.Queue.Worker
   alias Factory.Quota
@@ -52,6 +53,19 @@ defmodule Factory.QuotaTest do
 
       assert Quota.hit?(name)
       assert Repo.get!(Oban.Job, job.id).state == "available"
+    end
+
+    test "emits [:factory, :quota, :hit] only on the transition to hit" do
+      :ok = Events.subscribe()
+      name = unique_name()
+      start_supervised!({Quota, name: name})
+
+      reopens_at = DateTime.add(DateTime.utc_now(), 3600, :second)
+      :ok = Quota.hit(name, {:quota, reopens_at})
+      :ok = Quota.hit(name, {:quota, reopens_at})
+
+      assert_received {:factory, [:factory, :quota, :hit], %{}, %{reopens_at: ^reopens_at}}
+      refute_received {:factory, [:factory, :quota, :hit], _, _}
     end
 
     test "pause is called once; resume on rearm" do

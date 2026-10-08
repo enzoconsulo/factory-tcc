@@ -588,8 +588,11 @@ defmodule Factory.Agents.LoopQuotaTest do
   @moduledoc """
   The quota wall returned by the provider becomes SYSTEM STATE through `Factory.Quota.hit/2`.
 
-  Each test uses its OWN `Factory.Quota` instance (unique name, stubbed `pause`/`resume`), so
-  the application's quota server and the Oban queues are untouched.
+  A separate `async: false` module on purpose: `Factory.Quota` emits
+  `[:factory, :quota, :hit]` on the GLOBAL bus, and an async events test refutes exactly that
+  event; sync modules only run after all async ones. Each test uses its OWN `Factory.Quota`
+  instance (unique name, stubbed `pause`/`resume`), so the application's quota server and the
+  Oban queues are untouched.
   """
 
   use ExUnit.Case, async: false
