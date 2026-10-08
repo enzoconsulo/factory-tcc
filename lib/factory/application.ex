@@ -7,6 +7,9 @@ defmodule Factory.Application do
 
   @impl true
   def start(_type, _args) do
+    # Attach telemetry handlers before any child starts, so no boot-time event is lost.
+    :ok = Factory.Telemetry.attach()
+
     children = [
       FactoryWeb.Telemetry,
       Factory.Repo,
