@@ -35,8 +35,8 @@ na `main`.
 ## Stack
 
 - Elixir 1.19 / Erlang/OTP 28, Phoenix 1.8 + LiveView
-- PostgreSQL 18 (state and cost accounting)
-- Oban (durable queue in the same database), Req (HTTP adapter)
+- PostgreSQL 18 with pgvector (state, cost accounting, hybrid memory search)
+- Oban (durable queue in the same database), Req (HTTP adapters)
 - Model providers: provider CLI (default), token API, and a deterministic fake for tests
 
 ## Running
@@ -69,6 +69,7 @@ provider and embedder are fakes.
 | E3 | `mix run priv/probes/milestone_e3_agent.exs` — a real agent solves a real task; one usage row per turn (uses quota) |
 | E4 | `mix test test/factory/milestone_e4_test.exs` — six states, rejected on purpose, reworked on a stronger model, done |
 | E5 | `mix test test/factory/milestone_e5_test.exs` — three agents in flight; killing one does not affect the others |
+| E6 | `mix test test/factory/memory/` — history ingested, hybrid search, context block with its source, quality evaluation; the end-to-end milestone (a real agent cites the earlier decision) is pending: the queue does not attach the block yet |
 
 ## Other tasks
 
