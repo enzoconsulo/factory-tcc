@@ -1,0 +1,595 @@
+defmodule Factory.Queue.WorkerTest do
+  @moduledoc """
+  The durable queue's guarantees:
+
+  1. `dispatch/3` changes the state and enqueues the job in the SAME transaction — the happy
+     path writes both, and a failure at ANY point (even after both steps ran inside the Multi)
+     undoes both.
+  2. A job stuck in `executing` because the node died becomes `available` again on restart,
+     without intervention (`Factory.Queue.Rescue`).
+  3. Jobs are unique per `{task_id, role}`.
+  4. Queue widths are visible in the application config.
+
+  Also covers `execute/2`, the glue between the queue and a real agent.
+  """
+
+  # async: false: the crash-recovery test starts a REAL Oban whose processes need the test's
+  # sandboxed connection in shared mode, which is global to the Repo.
+  use Factory.DataCase, async: false
+  use Oban.Testing, repo: Factory.Repo
+
+  alias Factory.Agents.Supervisor, as: AgentSupervisor
+  alias Factory.Gates.Reviewer
+  alias Factory.Projects.Project
+  alias Factory.Provider.Fake
+  alias Factory.Queue.Worker
+  alias Factory.Tasks.Cycle
+  alias Factory.Tasks.Dispatch
+  alias Factory.Tasks.Scheduler
+  alias Factory.Tasks.Task, as: TaskSchema
+  alias Factory.Tasks.Transition
+  alias Factory.Tasks.Usage
+  alias Factory.Tools.ReportResult
+
+  # Test provider: runs INSIDE the agent process, so it snapshots the Registry before
+  # answering — or hangs, when the test wants to kill it in flight. Delegates response
+  # building to `Factory.Provider.Fake` for its deterministic usage.
+  defmodule TestProvider do
+    @moduledoc false
+    @behaviour Factory.Provider
+
+    alias Factory.Agents.Supervisor, as: AgentSupervisor
+    alias Factory.Provider.Fake
+
+    @impl Factory.Provider
+    def chat(request, opts) do
+      if owner = Application.get_env(:factory, :test_controller) do
+        send(owner, {:in_flight, AgentSupervisor.list()})
+      end
+
+      case Application.get_env(:factory, :test_needle) do
+        nil ->
+          case Application.get_env(:factory, :test_mode, :respond) do
+            :hang -> Process.sleep(:infinity)
+            :respond -> {:ok, Fake.response()}
+          end
+
+        # When the model must REQUEST a tool, follow the `Fake.start/1` script instead.
+        needle ->
+          via_needle(request, opts, needle)
+      end
+    end
+
+    # "Death in flight AFTER report_result" needs the agent process alive and waiting when
+    # the test kills the supervisor — not an error that would end the loop on its own.
+    defp via_needle(request, opts, needle) do
+      case Fake.chat(request, Keyword.put(opts, :needle, needle)) do
+        {:error, :script_exhausted} -> hang_or_exhaust()
+        other -> other
+      end
+    end
+
+    defp hang_or_exhaust do
+      if Application.get_env(:factory, :hang_after_needle, false) do
+        Process.sleep(:infinity)
+      else
+        {:error, :script_exhausted}
+      end
+    end
+  end
+
+  setup do
+    project =
+      %Project{}
+      |> Project.changeset(%{
+        name: "project-#{System.unique_integer([:positive])}",
+        path: "C:/tmp/p"
+      })
+      |> Repo.insert!()
+
+    %{project: project}
+  end
+
+  defp task!(project, attrs) do
+    defaults = %{
+      project_id: project.id,
+      code: "T-#{100 + System.unique_integer([:positive])}",
+      title: "a task"
+    }
+
+    %TaskSchema{}
+    |> TaskSchema.changeset(Map.merge(defaults, attrs))
+    |> Repo.insert!()
+  end
+
+  describe "execute/2 — the glue between the queue and the real agent" do
+    # Swaps the configured provider for the local double and points `test_controller` at this
+    # process. Restores everything afterwards so global env does not leak.
+    setup do
+      provider_before = Application.get_env(:factory, :provider)
+      Application.put_env(:factory, :provider, TestProvider)
+      Application.put_env(:factory, :test_controller, self())
+
+      on_exit(fn ->
+        case provider_before do
+          nil -> Application.delete_env(:factory, :provider)
+          module -> Application.put_env(:factory, :provider, module)
+        end
+
+        Application.delete_env(:factory, :test_controller)
+        Application.delete_env(:factory, :test_mode)
+        Application.delete_env(:factory, :test_needle)
+        Application.delete_env(:factory, :hang_after_needle)
+      end)
+
+      :ok
+    end
+
+    test "builder: starts an agent visible via list/0 and moves ready -> in_testing",
+         %{project: project} do
+      Application.put_env(:factory, :test_mode, :respond)
+      task = task!(project, %{status: :ready})
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      # The provider ran INSIDE the agent process and snapshotted the Registry: a REAL agent.
+      assert_receive {:in_flight, in_flight}, 2_000
+      assert Enum.any?(in_flight, &(&1.task_id == task.id and &1.role == :builder))
+
+      # The builder is not judged; the task moves on and the verifier is enqueued.
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+      assert_enqueued(worker: Worker, args: %{task_id: task.id, role: "verifier"})
+    end
+
+    @tag :capture_log
+    test "killing the agent in flight returns the task to the queue with a reason, no usage lost",
+         %{project: project} do
+      Application.put_env(:factory, :test_mode, :hang)
+      task = task!(project, %{status: :ready})
+
+      # `execute/2` blocks until the agent finishes or dies, so it runs in its own process.
+      async = Task.async(fn -> Worker.execute(task.id, :builder) end)
+
+      assert_receive {:in_flight, in_flight}, 2_000
+      assert Enum.any?(in_flight, &(&1.task_id == task.id))
+
+      assert :ok = AgentSupervisor.stop_agent(task.id)
+      assert :ok = Task.await(async)
+
+      # `in_progress` is already dispatchable as :builder — no new transition needed.
+      task_after = Repo.get!(TaskSchema, task.id)
+      assert task_after.status == :in_progress
+      assert Scheduler.role_by_status()[task_after.status] == :builder
+
+      # The agent died BEFORE reporting: nothing half-written.
+      assert count_usages(task.id) == 0
+    end
+
+    test "report_result called mid-loop is attached to the SAME cycle the transition creates",
+         %{project: project} do
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(
+              blocks: [
+                %{
+                  type: :tool_use,
+                  id: "1",
+                  name: "report_result",
+                  arguments: %{"summary" => "created module X"}
+                }
+              ],
+              stop_reason: :tool_use
+            ),
+            Fake.response()
+          ]
+        )
+
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{status: :ready})
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      cycles = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert [cycle] = cycles
+      assert cycle.report =~ "created module X"
+    end
+
+    @tag :capture_log
+    test "death in flight AFTER report_result leaves no half-written report",
+         %{project: project} do
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(
+              blocks: [
+                %{
+                  type: :tool_use,
+                  id: "1",
+                  name: "report_result",
+                  arguments: %{"summary" => "partial work, the agent is about to die"}
+                }
+              ],
+              stop_reason: :tool_use
+            )
+          ]
+        )
+
+      Application.put_env(:factory, :test_needle, needle)
+      Application.put_env(:factory, :hang_after_needle, true)
+      task = task!(project, %{status: :ready})
+
+      async = Task.async(fn -> Worker.execute(task.id, :builder) end)
+
+      # Turn 1 requests the tool; turn 2 finds the script exhausted and hangs — by then the
+      # turn-1 report_result has already run.
+      assert_receive {:in_flight, _}, 2_000
+      assert_receive {:in_flight, in_flight}, 2_000
+      assert Enum.any?(in_flight, &(&1.task_id == task.id))
+
+      assert :ok = AgentSupervisor.stop_agent(task.id)
+      assert :ok = Task.await(async)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+      assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
+      assert count_usages(task.id) == 0
+    end
+
+    test "the reviewer really fails when the agent declares nonconformance",
+         %{project: project} do
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(
+              blocks: [
+                %{
+                  type: :tool_use,
+                  id: "1",
+                  name: "report_result",
+                  arguments: %{
+                    "summary" =>
+                      "[conformance] nonconforming — implemented search, the task asked for sorting"
+                  }
+                }
+              ],
+              stop_reason: :tool_use
+            ),
+            Fake.response()
+          ]
+        )
+
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{status: :in_review})
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+    end
+
+    test "the reviewer approves when the agent declares conforming and there are no findings",
+         %{project: project} do
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(
+              blocks: [
+                %{
+                  type: :tool_use,
+                  id: "1",
+                  name: "report_result",
+                  arguments: %{"summary" => "[conformance] conforming"}
+                }
+              ],
+              stop_reason: :tool_use
+            ),
+            Fake.response()
+          ]
+        )
+
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{status: :in_review})
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert Repo.get!(TaskSchema, task.id).status == :done
+    end
+
+    @finding "[critical] lib/factory/account.ex:42 — division without a zero guard"
+
+    test "the reviewer fails on a finding written ONLY in the report_result summary",
+         %{project: project} do
+      only_in_summary = review!(project, [report("[conformance] conforming\n" <> @finding)])
+
+      assert only_in_summary == {:in_progress, "defects"}
+
+      # Same destination and recorded reason as the same finding written in the text...
+      assert only_in_summary ==
+               review!(project, [text(@finding), report("[conformance] conforming")])
+
+      # ...and the same field-by-field reading through the reports path.
+      assert [%{severity: :critical, file: "lib/factory/account.ex", line: 42}] =
+               Reviewer.parse_findings(ReportResult.format_reports([%{summary: @finding}]))
+
+      assert Reviewer.parse_findings(ReportResult.format_reports([%{summary: @finding}])) ==
+               Reviewer.parse_findings(@finding)
+    end
+
+    test "a finding written only in the message TEXT still fails the task",
+         %{project: project} do
+      assert review!(project, [text(@finding), report("[conformance] conforming")]) ==
+               {:in_progress, "defects"}
+
+      # Counter-proof: with no finding anywhere, the same script approves.
+      assert review!(project, [
+               text("reviewed the diff, nothing to point out"),
+               report("[conformance] conforming")
+             ]) == {:done, "approved"}
+    end
+
+    test "a finding repeated in the text AND the summary does not change the verdict",
+         %{project: project} do
+      in_both =
+        review!(project, [text(@finding), report("[conformance] conforming\n" <> @finding)])
+
+      assert in_both == {:in_progress, "defects"}
+
+      assert in_both ==
+               review!(project, [text(@finding), report("[conformance] conforming")])
+
+      assert in_both == review!(project, [report("[conformance] conforming\n" <> @finding)])
+    end
+
+    @tag :capture_log
+    test "if the transition became illegal in flight, the whole transaction rolls back",
+         %{project: project} do
+      # The task was blocked while the builder was in flight; `blocked -> in_testing` is
+      # illegal and the whole transaction rolls back.
+      Application.put_env(:factory, :test_mode, :respond)
+      task = task!(project, %{status: :blocked})
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert Repo.get!(TaskSchema, task.id).status == :blocked
+      assert count_usages(task.id) == 0
+    end
+  end
+
+  describe "dispatch/3 — enqueue and transition in the same transaction" do
+    test "a transition to a state with a role writes the task AND the job together", %{
+      project: project
+    } do
+      task = task!(project, %{status: :backlog})
+
+      assert {:ok, moved} = Worker.dispatch(task.id, :ready)
+      assert moved.status == :ready
+      assert Repo.get!(TaskSchema, task.id).status == :ready
+
+      assert_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    test "a transition to a state without a role (blocked) only writes the task", %{
+      project: project
+    } do
+      task = task!(project, %{status: :in_progress})
+
+      assert {:ok, moved} = Worker.dispatch(task.id, :blocked)
+      assert moved.status == :blocked
+
+      refute_enqueued(worker: Worker, args: %{task_id: task.id})
+    end
+
+    test "an illegal transition neither writes the task nor enqueues anything", %{
+      project: project
+    } do
+      task = task!(project, %{status: :backlog})
+
+      assert {:error, {:invalid_transition, :backlog, :in_testing}} =
+               Worker.dispatch(task.id, :in_testing)
+
+      assert Repo.get!(TaskSchema, task.id).status == :backlog
+      refute_enqueued(worker: Worker, args: %{task_id: task.id})
+    end
+
+    test "an error AFTER both steps undoes both, and the Multi proves both had happened",
+         %{project: project} do
+      task = task!(project, %{status: :backlog})
+
+      result =
+        task.id
+        |> Worker.build(:ready)
+        |> Ecto.Multi.run(:explode, fn _repo, _done -> {:error, :boom} end)
+        |> Repo.transaction()
+
+      assert {:error, :explode, :boom, done} = result
+      # Both the task and the job were already applied in the Multi before :explode failed.
+      assert %{task: %TaskSchema{status: :ready}, job: %Oban.Job{}} = done
+
+      assert Repo.get!(TaskSchema, task.id).status == :backlog
+      refute_enqueued(worker: Worker, args: %{task_id: task.id})
+    end
+  end
+
+  describe "unique per {task_id, role}" do
+    test "enqueueing the same step of the same task twice does not duplicate it", %{
+      project: project
+    } do
+      task = task!(project, %{status: :backlog})
+
+      {:ok, _} = Worker.dispatch(task.id, :ready)
+
+      # The first job is still incomplete (available), so no second job is created.
+      assert {:ok, job} =
+               Oban.insert(Worker.new_job(task.id, :builder))
+
+      assert [found] = all_enqueued(worker: Worker, args: %{task_id: task.id})
+      assert found.id == job.id
+    end
+
+    test "different roles of the same task do NOT collide", %{project: project} do
+      task = task!(project, %{status: :backlog})
+
+      assert {:ok, _} = Oban.insert(Worker.new_job(task.id, :builder))
+      assert {:ok, _} = Oban.insert(Worker.new_job(task.id, :verifier))
+
+      assert length(all_enqueued(worker: Worker, args: %{task_id: task.id})) == 2
+    end
+
+    test "the same step can be enqueued again after the previous one finished (rework)",
+         %{project: project} do
+      task = task!(project, %{status: :backlog})
+
+      assert {:ok, first} = Oban.insert(Worker.new_job(task.id, :builder))
+      Ecto.Changeset.change(first, state: "completed") |> Repo.update!()
+
+      assert {:ok, second} = Oban.insert(Worker.new_job(task.id, :builder))
+      assert second.id != first.id
+    end
+  end
+
+  describe "max_attempts: 1 — no generic automatic retry" do
+    test "the job leaves no room for Oban to retry on its own", %{project: project} do
+      task = task!(project, %{status: :backlog})
+
+      changeset = Worker.new_job(task.id, :builder)
+      assert Ecto.Changeset.get_field(changeset, :max_attempts) == 1
+    end
+  end
+
+  describe "queue config (verifier 1-wide, builder 2 by default)" do
+    test "by default the queues start with builder: 2, verifier: 1, reviewer: 1" do
+      queues = Application.fetch_env!(:factory, Oban)[:queues]
+
+      assert queues[:verifier] == 1
+      assert queues[:builder] == 2
+      assert queues[:reviewer] == 1
+    end
+  end
+
+  describe "recovery after a crash — without intervention" do
+    test "a job stuck in executing because the node died becomes dispatchable on restart",
+         %{project: project} do
+      task = task!(project, %{status: :backlog})
+
+      name = :"oban_test_#{System.unique_integer([:positive])}"
+
+      {:ok, _} =
+        Transition.apply(task, :ready)
+
+      pending_job = Worker.new_job(task.id, :builder)
+
+      {:ok, _oban1} =
+        start_supervised(
+          {Oban,
+           name: name,
+           repo: Repo,
+           testing: :disabled,
+           notifier: Oban.Notifiers.PG,
+           peer: Oban.Peers.Global,
+           plugins: [],
+           queues: [builder: 1]},
+          restart: :temporary
+        )
+
+      # Freeze the executing process exactly when Oban marks the job "executing" and fires
+      # `[:oban, :job, :start]` (before `perform/1`), then kill the tree: an execution that
+      # started and never finished.
+      test_pid = self()
+      handler_id = {:worker_test_freeze, make_ref()}
+
+      :telemetry.attach(
+        handler_id,
+        [:oban, :job, :start],
+        fn _event, _measurements, %{id: id}, _config ->
+          send(test_pid, {:job_started, id})
+          Process.sleep(:infinity)
+        end,
+        nil
+      )
+
+      {:ok, job} = Oban.insert(name, pending_job)
+      job_id = job.id
+
+      assert_receive {:job_started, ^job_id}, 2_000
+      :telemetry.detach(handler_id)
+
+      # Stop Oban ungracefully — the equivalent of a crash. `stop_supervised/1` takes the
+      # child id, which `Oban.child_spec/1` derives from `:name`.
+      :ok = stop_supervised(name)
+
+      assert Repo.get!(Oban.Job, job_id).state == "executing"
+
+      # Restart under another name, with Rescue configured to act almost immediately.
+      {:ok, _oban2} =
+        start_supervised(
+          {Oban,
+           name: :"#{name}_new",
+           repo: Repo,
+           testing: :disabled,
+           notifier: Oban.Notifiers.PG,
+           peer: Oban.Peers.Global,
+           plugins: [{Factory.Queue.Rescue, interval: 50, rescue_after: 50}],
+           queues: false},
+          restart: :temporary
+        )
+
+      wait_for_state(job_id, "available")
+    end
+  end
+
+  # Runs the real reviewer and returns `{target status, cycle outcome}`. The blocks go in the
+  # turn that REQUESTS a tool, so the text reaches `summary.messages`.
+  defp review!(project, blocks) do
+    {:ok, needle} =
+      Fake.start(
+        script: [
+          Fake.response(blocks: blocks, stop_reason: :tool_use),
+          Fake.response()
+        ]
+      )
+
+    Application.put_env(:factory, :test_needle, needle)
+    task = task!(project, %{status: :in_review})
+
+    assert :ok = Worker.execute(task.id, :reviewer)
+
+    [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+    {Repo.get!(TaskSchema, task.id).status, cycle.outcome}
+  end
+
+  defp report(summary) do
+    %{
+      type: :tool_use,
+      id: "1",
+      name: "report_result",
+      arguments: %{"summary" => summary}
+    }
+  end
+
+  defp text(content), do: %{type: :text, text: content}
+
+  # Counts a task's `usages` rows via dispatch -> cycle.
+  defp count_usages(task_id) do
+    Usage
+    |> join(:inner, [u], d in Dispatch, on: d.id == u.dispatch_id)
+    |> join(:inner, [u, d], c in Cycle, on: c.id == d.cycle_id)
+    |> where([u, d, c], c.task_id == ^task_id)
+    |> Repo.aggregate(:count)
+  end
+
+  defp wait_for_state(job_id, state, attempts \\ 100)
+
+  defp wait_for_state(_job_id, state, 0) do
+    flunk("job did not reach state #{inspect(state)} in time")
+  end
+
+  defp wait_for_state(job_id, state, attempts) do
+    case Repo.get!(Oban.Job, job_id).state do
+      ^state ->
+        :ok
+
+      _other ->
+        Process.sleep(50)
+        wait_for_state(job_id, state, attempts - 1)
+    end
+  end
+end

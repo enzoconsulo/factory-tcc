@@ -1,0 +1,319 @@
+defmodule Factory.Queue.Worker do
+  @moduledoc """
+  The durable queue: enqueueing a job and changing the task's state happen in the SAME
+  transaction, because both live in the same Postgres. A task can never be "in progress" with
+  nobody running it: an `oban_jobs` row only disappears if the transaction that wrote it also
+  rolls back the state change.
+
+  `dispatch/3` grafts `Factory.Tasks.Transition.append/4` into an `Ecto.Multi` that also
+  inserts the `Oban.Job`; `Factory.Tasks.Scheduler.role_by_status/0` decides WHICH role to
+  enqueue. Jobs are unique per `{task_id, role}` among incomplete states with
+  `period: :infinity`, so the same step can be enqueued again in a rework cycle once the
+  previous job finished.
+
+  `max_attempts: 1` is deliberate: retries belong to the rework ladder, which counts
+  `attempts`. A blind Oban retry would spin the task without `attempts` ever rising.
+
+  `perform/1` loads the task, marks `ready -> in_progress` for the builder, starts the agent
+  under `Factory.Agents.Supervisor` running `Factory.Agents.Loop.run/1` with the task as its
+  initial message, and waits for either `{ref, :finished, result}` or the `:on_crash` message
+  `{ref, :dead, reason}`. Then it judges by role and applies the transition through
+  `dispatch/3` (recording cycle, dispatch, usages and the reports the agent sent via
+  `report_result` during the loop):
+
+    * `builder` — not judged; the task moves on to `in_testing`.
+    * `verifier` — the mechanical pass (`Factory.Criteria`) judged by
+      `Factory.Gates.Verifier.judge/1`; approved goes to `in_review`, failed back to
+      `in_progress`.
+    * `reviewer` — conformance from the structured reports
+      (`Factory.Gates.Reviewer.parse_conformance/1`); findings from both the reports and the
+      agent's message text, deduplicated; judged by `Factory.Gates.Reviewer.judge/2`.
+  """
+
+  use Oban.Worker, queue: :builder, max_attempts: 1
+
+  require Logger
+
+  alias Ecto.Multi
+  alias Factory.Agents.Loop
+  alias Factory.Agents.Supervisor, as: AgentSupervisor
+  alias Factory.Cost.Usage, as: CostUsage
+  alias Factory.Criteria
+  alias Factory.Gates.Reviewer
+  alias Factory.Gates.Verifier
+  alias Factory.Provider
+  alias Factory.Repo
+  alias Factory.Tasks.Scheduler
+  alias Factory.Tasks.Task
+  alias Factory.Tasks.Transition
+  alias Factory.Tools.ReportResult
+
+  @roles [:builder, :verifier, :reviewer]
+
+  @model "sonnet-5"
+  @max_turns 30
+  # Safety net only: the loop has its own caps and `:on_crash` covers death; this `receive`
+  # must just not wait forever if both fail at once.
+  @agent_wait :timer.minutes(30)
+
+  @doc "The roles the queue knows — the same queues configured in `config :factory, Oban`."
+  @spec roles() :: [atom()]
+  def roles, do: @roles
+
+  @doc """
+  The job changeset for `task_id` in the given `role`, ready for `Oban.insert/3`. Unique per
+  `{task_id, role}` among incomplete states.
+  """
+  @spec new_job(integer(), atom()) :: Ecto.Changeset.t()
+  def new_job(task_id, role) when role in @roles do
+    %{task_id: task_id, role: Atom.to_string(role)}
+    |> new(
+      queue: role,
+      unique: [
+        fields: [:args],
+        keys: [:task_id, :role],
+        states: Oban.Job.unique_states(:incomplete),
+        period: :infinity
+      ]
+    )
+  end
+
+  @doc """
+  Applies the state transition AND enqueues the job for the resulting role, in the SAME
+  transaction. An error in either writes nothing.
+
+  When the target state has no role (`:blocked`, `:cancelled`), only the transition is applied.
+  Accepts the options of `Transition.apply/3` (`:role`, `:dispatch`, `:usages`, ...) plus
+  `:oban` to select the Oban instance (defaults to the application's).
+  """
+  @spec dispatch(integer(), atom(), keyword()) :: {:ok, Task.t()} | {:error, term()}
+  def dispatch(id, to, opts \\ []) do
+    id
+    |> build(to, opts)
+    |> Repo.transaction()
+    |> translate()
+  end
+
+  @doc """
+  The `Ecto.Multi` of `dispatch/3`, not executed. Public so tests can inspect
+  `changes_so_far` of a failed transaction.
+  """
+  @spec build(integer(), atom(), keyword()) :: Multi.t()
+  def build(id, to, opts \\ []) do
+    {oban, opts} = Keyword.pop(opts, :oban, Oban)
+
+    id
+    |> Transition.build(to, opts)
+    |> maybe_enqueue(oban, to)
+  end
+
+  defp maybe_enqueue(multi, oban, to) do
+    case Map.get(Scheduler.role_by_status(), to) do
+      nil ->
+        multi
+
+      role ->
+        Oban.insert(oban, multi, :job, fn %{task: task} -> new_job(task.id, role) end)
+    end
+  end
+
+  defp translate({:ok, %{task: task}}), do: {:ok, task}
+
+  defp translate({:error, step, %Ecto.Changeset{} = changeset, _done}),
+    do: {:error, {:invalid, step, changeset}}
+
+  defp translate({:error, _step, reason, _done}), do: {:error, reason}
+
+  @impl Oban.Worker
+  def perform(%Oban.Job{args: %{"task_id" => task_id, "role" => role}}) do
+    execute(task_id, String.to_existing_atom(role))
+  end
+
+  @doc """
+  The body of `perform/1`, with the role already an atom: starts the agent, judges and
+  transitions. `role` is one of `roles/0`.
+  """
+  @spec execute(integer(), atom()) :: :ok
+  def execute(task_id, role) when role in @roles do
+    Logger.info("queue: starting #{role} agent for task #{task_id}")
+
+    task = load(task_id)
+    _ = ensure_in_progress(task, role)
+
+    case run_agent(task, role) do
+      {:finished, summary} ->
+        finish(task, role, summary)
+
+      {:dead, reason} ->
+        # Death in flight: the task stays `in_progress` (already dispatchable), so returning
+        # to the queue needs no new transition, only the reason recorded.
+        Logger.warning(
+          "queue: #{role} agent of task #{task_id} died (#{inspect(reason)}); " <>
+            "returned to the queue"
+        )
+
+        :ok
+    end
+  end
+
+  defp load(task_id) do
+    Task
+    |> Repo.get!(task_id)
+    |> Repo.preload([:project, :criteria])
+  end
+
+  # Only the builder of a still `ready` task marks the start of execution (and spends the
+  # attempt). Other roles, or a re-dispatch, leave the state alone until judgement.
+  defp ensure_in_progress(%Task{status: :ready} = task, :builder) do
+    {:ok, _} = Transition.apply(task, :in_progress)
+    :ok
+  end
+
+  defp ensure_in_progress(_task, _role), do: :ok
+
+  defp run_agent(task, role) do
+    owner = self()
+    ref = make_ref()
+    messages = [%{role: :user, content: initial_message(task)}]
+
+    # In-memory collector for `report_result` calls: the `cycles` row only exists at the END
+    # of the dispatch. It lives and dies with this dispatch.
+    {:ok, collector} = ReportResult.start_collector()
+
+    function = fn ->
+      result =
+        Loop.run(
+          root: task.project.path,
+          model: @model,
+          role: Atom.to_string(role),
+          messages: messages,
+          max_turns: @max_turns,
+          tools: tools_for(collector)
+        )
+
+      send(owner, {ref, :finished, result})
+    end
+
+    on_crash = fn _task_id, reason -> send(owner, {ref, :dead, reason}) end
+
+    {:ok, _pid} = AgentSupervisor.start_agent(task.id, role, function, on_crash: on_crash)
+
+    result =
+      receive do
+        {^ref, :finished, {:ok, summary}} -> {:finished, attach_reports(summary, collector)}
+        {^ref, :dead, reason} -> {:dead, reason}
+      after
+        @agent_wait -> {:dead, :no_response}
+      end
+
+    ReportResult.stop_collector(collector)
+    result
+  end
+
+  defp attach_reports(summary, collector),
+    do: Map.put(summary, :reports, ReportResult.reports(collector))
+
+  # The agent's tool here is `report_result`, bound to this dispatch's collector.
+  defp tools_for(collector) do
+    %{"report_result" => fn args, _root -> ReportResult.append(collector, args) end}
+  end
+
+  defp initial_message(task) do
+    ["#{task.code}: #{task.title}", task.goal]
+    |> Enum.reject(&(&1 in [nil, ""]))
+    |> Enum.join("\n\n")
+  end
+
+  defp finish(task, role, summary) do
+    {to, gate_reason} = judge(role, task, summary)
+
+    opts = [
+      role: Atom.to_string(role),
+      outcome: to_string(gate_reason),
+      report: cycle_report(role, summary),
+      dispatch: %{
+        provider: inspect(Provider.configured()),
+        model: @model,
+        turns: summary.turns
+      },
+      usages: usages_to_record(summary)
+    ]
+
+    case dispatch(task.id, to, opts) do
+      {:ok, _} ->
+        :ok
+
+      {:error, reason} ->
+        # The target transition became illegal while the agent was in flight (the task was
+        # blocked or cancelled) and the whole transaction rolled back, usages included.
+        Logger.warning(
+          "queue: end of task #{task.id} (#{role}) did not apply the transition to " <>
+            "#{to}: #{inspect(reason)}; spend of the dispatch: US$ #{summary.spent_usd}"
+        )
+    end
+
+    :ok
+  end
+
+  defp judge(:builder, _task, _summary), do: {:in_testing, :end_turn}
+
+  defp judge(:verifier, task, _summary) do
+    verdict =
+      task.criteria
+      |> Enum.map(&%{text: &1.text, command: &1.command, checked: false, implicit: false})
+      |> Criteria.run(task.project.path)
+      |> Verifier.judge()
+
+    {if_approved(verdict.approved, :in_review), verdict.reason}
+  end
+
+  # The same formatted reports feed conformance and findings; `Enum.uniq/1` makes a finding
+  # repeated in both sources count once.
+  defp judge(:reviewer, _task, summary) do
+    reports = ReportResult.format_reports(Map.get(summary, :reports, []))
+    conformance = Reviewer.parse_conformance(reports)
+
+    findings =
+      Enum.uniq(
+        Reviewer.parse_findings(agent_report(summary)) ++ Reviewer.parse_findings(reports)
+      )
+
+    verdict = Reviewer.judge(conformance, findings)
+    {if_approved(verdict.approved, :done), verdict.reason}
+  end
+
+  defp if_approved(true, target), do: target
+  defp if_approved(false, _target), do: :in_progress
+
+  # What the engine observed, merged with what the agent reported via `report_result`.
+  defp cycle_report(role, summary) do
+    system =
+      "Role #{role}: loop ended with #{summary.outcome} after #{summary.turns} turn(s); " <>
+        "estimated spend US$ #{summary.spent_usd}."
+
+    case ReportResult.format_reports(Map.get(summary, :reports, [])) do
+      "" -> system
+      agent_report -> system <> "\n\n---\n\n" <> agent_report
+    end
+  end
+
+  defp agent_report(summary) do
+    summary.messages
+    |> Enum.filter(&(&1.role == :assistant))
+    |> Enum.flat_map(fn %{content: blocks} -> List.wrap(blocks) end)
+    |> Enum.filter(&(&1[:type] == :text))
+    |> Enum.map_join("\n", &(&1[:text] || ""))
+  end
+
+  defp usages_to_record(summary) do
+    summary.usages
+    |> Enum.with_index(1)
+    |> Enum.flat_map(fn {reported, turn} ->
+      # `dispatch_id: 0` is a placeholder; `Transition` replaces it with the real id.
+      case CostUsage.to_record(@model, reported, dispatch_id: 0, turn: turn) do
+        {:ok, record} -> [record]
+        {:error, _reason} -> []
+      end
+    end)
+  end
+end
