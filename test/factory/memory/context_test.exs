@@ -128,5 +128,38 @@ defmodule Factory.Memory.ContextTest do
 
       assert Context.build(7, "term without chunk", searcher: searcher) == nil
     end
+
+    test "accepts {:ok, list} from the searcher, besides a bare list" do
+      searcher = fn _project_id, _term ->
+        {:ok, [chunk("source#1", "body via {:ok, list}")]}
+      end
+
+      block = Context.build(7, "any term", searcher: searcher)
+
+      assert block =~ "body via {:ok, list}"
+    end
+  end
+
+  describe "build/3 — memory being down does not break the dispatch" do
+    import ExUnit.CaptureLog
+
+    test "a searcher returning {:error, reason} yields nil without raising" do
+      searcher = fn _project_id, _term ->
+        {:error, {:query_embedding, :econnrefused}}
+      end
+
+      {result, log} = with_log(fn -> Context.build(7, "any term", searcher: searcher) end)
+
+      assert result == nil
+      assert log =~ "econnrefused"
+    end
+
+    test "keeps working as before: empty list yields nil, a list with chunks yields a block" do
+      empty = fn _project_id, _term -> [] end
+      with_chunks = fn _project_id, _term -> [chunk("source#1", "normal body")] end
+
+      assert Context.build(7, "term", searcher: empty) == nil
+      assert Context.build(7, "term", searcher: with_chunks) =~ "normal body"
+    end
   end
 end

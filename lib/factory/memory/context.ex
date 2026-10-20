@@ -15,6 +15,8 @@ defmodule Factory.Memory.Context do
   declares, or a database query ("which tasks are blocked" is a WHERE clause).
   """
 
+  require Logger
+
   alias Factory.Memory.Chunk
   alias Factory.Memory.Search
   alias Factory.Prompt.Prefix
@@ -40,14 +42,30 @@ defmodule Factory.Memory.Context do
 
   `opts[:searcher]` overrides the retrieval function (default `Factory.Memory.Search.search/2`),
   so the block can be tested without the database.
+
+  Memory only ADDS to the prefix: if the searcher returns `{:error, reason}` (embedder or
+  database down), a warning is logged and `nil` is returned, so the dispatch goes ahead without
+  the block. A searcher may return a bare list or `{:ok, list}`.
   """
   @spec build(pos_integer(), String.t(), keyword()) :: t()
   def build(project_id, term, opts \\ []) do
     searcher = Keyword.get(opts, :searcher, &Search.search/2)
 
-    project_id
-    |> searcher.(term)
-    |> format()
+    case searcher.(project_id, term) do
+      {:error, reason} ->
+        Logger.warning(
+          "Factory.Memory.Context: memory search failed (#{inspect(reason)}), " <>
+            "dispatching without a context block"
+        )
+
+        nil
+
+      {:ok, chunks} ->
+        format(chunks)
+
+      chunks when is_list(chunks) ->
+        format(chunks)
+    end
   end
 
   @doc """
