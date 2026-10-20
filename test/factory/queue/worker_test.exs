@@ -364,6 +364,88 @@ defmodule Factory.Queue.WorkerTest do
       assert count_usages(task.id) == 0
     end
 
+    @tag :capture_log
+    test "an exception BEFORE the agent answers releases the task and re-raises",
+         %{project: project} do
+      task = task!(project, %{status: :in_progress, attempts: 1})
+
+      # A ghost agent is already registered under the SAME task id, so the Registry
+      # (`keys: :unique`) refuses the second registration and the `{:ok, _pid} = ...` match in
+      # `run_agent/2` — in the job process, not the monitored one — raises.
+      {:ok, _ghost} =
+        AgentSupervisor.start_agent(task.id, :ghost, fn -> Process.sleep(:infinity) end)
+
+      on_exit(fn -> AgentSupervisor.stop_agent(task.id) end)
+
+      assert_raise MatchError, fn -> Worker.execute(task.id, :builder) end
+
+      # It left `in_progress` through the SAME destination a builder always uses (it never
+      # judges, only hands over to the verifier), and the next step is already enqueued.
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+      assert_enqueued(worker: Worker, args: %{task_id: task.id, role: "verifier"})
+
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.outcome == "error"
+    end
+
+    for {role, status, attempts, expected, enqueued?} <- [
+          {:verifier, :in_testing, 3, :blocked, false},
+          {:verifier, :in_testing, 2, :in_progress, true},
+          {:reviewer, :in_review, 3, :blocked, false},
+          {:reviewer, :in_review, 2, :in_progress, true}
+        ] do
+      @exception_role role
+      @exception_status status
+      @exception_attempts attempts
+      @exception_expected expected
+      @exception_enqueued enqueued?
+
+      @tag :capture_log
+      test "exception in the #{role} with attempts: #{attempts} -> #{expected}#{if enqueued?, do: ", builder enqueued", else: ", no new builder enqueued"}",
+           %{project: project} do
+        task = task!(project, %{status: @exception_status, attempts: @exception_attempts})
+
+        {:ok, _ghost} =
+          AgentSupervisor.start_agent(task.id, :ghost, fn -> Process.sleep(:infinity) end)
+
+        on_exit(fn -> AgentSupervisor.stop_agent(task.id) end)
+
+        assert_raise MatchError, fn -> Worker.execute(task.id, @exception_role) end
+
+        assert Repo.get!(TaskSchema, task.id).status == @exception_expected
+
+        args = %{task_id: task.id, role: "builder"}
+
+        if @exception_enqueued,
+          do: assert_enqueued(worker: Worker, args: args),
+          else: refute_enqueued(worker: Worker, args: args)
+      end
+    end
+
+    test "a REVIEWER failing on conformance with attempts: 3 -> blocked, no new builder enqueued",
+         %{project: project} do
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(
+              blocks: [
+                report("[conformance] nonconforming — built search, the task asked for sorting")
+              ],
+              stop_reason: :tool_use
+            ),
+            Fake.response()
+          ]
+        )
+
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{status: :in_review, attempts: 3})
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert Repo.get!(TaskSchema, task.id).status == :blocked
+      refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
     test "BUILDER hitting a quota wall: not moved to in_testing, attempts unchanged, redispatchable",
          %{project: project} do
       reopens_at = DateTime.add(DateTime.utc_now(), 120, :second)

@@ -32,6 +32,12 @@ defmodule Factory.Queue.Worker do
     * `reviewer` — conformance from the structured reports
       (`Factory.Gates.Reviewer.parse_conformance/1`); findings from both the reports and the
       agent's message text, deduplicated; judged by `Factory.Gates.Reviewer.judge/2`.
+
+  A failed verifier or reviewer sends the task back to `in_progress` only while attempts remain;
+  once `Factory.Rework.Ladder.max_attempts/0` is reached it goes to `blocked` instead, and no
+  builder is enqueued. The same rule applies when the work raises before the agent answers: the
+  task leaves its state through the destination a failed judgement would use, and the exception
+  is re-raised so Oban still records it.
   """
 
   use Oban.Worker, queue: :builder, max_attempts: 1
@@ -47,6 +53,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Gates.Verifier
   alias Factory.Provider
   alias Factory.Repo
+  alias Factory.Rework.Ladder
   alias Factory.Tasks.Scheduler
   alias Factory.Tasks.Task
   alias Factory.Tasks.Transition
@@ -150,23 +157,32 @@ defmodule Factory.Queue.Worker do
     task = load(task_id)
     _ = ensure_in_progress(task, role)
 
-    case run_agent(task, role) do
-      {:finished, summary} ->
-        if wall?(summary) do
-          hold(task, role, summary)
-        else
-          finish(task, role, summary)
-        end
+    try do
+      case run_agent(task, role) do
+        {:finished, summary} ->
+          if wall?(summary) do
+            hold(task, role, summary)
+          else
+            finish(task, role, summary)
+          end
 
-      {:dead, reason} ->
-        # Death in flight: the task stays `in_progress` (already dispatchable), so returning
-        # to the queue needs no new transition, only the reason recorded.
-        Logger.warning(
-          "queue: #{role} agent of task #{task_id} died (#{inspect(reason)}); " <>
-            "returned to the queue"
-        )
+        {:dead, reason} ->
+          # Death in flight: the task stays `in_progress` (already dispatchable), so returning
+          # to the queue needs no new transition, only the reason recorded.
+          Logger.warning(
+            "queue: #{role} agent of task #{task_id} died (#{inspect(reason)}); " <>
+              "returned to the queue"
+          )
 
-        :ok
+          :ok
+      end
+    rescue
+      # An exception BEFORE the agent answered (starting the agent) runs in the Oban job
+      # process. Without this the job is discarded (`max_attempts: 1`) and the task stays where
+      # it was, with nothing left to dispatch it again.
+      exception ->
+        recover_from_exception(task, role, exception, __STACKTRACE__)
+        reraise exception, __STACKTRACE__
     end
   end
 
@@ -309,12 +325,12 @@ defmodule Factory.Queue.Worker do
       |> Criteria.run(task.project.path)
       |> Verifier.judge()
 
-    {if_approved(verdict.approved, :in_review), verdict.reason}
+    {if_approved(verdict.approved, :in_review, task), verdict.reason}
   end
 
   # The same formatted reports feed conformance and findings; `Enum.uniq/1` makes a finding
   # repeated in both sources count once.
-  defp judge(:reviewer, _task, summary) do
+  defp judge(:reviewer, task, summary) do
     reports = ReportResult.format_reports(Map.get(summary, :reports, []))
     conformance = Reviewer.parse_conformance(reports)
 
@@ -324,11 +340,43 @@ defmodule Factory.Queue.Worker do
       )
 
     verdict = Reviewer.judge(conformance, findings)
-    {if_approved(verdict.approved, :done), verdict.reason}
+    {if_approved(verdict.approved, :done, task), verdict.reason}
   end
 
-  defp if_approved(true, target), do: target
-  defp if_approved(false, _target), do: :in_progress
+  defp if_approved(true, target, _task), do: target
+
+  # Attempts exhausted: block instead of going back to `in_progress`; `maybe_enqueue/3` enqueues
+  # nothing because `blocked` has no role.
+  defp if_approved(false, _target, task) do
+    if task.attempts >= Ladder.max_attempts(), do: :blocked, else: :in_progress
+  end
+
+  # Where an exception takes the task is the same destination a failed judgement uses for the
+  # role, including blocking once attempts are exhausted.
+  defp error_destination(:builder, _task), do: :in_testing
+  defp error_destination(:verifier, task), do: if_approved(false, :in_progress, task)
+  defp error_destination(:reviewer, task), do: if_approved(false, :in_progress, task)
+
+  defp recover_from_exception(task, role, exception, stacktrace) do
+    report = Exception.format(:error, exception, stacktrace)
+
+    Logger.error(
+      "queue: task #{task.id} (#{role}) raised before completing the dispatch: " <> report
+    )
+
+    opts = [role: Atom.to_string(role), outcome: "error", report: report]
+
+    case dispatch(task.id, error_destination(role, task), opts) do
+      {:ok, _} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "queue: task #{task.id} (#{role}) did not leave its state after an exception: " <>
+            inspect(reason)
+        )
+    end
+  end
 
   # What the engine observed, merged with what the agent reported via `report_result`.
   defp cycle_report(role, summary) do
