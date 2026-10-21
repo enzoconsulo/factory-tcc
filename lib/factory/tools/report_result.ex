@@ -15,6 +15,11 @@ defmodule Factory.Tools.ReportResult do
   (`start_collector/0`, `append/2`); the caller reads them with `reports/1` after the loop,
   merges them with `format_reports/1` and passes the text as the report of the same
   transaction that records the cycle. If the agent dies mid-loop, nothing is persisted.
+
+  The `claude` CLI has no native equivalent of this tool, so the collector stays empty under
+  `Factory.Provider.ClaudeCLI`. The report then travels as text: the agent ends its FINAL
+  answer with a fenced `report_result` block holding the same JSON the tool would take, and
+  `extract_from_text/1` reads it. The queue falls back to it only when the collector is empty.
   """
 
   import Ecto.Query, only: [from: 2]
@@ -23,8 +28,11 @@ defmodule Factory.Tools.ReportResult do
   alias Factory.Repo
   alias Factory.Tasks.Cycle
 
-  # An explicit allowlist: it refuses what nobody foresaw.
-  @accepted_fields ~w[summary files commands commit blocker]a
+  # An explicit allowlist: it refuses what nobody foresaw. `levels` is the per-criterion label
+  # the checker of the generic track produces: `[%{"criterion" => text, "level" => "inspected" |
+  # "judged", "passed" => boolean, "evidence" => text}]`. It is opaque here; only
+  # `Factory.Gates.Verifier.judge_generic/3` reads its structure.
+  @accepted_fields ~w[summary files commands commit blocker levels]a
 
   # Fields that belong to the system, named so the warning can say which one was dropped.
   @system_fields ~w[status attempts outcome cycle number approved done]a
@@ -78,6 +86,45 @@ defmodule Factory.Tools.ReportResult do
   @doc "The accepted reports in the collector, in call order."
   @spec reports(pid()) :: [map()]
   def reports(collector), do: Agent.get(collector, & &1)
+
+  @fenced_block ~r/```report_result(.*?)```/s
+
+  @doc """
+  Reads the LAST fenced `report_result` block of a free text — the form an agent uses when the
+  native tool does not exist.
+
+  The block JSON goes through the same rules as `split/1`. Returns the reports in the shape of
+  `reports/1` (zero or one element) and the warnings. A missing block or invalid JSON yields
+  `{[], [warning]}`, never an error.
+  """
+  @spec extract_from_text(String.t()) :: {[map()], [String.t()]}
+  def extract_from_text(text) when is_binary(text) do
+    case last_fenced_block(text) do
+      nil -> {[], ["no `report_result` block found in the agent text"]}
+      raw -> parse_fenced_block(raw)
+    end
+  end
+
+  defp last_fenced_block(text) do
+    case Regex.scan(@fenced_block, text, capture: :all_but_first) do
+      [] -> nil
+      captures -> captures |> List.last() |> List.first()
+    end
+  end
+
+  defp parse_fenced_block(raw) do
+    case raw |> String.trim() |> Jason.decode() do
+      {:ok, %{} = reported} ->
+        {accepted, warnings} = split(reported)
+        {[accepted], warnings}
+
+      {:ok, _not_an_object} ->
+        {[], ["the `report_result` block is not a JSON object"]}
+
+      {:error, _reason} ->
+        {[], ["the `report_result` block is not valid JSON"]}
+    end
+  end
 
   @doc "Stops the collector. Call it after reading `reports/1`."
   @spec stop_collector(pid()) :: :ok
