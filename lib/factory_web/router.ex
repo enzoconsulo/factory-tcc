@@ -19,6 +19,7 @@ defmodule FactoryWeb.Router do
 
     get "/", PageController, :home
     live "/board", BoardLive
+    live "/projects/new", NewProjectLive
     live "/console", ConsoleLive
   end
 

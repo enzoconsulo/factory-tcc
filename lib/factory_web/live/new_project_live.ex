@@ -1,0 +1,151 @@
+defmodule FactoryWeb.NewProjectLive do
+  @moduledoc """
+  A form that creates a project through the same entry point as the command line,
+  `Mix.Tasks.Factory.Plan.plan/3`.
+
+  Planning runs in `start_async/3` because under the real provider it takes minutes; the page
+  shows "Planning…" meanwhile without blocking the LiveView. Success navigates to the new
+  project's page; an error shows the reason and keeps the form filled in.
+
+  It does not enable the autopilot: that stays an explicit decision on the project page
+  (`Components.Autopilot`), with both caps.
+  """
+
+  use FactoryWeb, :live_view
+
+  alias Mix.Tasks.Factory.Plan
+
+  @name_regex ~r/^[a-z0-9]+(-[a-z0-9]+)*$/
+
+  @impl true
+  def mount(_params, _session, socket) do
+    {:ok, assign(socket, form: empty_form(), error: nil, planning?: false)}
+  end
+
+  defp empty_form do
+    to_form(%{"name" => "", "domain" => "software", "request" => ""}, as: :new_project)
+  end
+
+  @impl true
+  def handle_event("create", %{"new_project" => params}, socket) do
+    case validate(params) do
+      :ok ->
+        %{"name" => name, "domain" => domain, "request" => request} = params
+        domain = normalize_domain(domain)
+
+        {:noreply,
+         socket
+         |> assign(error: nil, planning?: true, form: to_form(params, as: :new_project))
+         |> start_async(:plan, fn -> Plan.plan(request, name, domain: domain) end)}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, error: reason, form: to_form(params, as: :new_project))}
+    end
+  end
+
+  defp validate(%{"name" => name, "request" => request}) do
+    cond do
+      not Regex.match?(@name_regex, name) ->
+        {:error, "name must be a slug: lowercase letters, digits and hyphens"}
+
+      String.trim(request) == "" ->
+        {:error, "request cannot be empty"}
+
+      true ->
+        :ok
+    end
+  end
+
+  @impl true
+  def handle_async(:plan, {:ok, {:ok, report}}, socket) do
+    {:noreply, push_navigate(socket, to: ~p"/board?project_id=#{report.project.id}")}
+  end
+
+  def handle_async(:plan, {:ok, {:error, reason}}, socket) do
+    {:noreply, assign(socket, error: readable(reason), planning?: false)}
+  end
+
+  def handle_async(:plan, {:exit, reason}, socket) do
+    {:noreply, assign(socket, error: readable(reason), planning?: false)}
+  end
+
+  defp readable({:domain_mismatch, stored, requested}),
+    do:
+      "this project already exists with domain #{stored}, different from the request (#{requested})"
+
+  defp readable({:provider, reason}), do: "the provider failed: #{inspect(reason)}"
+  defp readable(reason), do: inspect(reason)
+
+  # A blank domain (the pre-filled field cleared by the user) means "not given": keep the
+  # "software" default instead of persisting an empty string, which would route the project to
+  # the generic track.
+  defp normalize_domain(domain) do
+    case String.trim(domain) do
+      "" -> "software"
+      _ -> domain
+    end
+  end
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <Layouts.app flash={@flash}>
+      <div class="mx-auto max-w-2xl px-4 py-8">
+        <.header>
+          New project
+          <:subtitle>Describe the request; planning runs in the background.</:subtitle>
+        </.header>
+
+        <.form
+          for={@form}
+          id="new-project-form"
+          phx-submit="create"
+          class="mt-6 flex flex-col gap-2"
+        >
+          <.input
+            field={@form[:name]}
+            type="text"
+            label="Name"
+            placeholder="my-project"
+            disabled={@planning?}
+            required
+          />
+          <.input
+            field={@form[:domain]}
+            type="text"
+            label="Domain"
+            list="domain-suggestions"
+            disabled={@planning?}
+          />
+          <datalist id="domain-suggestions">
+            <option value="presentation" />
+            <option value="document" />
+            <option value="data" />
+          </datalist>
+          <.input
+            field={@form[:request]}
+            type="textarea"
+            label="Request"
+            rows="6"
+            disabled={@planning?}
+            required
+          />
+
+          <button
+            type="submit"
+            id="new-project-create"
+            class="btn btn-primary mt-2 self-start"
+            disabled={@planning?}
+          >
+            {if @planning?, do: "Planning…", else: "Create"}
+          </button>
+        </.form>
+
+        <p :if={@error} id="new-project-error" class="mt-3 text-sm text-error">
+          {@error}
+        </p>
+      </div>
+    </Layouts.app>
+    """
+  end
+end

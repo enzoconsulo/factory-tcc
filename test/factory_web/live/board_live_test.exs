@@ -3,6 +3,7 @@ defmodule FactoryWeb.BoardLiveTest do
 
   import Phoenix.LiveViewTest
 
+  alias Factory.Agents.Supervisor, as: AgentSupervisor
   alias Factory.Events
   alias Factory.Projects.Project
   alias Factory.Projects.Specialist
@@ -88,6 +89,19 @@ defmodule FactoryWeb.BoardLiveTest do
     end
   end
 
+  describe "project list" do
+    test "the accumulated cost of the project card sits inside a whitespace-nowrap element",
+         %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :in_progress})
+      spend(task, Decimal.new("0.00"))
+
+      {:ok, view, _html} = live(conn, ~p"/board")
+
+      assert has_element?(view, "#project-#{project.id} .whitespace-nowrap", "US$ 0.00")
+    end
+  end
+
   describe "unknown project" do
     test "shows a readable error state", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/board?project_id=999999")
@@ -150,6 +164,41 @@ defmodule FactoryWeb.BoardLiveTest do
       assert render_async(view) =~ "0.42"
     end
 
+    test "formats the cost with 2 decimals, never the raw Decimal", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :in_progress})
+      spend(task, Decimal.new("0.412024"))
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+
+      html = render_async(view)
+
+      assert html =~ "US$ 0.41"
+      refute html =~ "0.412024"
+    end
+
+    test "the task card cost sits inside a whitespace-nowrap element", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :in_progress})
+      spend(task, Decimal.new("0.00"))
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      render_async(view)
+
+      assert has_element?(view, "#task-#{task.id} .whitespace-nowrap", "US$ 0.00")
+    end
+
+    test "the project total cost sits inside a whitespace-nowrap element", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :in_progress})
+      spend(task, Decimal.new("0.00"))
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      render_async(view)
+
+      assert has_element?(view, "#board-total-cost .whitespace-nowrap", "US$ 0.00")
+    end
+
     test "a transition emitted on the bus updates the screen without reloading", %{conn: conn} do
       project = project_fixture()
       task = task_fixture(project, %{status: :backlog})
@@ -169,6 +218,40 @@ defmodule FactoryWeb.BoardLiveTest do
 
       assert has_element?(view, "#column-backlog .badge", "0")
       assert has_element?(view, "#column-ready .badge", "1")
+    end
+  end
+
+  describe "operation bar" do
+    test "renders the autopilot (form with spend cap and maximum rounds) and the queue control",
+         %{conn: conn} do
+      project = project_fixture()
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      render_async(view)
+
+      assert has_element?(view, "#autopilot-form-#{project.id}")
+      assert has_element?(view, "input[name='autopilot[spend_cap]']")
+      assert has_element?(view, "input[name='autopilot[max_rounds]']")
+      assert has_element?(view, "#queues-status")
+    end
+
+    test "an in_progress task with an agent in flight shows the stop button", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :in_progress})
+
+      {:ok, pid} =
+        AgentSupervisor.start_agent(task.id, :builder, fn ->
+          receive do
+            :finish -> :ok
+          end
+        end)
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      render_async(view)
+
+      assert has_element?(view, "#controls-stop-#{task.id}")
+
+      send(pid, :finish)
     end
   end
 end

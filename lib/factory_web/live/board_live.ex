@@ -1,14 +1,26 @@
 defmodule FactoryWeb.BoardLive do
   @moduledoc """
-  The factory's main screen: a project's tasks grouped by the six pipeline states plus
-  `blocked`, live.
+  The factory's main screen: the project list and, inside a project, the board in columns
+  plus the operation bar, live.
 
   "Live" means no polling: `mount/3` subscribes to `Factory.Events` and `handle_info/2`
   reloads only when a task changes state. The screen reads the same database the engine
   writes.
 
-  Without `?project_id=` it lists the projects to choose from; with an unknown or malformed
-  `project_id` it shows a readable error instead of crashing.
+  Without `?project_id=` it shows a card per project to choose from; with an unknown or
+  malformed `project_id` it shows a readable error instead of crashing.
+
+  ## The operation bar
+
+  The project page mounts `Components.Autopilot` (enable/disable with the two caps, what has
+  been consumed, the stop reason) next to `Components.Queues` (pause/resume the Oban queues).
+  Neither adds a mechanism: each only calls the module that already decides
+  (`Factory.Autopilot.Server`, `Oban`).
+
+  ## Horizontal scroll, not vertical
+
+  The columns are a fixed-width row inside an `overflow-x-auto` container, so the page height
+  does not grow with the number of columns; only the board scrolls.
   """
 
   use FactoryWeb, :live_view
@@ -19,6 +31,7 @@ defmodule FactoryWeb.BoardLive do
   alias Factory.Projects.Project
   alias Factory.Repo
   alias Factory.Tasks.Task
+  alias FactoryWeb.Components
   alias Phoenix.LiveView.AsyncResult
 
   @columns Task.states() ++ [:blocked]
@@ -32,6 +45,10 @@ defmodule FactoryWeb.BoardLive do
     done: "Done",
     blocked: "Blocked"
   }
+
+  # States where the task may have an agent in flight or partial work to resume: the ones
+  # `Components.Controls` knows how to operate.
+  @states_with_controls [:in_progress, :in_testing, :in_review]
 
   @doc "The board columns, in pipeline order, with `blocked` last."
   @spec columns() :: [atom()]
@@ -73,7 +90,7 @@ defmodule FactoryWeb.BoardLive do
   end
 
   def handle_params(_params, _uri, socket) do
-    {:noreply, assign(socket, page: :select, project: nil, projects: Repo.all(Project))}
+    {:noreply, assign(socket, page: :select, project: nil, projects: project_summaries())}
   end
 
   @impl true
@@ -142,11 +159,69 @@ defmodule FactoryWeb.BoardLive do
       status: task.status,
       attempts: task.attempts,
       specialist: task.specialist && task.specialist.name,
-      cost_usd: Map.get(costs, task.id, Decimal.new(0))
+      cost_usd: Map.get(costs, task.id, Decimal.new(0)),
+      controls?: task.status in @states_with_controls
     }
   end
 
   defp label(state), do: Map.get(@labels, state, to_string(state))
+
+  defp total_cost(columns) do
+    Enum.reduce(columns, Decimal.new(0), fn {_state, tasks}, acc ->
+      Enum.reduce(tasks, acc, &Decimal.add(&2, &1.cost_usd))
+    end)
+  end
+
+  # One helper for every place that shows cost: two decimals, never a raw `Decimal`.
+  defp format_usd(value) do
+    value
+    |> Decimal.round(2)
+    |> Decimal.to_string(:normal)
+  end
+
+  # ----- project list (page `:select`) -----
+
+  defp project_summaries do
+    counts = counts_per_project()
+    costs = costs_per_project()
+
+    Repo.all(from(p in Project, order_by: [asc: p.name]))
+    |> Enum.map(fn project ->
+      %{
+        id: project.id,
+        name: project.name,
+        domain: project.domain,
+        counts: Map.get(counts, project.id, %{}),
+        cost_usd: Map.get(costs, project.id, Decimal.new(0))
+      }
+    end)
+  end
+
+  defp counts_per_project do
+    Repo.all(
+      from(t in Task,
+        group_by: [t.project_id, t.status],
+        select: {t.project_id, t.status, count(t.id)}
+      )
+    )
+    |> Enum.group_by(fn {project_id, _status, _n} -> project_id end, fn {_, status, n} ->
+      {status, n}
+    end)
+    |> Map.new(fn {project_id, pairs} -> {project_id, Map.new(pairs)} end)
+  end
+
+  defp costs_per_project do
+    Repo.all(
+      from(t in Task,
+        left_join: c in assoc(t, :cycles),
+        left_join: d in assoc(c, :dispatches),
+        left_join: u in assoc(d, :usages),
+        group_by: t.project_id,
+        select: {t.project_id, coalesce(sum(u.cost_usd), 0)}
+      )
+    )
+    |> Map.new()
+  end
 
   @impl true
   def render(assigns) do
@@ -155,25 +230,49 @@ defmodule FactoryWeb.BoardLive do
       <div class="mx-auto max-w-7xl px-4 py-8">
         <.header>
           Task board
-          <:subtitle>{if @project, do: @project.name, else: "Select a project"}</:subtitle>
+          <:subtitle>
+            {if @project, do: "#{@project.name} · #{@project.domain}", else: "Select a project"}
+          </:subtitle>
+          <:actions :if={@page == :select}>
+            <.button navigate={~p"/projects/new"} variant="primary" id="new-project-link">
+              New project
+            </.button>
+          </:actions>
         </.header>
 
-        <div
-          :if={@page == :select}
-          id="board-empty"
-          class="mt-6 rounded-lg border border-dashed border-base-300 p-8 text-center"
-        >
-          <p class="text-base-content/70">No project selected.</p>
-          <p :if={@projects == []} class="mt-2 text-sm text-base-content/50">
+        <div :if={@page == :select} id="board-empty" class="mt-6">
+          <p
+            :if={@projects == []}
+            class="rounded-lg border border-dashed border-base-300 p-8 text-center text-base-content/70"
+          >
             There are no projects yet.
           </p>
-          <ul :if={@projects != []} class="mt-4 flex flex-col items-center gap-2">
-            <li :for={project <- @projects}>
-              <.link navigate={~p"/board?project_id=#{project.id}"} class="link link-primary">
-                {project.name}
-              </.link>
-            </li>
-          </ul>
+          <div
+            :if={@projects != []}
+            id="project-list"
+            class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
+          >
+            <.link
+              :for={project <- @projects}
+              navigate={~p"/board?project_id=#{project.id}"}
+              id={"project-#{project.id}"}
+              class="block rounded-lg border border-base-300 bg-base-100 p-4 transition-colors hover:border-primary"
+            >
+              <div class="flex items-center justify-between">
+                <span class="font-semibold">{project.name}</span>
+                <span class="font-mono text-xs text-base-content/60">{project.domain}</span>
+              </div>
+              <div class="mt-2 flex flex-wrap gap-1">
+                <span :for={state <- columns()} class="badge badge-sm badge-neutral">
+                  {label(state)}: {Map.get(project.counts, state, 0)}
+                </span>
+              </div>
+              <p class="mt-2 text-xs text-base-content/70">
+                Accumulated cost:
+                <span class="whitespace-nowrap">US$ {format_usd(project.cost_usd)}</span>
+              </p>
+            </.link>
+          </div>
         </div>
 
         <div
@@ -198,29 +297,51 @@ defmodule FactoryWeb.BoardLive do
               Could not load the tasks.
             </div>
           </:failed>
-          <div
-            id="board-columns"
-            class="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7"
-          >
-            <div
-              :for={{state, tasks} <- columns}
-              id={"column-#{state}"}
-              class="rounded-lg border border-base-300 bg-base-100 p-3"
-            >
-              <div class="mb-3 flex items-center justify-between">
-                <h3 class="text-sm font-semibold uppercase tracking-wide">{label(state)}</h3>
-                <span class="badge badge-neutral">{length(tasks)}</span>
-              </div>
-              <p :if={tasks == []} class="text-xs text-base-content/50">No tasks</p>
+
+          <div id="operation-bar" class="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <.live_component
+              module={Components.Autopilot}
+              id={"autopilot-#{@project.id}"}
+              project_id={@project.id}
+            />
+            <.live_component module={Components.Queues} id="queues" />
+          </div>
+
+          <p id="board-total-cost" class="mt-4 text-xs text-base-content/70">
+            Total project cost:
+            <span class="whitespace-nowrap">US$ {format_usd(total_cost(columns))}</span>
+          </p>
+
+          <div id="board-columns" class="mt-6 overflow-x-auto">
+            <div class="flex gap-4 pb-2">
               <div
-                :for={task <- tasks}
-                id={"task-#{task.id}"}
-                class="mb-2 rounded border border-base-200 p-2 text-sm last:mb-0"
+                :for={{state, tasks} <- columns}
+                id={"column-#{state}"}
+                class="w-64 flex-none rounded-lg border border-base-300 bg-base-100 p-3"
               >
-                <div class="font-mono text-xs font-semibold">{task.code}</div>
-                <div class="truncate">{task.title}</div>
-                <div class="mt-1 text-xs text-base-content/60">
-                  attempts: {task.attempts} · {task.specialist || "no specialist"} · US$ {task.cost_usd}
+                <div class="mb-3 flex items-center justify-between">
+                  <h3 class="text-sm font-semibold uppercase tracking-wide">{label(state)}</h3>
+                  <span class="badge badge-neutral">{length(tasks)}</span>
+                </div>
+                <p :if={tasks == []} class="text-xs text-base-content/50">No tasks</p>
+                <div
+                  :for={task <- tasks}
+                  id={"task-#{task.id}"}
+                  class="mb-2 rounded border border-base-200 p-2 text-sm last:mb-0"
+                >
+                  <div class="font-mono text-xs font-semibold">{task.code}</div>
+                  <div class="truncate">{task.title}</div>
+                  <div class="mt-1 text-xs text-base-content/60">
+                    attempts: {task.attempts} · {task.specialist || "no specialist"} ·
+                    <span class="whitespace-nowrap">US$ {format_usd(task.cost_usd)}</span>
+                  </div>
+                  <div :if={task.controls?} class="mt-2">
+                    <.live_component
+                      module={Components.Controls}
+                      id={"controls-#{task.id}"}
+                      task_id={task.id}
+                    />
+                  </div>
                 </div>
               </div>
             </div>

@@ -104,17 +104,20 @@ defmodule FactoryWeb.ConsoleLive do
 
   defp refresh_costs(socket), do: assign(socket, costs: costs_per_task())
 
+  # The project is joined because task codes repeat across projects.
   defp costs_per_task do
     Repo.all(
       from(t in Task,
+        join: p in assoc(t, :project),
         join: c in assoc(t, :cycles),
         join: d in assoc(c, :dispatches),
         join: u in assoc(d, :usages),
-        group_by: [t.id, t.code, t.title],
+        group_by: [t.id, t.code, t.title, p.name],
         select: %{
           task_id: t.id,
           code: t.code,
           title: t.title,
+          project: p.name,
           input_tokens: sum(u.input_tokens),
           cache_write_tokens: sum(u.cache_write_tokens),
           cache_read_tokens: sum(u.cache_read_tokens),
@@ -124,6 +127,36 @@ defmodule FactoryWeb.ConsoleLive do
         order_by: [desc: sum(u.cost_usd)]
       )
     )
+  end
+
+  # Thousands separator (comma) for integer token counts.
+  defp format_integer(nil), do: "0"
+
+  defp format_integer(value) do
+    value
+    |> Integer.to_string()
+    |> group_thousands()
+  end
+
+  # "US$ 0.60": two fixed decimals and a thousands separator, so the cost does not run into
+  # its neighbours.
+  defp format_cost(nil), do: "US$ 0.00"
+
+  defp format_cost(value) do
+    [integer_part, decimal_part] =
+      value
+      |> Decimal.round(2)
+      |> Decimal.to_string(:normal)
+      |> String.split(".")
+
+    "US$ " <> group_thousands(integer_part) <> "." <> decimal_part
+  end
+
+  defp group_thousands(digits) do
+    digits
+    |> String.reverse()
+    |> String.replace(~r/(\d{3})(?=\d)/, "\\1,")
+    |> String.reverse()
   end
 
   defp quota_now do
@@ -232,32 +265,46 @@ defmodule FactoryWeb.ConsoleLive do
           <p :if={@costs == []} id="cost-empty" class="text-xs text-base-content/50">
             No spend recorded yet.
           </p>
-          <table :if={@costs != []} class="w-full text-left text-xs">
-            <thead>
-              <tr class="text-base-content/60">
-                <th class="pb-2">Task</th>
-                <th class="pb-2">Input</th>
-                <th class="pb-2">Cache write</th>
-                <th class="pb-2">Cache read</th>
-                <th class="pb-2">Output</th>
-                <th class="pb-2">Cost (US$)</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                :for={row <- @costs}
-                id={"cost-#{row.task_id}"}
-                class="border-t border-base-200"
-              >
-                <td class="py-1 font-mono">{row.code} — {row.title}</td>
-                <td class="py-1">{row.input_tokens}</td>
-                <td class="py-1">{row.cache_write_tokens}</td>
-                <td class="py-1">{row.cache_read_tokens}</td>
-                <td class="py-1">{row.output_tokens}</td>
-                <td class="py-1">{row.cost_usd}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div :if={@costs != []} class="overflow-x-auto">
+            <table class="w-full text-left text-xs">
+              <thead>
+                <tr class="text-base-content/60">
+                  <th class="pb-2">Task</th>
+                  <th class="pb-2">Project</th>
+                  <th class="pb-2 text-right">Input</th>
+                  <th class="pb-2 text-right">Cache write</th>
+                  <th class="pb-2 text-right">Cache read</th>
+                  <th class="pb-2 text-right">Output</th>
+                  <th class="pb-2 text-right">Cost</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  :for={row <- @costs}
+                  id={"cost-#{row.task_id}"}
+                  class="border-t border-base-200"
+                >
+                  <td class="py-1 whitespace-nowrap font-mono">{row.code} — {row.title}</td>
+                  <td class="py-1 whitespace-nowrap">{row.project}</td>
+                  <td class="py-1 text-right font-mono tabular-nums">
+                    {format_integer(row.input_tokens)}
+                  </td>
+                  <td class="py-1 text-right font-mono tabular-nums">
+                    {format_integer(row.cache_write_tokens)}
+                  </td>
+                  <td class="py-1 text-right font-mono tabular-nums">
+                    {format_integer(row.cache_read_tokens)}
+                  </td>
+                  <td class="py-1 text-right font-mono tabular-nums">
+                    {format_integer(row.output_tokens)}
+                  </td>
+                  <td class="py-1 text-right font-mono tabular-nums">
+                    {format_cost(row.cost_usd)}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     </Layouts.app>

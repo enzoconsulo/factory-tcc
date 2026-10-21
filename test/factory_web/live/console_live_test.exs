@@ -3,6 +3,9 @@ defmodule FactoryWeb.ConsoleLiveTest do
   The "in flight" list comes from the `Registry` and disappears when the agent finishes, cost
   is shown PER TASK with the cache split, and the quota wall appears (and disappears) from
   events, without depending on `Factory.Quota` running.
+
+  The layout has its own header with navigation to `/board` and `/console` (nothing left of
+  the Phoenix generator), and the cost table has a Project column and formatted numbers.
   """
 
   use FactoryWeb.ConnCase
@@ -71,6 +74,18 @@ defmodule FactoryWeb.ConsoleLiveTest do
     end
   end
 
+  describe "layout" do
+    test "shows its own header and nothing left of the Phoenix generator", %{conn: conn} do
+      {:ok, view, html} = live(conn, ~p"/console")
+
+      assert html =~ "Factory"
+      assert has_element?(view, ~s(a[href="/board"]))
+      assert has_element?(view, ~s(a[href="/console"]))
+      refute html =~ "Get Started"
+      refute html =~ "phoenixframework.org"
+    end
+  end
+
   describe "in flight" do
     test "comes from the Registry and disappears when the agent finishes", %{conn: conn} do
       project = project_fixture()
@@ -119,9 +134,11 @@ defmodule FactoryWeb.ConsoleLiveTest do
 
       html = render(view)
       assert html =~ task.code
+      assert html =~ project.name
       assert html =~ "321"
-      assert html =~ "4500"
-      assert html =~ "0.1234"
+      assert html =~ "1,000"
+      assert html =~ "4,500"
+      assert html =~ "US$ 0.12"
     end
 
     test "shows the empty state when no task has spent anything", %{conn: conn} do

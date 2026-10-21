@@ -24,7 +24,7 @@
           }
         };
         if (!document.documentElement.hasAttribute("data-theme")) {
-          setTheme(localStorage.getItem("phx:theme") || "system");
+          setTheme(localStorage.getItem("phx:theme") || "dark");
         }
         window.addEventListener("storage", (e) => e.key === "phx:theme" && setTheme(e.newValue || "system"));
         window.addEventListener("phx:set-theme", (e) => setTheme(e.target.dataset.phxTheme));
@@ -34,6 +34,21 @@
             document.documentElement.setAttribute("data-theme", systemTheme());
           }
         });
+      })();
+    </script>
+    <script>
+      (() => {
+        const highlightNav = () => {
+          document.querySelectorAll("[data-nav-href]").forEach((link) => {
+            if (link.getAttribute("data-nav-href") === window.location.pathname) {
+              link.setAttribute("aria-current", "page");
+            } else {
+              link.removeAttribute("aria-current");
+            }
+          });
+        };
+        document.addEventListener("DOMContentLoaded", highlightNav);
+        window.addEventListener("phx:page-loading-stop", highlightNav);
       })();
     </script>
   </head>
