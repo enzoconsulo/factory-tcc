@@ -190,6 +190,13 @@ try {
         & mix do ecto.create --quiet + ecto.migrate --quiet
         if ($LASTEXITCODE -ne 0) { Fail "Creating/migrating the database failed."; exit 1 }
         Ok "Database migrated"
+        # Without the built CSS the first page renders unstyled while tailwind downloads.
+        if (-not (Test-Path "priv/static/assets/css/app.css")) {
+            Step "Building the assets (first time)..."
+            & mix do assets.setup + assets.build
+            if ($LASTEXITCODE -ne 0) { Fail "Building the assets failed."; exit 1 }
+            Ok "Assets built"
+        }
     }
 
     # ------------------------------------------------------- 5. serve
