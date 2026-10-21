@@ -3,9 +3,10 @@ defmodule FactoryWeb.Components.Autopilot do
   The autopilot control in the UI: the toggle, the two mandatory caps, how much of each has
   been used and, while sleeping, the rearm time.
 
-  It is only a view over `Factory.Autopilot.Server`; no decision lives here. `update/2` finds
-  the project's process by its stable `:global` name (`Server.name/1`) or starts one (not
-  supervised, as documented in `Server`). Enable/Disable call `Server.enable/3` and
+  It is only a view over `Factory.Autopilot.Server`; no decision lives here. `update/2` starts
+  the project's process under `Factory.Autopilot.Supervisor` or finds the one already running
+  by its stable `:global` name (`Server.name/1`). Because the process is supervised, closing the
+  page does not stop the autopilot. Enable/Disable call `Server.enable/3` and
   `Server.disable/1`.
 
   Expects `:id` and `:project_id` in the `<.live_component>` assigns.
@@ -28,13 +29,12 @@ defmodule FactoryWeb.Components.Autopilot do
   end
 
   defp ensure_process(project_id) do
-    case GenServer.whereis(Server.name(project_id)) do
-      nil ->
-        {:ok, pid} = Server.start_link(project_id: project_id)
-        pid
-
-      pid ->
-        pid
+    case DynamicSupervisor.start_child(
+           Factory.Autopilot.Supervisor,
+           {Server, project_id: project_id}
+         ) do
+      {:ok, pid} -> pid
+      {:error, {:already_started, pid}} -> pid
     end
   end
 
@@ -84,9 +84,21 @@ defmodule FactoryWeb.Components.Autopilot do
   end
 
   defp status_text(%{enabled?: false, stop_reason: nil}), do: "Disabled"
-  defp status_text(%{enabled?: false, stop_reason: reason}), do: "Stopped — #{reason}"
+
+  defp status_text(%{enabled?: false, stop_reason: reason}),
+    do: "Stopped: #{reason_text(reason)}"
+
   defp status_text(%{enabled?: true, sleeping_until: nil}), do: "Enabled"
   defp status_text(%{enabled?: true}), do: "Sleeping"
+
+  defp reason_text(:disabled), do: "autopilot turned off manually"
+  defp reason_text(:no_ready_task), do: "no task is ready"
+  defp reason_text(:replanning), do: "a task asked for replanning"
+  defp reason_text(:stalled), do: "consecutive rounds without finishing any work"
+  defp reason_text(:failure), do: "the last round failed"
+  defp reason_text(:spend_cap), do: "spend cap reached"
+  defp reason_text(:max_rounds), do: "maximum rounds reached"
+  defp reason_text(reason), do: reason |> to_string() |> String.replace("_", " ")
 
   defp status_class(%{enabled?: false, stop_reason: nil}), do: "badge-neutral"
   defp status_class(%{enabled?: false}), do: "badge-error"

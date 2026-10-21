@@ -23,6 +23,9 @@ defmodule Factory.Application do
       # The Registry must start before the Supervisor: agents register during `init/1`.
       {Registry, keys: :unique, name: Factory.Agents.Supervisor.registry()},
       Factory.Agents.Supervisor,
+      # Each project's autopilot lives under this supervisor, so closing the page that started it
+      # does not take it down. Callers find it through `Factory.Autopilot.Server.name/1`.
+      {DynamicSupervisor, strategy: :one_for_one, name: Factory.Autopilot.Supervisor},
       # Start to serve requests, typically the last entry
       FactoryWeb.Endpoint
     ]

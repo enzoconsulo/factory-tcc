@@ -205,10 +205,13 @@ defmodule Factory.Autopilot.ServerTest do
       project: project,
       directory: directory
     } do
-      task!(project, %{status: :ready, code: "T-420"})
+      task = task!(project, %{status: :ready, code: "T-420"})
 
       pid = autopilot!(project, directory)
       {:ok, _} = Server.enable(pid, 50.0, 10)
+
+      # As in production, the worker transitions the task before emitting the stop event.
+      finish!(task)
 
       public = Server.round_finished(pid, %{finished?: true})
 
@@ -262,6 +265,95 @@ defmodule Factory.Autopilot.ServerTest do
 
       public = Server.state(pid)
       assert public.rounds_done == 0
+    end
+  end
+
+  describe "the autopilot sees rework the queue re-enqueues on its own" do
+    test "an in_progress task with the rest in backlog: enabled does not stop for lack of work",
+         %{project: project, directory: directory} do
+      task!(project, %{status: :in_progress, code: "T-560"})
+      task!(project, %{status: :backlog, code: "T-561"})
+
+      pid = autopilot!(project, directory)
+      {:ok, public} = Server.enable(pid, 50.0, 10)
+
+      assert public.enabled?
+      refute public.stop_reason
+    end
+
+    test "with only backlog, blocked and done: enabled stops with :no_ready_task", %{
+      project: project,
+      directory: directory
+    } do
+      task!(project, %{status: :backlog, code: "T-562"})
+      task!(project, %{status: :blocked, code: "T-563"})
+      task!(project, %{status: :done, code: "T-564"})
+
+      pid = autopilot!(project, directory)
+      {:ok, public} = Server.enable(pid, 50.0, 10)
+
+      refute public.enabled?
+      assert public.stop_reason == :no_ready_task
+    end
+  end
+
+  describe "the spend of ANY dispatch of the project hits the cap, not only the autopilot's own" do
+    test "a dispatch_stop of another task of the SAME project adds to total_spent", %{
+      project: project,
+      directory: directory
+    } do
+      rework = task!(project, %{status: :in_progress, code: "T-570"})
+      task!(project, %{status: :backlog, code: "T-571"})
+
+      pid = autopilot!(project, directory)
+      {:ok, initial} = Server.enable(pid, 50.0, 10)
+      assert initial.enabled?
+      refute initial.stop_reason
+
+      Factory.Events.dispatch_stop(%{
+        task_id: rework.id,
+        outcome: :end_turn,
+        turns: 2,
+        spent_usd: 4.25
+      })
+
+      :sys.get_state(pid)
+
+      public = Server.state(pid)
+      assert_in_delta public.total_spent, 4.25, 0.0001
+      assert public.rounds_done == 0
+    end
+
+    test "a dispatch_stop of a task of ANOTHER project adds nothing", %{
+      project: project,
+      directory: directory
+    } do
+      task!(project, %{status: :ready, code: "T-572"})
+
+      other_project =
+        %Project{}
+        |> Project.changeset(%{
+          name: "other-project-#{System.unique_integer([:positive])}",
+          path: "C:/tmp/other-project"
+        })
+        |> Repo.insert!()
+
+      other_task = task!(other_project, %{status: :in_progress, code: "T-573"})
+
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+
+      Factory.Events.dispatch_stop(%{
+        task_id: other_task.id,
+        outcome: :end_turn,
+        turns: 1,
+        spent_usd: 99.0
+      })
+
+      :sys.get_state(pid)
+
+      public = Server.state(pid)
+      assert_in_delta public.total_spent, 0.0, 0.0001
     end
   end
 
@@ -442,6 +534,63 @@ defmodule Factory.Autopilot.ServerTest do
       refute after_state.sleeping_until
       assert after_state.enabled?
       assert Repo.get!(Task, task.id).status == :in_progress
+    end
+  end
+
+  describe "a persisted stop_reason loads without converting to an atom that is not loaded" do
+    defp write_state_with_reason(directory, project, reason_text) do
+      File.mkdir_p!(directory)
+
+      content =
+        Jason.encode!(%{
+          "enabled?" => false,
+          "spend_cap" => 50.0,
+          "max_rounds" => 10,
+          "total_spent" => 0,
+          "rounds_done" => 0,
+          "rounds_without_progress" => 0,
+          "sleeping_until" => nil,
+          "stop_reason" => reason_text,
+          "in_flight_task_id" => nil
+        })
+
+      File.write!(Path.join(directory, "#{project.id}.json"), content)
+    end
+
+    for reason <- [
+          "disabled",
+          "no_ready_task",
+          "replanning",
+          "stalled",
+          "failure",
+          "spend_cap",
+          "max_rounds"
+        ] do
+      test "known reason #{reason} loads as the right atom", %{
+        project: project,
+        directory: directory
+      } do
+        write_state_with_reason(directory, project, unquote(reason))
+
+        pid = autopilot!(project, directory)
+        loaded = Server.state(pid)
+
+        assert loaded.stop_reason == String.to_existing_atom(unquote(reason))
+      end
+    end
+
+    @tag :capture_log
+    test "an unknown reason loads as nil, without taking the process down", %{
+      project: project,
+      directory: directory
+    } do
+      write_state_with_reason(directory, project, "reason_that_never_existed_zzz")
+
+      pid = autopilot!(project, directory)
+      loaded = Server.state(pid)
+
+      assert Process.alive?(pid)
+      refute loaded.stop_reason
     end
   end
 

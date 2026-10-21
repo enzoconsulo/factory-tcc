@@ -15,12 +15,23 @@ defmodule Factory.Autopilot.Server do
 
   ## End of round: the `[:factory, :dispatch, :stop]` event
 
-  The server subscribes to `Factory.Events` and reacts only to the stop event of the task IT
-  dispatched (`in_flight_task_id`). Outcome `:end_turn` counts as finished; a `{:wall, _}`
+  The server subscribes to `Factory.Events`, but only ADVANCES its own round (`rounds_done`,
+  `rounds_without_progress`, `in_flight_task_id`, the next decision) on the stop event of the
+  task IT dispatched (`in_flight_task_id`). Outcome `:end_turn` counts as finished; a `{:wall, _}`
   outcome (quota hit before any work) does not count as a round without progress; anything
   else does. No event carries a replanning signal yet, so `replan_requested?` is always `false`
   from events. `round_finished/2` is the same entry point for callers that report the result
   directly.
+
+  ## Every dispatch of the project counts toward the spend cap
+
+  A rejected task returns to `in_progress` with its builder re-enqueued by
+  `Factory.Queue.Worker`, never passing through `build_round/1`. Its dispatch also emits the
+  stop event, and its `spent_usd` must hit the same cap, otherwise the cap would only protect
+  the first round of each task. So a stop event for ANY other task of the SAME project (checked
+  in the database, since the event carries only `task_id`) adds just its `spent_usd` to
+  `total_spent` and persists, without touching `rounds_done` or re-deciding. Events of other
+  projects, or of a task that no longer exists, add nothing.
 
   ## Waking up after a quota hit, without a hot loop
 
@@ -39,6 +50,8 @@ defmodule Factory.Autopilot.Server do
 
   use GenServer
 
+  require Logger
+
   import Ecto.Query, only: [from: 2]
 
   alias Factory.Autopilot.Decision
@@ -49,10 +62,10 @@ defmodule Factory.Autopilot.Server do
   alias Factory.Tasks.Task
 
   @default_directory "priv/autopilot"
-  # Deliberately WITHOUT `:in_progress`: a task that just finished a round stays
-  # `in_progress` until the verifier moves it, and it alone must not keep the autopilot from
-  # ever deciding `:no_ready_task`.
-  @waiting_states [:ready, :in_testing, :in_review]
+  # Includes `:in_progress`: the worker transitions a task out of it BEFORE emitting the stop
+  # event, so what is left there when this module queries is rework the queue re-enqueued on
+  # its own, outside `build_round/1`. Without it the autopilot would see no work and finish.
+  @waiting_states [:ready, :in_progress, :in_testing, :in_review]
   @mutex_wait_ms :timer.seconds(5)
   @unknown_time_wait_ms :timer.minutes(1)
   # Safety net against a hot loop between `reopens_at` and `Factory.Quota.margin/0`.
@@ -267,15 +280,18 @@ defmodule Factory.Autopilot.Server do
   end
 
   @impl GenServer
-  def handle_info(
-        {:factory, [:factory, :dispatch, :stop], _measurements, metadata},
-        %{in_flight_task_id: in_flight} = state
-      )
-      when not is_nil(in_flight) do
-    if Map.get(metadata, :task_id) == in_flight do
-      {:noreply, apply_round_finished(state, result_from_event(metadata))}
-    else
-      {:noreply, state}
+  def handle_info({:factory, [:factory, :dispatch, :stop], _measurements, metadata}, state) do
+    task_id = Map.get(metadata, :task_id)
+
+    cond do
+      not is_nil(state.in_flight_task_id) and task_id == state.in_flight_task_id ->
+        {:noreply, apply_round_finished(state, result_from_event(metadata))}
+
+      state.enabled? ->
+        {:noreply, add_project_spend(state, task_id, metadata)}
+
+      true ->
+        {:noreply, state}
     end
   end
 
@@ -309,6 +325,24 @@ defmodule Factory.Autopilot.Server do
 
   defp wall_outcome?({:wall, _reason}), do: true
   defp wall_outcome?(_other), do: false
+
+  # Spend of a dispatch the autopilot did not start (rework re-enqueued by the queue) still
+  # counts toward the cap, as long as it belongs to this project.
+  defp add_project_spend(state, task_id, metadata) do
+    if same_project_task?(state, task_id) do
+      spent = Map.get(metadata, :spent_usd, 0)
+      persist(%{state | total_spent: state.total_spent + spent})
+    else
+      state
+    end
+  end
+
+  defp same_project_task?(state, task_id) do
+    case Repo.get(Task, task_id) do
+      %Task{project_id: project_id} -> project_id == state.project_id
+      nil -> false
+    end
+  end
 
   defp apply_round_finished(state, result) do
     finished? = Map.get(result, :finished?, false)
@@ -491,8 +525,29 @@ defmodule Factory.Autopilot.Server do
     end
   end
 
-  # `String.to_existing_atom/1`, never `to_atom/1`: reasons come from the closed type
-  # `Factory.Autopilot.Decision.stop_reason/0`, already loaded through `Decision`.
+  # An explicit table instead of `String.to_existing_atom/1`: the atoms only exist once some
+  # module that mentions them is loaded, and on a freshly started lazily-loading VM this
+  # server's `init/1` can run before `Decision` is.
+  @known_reasons %{
+    "disabled" => :disabled,
+    "no_ready_task" => :no_ready_task,
+    "replanning" => :replanning,
+    "stalled" => :stalled,
+    "failure" => :failure,
+    "spend_cap" => :spend_cap,
+    "max_rounds" => :max_rounds
+  }
+
   defp parse_reason(nil), do: nil
-  defp parse_reason(text), do: String.to_existing_atom(text)
+
+  defp parse_reason(text) do
+    case Map.fetch(@known_reasons, text) do
+      {:ok, reason} ->
+        reason
+
+      :error ->
+        Logger.warning("autopilot: unknown persisted stop_reason ignored: #{inspect(text)}")
+        nil
+    end
+  end
 end
