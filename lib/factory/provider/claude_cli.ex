@@ -27,14 +27,23 @@ defmodule Factory.Provider.ClaudeCLI do
       `Request.vocabulary` replaces the role's vocabulary, never adds to it.
     * **Shell approval.** `--allowedTools "Bash"` is added only when `--tools` already contains
       `Bash`: in `--print` nobody can answer a permission prompt and `acceptEdits` approves
-      only edits. It approves; it does NOT confine anything.
-    * **Shell sandbox.** Every role with `Bash` gets `--settings` with
+      only edits. It approves; it does NOT confine anything. **On native Windows** the whole
+      `Bash` is never approved (there is no sandbox there, see below): the line carries one
+      `--allowedTools "Bash(<prefix>:*)"` rule per command of `windows_bash_prefixes/1` (the
+      stages of the root's `_management/ci.json`, the installer of the ecosystem it declares,
+      and a fixed set of read/commit `git` commands). A command outside the list comes back
+      denied. No generic rule (`Bash`, `Bash(*)`, `powershell`, `cmd`) is added. The residual
+      risk is that a permitted command (such as `mix test`) is not confined by the OS, only by
+      the code the agent wrote inside the root, which the reviewer reads in the diff.
+    * **Shell sandbox.** Every role with `Bash`, except on native Windows, gets `--settings` with
       `{"sandbox": {"enabled": true, "failIfUnavailable": true, "autoAllowBashIfSandboxed":
       true, "allowUnsandboxedCommands": false}}`, with no configuration key to turn it off.
       Shell writes outside the root fail with `Read-only file system` (the OS denies them).
       It does not confine reading, and it restricts the shell's network access by default.
-      Where the sandbox is unavailable (no `bwrap`/`socat`, or native Windows) the CLI refuses
-      to start and this module returns `{:error, :sandbox_unavailable}`.
+      Where the sandbox is unavailable on Linux/macOS/WSL2 (no `bwrap`/`socat`) the CLI refuses to
+      start and this module returns `{:error, :sandbox_unavailable}`. On native Windows the block
+      is left out of the line altogether, because the CLI refuses a session with that setting
+      there (its Windows sandbox is behind a product gate); approval by prefix list stands in.
     * **Path confinement, two halves.** (1) Prevention: `acceptEdits` with the working
       directory set to the request root makes the CLI refuse writes outside it
       (`priv/probes/confinement_cli.exs` proves it). (2) Audit: `parse/2` passes every path
@@ -56,6 +65,19 @@ defmodule Factory.Provider.ClaudeCLI do
       MCP; (c) accept the gap and declare it; (d) confine the shell in the CLI's
       OS-level sandbox. The file tools use (b); the shell uses (d) and can still read
       outside the root.
+    * **The role's doctrine travels on stdin.** `prompt_text/1` writes `request.prefix` FIRST,
+      a fixed delimiter, and only then the conversation. Without a prefix the text is just the
+      conversation. The prefix never reaches the command line.
+    * **No account connectors.** `--strict-mcp-config` right after `--setting-sources user`:
+      connectors and MCP servers of the account running the factory are not a configuration
+      level. The only MCP server a session may see is the factory's own (`--mcp-config`).
+    * **`report_result`.** Served by `ToolServer` when the caller binds it (the queue worker
+      does). Without the server the CLI has no side-effect-free report tool, so with a
+      prefix `prompt_text/1` teaches the agent to end its final answer with a fenced
+      `report_result` block, which `Factory.Tools.ReportResult.extract_from_text/1` reads.
+    * **Quota text fallback.** Only `result`, the `errors` of an error `result` and stderr are
+      searched for a limit message, never the whole stdout: the stream carries the session's own
+      text and tool output, and an agent that merely quotes the phrase is not a wall.
     * **Stop reason from the terminal event.** Blocks accumulate every turn of the CLI
       session, so a `tool_use` in them is a record, not a pending request. This provider
       never returns `:tool_use`: only `:end_turn`, `:max_turns` or `:refusal`.
@@ -68,6 +90,7 @@ defmodule Factory.Provider.ClaudeCLI do
 
   require Logger
 
+  alias Factory.CI
   alias Factory.Provider.ClaudeCLI.ToolServer
   alias Factory.Provider.Request
   alias Factory.Provider.Response
@@ -242,7 +265,7 @@ defmodule Factory.Provider.ClaudeCLI do
     with {:ok, _model} <- cli_model(request.model),
          {:ok, root} <- long_root(Keyword.get(opts, :root, ".")),
          {:ok, served} <- open_tool_server(request, root, opts) do
-      {:ok, line} = command_line(request, served: served)
+      {:ok, line} = command_line(request, root: root, served: served)
       prompt_file = write_prompt(prompt_text(request))
 
       result =
@@ -428,48 +451,60 @@ defmodule Factory.Provider.ClaudeCLI do
     * `--print --verbose --output-format stream-json`: the CLI refuses stream-json without
       `--verbose`.
     * `--permission-mode acceptEdits` and `--tools "<list>"` (see the moduledoc).
-    * `--allowedTools "Bash"` right after `--tools`, only when `--tools` contains `Bash`.
+    * `--allowedTools "Bash"` right after `--tools`, only when `--tools` contains `Bash`; on
+      native Windows one `Bash(<prefix>:*)` rule per `windows_bash_prefixes/1` instead.
     * `--max-turns <n>` from `request.max_turns`: the turn cap must live on the command line
       because the CLI runs the turns. The flag is undocumented but works.
-    * `--setting-sources user`: otherwise the CLI reads the `CLAUDE.md` of every parent
-      directory. `--bare` is not an option: it requires `ANTHROPIC_API_KEY`.
-    * `--settings "<sandbox json>"` before `--model`, by the same rule as the approval.
+    * `--setting-sources user --strict-mcp-config`: otherwise the CLI reads the `CLAUDE.md` of
+      every parent directory and attaches the account's connectors. `--bare` is not an
+      option: it requires `ANTHROPIC_API_KEY`.
+    * `--settings "<sandbox json>"` before `--model`, when `--tools` contains `Bash` and the
+      platform is not native Windows.
     * `--model` with the ID from `cli_model/1`; an untranslated model returns
       `{:error, {:untranslated_model, name}}`.
 
   The approval and sandbox rules read the already translated tool list, so they hold the same
   for a role's vocabulary and for an explicit `request.vocabulary`.
+
+  `opts` say WHERE and ON WHAT PLATFORM the call runs, never anything about the conversation,
+  so the line stays constant with respect to it: `:root` (default `"."`) is where
+  `windows_bash_prefixes/1` reads `_management/ci.json`, and `:platform` (default
+  `:os.type()`) lets tests prove both the Windows and the Unix branch on any machine.
   """
   @spec command_line(Request.t(), keyword()) ::
           {:ok, String.t()} | {:error, {:untranslated_model, term()}}
-  def command_line(%Request{} = request, opts \\ []) do
+  def command_line(request, opts \\ [])
+
+  def command_line(%Request{} = request, opts) do
     with {:ok, model} <- cli_model(request.model) do
       tools = request_tools(request)
+      root = Keyword.get(opts, :root, ".")
+      platform = Keyword.get(opts, :platform, :os.type())
 
       {:ok,
        ~s(#{executable()} --print --verbose --output-format stream-json ) <>
          ~s(--permission-mode acceptEdits ) <>
-         tool_flags(tools, Keyword.get(opts, :served)) <>
+         tool_flags(tools, Keyword.get(opts, :served), root, platform) <>
          ~s(--max-turns #{request.max_turns} ) <>
-         ~s(--setting-sources user ) <>
-         shell_sandbox(tools) <>
+         ~s(--setting-sources user --strict-mcp-config ) <>
+         shell_sandbox(tools, platform) <>
          ~s(--model #{model})}
     end
   end
 
-  defp tool_flags(tools, nil) do
-    ~s(--tools "#{Enum.join(tools, ",")}" ) <> approved(shell_rules(tools))
+  defp tool_flags(tools, nil, root, platform) do
+    ~s(--tools "#{Enum.join(tools, ",")}" ) <> approved(shell_rules(tools, root, platform))
   end
 
   # Served by the factory: of the built-in tools only the shell remains (it cannot be judged
-  # by path, so it keeps the OS sandbox); the file tools are the server's, approved by name.
-  # `--strict-mcp-config` keeps any other MCP server the user configured out of the session.
-  defp tool_flags(tools, %{session: session, config: config}) do
+  # by path, so it keeps its own rules); the file tools are the server's, approved by name.
+  defp tool_flags(tools, %{session: session, config: config}, root, platform) do
     shell = Enum.filter(tools, &(&1 == @cli_shell))
+    served = Enum.map(ToolServer.cli_names(session), &~s("#{&1}"))
 
     ~s(--tools "#{Enum.join(shell, ",")}" ) <>
-      approved(Enum.map(ToolServer.cli_names(session), &~s("#{&1}")) ++ shell_rules(shell)) <>
-      ~s(--strict-mcp-config --mcp-config "#{config}" )
+      approved(served ++ shell_rules(shell, root, platform)) <>
+      ~s(--mcp-config "#{config}" )
   end
 
   # One `--allowedTools` with every rule, each quoted on its own.
@@ -482,8 +517,69 @@ defmodule Factory.Provider.ClaudeCLI do
 
   defp request_tools(%Request{role: role}), do: cli_tools(role)
 
-  defp shell_rules(tools) do
-    if @cli_shell in tools, do: [~s("#{@cli_shell}")], else: []
+  defp shell_rules(tools, root, platform) do
+    cond do
+      @cli_shell not in tools -> []
+      native_windows?(platform) -> rules_by_prefix(root)
+      true -> [~s("#{@cli_shell}")]
+    end
+  end
+
+  # With no sandbox, approving the whole shell would leave it unconfined: approve one
+  # `Bash(<prefix>:*)` rule per command of `windows_bash_prefixes/1` and nothing generic.
+  defp rules_by_prefix(root) do
+    root |> windows_bash_prefixes() |> Enum.map(&~s|"#{@cli_shell}(#{&1}:*)"|)
+  end
+
+  defp native_windows?({:win32, _}), do: true
+  defp native_windows?(_other), do: false
+
+  # Fixed `git` set accepted on native Windows: reading, and the two steps
+  # `Factory.Publishing.Git.commit/3` runs outside the shell. No bare `git`, no `git push`.
+  @windows_git_prefixes [
+    "git status",
+    "git diff",
+    "git log",
+    "git show",
+    "git add",
+    "git commit"
+  ]
+
+  # Dependency installer per ecosystem DECLARED in `ci.json` (the declaration, not detection
+  # by marker file: the same source `Factory.Criteria.Suite` prefers over a guess).
+  @installer_by_ecosystem %{
+    "elixir" => ["mix deps.get"],
+    "node" => ["npm install", "npm ci"]
+  }
+
+  @ci_file "_management/ci.json"
+
+  @doc """
+  The command prefixes approved as `Bash(<prefix>:*)` on native Windows: the `command` of each
+  stage of the root's `_management/ci.json`, the installer of the ecosystem it declares, and the
+  fixed `git` set. A missing `ci.json`, or one without an ecosystem, is not an error: the list
+  just gets shorter.
+  """
+  @spec windows_bash_prefixes(Path.t()) :: [String.t()]
+  def windows_bash_prefixes(root) do
+    (stage_commands(root) ++ declared_installer(root) ++ @windows_git_prefixes)
+    |> Enum.uniq()
+  end
+
+  defp stage_commands(root) do
+    case CI.stages(path: Path.join(root, @ci_file)) do
+      {:ok, stages} -> Enum.map(stages, & &1.command)
+      {:error, _reason} -> []
+    end
+  end
+
+  defp declared_installer(root) do
+    with {:ok, raw} <- File.read(Path.join(root, @ci_file)),
+         {:ok, %{"ecosystem" => ecosystem}} <- Jason.decode(raw) do
+      Map.get(@installer_by_ecosystem, ecosystem, [])
+    else
+      _no_declared_ecosystem -> []
+    end
   end
 
   # Inline JSON keeps `command_line/1` pure. Quoted as "..." with each inner quote as \",
@@ -497,16 +593,71 @@ defmodule Factory.Provider.ClaudeCLI do
                  }
                })
 
-  defp shell_sandbox(tools) do
-    if @cli_shell in tools,
+  # Left out on native Windows: the CLI refuses a session that carries this block there.
+  defp shell_sandbox(tools, platform) do
+    if @cli_shell in tools and not native_windows?(platform),
       do: ~s(--settings "#{String.replace(@cli_sandbox, ~s("), ~s(\\"))}" ),
       else: ""
   end
 
-  @doc "The full prompt text: the whole conversation, one message per line."
+  # A FIXED delimiter, never derived from content, so the prompt format does not vary byte for
+  # byte with what goes in.
+  @request_delimiter "===== END OF DOCTRINE — FROM HERE ON, THE REQUEST ====="
+
+  # Teaches the agent to report without the native tool, in the format
+  # `ReportResult.extract_from_text/1` reads. Only added with a prefix, and only when the role
+  # (or the explicit vocabulary) includes `report_result`.
+  @report_instruction """
+  This operator does not have the `report_result` tool. To report what you did, end the FINAL
+  answer of this turn with a block fenced by three backticks followed by the word
+  `report_result`, holding the JSON with the SAME fields the tool would accept (`summary`,
+  `files`, `commands`, `commit`, `blocker`, `levels` — never `status` nor `attempts`, which
+  belong to the system and are always ignored). Only the LAST block of this kind in the text
+  counts. Example:
+
+  ```report_result
+  {"summary": "what was done"}
+  ```
+  """
+
+  @doc """
+  The full prompt text: the role's doctrine (`request.prefix`) when present, then a fixed
+  delimiter, then the whole conversation, one message per line.
+
+  The prefix goes BEFORE the messages, in the order `Factory.Prompt.Prefix` built it. With a
+  prefix, the `report_result` block instruction goes right after the doctrine, before the
+  delimiter. Without a prefix the text is just the conversation.
+  """
   @spec prompt_text(Request.t()) :: String.t()
-  def prompt_text(%Request{messages: messages}) do
-    Enum.map_join(messages, "\n", &message_text/1)
+  def prompt_text(%Request{prefix: prefix, messages: messages} = request) do
+    conversation = Enum.map_join(messages, "\n", &message_text/1)
+
+    case prefix_text(prefix) do
+      "" ->
+        conversation
+
+      text ->
+        doctrine = text <> report_instruction(request)
+        doctrine <> "\n\n" <> @request_delimiter <> "\n\n" <> conversation
+    end
+  end
+
+  defp prefix_text([]), do: ""
+  defp prefix_text(blocks), do: Enum.map_join(blocks, "\n\n", & &1.text)
+
+  defp report_instruction(request) do
+    if includes_report_result?(request), do: "\n\n" <> @report_instruction, else: ""
+  end
+
+  defp includes_report_result?(%Request{vocabulary: vocabulary}) when is_list(vocabulary) do
+    "report_result" in vocabulary
+  end
+
+  defp includes_report_result?(%Request{role: role}) do
+    case Catalog.for_role(role) do
+      {:ok, tools} -> Map.has_key?(tools, "report_result")
+      {:error, _} -> false
+    end
   end
 
   defp message_text(%{content: content}) when is_binary(content), do: content
@@ -554,16 +705,16 @@ defmodule Factory.Provider.ClaudeCLI do
         ) :: {:ok, Response.t()} | {:error, term()}
   def parse(result, root \\ nil)
 
-  def parse(%{stdout: stdout, stderr: stderr}, root) do
+  def parse(%{stdout: stdout, stderr: stderr} = output, root) do
     events = events(stdout)
 
     if sandbox_unavailable?(events, stderr) do
       warn_sandbox(events, stderr)
       {:error, :sandbox_unavailable}
     else
-      case quota(events, stdout <> stderr) do
+      case quota(events, stderr) do
         {:quota, reopens_at} -> {:error, {:quota, reopens_at}}
-        :no_quota -> build(events, root)
+        :no_quota -> build(events, root, output)
       end
     end
   end
@@ -623,10 +774,13 @@ defmodule Factory.Provider.ClaudeCLI do
   #
   # A status not starting with "allowed" ("allowed_warning" is still allowed) is a warning
   # about the account; it is a hit only when the call was not served (`served?/1`). The text
-  # fallback uses the same recogniser as the warning path.
-  defp quota(events, text) do
+  # fallback uses the same recogniser as the warning path, but only over `fallback_text/2`,
+  # never the whole stdout: the stream carries the session's own text and tool output, and an
+  # agent that merely writes or reads the limit phrase must not turn a served call into a wall.
+  defp quota(events, stderr) do
     structured = Enum.find(events, &wall?/1)
     served_warning = warning?(structured) and served?(events)
+    text = fallback_text(events, stderr)
 
     cond do
       structured != nil and not served_warning ->
@@ -642,6 +796,18 @@ defmodule Factory.Provider.ClaudeCLI do
       true ->
         :no_quota
     end
+  end
+
+  # Where the CLI writes its own notice: the `result` field, the `errors` of an error `result`
+  # (the same source as `limit_error?/1`) and stderr. With no `result` (a stream cut by the wall
+  # itself) only stderr is left.
+  defp fallback_text(events, stderr) do
+    result = Enum.find(events, &(&1["type"] == "result"))
+    errors = if result, do: error_texts(result), else: []
+
+    [stderr | errors]
+    |> Enum.filter(&is_binary/1)
+    |> Enum.join("\n")
   end
 
   # Only `rate_limit_event` is a warning; the older `usage_limit`/`rate_limit` subtypes are
@@ -770,12 +936,13 @@ defmodule Factory.Provider.ClaudeCLI do
     end
   end
 
-  defp build(events, root) do
+  defp build(events, root, output) do
     blocks = Enum.flat_map(events, &event_blocks/1)
     result = Enum.find(events, &(&1["type"] == "result"))
 
     cond do
       result == nil and blocks == [] ->
+        warn_unreadable_output(output)
         {:error, :unreadable_output}
 
       (outside_paths = outside_confinement(blocks, root)) != [] ->
@@ -790,6 +957,24 @@ defmodule Factory.Provider.ClaudeCLI do
          }}
     end
   end
+
+  # No `result` and no block means the session said nothing readable. The return stays the bare
+  # error; only the log gains the evidence (exit code and the tail of both streams).
+  @proof_bytes 1_500
+
+  defp warn_unreadable_output(output) do
+    Logger.warning(
+      "unreadable provider output (no result and no readable block): exit code " <>
+        "#{inspect(Map.get(output, :code))}. stdout (last #{@proof_bytes} bytes): " <>
+        inspect(last_bytes(Map.get(output, :stdout), @proof_bytes)) <>
+        ". stderr (last #{@proof_bytes} bytes): " <>
+        inspect(last_bytes(Map.get(output, :stderr), @proof_bytes))
+    )
+  end
+
+  defp last_bytes(text, _n) when not is_binary(text), do: ""
+  defp last_bytes(text, n) when byte_size(text) <= n, do: text
+  defp last_bytes(text, n), do: binary_part(text, byte_size(text) - n, n)
 
   # Path audit (half 2 of confinement), using the same function as the factory's own tools.
   # Calls to the factory's tool server are skipped: they were judged BEFORE running, and a

@@ -23,6 +23,12 @@ end
 config :factory, FactoryWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
+# The default provider is the fake one (test suite and dev, no spend); the real CLI is
+# switched on through the environment.
+if System.get_env("FACTORY_PROVIDER") == "claude_cli" do
+  config :factory, :provider, Factory.Provider.ClaudeCLI
+end
+
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
   config :factory, FactoryWeb.Endpoint,
