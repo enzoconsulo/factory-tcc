@@ -19,9 +19,9 @@ defmodule Mix.Tasks.Factory.Plan do
   ## `--domain`
 
   A new project is created with the requested `domain`, which `Factory.Tracks.for_domain/1`
-  reads to choose the project's track. Without the option the domain stays `"software"`. An
-  existing project never has its domain changed: if `--domain` differs from the stored one, the
-  task refuses to plan
+  reads to route planning through the generic doctrine (`priv/doctrine/generic/`) instead of the
+  software one. Without the option the domain stays `"software"`. An existing project never has
+  its domain changed: if `--domain` differs from the stored one, the task refuses to plan
   (`{:error, {:domain_mismatch, stored, requested}}`).
 
   After planning, every new task without pending dependencies becomes `ready`, and the task

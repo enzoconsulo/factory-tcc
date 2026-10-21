@@ -8,6 +8,7 @@ defmodule Factory.PlannerTest do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Factory.Criteria.Suite
   alias Factory.Planner
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
@@ -27,6 +28,20 @@ defmodule Factory.PlannerTest do
       |> Repo.insert!()
 
     %{project: project}
+  end
+
+  defp generic_project! do
+    root = Path.join(System.tmp_dir!(), "planner-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    on_exit(fn -> File.rm_rf(root) end)
+
+    %Project{}
+    |> Project.changeset(%{
+      name: "project-#{System.unique_integer([:positive])}",
+      path: root,
+      domain: "presentation"
+    })
+    |> Repo.insert!()
   end
 
   defp task_json(id, opts \\ []) do
@@ -223,6 +238,140 @@ defmodule Factory.PlannerTest do
       assert text =~ "```json"
       assert text =~ "dependencies"
       assert text =~ "report_result"
+    end
+
+    test "requires the foundation to create _management/ci.json, with a valid example" do
+      text =
+        [:code.priv_dir(:factory), "doctrine", "planner.md"]
+        |> Path.join()
+        |> File.read!()
+
+      assert text =~ "_management/ci.json"
+      assert text =~ "ecosystem"
+      assert text =~ "\"tests\""
+
+      block =
+        ~r/```json
+(.*?)
+```/s
+        |> Regex.scan(text)
+        |> Enum.map(fn [_, body] -> body end)
+        |> Enum.find(&String.contains?(&1, "ecosystem"))
+
+      assert block, "the doctrine has no example json block for _management/ci.json"
+      assert {:ok, decoded} = Jason.decode(block)
+      assert Map.has_key?(decoded, "ecosystem")
+
+      root = Path.join(System.tmp_dir!(), "ci-json-example-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(root, "_management"))
+      on_exit(fn -> File.rm_rf(root) end)
+      File.write!(Path.join(root, "_management/ci.json"), block)
+
+      assert {:ok, _command, :declared} = Suite.command(root)
+    end
+
+    test "both doctrines say `command` only passes with exit code 0, and the expected-failure case" do
+      [
+        Path.join([:code.priv_dir(:factory), "doctrine", "planner.md"]),
+        Path.join([:code.priv_dir(:factory), "doctrine", "generic", "planner.md"])
+      ]
+      |> Enum.each(fn path ->
+        text = File.read!(path)
+
+        assert text =~ ~r/exits with\s+code\s+0/,
+               "#{path} does not say a command passes with exit code 0"
+
+        assert text =~ ~r/without a shell/,
+               "#{path} does not say the command runs without a shell"
+
+        assert text =~ "ASSERTS the",
+               "#{path} does not say an expected-failure criterion becomes a test that ASSERTS the failure"
+      end)
+    end
+  end
+
+  describe "the doctrine sent to the agent follows the project track" do
+    defp prefix_text(needle) do
+      [request] = Fake.seen(needle)
+      Enum.map_join(request.prefix, "
+", & &1.text)
+    end
+
+    test "a generic domain gets priv/doctrine/generic/planner.md" do
+      project = generic_project!()
+      needle = script!(valid_plan(8))
+
+      assert {:ok, _} = Planner.plan("create a deck for an investor", project, needle: needle)
+
+      text = prefix_text(needle)
+      assert text =~ "generation TOOL"
+      assert text =~ "mechanical CHECKER"
+      refute text =~ "Think about build order"
+    end
+
+    test "the default software domain gets priv/doctrine/planner.md, untouched", %{
+      project: project
+    } do
+      needle = script!(valid_plan(8))
+
+      assert {:ok, _} = Planner.plan("build module W", project, needle: needle)
+
+      text = prefix_text(needle)
+      assert text =~ "Think about build order"
+      refute text =~ "generation TOOL"
+      refute text =~ "mechanical CHECKER"
+    end
+  end
+
+  describe "a generic plan with a judged criterion" do
+    test "is stored with level :judged and the ## Rubric context preserved" do
+      project = generic_project!()
+
+      tasks =
+        Enum.map(1..8, fn
+          1 ->
+            task_json(1,
+              context: "deck narrative
+
+## Rubric
+- presents the problem
+- has a call to action",
+              criteria: [%{"text" => "the argument convinces the investor", "level" => "judged"}]
+            )
+
+          id ->
+            task_json(id)
+        end)
+
+      needle = script!(%{"tasks" => tasks})
+
+      assert {:ok, %{tasks: stored}} =
+               Planner.plan("create a deck for an investor", project, needle: needle)
+
+      task_1 = stored |> List.first() |> Repo.preload(:criteria)
+
+      assert [%{level: :judged, text: "the argument convinces the investor"}] =
+               task_1.criteria
+
+      assert task_1.context =~ "## Rubric"
+      assert task_1.context =~ "- presents the problem"
+    end
+  end
+
+  describe "generic/planner.md" do
+    test "has the markers of the structure/generation/checker trio and the proof ladder" do
+      text =
+        :factory
+        |> Application.app_dir("priv")
+        |> Path.join("doctrine/generic/planner.md")
+        |> File.read!()
+
+      assert text =~ "CHECKER"
+      assert text =~ "FIRST task"
+      assert text =~ "level"
+      assert text =~ "## Rubric"
+      assert text =~ "inspected"
+      assert text =~ "judged"
     end
   end
 end

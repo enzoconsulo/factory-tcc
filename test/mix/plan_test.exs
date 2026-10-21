@@ -196,7 +196,7 @@ defmodule Factory.PlanTaskTest do
   end
 
   describe "plan/3 — domain" do
-    test "a new project with a domain stores it", %{
+    test "a new project with a domain stores it and plans with the generic doctrine", %{
       root: root,
       name: name
     } do
@@ -210,6 +210,11 @@ defmodule Factory.PlanTaskTest do
                )
 
       assert report.project.domain == "presentation"
+
+      [request] = Fake.seen(needle)
+      prefix_text = Enum.map_join(request.prefix, "
+", & &1.text)
+      assert prefix_text =~ "GENERIC track"
     end
 
     test "without a domain, a new project is created as \"software\"", %{root: root, name: name} do

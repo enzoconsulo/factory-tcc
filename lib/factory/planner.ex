@@ -16,6 +16,11 @@ defmodule Factory.Planner do
   refused BEFORE touching the database, and a changeset failure inside the `Multi` rolls back
   everything. There is never a partial plan.
 
+  The doctrine follows the project's track (`Factory.Tracks.for_domain/1`): `:software` reads
+  `priv/doctrine/planner.md`, `:generic` reads `priv/doctrine/generic/planner.md`. The JSON
+  format is the same in both; the generic doctrine additionally requires a foundation task and a
+  proof `level` on every criterion.
+
   The JSON `id` is a local integer (1..N) used only to express `dependencies`; the real code
   (`T-NNN`) is assigned here, continuing the project's numbering — like `status` and
   `attempts`, it is a system field.
@@ -36,6 +41,7 @@ defmodule Factory.Planner do
   alias Factory.Tasks.Task
   alias Factory.Team.Resolution
   alias Factory.Tools.Catalog
+  alias Factory.Tracks
 
   @role "planner"
   @default_model "sonnet-5"
@@ -103,7 +109,7 @@ defmodule Factory.Planner do
     doctrine =
       :planner
       |> Resolution.resolve(nil, [])
-      |> Resolution.doctrine(doctrine_text())
+      |> Resolution.doctrine(doctrine_text(Tracks.for_domain(project.domain)))
 
     index = [root: project.path] |> CodeMap.extract() |> CodeMap.render()
 
@@ -117,10 +123,13 @@ defmodule Factory.Planner do
     %Factory.Provider.Block{text: text, cache_breakpoint: cache_breakpoint}
   end
 
-  defp doctrine_text do
+  defp doctrine_text(:software), do: read_doctrine("doctrine/planner.md")
+  defp doctrine_text(:generic), do: read_doctrine("doctrine/generic/planner.md")
+
+  defp read_doctrine(relative_path) do
     :factory
     |> Application.app_dir("priv")
-    |> Path.join("doctrine/planner.md")
+    |> Path.join(relative_path)
     |> File.read!()
   end
 
