@@ -13,23 +13,32 @@ defmodule Factory.Queue.Worker do
 
   `max_attempts: 1` is deliberate: retries belong to the rework ladder, which counts
   `attempts`. A blind Oban retry would spin the task without `attempts` ever rising. The only
-  exception is `{:snooze, seconds}`: when a turn is interrupted by a quota hit or an
-  unavailable sandbox, nothing was produced, so the task is neither judged nor transitioned and
-  the SAME job is rescheduled without consuming an attempt. Errors that belong to the work
-  (`:timeout`, `:outside_confinement`, the turn cap) are judged as usual.
+  exception is `{:snooze, seconds}`: when a turn is interrupted by a quota hit, an unavailable
+  sandbox or unreadable provider output, nothing was produced, so the task is neither judged
+  nor transitioned and the SAME job is rescheduled without consuming an attempt. Errors that
+  belong to the work (`:timeout`, `:outside_confinement`, the turn cap) are judged as usual.
+
+  Unreadable output is a wall with a cap, unlike quota and sandbox (whose wait is legitimate and
+  unbounded): from the 3rd CONSECUTIVE unreadable turn of the same `{task_id, role}` it falls
+  through to normal judgement, so a permanently broken CLI cannot postpone forever. The streak
+  lives in `:persistent_term` because Oban rewrites the job `meta` on every snooze and its own
+  `snoozed` counter mixes all wall reasons. Any other outcome resets it.
 
   `perform/1` loads the task, marks `ready -> in_progress` for the builder, builds the initial
-  message with `Factory.Dispatch.build/4` and the role's doctrine, starts the agent under
-  `Factory.Agents.Supervisor` running `Factory.Agents.Loop.run/1`, and waits for either
-  `{ref, :finished, result}` or the `:on_crash` message `{ref, :dead, reason}`. Then it judges
-  by role, applies the transition through `dispatch/3` (recording cycle, dispatch, usages and
-  the reports the agent sent via `report_result` during the loop) and emits
-  `[:factory, :dispatch, :stop]`:
+  message with `Factory.Dispatch.build/4` and the role's doctrine (chosen by the project's
+  track, see `doctrine_for/2`), starts the agent under `Factory.Agents.Supervisor` running
+  `Factory.Agents.Loop.run/1`, and waits for either `{ref, :finished, result}` or the
+  `:on_crash` message `{ref, :dead, reason}`. Then it judges by role, applies the transition
+  through `dispatch/3` (recording cycle, dispatch, usages and the reports the agent sent via
+  `report_result` during the loop, or, when the collector is empty, the fenced block in the
+  agent's final text) and emits `[:factory, :dispatch, :stop]`:
 
-    * `builder` — not judged; the task moves on to `in_testing`.
+    * `builder` — not judged; before the transition the system commits the task's `areas` plus
+      its markdown file, and the task moves on to `in_testing`.
     * `verifier` — the mechanical pass (`Factory.Criteria`) judged by
-      `Factory.Gates.Verifier.judge/1`; approved goes to `in_review`, failed back to
-      `in_progress`.
+      `Factory.Gates.Verifier.judge/1` (software track) or `judge_generic/3` (generic track,
+      merged with the proof levels the checker reported); approved goes to `in_review`, failed
+      back to `in_progress`.
     * `reviewer` — conformance from the structured reports
       (`Factory.Gates.Reviewer.parse_conformance/1`); findings from both the reports and the
       agent's message text, deduplicated; judged by `Factory.Gates.Reviewer.judge/2`.
@@ -37,11 +46,17 @@ defmodule Factory.Queue.Worker do
   A failed verifier or reviewer sends the task back to `in_progress` only while attempts remain;
   once `Factory.Rework.Ladder.max_attempts/0` is reached it goes to `blocked` instead, and no
   builder is enqueued. The same rule applies when the work raises before the agent answers: the
-  task leaves its state through the destination a failed judgement would use, and the exception
-  is re-raised so Oban still records it.
+  task leaves its state through the destination a failed judgement would use, the stop event is
+  emitted, and the exception is re-raised so Oban still records it.
+
+  When a task completes, the `backlog` tasks of the same project whose dependencies are now
+  satisfied are promoted to `ready` BEFORE the stop event, since the autopilot reacts to that
+  event and queries the database.
   """
 
   use Oban.Worker, queue: :builder, max_attempts: 1
+
+  import Ecto.Query, only: [from: 2]
 
   require Logger
 
@@ -56,12 +71,14 @@ defmodule Factory.Queue.Worker do
   alias Factory.Gates.Reviewer
   alias Factory.Gates.Verifier
   alias Factory.Provider
+  alias Factory.Publishing.Git
   alias Factory.Repo
   alias Factory.Rework.Ladder
   alias Factory.Tasks.Scheduler
   alias Factory.Tasks.Task
   alias Factory.Tasks.Transition
   alias Factory.Tools.ReportResult
+  alias Factory.Tracks
 
   @roles [:builder, :verifier, :reviewer]
 
@@ -73,6 +90,8 @@ defmodule Factory.Queue.Worker do
 
   @model "sonnet-5"
   @max_turns 30
+  # Consecutive unreadable-output walls the same job takes before falling through to judgement.
+  @unreadable_output_wall_limit 3
   # Safety net only: the loop has its own caps and `:on_crash` covers death; this `receive`
   # must just not wait forever if both fail at once.
   @agent_wait :timer.minutes(30)
@@ -158,24 +177,28 @@ defmodule Factory.Queue.Worker do
   transitions. `role` is one of `roles/0`.
 
   Returns `{:wall, seconds}` when the turn was interrupted by something that is NOT the work
-  (quota hit, unavailable sandbox); `perform/1` turns it into `{:snooze, seconds}`.
+  (quota hit, unavailable sandbox, unreadable provider output); `perform/1` turns it into
+  `{:snooze, seconds}`. Unreadable output only counts as a wall up to a limit of consecutive
+  occurrences for the same `{task_id, role}`.
   """
   @spec execute(integer(), atom()) :: :ok | {:wall, pos_integer()}
   def execute(task_id, role) when role in @roles do
-    Logger.info("queue: starting #{role} agent for task #{task_id}")
-
     task = load(task_id)
+    track = Tracks.for_domain(task.project.domain)
+    Logger.info("queue: starting #{role} agent (#{track}) for task #{task_id}")
+
     _ = ensure_in_progress(task, role)
 
     Events.dispatch_start(%{task_id: task_id, role: role, model: @model})
 
+    started_at = DateTime.utc_now()
+
     try do
       case run_agent(task, role) do
         {:finished, summary} ->
-          if wall?(summary) do
-            hold(task, role, summary)
-          else
-            finish(task, role, summary)
+          case classify_outcome(summary, task_id, role) do
+            :wall -> hold(task, role, summary)
+            :judge -> finish(task, role, summary, started_at)
           end
 
         {:dead, reason} ->
@@ -191,9 +214,9 @@ defmodule Factory.Queue.Worker do
           :ok
       end
     rescue
-      # An exception BEFORE the agent answered (starting the agent) runs in the Oban job
-      # process. Without this the job is discarded (`max_attempts: 1`) and the task stays where
-      # it was, with nothing left to dispatch it again.
+      # An exception BEFORE the agent answered (building the message, starting the agent) runs
+      # in the Oban job process. Without this the job is discarded (`max_attempts: 1`) and the
+      # task stays where it was, with no stop event, so the autopilot waits forever.
       exception ->
         recover_from_exception(task, role, exception, __STACKTRACE__)
         reraise exception, __STACKTRACE__
@@ -254,8 +277,20 @@ defmodule Factory.Queue.Worker do
     result
   end
 
-  defp attach_reports(summary, collector),
-    do: Map.put(summary, :reports, ReportResult.reports(collector))
+  # Under the `claude` CLI `report_result` is served by `ClaudeCLI.ToolServer` from the same
+  # bound tools; with the server off the collector stays empty and the report lives in the
+  # fenced block of the final text. A real report always wins.
+  defp attach_reports(summary, collector) do
+    case ReportResult.reports(collector) do
+      [] -> Map.put(summary, :reports, reports_from_final_text(summary))
+      reports -> Map.put(summary, :reports, reports)
+    end
+  end
+
+  defp reports_from_final_text(summary) do
+    {reports, _warnings} = ReportResult.extract_from_text(agent_report(summary))
+    reports
+  end
 
   # `role in @roles` is always known to the catalog, so `{:ok, _}` is an assertion.
   defp tools_for(task, role, collector) do
@@ -271,36 +306,57 @@ defmodule Factory.Queue.Worker do
   end
 
   defp initial_message(task, role) do
-    {:ok, prefix} = Dispatch.build(task, role, doctrine_for(role), model: @model)
-    Enum.map_join(prefix.blocks, "\n\n", & &1.text)
+    {:ok, prefix} = Dispatch.build(task, role, doctrine_for(task, role), model: @model)
+    prefix.text
   end
 
-  defp doctrine_for(role) do
-    file = Map.fetch!(@doctrine_by_role, role)
+  @doc """
+  The doctrine (role text) `task` receives for `role`, chosen by the project's track
+  (`Factory.Tracks.for_domain/1`). Public so tests can inspect what reaches the agent.
+  """
+  @spec doctrine_for(Task.t(), atom()) :: String.t()
+  def doctrine_for(task, role) do
+    task.project.domain
+    |> Tracks.for_domain()
+    |> doctrine_file(role)
+    |> read_doctrine()
+  end
 
+  defp doctrine_file(:software, role), do: Map.fetch!(@doctrine_by_role, role)
+  defp doctrine_file(:generic, role), do: "generic/#{Tracks.agent(:generic, role)}.md"
+
+  defp read_doctrine(file) do
     :factory
     |> Application.app_dir("priv")
     |> Path.join("doctrine/#{file}")
     |> File.read!()
   end
 
-  defp finish(task, role, summary) do
-    {to, gate_reason} = judge(role, task, summary)
+  defp finish(task, role, summary, started_at) do
+    {to, gate_reason, gate_report} = judge(role, task, summary)
+    outcome = to_string(gate_reason)
+
+    # Only the builder commits, BEFORE `dispatch/3` applies the transition below.
+    commit_report = if role == :builder, do: commit_areas(task), else: nil
 
     opts = [
       role: Atom.to_string(role),
-      outcome: to_string(gate_reason),
-      report: cycle_report(role, summary),
+      outcome: outcome,
+      report: cycle_report(role, summary, gate_report, commit_report),
       dispatch: %{
         provider: inspect(Provider.configured()),
         model: @model,
-        turns: summary.turns
+        turns: summary.turns,
+        outcome: outcome,
+        started_at: started_at,
+        finished_at: DateTime.utc_now()
       },
       usages: usages_to_record(summary)
     ]
 
     case dispatch(task.id, to, opts) do
       {:ok, _} ->
+        if to == :done, do: promote_dependents(task)
         emit_stop(task, summary.outcome, summary)
 
       {:error, reason} ->
@@ -316,83 +372,6 @@ defmodule Factory.Queue.Worker do
     end
 
     :ok
-  end
-
-  defp emit_stop(task, outcome, summary) do
-    Events.dispatch_stop(%{
-      task_id: task.id,
-      outcome: outcome,
-      turns: summary.turns,
-      spent_usd: summary.spent_usd
-    })
-  end
-
-  # A wall only when the outcome IS `:error` and the reason is a quota hit or an unavailable
-  # sandbox: the turn stopped before producing any work.
-  defp wall?(%{outcome: :error, error_reason: reason}), do: wall_reason?(reason)
-  defp wall?(_summary), do: false
-
-  defp wall_reason?({:quota, _reopens_at}), do: true
-  defp wall_reason?(:sandbox_unavailable), do: true
-  defp wall_reason?(_other), do: false
-
-  # No transition, no judgement, no cycle: only the stop event, so the turn's spend is not
-  # lost, and `{:wall, seconds}` for `perform/1` to snooze.
-  defp hold(task, role, summary) do
-    Logger.warning(
-      "queue: task #{task.id} (#{role}) hit a wall (#{inspect(summary.error_reason)}); " <>
-        "returned to the queue without judgement"
-    )
-
-    emit_stop(task, {:wall, summary.error_reason}, summary)
-    {:wall, wait_seconds(summary.error_reason)}
-  end
-
-  @default_wait_after_wall_seconds 300
-  @min_wait_after_wall_seconds 30
-
-  # With a reopen time (quota), honour it with a floor; without one, use the default.
-  defp wait_seconds({:quota, %DateTime{} = reopens_at}) do
-    reopens_at
-    |> DateTime.diff(DateTime.utc_now(), :second)
-    |> max(@min_wait_after_wall_seconds)
-  end
-
-  defp wait_seconds(_other), do: @default_wait_after_wall_seconds
-
-  defp judge(:builder, _task, _summary), do: {:in_testing, :end_turn}
-
-  defp judge(:verifier, task, _summary) do
-    verdict =
-      task.criteria
-      |> Enum.map(&%{text: &1.text, command: &1.command, checked: false, implicit: false})
-      |> Criteria.run(task.project.path)
-      |> Verifier.judge()
-
-    {if_approved(verdict.approved, :in_review, task), verdict.reason}
-  end
-
-  # The same formatted reports feed conformance and findings; `Enum.uniq/1` makes a finding
-  # repeated in both sources count once.
-  defp judge(:reviewer, task, summary) do
-    reports = ReportResult.format_reports(Map.get(summary, :reports, []))
-    conformance = Reviewer.parse_conformance(reports)
-
-    findings =
-      Enum.uniq(
-        Reviewer.parse_findings(agent_report(summary)) ++ Reviewer.parse_findings(reports)
-      )
-
-    verdict = Reviewer.judge(conformance, findings)
-    {if_approved(verdict.approved, :done, task), verdict.reason}
-  end
-
-  defp if_approved(true, target, _task), do: target
-
-  # Attempts exhausted: block instead of going back to `in_progress`; `maybe_enqueue/3` enqueues
-  # nothing because `blocked` has no role.
-  defp if_approved(false, _target, task) do
-    if task.attempts >= Ladder.max_attempts(), do: :blocked, else: :in_progress
   end
 
   # Where an exception takes the task is the same destination a failed judgement uses for the
@@ -424,16 +403,272 @@ defmodule Factory.Queue.Worker do
     emit_stop(task, :error, %{turns: 0, spent_usd: 0.0})
   end
 
-  # What the engine observed, merged with what the agent reported via `report_result`.
-  defp cycle_report(role, summary) do
+  # Called only when the task completes. Promotion failures only warn: the completion is
+  # already applied and must not be undone.
+  defp promote_dependents(task) do
+    case task.project_id |> load_project_tasks() |> Scheduler.promote() do
+      {:ok, %{promote: promotable}} ->
+        Enum.each(promotable, &promote_to_ready(task, &1))
+
+      {:error, reason} ->
+        Logger.warning(
+          "queue: task #{task.id} completed, but promoting its dependents failed: " <>
+            inspect(reason)
+        )
+    end
+  end
+
+  defp load_project_tasks(project_id) do
+    Repo.all(
+      from(t in Task, where: t.project_id == ^project_id, preload: [:areas, :dependencies])
+    )
+  end
+
+  defp promote_to_ready(completed, dependent) do
+    case Transition.apply(dependent, :ready) do
+      {:ok, _} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning(
+          "queue: task #{completed.id} completed, but promoting #{dependent.code} " <>
+            "to ready failed: " <> inspect(reason)
+        )
+    end
+  end
+
+  defp emit_stop(task, outcome, summary) do
+    Events.dispatch_stop(%{
+      task_id: task.id,
+      outcome: outcome,
+      turns: summary.turns,
+      spent_usd: summary.spent_usd
+    })
+  end
+
+  # A wall only when the outcome IS `:error` and the reason is a quota hit, an unavailable
+  # sandbox or unreadable provider output: the turn stopped before producing any work.
+  defp classify_outcome(%{outcome: :error, error_reason: reason}, task_id, role),
+    do: classify_wall(reason, task_id, role)
+
+  # Any other outcome is normal judgement and breaks the unreadable-output streak.
+  defp classify_outcome(_summary, task_id, role) do
+    forget_walls(task_id, role)
+    :judge
+  end
+
+  # Quota and sandbox: a legitimate wait with no cap, but they reset the unreadable streak.
+  defp classify_wall({:quota, _reopens_at}, task_id, role) do
+    forget_walls(task_id, role)
+    :wall
+  end
+
+  defp classify_wall(:sandbox_unavailable, task_id, role) do
+    forget_walls(task_id, role)
+    :wall
+  end
+
+  defp classify_wall(:unreadable_output, task_id, role) do
+    if count_wall(task_id, role) < @unreadable_output_wall_limit do
+      :wall
+    else
+      forget_walls(task_id, role)
+      :judge
+    end
+  end
+
+  # An error that IS the work's (`:timeout`, `:outside_confinement`, turn cap).
+  defp classify_wall(_other, task_id, role) do
+    forget_walls(task_id, role)
+    :judge
+  end
+
+  # The streak of consecutive unreadable-output walls, keyed by the same pair as the job's
+  # `unique`. Increments and returns the new total.
+  defp count_wall(task_id, role) do
+    key = walls_key(task_id, role)
+    total = :persistent_term.get(key, 0) + 1
+    :persistent_term.put(key, total)
+    total
+  end
+
+  defp forget_walls(task_id, role) do
+    _ = :persistent_term.erase(walls_key(task_id, role))
+    :ok
+  end
+
+  defp walls_key(task_id, role), do: {__MODULE__, :unreadable_output_walls, task_id, role}
+
+  # No transition, no judgement, no cycle: only the stop event, so the turn's spend is not
+  # lost, and `{:wall, seconds}` for `perform/1` to snooze.
+  defp hold(task, role, summary) do
+    Logger.warning(
+      "queue: task #{task.id} (#{role}) hit a wall (#{inspect(summary.error_reason)}); " <>
+        "returned to the queue without judgement"
+    )
+
+    emit_stop(task, {:wall, summary.error_reason}, summary)
+    {:wall, wait_seconds(summary.error_reason)}
+  end
+
+  @default_wait_after_wall_seconds 300
+  @min_wait_after_wall_seconds 30
+  @wait_after_unreadable_output_seconds 60
+
+  # With a reopen time (quota), honour it with a floor; without one, use the default.
+  defp wait_seconds({:quota, %DateTime{} = reopens_at}) do
+    reopens_at
+    |> DateTime.diff(DateTime.utc_now(), :second)
+    |> max(@min_wait_after_wall_seconds)
+  end
+
+  defp wait_seconds(:unreadable_output), do: @wait_after_unreadable_output_seconds
+  defp wait_seconds(_other), do: @default_wait_after_wall_seconds
+
+  defp judge(:builder, _task, _summary), do: {:in_testing, :end_turn, nil}
+
+  # The software track judges the mechanical pass alone. The generic track also merges the proof
+  # levels the checker reported, and keeps the gate report (its `Proof levels:` line is the only
+  # written proof of which level closed each criterion).
+  defp judge(:verifier, task, summary) do
+    results =
+      task.criteria
+      |> Enum.map(&%{text: &1.text, command: &1.command, checked: false, implicit: false})
+      |> Criteria.run(task.project.path)
+
+    case Tracks.for_domain(task.project.domain) do
+      :software ->
+        verdict = Verifier.judge(results)
+        {if_approved(verdict.approved, :in_review, task), verdict.reason, nil}
+
+      :generic ->
+        verdict = Verifier.judge_generic(results, Map.get(summary, :reports, []), task_text(task))
+        {if_approved(verdict.approved, :in_review, task), verdict.reason, verdict.report}
+    end
+  end
+
+  # The same formatted reports feed conformance and findings; `Enum.uniq/1` makes a finding
+  # repeated in both sources count once.
+  defp judge(:reviewer, task, summary) do
+    reports = ReportResult.format_reports(Map.get(summary, :reports, []))
+    conformance = Reviewer.parse_conformance(reports)
+
+    findings =
+      Enum.uniq(
+        Reviewer.parse_findings(agent_report(summary)) ++ Reviewer.parse_findings(reports)
+      )
+
+    verdict = Reviewer.judge(conformance, findings)
+    {if_approved(verdict.approved, :done, task), verdict.reason, nil}
+  end
+
+  defp task_text(task), do: (task.goal || "") <> "\n\n" <> (task.context || "")
+
+  defp if_approved(true, target, _task), do: target
+
+  # Attempts exhausted: block instead of going back to `in_progress`; `maybe_enqueue/3` enqueues
+  # nothing because `blocked` has no role.
+  defp if_approved(false, _target, task) do
+    if task.attempts >= Ladder.max_attempts(), do: :blocked, else: :in_progress
+  end
+
+  # What the engine observed, merged with what the agent reported via `report_result`, then the
+  # gate report and the commit report when there are any.
+  defp cycle_report(role, summary, gate_report, commit_report) do
     system =
       "Role #{role}: loop ended with #{summary.outcome} after #{summary.turns} turn(s); " <>
         "estimated spend US$ #{summary.spent_usd}."
 
-    case ReportResult.format_reports(Map.get(summary, :reports, [])) do
-      "" -> system
-      agent_report -> system <> "\n\n---\n\n" <> agent_report
+    base =
+      case ReportResult.format_reports(Map.get(summary, :reports, [])) do
+        "" -> system
+        agent_report -> system <> "\n\n---\n\n" <> agent_report
+      end
+
+    [base, gate_report, commit_report]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n\n---\n\n")
+  end
+
+  # The task's `areas` PLUS its markdown file: the file the builder ALWAYS touches. Without it
+  # `Git.commit/3` would refuse the whole commit as "changes outside the areas".
+  defp commit_paths(task) do
+    Enum.map(task.areas, & &1.path) ++ task_markdown(task)
+  end
+
+  # The relative path of `_management/tasks/<code>-*.md`, found by glob since the slug is not in
+  # the database. Empty when the file does not exist. Backslashes are normalised BEFORE the glob:
+  # a Windows project path with them makes `Path.wildcard/1` match nothing.
+  defp task_markdown(task) do
+    task.project.path
+    |> Path.join("_management/tasks/#{task.code}-*.md")
+    |> String.replace("\\", "/")
+    |> Path.wildcard()
+    |> Enum.map(&("_management/tasks/" <> Path.basename(&1)))
+  end
+
+  # Commits the task's areas. Returns the text to append to the cycle report, or `nil` when
+  # there is nothing to say. Failures only warn: it is the commit infrastructure that was
+  # unavailable, not the task's work that failed. The `rescue` covers `Command.run/4` raising
+  # when the working directory does not exist.
+  defp commit_areas(task) do
+    message = Git.message(task.code, task.title)
+
+    case Git.commit(task.project.path, commit_paths(task), message) do
+      {:ok, _output} ->
+        commit_text(task)
+
+      {:error, {:changes_outside_areas, outside}} ->
+        Logger.warning(
+          "queue: task #{task.id} has changes outside its `areas`; commit refused: " <>
+            inspect(outside)
+        )
+
+        "Commit refused: changes outside the task's `areas`: " <> Enum.join(outside, ", ")
+
+      {:error, {:git_failed, %{stdout: output}}} ->
+        warn_commit_failure(task, output)
+
+      {:error, reason} ->
+        Logger.warning(
+          "queue: task #{task.id} - the areas commit could not be attempted: " <> inspect(reason)
+        )
+
+        nil
     end
+  rescue
+    error ->
+      Logger.warning(
+        "queue: task #{task.id} - the areas commit raised: " <>
+          Exception.format(:error, error, __STACKTRACE__)
+      )
+
+      nil
+  end
+
+  defp commit_text(task) do
+    case Git.hash(task.project.path) do
+      {:ok, hash} ->
+        "Commit: `#{hash}`"
+
+      {:error, reason} ->
+        Logger.warning(
+          "queue: task #{task.id} committed its areas, but could not read the hash: " <>
+            inspect(reason)
+        )
+
+        nil
+    end
+  end
+
+  # "nothing to commit" is not an error: the agent already committed, or changed nothing inside
+  # the areas. Anything else is a commit-infrastructure failure, so it only warns.
+  defp warn_commit_failure(task, output) do
+    unless String.contains?(output, "nothing to commit") do
+      Logger.warning("queue: task #{task.id} - git failed to commit the areas: " <> output)
+    end
+
+    nil
   end
 
   defp agent_report(summary) do
