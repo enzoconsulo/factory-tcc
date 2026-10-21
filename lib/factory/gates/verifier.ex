@@ -11,9 +11,14 @@ defmodule Factory.Gates.Verifier do
 
   Approval requires that NO criterion failed, and an `:inconclusive` criterion blocks approval:
   "I don't know" must never become "yes".
+
+  On the generic track most criteria are inspected or judged and carry no command, so they
+  would pass by omission. `judge_generic/3` requires the checker to label EVERY command-less
+  criterion through `levels`, and only closes through `Factory.Criteria.ProofLevel.close/2`.
   """
 
   alias Factory.Criteria
+  alias Factory.Criteria.ProofLevel
   alias Factory.Tools.Catalog
 
   @role "verifier"
@@ -21,7 +26,7 @@ defmodule Factory.Gates.Verifier do
   @typedoc "The gate's verdict."
   @type verdict :: %{
           approved: boolean(),
-          reason: :approved | :criterion_failed | :no_proof,
+          reason: :approved | :criterion_failed | :no_proof | :missing_label | :missing_rubric,
           results: [Criteria.result()],
           report: String.t()
         }
@@ -56,6 +61,131 @@ defmodule Factory.Gates.Verifier do
       results: results,
       report: Criteria.report(results)
     }
+  end
+
+  @doc """
+  Judges the task on the GENERIC track: merges the mechanical pass with the `levels` the
+  checker reported (via `report_result`) and approves only when `ProofLevel.close/2` closes.
+
+  A criterion WITH a command keeps the machine's level (`:executed`) only if the command ran and
+  gave a verdict (`:passed`/`:failed`); the agent never overrides it. A command that was
+  inconclusive or refused by the allowlist proved nothing, so the whole task is not approved
+  (`:no_proof`). A criterion WITHOUT a command takes the level of the `levels` item with the
+  SAME `criterion` text; with no matching item its level is `nil` and the gate fails with
+  `:missing_label`.
+
+  `reports` is the raw list from `Factory.Tools.ReportResult.reports/1`; only each report's
+  `levels` matter here.
+  """
+  @spec judge_generic([Criteria.result()], [map()], String.t()) :: verdict()
+  def judge_generic(mechanical_results, reports, task_text) do
+    labels = labels_from_agent(reports)
+
+    if no_mechanical_proof?(mechanical_results) do
+      generic_verdict(:no_proof, mechanical_results, labels)
+    else
+      close_by_level(mechanical_results, labels, task_text)
+    end
+  end
+
+  defp close_by_level(mechanical_results, labels, task_text) do
+    evaluations =
+      Enum.map(mechanical_results, fn result ->
+        %{text: result.text, level: evaluation_level(result, labels)}
+      end)
+
+    case ProofLevel.close(evaluations, task_text) do
+      {:error, {:missing_label, _}} ->
+        generic_verdict(:missing_label, mechanical_results, labels)
+
+      {:error, {:missing_rubric, _}} ->
+        generic_verdict(:missing_rubric, mechanical_results, labels)
+
+      {:ok, _evaluations} ->
+        verdict_from_results(mechanical_results, labels)
+    end
+  end
+
+  defp verdict_from_results(mechanical_results, labels) do
+    if Criteria.failed?(mechanical_results) or
+         any_failed_by_agent?(mechanical_results, labels) do
+      generic_verdict(:criterion_failed, mechanical_results, labels)
+    else
+      generic_verdict(:approved, mechanical_results, labels)
+    end
+  end
+
+  # A criterion with a command that confirmed nothing (inconclusive, or refused by the
+  # allowlist) must never reach `evaluation_level/2` as `:executed`: that would turn "the
+  # command did not answer" into positive proof, the invariant `judge/1` also protects.
+  defp no_mechanical_proof?(mechanical_results) do
+    Enum.any?(mechanical_results, fn
+      %{command: command, state: state} when is_binary(command) ->
+        state not in [:passed, :failed]
+
+      _result ->
+        false
+    end)
+  end
+
+  # One `levels` item per criterion `text` — the same text the task declares.
+  defp labels_from_agent(reports) do
+    reports
+    |> Enum.flat_map(&Map.get(&1, :levels, []))
+    |> Map.new(&{Map.get(&1, "criterion"), &1})
+  end
+
+  defp evaluation_level(%{command: command}, _labels) when is_binary(command), do: :executed
+
+  defp evaluation_level(result, labels) do
+    case Map.get(labels, result.text) do
+      nil -> nil
+      item -> reported_level(Map.get(item, "level"))
+    end
+  end
+
+  defp reported_level("inspected"), do: :inspected
+  defp reported_level("judged"), do: :judged
+  defp reported_level(_other), do: nil
+
+  defp any_failed_by_agent?(mechanical_results, labels) do
+    mechanical_results
+    |> Enum.filter(&(&1.command == nil))
+    |> Enum.any?(fn result ->
+      case Map.get(labels, result.text) do
+        nil -> false
+        item -> Map.get(item, "passed") == false
+      end
+    end)
+  end
+
+  defp generic_verdict(reason, mechanical_results, labels) do
+    %{
+      approved: reason == :approved,
+      reason: reason,
+      results: mechanical_results,
+      report: generic_report(mechanical_results, labels)
+    }
+  end
+
+  # Only the `:inspected` level needs the result adjusted, so `Criteria.report/1` prints its
+  # `[inspected]` label; a `:judged` criterion already arrives as `:not_run`, which the report
+  # counts as judged.
+  defp generic_report(mechanical_results, labels) do
+    mechanical_results
+    |> Enum.map(&merge_with_label(&1, labels))
+    |> Criteria.report()
+  end
+
+  defp merge_with_label(%{command: command} = result, _labels) when is_binary(command), do: result
+
+  defp merge_with_label(result, labels) do
+    with item when not is_nil(item) <- Map.get(labels, result.text),
+         :inspected <- reported_level(Map.get(item, "level")) do
+      %{result | state: :inspected, output: to_string(Map.get(item, "evidence", ""))}
+    else
+      _ -> result
+    end
   end
 
   @doc """
