@@ -41,13 +41,37 @@ na `main`.
 
 ## Running
 
+### From scratch (Windows)
+
+Double-click `START.bat` (or run `.\start.ps1`). It checks Elixir, git, PostgreSQL, Ollama and
+the Claude Code CLI, starts the database and Ollama if they are down, runs `mix setup` the
+first time (afterwards only the migrations), starts the server as the node `factory` with the
+real provider (`FACTORY_PROVIDER=claude_cli`) and opens the board in the browser. It is safe
+to run again: it only redoes what is missing.
+
+| Option | Effect |
+|---|---|
+| `-FakeProvider` | nothing is sent to Claude; good for trying the UI |
+| `-Port <n>` | HTTP port (default 4000) |
+| `-NoBrowser` | does not open the browser |
+
+`FACTORY_PG_BIN` and `FACTORY_PG_DATA` point to the PostgreSQL binaries (default
+`C:\pgsql\18\bin`) and data directory (default `C:\pgsql\data`).
+
+### By hand
+
 Requires PostgreSQL on `127.0.0.1:5432`. The `pg_dump`/`pg_restore` location is set with
 `FACTORY_PG_BIN` (default `C:/pgsql/18/bin`).
 
 ```
 mix setup          # dependencies, database and assets
-mix phx.server     # http://localhost:4000  (/board, /console)
+mix phx.server     # http://localhost:4000  (/board, /projects/new, /console)
 ```
+
+The project page runs the factory: the board in columns, the autopilot (enable it with a
+spend cap and a maximum number of rounds; it shows what was used and why it stopped) and the
+pause/resume control for the queues. `/projects/new` creates and plans a project from a
+request. Without `FACTORY_PROVIDER=claude_cli` the provider is the fake one.
 
 ## Verifying
 
