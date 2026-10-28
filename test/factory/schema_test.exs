@@ -301,6 +301,23 @@ defmodule Factory.SchemaTest do
       assert %{project_id: [_ | _]} = errors_on(changeset)
     end
 
+    test "origin accepts catalog and synthesized, rejects another value and accepts null" do
+      project = project!()
+      attrs = %{project_id: project.id, identifier: "x", name: "X", prompt: "p"}
+
+      for origin <- Specialist.origins() do
+        changeset = Specialist.changeset(%Specialist{}, Map.put(attrs, :origin, origin))
+        assert changeset.valid?
+      end
+
+      assert Specialist.changeset(%Specialist{}, attrs).valid?
+
+      changeset = Specialist.changeset(%Specialist{}, Map.put(attrs, :origin, :invented))
+
+      refute changeset.valid?
+      assert %{origin: ["is invalid"]} = errors_on(changeset)
+    end
+
     test "changing the prompt creates a new row and keeps the history queryable" do
       project = project!()
 

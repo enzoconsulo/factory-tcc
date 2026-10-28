@@ -1,0 +1,166 @@
+defmodule Factory.CatalogTest do
+  @moduledoc """
+  Locks the curated specialist catalog: the 4 real entries pass, and each format defect
+  (missing field, wrong id, body outside the range, absence from the INDEX) yields the
+  matching problem — never a silent rewrite of the curated content.
+  """
+
+  use ExUnit.Case, async: true
+
+  alias Factory.Catalog
+
+  setup do
+    directory = Path.join(System.tmp_dir!(), "catalog-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(directory)
+    on_exit(fn -> File.rm_rf(directory) end)
+    {:ok, directory: directory}
+  end
+
+  defp words(n) when n > 0, do: Enum.map_join(1..n, " ", fn i -> "word#{i}" end)
+
+  defp entry(fields, body_words \\ 250) do
+    frontmatter = Enum.map_join(fields, "\n", fn {key, value} -> "#{key}: #{value}" end)
+
+    "---\n#{frontmatter}\n---\n\n## Section\n\n#{words(body_words)}\n"
+  end
+
+  defp write(directory, name, content) do
+    File.write!(Path.join(directory, name), content)
+  end
+
+  @valid_fields %{
+    id: "example",
+    version: 1,
+    origin: "\"test\"",
+    license: "\"own\"",
+    reviewed: "2026-10-26",
+    "remove-when": "\"never\"",
+    proof: "\"mix test\""
+  }
+
+  defp index_with(ids) do
+    rows = Enum.map(ids, &"| `#{&1}` | use | proof |")
+    "# Catalog\n\n| id | when to use | proof |\n|---|---|---|\n" <> Enum.join(rows, "\n")
+  end
+
+  describe "the project's real catalog" do
+    test "the 4 real entries pass without problems" do
+      entries = Catalog.list()
+
+      assert Enum.map(entries, & &1.id) ==
+               ~w[elixir-phoenix interface react-typescript sql-ecto]
+
+      for entry <- entries do
+        assert Catalog.validate(entry) == [],
+               "#{entry.id}: #{inspect(Catalog.validate(entry))}"
+      end
+    end
+
+    test "mix factory.catalog would find zero problems" do
+      assert Catalog.validate_catalog() == []
+    end
+  end
+
+  describe "list/1 and get/2 in a configurable directory" do
+    test "list ignores INDEX.md and orders by id", %{directory: directory} do
+      write(directory, "zebra.md", entry(Map.put(@valid_fields, :id, "zebra")))
+      write(directory, "bee.md", entry(Map.put(@valid_fields, :id, "bee")))
+      write(directory, "INDEX.md", index_with(["zebra", "bee"]))
+
+      ids = [directory: directory] |> Catalog.list() |> Enum.map(& &1.id)
+      assert ids == ["bee", "zebra"]
+    end
+
+    test "get returns the entry by id, or nil", %{directory: directory} do
+      write(directory, "example.md", entry(@valid_fields))
+      write(directory, "INDEX.md", index_with(["example"]))
+
+      assert %{id: "example"} = Catalog.get("example", directory: directory)
+      assert Catalog.get("does-not-exist", directory: directory) == nil
+    end
+  end
+
+  describe "validate/2 — format defects" do
+    test "a correct entry yields no problem", %{directory: directory} do
+      write(directory, "example.md", entry(@valid_fields))
+      write(directory, "INDEX.md", index_with(["example"]))
+
+      [entry] = Catalog.list(directory: directory)
+      assert Catalog.validate(entry, directory: directory) == []
+    end
+
+    test "a missing origin field yields the matching problem", %{directory: directory} do
+      write(directory, "example.md", entry(Map.delete(@valid_fields, :origin)))
+      write(directory, "INDEX.md", index_with(["example"]))
+
+      [entry] = Catalog.list(directory: directory)
+      problems = Catalog.validate(entry, directory: directory)
+
+      assert Enum.any?(problems, &(&1 =~ "origin"))
+    end
+
+    test "an id different from the file name yields the matching problem", %{
+      directory: directory
+    } do
+      write(directory, "example.md", entry(Map.put(@valid_fields, :id, "other-id")))
+      write(directory, "INDEX.md", index_with(["example"]))
+
+      [entry] = Catalog.list(directory: directory)
+      problems = Catalog.validate(entry, directory: directory)
+
+      assert Enum.any?(problems, &(&1 =~ "does not match the file name"))
+    end
+
+    test "a body under 200 words yields the matching problem", %{directory: directory} do
+      write(directory, "example.md", entry(@valid_fields, 50))
+      write(directory, "INDEX.md", index_with(["example"]))
+
+      [entry] = Catalog.list(directory: directory)
+      problems = Catalog.validate(entry, directory: directory)
+
+      assert Enum.any?(problems, &(&1 =~ "below the minimum"))
+    end
+
+    test "a body over 450 words yields the matching problem", %{directory: directory} do
+      write(directory, "example.md", entry(@valid_fields, 500))
+      write(directory, "INDEX.md", index_with(["example"]))
+
+      [entry] = Catalog.list(directory: directory)
+      problems = Catalog.validate(entry, directory: directory)
+
+      assert Enum.any?(problems, &(&1 =~ "above the maximum"))
+    end
+
+    test "an entry missing from the INDEX.md table yields the matching problem", %{
+      directory: directory
+    } do
+      write(directory, "example.md", entry(@valid_fields))
+      write(directory, "INDEX.md", index_with(["another-entry"]))
+
+      [entry] = Catalog.list(directory: directory)
+      problems = Catalog.validate(entry, directory: directory)
+
+      assert Enum.any?(problems, &(&1 =~ "is not listed in the INDEX.md table"))
+    end
+  end
+
+  describe "validate_catalog/1 — the INDEX side that has no file" do
+    test "an id in the INDEX without a matching file yields a problem", %{directory: directory} do
+      write(directory, "example.md", entry(@valid_fields))
+      write(directory, "INDEX.md", index_with(["example", "ghost"]))
+
+      problems = Catalog.validate_catalog(directory: directory)
+
+      assert Enum.any?(problems, fn {_file, problem} ->
+               problem =~ "`ghost`" and problem =~ "does not exist"
+             end)
+    end
+
+    test "a correct catalog yields no problems", %{directory: directory} do
+      write(directory, "example.md", entry(@valid_fields))
+      write(directory, "INDEX.md", index_with(["example"]))
+
+      assert Catalog.validate_catalog(directory: directory) == []
+    end
+  end
+end

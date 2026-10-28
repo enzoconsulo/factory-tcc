@@ -1,0 +1,20 @@
+# Curated specialist catalog
+
+One row per entry. The planner reads ONLY this index to compose the team (one catalog base
+plus at most 2 complements, plus whatever is specific to the project). The whole entry goes
+into the dispatch of whoever uses it, not into the planner's.
+
+Rules of an entry (checked by format, not by goodwill):
+
+- frontmatter with `id`, `version`, `origin`, `license`, `reviewed`, `remove-when`, `proof`;
+- a body of 200-450 words of PURE DOMAIN: pitfalls, invariants, the command that proves it.
+  No process, mandatory checklist, commit, status or persona ("you are an expert in X" is
+  not content);
+- a new technology enters as a new entry, never as an edit to the factory core.
+
+| id | when to use | proof |
+|---|---|---|
+| `elixir-phoenix` | Elixir/Phoenix/LiveView project | `mix test` |
+| `sql-ecto` | schema, migration, query or transaction with Ecto/Postgres | `mix ecto.migrate && mix test` |
+| `react-typescript` | React front end with TypeScript | `npm test` and `npx tsc --noEmit` |
+| `interface` | any screen: visual identity, hierarchy, states, accessibility | screenshot + contrast check |

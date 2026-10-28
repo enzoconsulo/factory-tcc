@@ -30,6 +30,12 @@
       "description": "strict Credo, no excluded checks"
     },
     {
+      "name": "catalog",
+      "command": "mix factory.catalog",
+      "fast": true,
+      "description": "the curated specialist catalog (priv/specialists/) is in format: required fields, id, word range and a consistent INDEX.md"
+    },
+    {
       "name": "tests",
       "command": "mix test",
       "fast": true,
