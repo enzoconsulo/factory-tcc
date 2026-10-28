@@ -11,10 +11,23 @@ defmodule Factory.Planner do
   `:full_agent` family the loop does not keep the final text where the plan lives, and planning
   needs no factory tool loop (exploration runs inside a single adapter session).
 
-  Every task, area, criterion and dependency enters one `Ecto.Multi`. A response without valid
-  JSON, a task count outside 8..12, an area ending in `/` (a directory) or a dependency cycle is
-  refused BEFORE touching the database, and a changeset failure inside the `Multi` rolls back
-  everything. There is never a partial plan.
+  Every task, area, criterion, dependency and specialist (the `team`, FAB-707.6) enters one
+  `Ecto.Multi`. A response without valid JSON, a task count outside 8..12, an area ending in
+  `/` (a directory), a dependency cycle, a `base` id outside the catalog or a task pointing at
+  a specialist that was not composed is refused BEFORE touching the database, and a changeset
+  failure inside the `Multi` rolls back everything. There is never a partial plan.
+
+  ## The team composes the catalog, it never invents
+
+  The plan JSON accepts `team` (optional, 0-5 items): identifier, name, up to 3 `base` ids
+  (entries of `Factory.Catalog`; an empty list means synthesized) and a `project` block, which
+  is pure domain text (area files, invariants, the command that proves a criterion; never
+  process, commit or persona). Each task may carry `"specialist": "<identifier>"`. The stored
+  `prompt` is the body of each base entry, in order, followed by the `project` block. The
+  versioning rule (deactivate the active row, insert the new one) is the same as
+  `Factory.Team.define/2`, **duplicated here** inside the `Multi` so the whole plan stays
+  atomic; the partial unique index (`specialists_active_per_project`) guarantees the
+  invariant on both paths.
 
   The doctrine follows the project's track (`Factory.Tracks.for_domain/1`): `:software` reads
   `priv/doctrine/planner.md`, `:generic` reads `priv/doctrine/generic/planner.md`. The JSON
@@ -29,8 +42,10 @@ defmodule Factory.Planner do
   import Ecto.Query, only: [from: 2]
 
   alias Ecto.Multi
+  alias Factory.Catalog, as: SpecialistCatalog
   alias Factory.Index.CodeMap
   alias Factory.Projects.Project
+  alias Factory.Projects.Specialist
   alias Factory.Prompt.Prefix
   alias Factory.Provider
   alias Factory.Provider.Request
@@ -48,6 +63,8 @@ defmodule Factory.Planner do
   @default_max_turns 30
   @min_tasks 8
   @max_tasks 12
+  @max_specialists 5
+  @max_base 3
   @valid_levels ~w[executed inspected judged]
 
   @doc """
@@ -65,8 +82,8 @@ defmodule Factory.Planner do
   def plan(request, %Project{} = project, opts \\ []) when is_binary(request) do
     with {:ok, response} <- ask(request, project, opts),
          {:ok, raw} <- extract_json(response.blocks),
-         {:ok, tasks} <- validate_plan(raw) do
-      write(project, tasks)
+         {:ok, plan} <- validate_plan(raw) do
+      write(project, plan)
     end
   end
 
@@ -110,6 +127,7 @@ defmodule Factory.Planner do
       :planner
       |> Resolution.resolve(nil, [])
       |> Resolution.doctrine(doctrine_text(Tracks.for_domain(project.domain)))
+      |> Kernel.<>("\n\n" <> catalog_block())
 
     index = [root: project.path] |> CodeMap.extract() |> CodeMap.render()
 
@@ -131,6 +149,15 @@ defmodule Factory.Planner do
     |> Application.app_dir("priv")
     |> Path.join(relative_path)
     |> File.read!()
+  end
+
+  # The catalog index is ASSEMBLED HERE, by code, never pasted by hand into the doctrine
+  # (entries change and nobody remembers to update two copies). "specialists/INDEX.md" is the
+  # same file `Factory.Catalog` reads; byte-for-byte stable between dispatches, so it joins
+  # the `:doctrine` band, which carries a cache breakpoint.
+  defp catalog_block do
+    text = read_doctrine("specialists/INDEX.md")
+    "<specialist-catalog>\n#{String.trim(text)}\n</specialist-catalog>"
   end
 
   # --- extract the JSON from the last message ---------------------------------------------
@@ -166,7 +193,9 @@ defmodule Factory.Planner do
 
   # --- validate the plan before touching the database --------------------------------------
 
-  defp validate_plan(%{"tasks" => tasks}) when is_list(tasks) do
+  defp validate_plan(%{"tasks" => tasks} = raw) when is_list(tasks) do
+    team = Map.get(raw, "team", [])
+
     cond do
       length(tasks) not in @min_tasks..@max_tasks ->
         {:error, {:task_count_out_of_range, length(tasks)}}
@@ -177,8 +206,14 @@ defmodule Factory.Planner do
       (reason = validate_dependencies(tasks)) != :ok ->
         reason
 
+      (reason = validate_team(team)) != :ok ->
+        reason
+
+      (reason = validate_task_specialists(tasks, team)) != :ok ->
+        reason
+
       true ->
-        {:ok, normalize(tasks)}
+        {:ok, %{tasks: normalize(tasks), team: normalize_team(team)}}
     end
   end
 
@@ -275,6 +310,81 @@ defmodule Factory.Planner do
     end
   end
 
+  # --- team: validate BEFORE touching the database, like cycles and directory areas ----------
+
+  defp validate_team(team) when is_list(team) do
+    identifiers = Enum.map(team, & &1["identifier"])
+
+    cond do
+      length(team) > @max_specialists ->
+        {:error, {:team_too_large, length(team)}}
+
+      Enum.any?(team, &invalid_specialist?/1) ->
+        {:error, :incomplete_specialist}
+
+      Enum.uniq(identifiers) != identifiers ->
+        {:error, :duplicate_identifier}
+
+      (reason = validate_bases(team)) != :ok ->
+        reason
+
+      true ->
+        :ok
+    end
+  end
+
+  defp validate_team(_team), do: {:error, {:invalid_plan, :invalid_team}}
+
+  defp invalid_specialist?(specialist) do
+    blank?(specialist["identifier"]) or blank?(specialist["name"]) or
+      blank?(specialist["project"]) or not valid_base?(specialist["base"])
+  end
+
+  defp valid_base?(nil), do: true
+
+  defp valid_base?(base) when is_list(base) do
+    length(base) <= @max_base and Enum.all?(base, &(is_binary(&1) and &1 != ""))
+  end
+
+  defp valid_base?(_base), do: false
+
+  # Every `base` id, of every `team` entry, must exist in the curated catalog, never an id
+  # invented by the agent.
+  defp validate_bases(team) do
+    team
+    |> Enum.flat_map(&List.wrap(&1["base"]))
+    |> Enum.uniq()
+    |> Enum.reject(&SpecialistCatalog.get(&1))
+    |> case do
+      [] -> :ok
+      unknown -> {:error, {:unknown_base, unknown}}
+    end
+  end
+
+  # Every task that references a "specialist" must reference an identifier present in `team`.
+  defp validate_task_specialists(tasks, team) do
+    identifiers = MapSet.new(team, & &1["identifier"])
+
+    tasks
+    |> Enum.map(& &1["specialist"])
+    |> Enum.reject(&(is_nil(&1) or &1 in identifiers))
+    |> case do
+      [] -> :ok
+      [first | _] -> {:error, {:unknown_specialist, first}}
+    end
+  end
+
+  defp normalize_team(team), do: Enum.map(team, &normalize_specialist/1)
+
+  defp normalize_specialist(specialist) do
+    %{
+      identifier: String.trim(specialist["identifier"]),
+      name: String.trim(specialist["name"]),
+      base: specialist["base"] |> List.wrap() |> Enum.map(&String.trim/1),
+      project: String.trim(specialist["project"])
+    }
+  end
+
   defp normalize(tasks), do: Enum.map(tasks, &normalize_task/1)
 
   defp normalize_task(task) do
@@ -285,9 +395,13 @@ defmodule Factory.Planner do
       context: task["context"] |> text_or_empty() |> String.trim(),
       areas: Enum.map(task["areas"], &String.trim/1),
       criteria: Enum.map(task["criteria"], &normalize_criterion/1),
-      dependencies: List.wrap(task["dependencies"])
+      dependencies: List.wrap(task["dependencies"]),
+      specialist: specialist_or_nil(task["specialist"])
     }
   end
+
+  defp specialist_or_nil(nil), do: nil
+  defp specialist_or_nil(identifier), do: String.trim(identifier)
 
   defp text_or_empty(nil), do: ""
   defp text_or_empty(text), do: text
@@ -316,11 +430,11 @@ defmodule Factory.Planner do
 
   # --- write everything in one transaction ------------------------------------------------
 
-  defp write(project, tasks) do
+  defp write(project, %{tasks: tasks, team: team}) do
     next = next_number(project)
 
     project
-    |> build_multi(tasks, next)
+    |> build_multi(tasks, team, next)
     |> Repo.transaction()
     |> case do
       {:ok, changes} -> {:ok, %{project: project, tasks: written_tasks(changes, tasks)}}
@@ -346,16 +460,79 @@ defmodule Factory.Planner do
 
   defp code(number), do: "T-#{number |> Integer.to_string() |> String.pad_leading(3, "0")}"
 
-  defp build_multi(project, tasks, next_number) do
+  defp build_multi(project, tasks, team, next_number) do
+    multi = insert_team(Multi.new(), project, team)
+
     tasks
     |> Enum.with_index()
-    |> Enum.reduce(Multi.new(), fn {task, index}, multi ->
+    |> Enum.reduce(multi, fn {task, index}, multi ->
       multi
       |> insert_task(project, task, code(next_number + index))
       |> insert_areas(task)
       |> insert_criteria(task)
     end)
     |> insert_dependencies(tasks)
+  end
+
+  # The team goes in BEFORE the tasks: inserting each task (below) must read the id of the
+  # already inserted specialist to fill `specialist_id`, and `Ecto.Multi` resolves each
+  # function operation against the changes accumulated only UP TO THAT POINT, so insertion
+  # order is execution order.
+  defp insert_team(multi, project, team) do
+    Enum.reduce(team, multi, fn specialist, multi ->
+      attrs = specialist_attrs(project.id, specialist)
+
+      multi
+      |> Multi.update_all(
+        {:deactivate_specialist, specialist.identifier},
+        deactivate_specialist_query(project.id, specialist.identifier),
+        []
+      )
+      |> Multi.insert(
+        {:specialist, specialist.identifier},
+        Specialist.changeset(%Specialist{}, attrs)
+      )
+    end)
+  end
+
+  # The SAME versioning rule as `Factory.Team.define/2` (deactivate the active row, insert the
+  # new one), inside the plan's own transaction.
+  defp deactivate_specialist_query(project_id, identifier) do
+    from(s in Specialist,
+      where: s.project_id == ^project_id and s.identifier == ^identifier and s.active,
+      update: [set: [active: false, updated_at: ^DateTime.utc_now()]]
+    )
+  end
+
+  defp specialist_attrs(project_id, specialist) do
+    entries = Enum.map(specialist.base, &SpecialistCatalog.get/1)
+
+    %{
+      project_id: project_id,
+      identifier: specialist.identifier,
+      name: specialist.name,
+      prompt: specialist_prompt(entries, specialist.project),
+      origin: specialist_origin(entries),
+      base: specialist_base(entries),
+      active: true
+    }
+  end
+
+  defp specialist_origin([]), do: :synthesized
+  defp specialist_origin(_entries), do: :catalog
+
+  defp specialist_base([]), do: nil
+
+  defp specialist_base(entries),
+    do: Enum.map_join(entries, "+", &"#{&1.id}@#{&1.fields["version"]}")
+
+  # The body of each base entry, IN THE DECLARED ORDER, followed by the `project` block: the
+  # text only whoever planned this project can write (area files, invariants, the command
+  # that proves the criterion). Synthesized (no base) is just the `project` block.
+  defp specialist_prompt(entries, project_text) do
+    (Enum.map(entries, & &1.body) ++ [String.trim(project_text)])
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("\n\n")
   end
 
   defp insert_task(multi, project, task, code) do
@@ -367,7 +544,16 @@ defmodule Factory.Planner do
       context: task.context
     }
 
-    Multi.insert(multi, {:task, task.id}, Task.changeset(%Task{}, attrs))
+    Multi.insert(multi, {:task, task.id}, fn changes ->
+      attrs = Map.put(attrs, :specialist_id, specialist_id(changes, task.specialist))
+      Task.changeset(%Task{}, attrs)
+    end)
+  end
+
+  defp specialist_id(_changes, nil), do: nil
+
+  defp specialist_id(changes, identifier) do
+    Map.fetch!(changes, {:specialist, identifier}).id
   end
 
   defp insert_areas(multi, task) do

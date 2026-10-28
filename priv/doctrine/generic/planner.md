@@ -103,6 +103,25 @@ the software track:
 A JSON that does not parse, or breaks any rule above, is refused entirely — no partial task is
 written.
 
+## Team: compose from the catalog, never invent
+
+The same optional `team` key (0 to 5 items) as the software track, with the same format:
+`identifier`, `name`, `base` (up to 3 ids) and a pure-domain `project` block; each task may
+carry `"specialist": "<identifier>"`. The prefix carries, in a `<specialist-catalog>` block,
+the content of `priv/specialists/INDEX.md`, assembled by the code and not pasted here.
+
+**The catalog today is software-only** (Elixir/Phoenix, Ecto, React, interface). A request
+for a presentation, document or deck almost never finds a `base` that fits; in that case
+compose `team` with `base: []` (synthesized) whenever a specialist dedicated to the
+artifact's domain makes sense, and **do not force** a catalog `base` just to fill it. A plan
+without `team` (no task with `specialist`) remains valid, as it always was.
+
+- `base` has at most 3 ids, **all existing in the catalog**, never an invented id.
+- The `project` block is pure domain: what belongs to this artifact (files, invariants, the
+  command that proves a criterion), never process, commit, status or persona.
+- A task that references `"specialist"` must point to an `identifier` of `team`; pointing to
+  one that was not composed is refused.
+
 ## The `command` contract: it passes with exit code 0 — and nothing else
 
 Exactly what holds on the software track: `command` runs **without a shell**, as argv split on

@@ -80,6 +80,36 @@ The code that reads this JSON **checks these rules and refuses violations**:
 A JSON that does not parse, or breaks any rule above, is refused entirely — no partial task is
 written. Prefer a smaller coherent plan to a large one with a circular dependency.
 
+## Team: compose from the catalog, never invent
+
+The prefix that comes with this prompt carries, in a `<specialist-catalog>` block, the content
+of `priv/specialists/INDEX.md`, assembled by the code and not pasted here. Use it to decide
+whether this plan carries a `team`: an optional key, 0 to 5 items.
+
+```json
+"team": [
+  {
+    "identifier": "elixir-phoenix",
+    "name": "Elixir/Phoenix developer",
+    "base": ["elixir-phoenix"],
+    "project": "area files, invariants and the command that proves the criterion: only what belongs to THIS project"
+  }
+]
+```
+
+And each task may carry `"specialist": "elixir-phoenix"`, referencing an `identifier` of
+`team`.
+
+- `base` has at most 3 ids (1 base + up to 2 complements), **all existing in the catalog**
+  that comes with this prompt, never an invented id. `base: []` is a synthesized specialist,
+  with no catalog behind it; compose when the catalog covers the technology of the request,
+  synthesize only when nothing in it fits.
+- The `project` block is **pure domain**: area files, invariants, the command that proves a
+  criterion. Never process, checklist, commit, status or persona ("you are an expert in X"
+  is not content; the generic role already writes that).
+- A task that references `"specialist"` must point to an `identifier` present in `team`;
+  pointing to one that was not composed is refused, like `dependencies` on a nonexistent `id`.
+
 ## The `command` contract: it passes with exit code 0 — and nothing else
 
 When a criterion has a `command`, `Factory.Criteria` runs it — **without a shell**, as argv split

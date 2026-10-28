@@ -13,6 +13,7 @@ defmodule Factory.PlannerTest do
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
   alias Factory.Tasks.Task
+  alias Factory.Team
 
   setup do
     root = Path.join(System.tmp_dir!(), "planner-#{System.unique_integer([:positive])}")
@@ -58,7 +59,8 @@ defmodule Factory.PlannerTest do
             "command" => "mix test test/example_#{id}_test.exs"
           }
         ]),
-      "dependencies" => Keyword.get(opts, :dependencies, [])
+      "dependencies" => Keyword.get(opts, :dependencies, []),
+      "specialist" => Keyword.get(opts, :specialist)
     }
   end
 
@@ -225,6 +227,131 @@ defmodule Factory.PlannerTest do
 
       assert {:error, _reason} = Planner.plan("request", project, needle: needle)
       assert count_tasks(project) == 0
+    end
+  end
+
+  describe "team (FAB-707.6)" do
+    defp specialist_json(opts) do
+      %{
+        "identifier" => Keyword.fetch!(opts, :identifier),
+        "name" => Keyword.get(opts, :name, "specialist #{Keyword.fetch!(opts, :identifier)}"),
+        "base" => Keyword.get(opts, :base, []),
+        "project" => Keyword.get(opts, :project, "files and invariants of this project")
+      }
+    end
+
+    test "a catalog-based team writes the specialist and links the tasks", %{project: project} do
+      tasks =
+        Enum.map(1..8, fn
+          1 -> task_json(1, specialist: "elixir-phoenix")
+          id -> task_json(id)
+        end)
+
+      plan = %{
+        "tasks" => tasks,
+        "team" => [
+          specialist_json(
+            identifier: "elixir-phoenix",
+            name: "Elixir/Phoenix developer",
+            base: ["elixir-phoenix"],
+            project: "this project writes everything through Ecto.Multi; mix test proves it"
+          )
+        ]
+      }
+
+      needle = script!(plan)
+
+      assert {:ok, %{tasks: written}} =
+               Planner.plan("build with a specialist", project, needle: needle)
+
+      assert [specialist] = Team.list_active(project.id)
+      assert specialist.identifier == "elixir-phoenix"
+      assert specialist.origin == :catalog
+      assert specialist.base == "elixir-phoenix@1"
+      assert specialist.prompt =~ "this project writes everything through Ecto.Multi"
+
+      entry = Factory.Catalog.get("elixir-phoenix")
+      assert String.starts_with?(specialist.prompt, entry.body)
+
+      first = written |> List.first() |> Repo.preload(:specialist)
+      assert first.specialist.id == specialist.id
+
+      Enum.each(Enum.drop(written, 1), fn task ->
+        assert task.specialist_id == nil
+      end)
+    end
+
+    test "a specialist outside the catalog is stored as synthesized", %{project: project} do
+      tasks =
+        Enum.map(1..8, fn
+          1 -> task_json(1, specialist: "custom")
+          id -> task_json(id)
+        end)
+
+      plan = %{"tasks" => tasks, "team" => [specialist_json(identifier: "custom")]}
+      needle = script!(plan)
+
+      assert {:ok, _plan} = Planner.plan("synthesized", project, needle: needle)
+
+      assert [specialist] = Team.list_active(project.id)
+      assert specialist.origin == :synthesized
+      assert specialist.base == nil
+      assert specialist.prompt == "files and invariants of this project"
+    end
+
+    test "a plan without a team keeps writing as before", %{project: project} do
+      needle = script!(valid_plan(8))
+
+      assert {:ok, %{tasks: tasks}} = Planner.plan("no team at all", project, needle: needle)
+
+      assert Enum.all?(tasks, &(&1.specialist_id == nil))
+      assert Team.list_active(project.id) == []
+    end
+
+    test "a base outside the catalog is refused, nothing is written", %{project: project} do
+      plan = %{
+        "tasks" => Enum.map(1..8, &task_json/1),
+        "team" => [specialist_json(identifier: "ghost", base: ["technology-that-does-not-exist"])]
+      }
+
+      needle = script!(plan)
+
+      assert {:error, _reason} = Planner.plan("request", project, needle: needle)
+      assert count_tasks(project) == 0
+      assert Team.list_active(project.id) == []
+    end
+
+    test "a task pointing at a specialist that was not composed is refused", %{
+      project: project
+    } do
+      tasks =
+        Enum.map(1..8, fn
+          1 -> task_json(1, specialist: "never-composed")
+          id -> task_json(id)
+        end)
+
+      needle = script!(%{"tasks" => tasks})
+
+      assert {:error, _reason} = Planner.plan("request", project, needle: needle)
+      assert count_tasks(project) == 0
+    end
+
+    test "more than 5 specialists is refused, nothing is written", %{project: project} do
+      team = Enum.map(1..6, fn n -> specialist_json(identifier: "spec-#{n}") end)
+      plan = %{"tasks" => Enum.map(1..8, &task_json/1), "team" => team}
+      needle = script!(plan)
+
+      assert {:error, _reason} = Planner.plan("request", project, needle: needle)
+      assert count_tasks(project) == 0
+      assert Team.list_active(project.id) == []
+    end
+
+    test "both doctrines describe the team and the catalog block" do
+      for path <- ["planner.md", "generic/planner.md"] do
+        text = [:code.priv_dir(:factory), "doctrine", path] |> Path.join() |> File.read!()
+        assert text =~ "specialist-catalog"
+        assert text =~ "`team`"
+      end
     end
   end
 
