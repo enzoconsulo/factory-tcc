@@ -346,7 +346,9 @@ defmodule FactoryWeb.BoardLive do
               </div>
               <p class="mt-2 text-xs text-base-content/70">
                 Accumulated cost:
-                <span class="whitespace-nowrap">US$ {format_usd(project.cost_usd)}</span>
+                <span class="whitespace-nowrap font-mono tabular-nums">US$ {format_usd(
+                  project.cost_usd
+                )}</span>
               </p>
             </.link>
           </div>
@@ -386,7 +388,9 @@ defmodule FactoryWeb.BoardLive do
 
           <p id="board-total-cost" class="mt-4 text-xs text-base-content/70">
             Total project cost:
-            <span class="whitespace-nowrap">US$ {format_usd(total_cost(columns))}</span>
+            <span class="whitespace-nowrap font-mono tabular-nums">US$ {format_usd(
+              total_cost(columns)
+            )}</span>
           </p>
 
           <div id="team" class="mt-6">
@@ -417,10 +421,10 @@ defmodule FactoryWeb.BoardLive do
                       <th>Identifier</th>
                       <th>Version</th>
                       <th>Origin</th>
-                      <th>Done</th>
-                      <th>% first attempt</th>
-                      <th>Δ pp</th>
-                      <th>Average cycles</th>
+                      <th class="text-right">Done</th>
+                      <th class="text-right">% first attempt</th>
+                      <th class="text-right">Δ pp</th>
+                      <th class="text-right">Average cycles</th>
                       <th>Top rejection</th>
                     </tr>
                   </thead>
@@ -431,10 +435,16 @@ defmodule FactoryWeb.BoardLive do
                       </td>
                       <td>{row.version}</td>
                       <td>{row.origin || "-"}</td>
-                      <td>{row.tasks_done}</td>
-                      <td>{format_decimal(row.first_attempt_percent)}%</td>
-                      <td>{format_delta(row.delta_points)}</td>
-                      <td>{format_decimal(row.average_cycles)}</td>
+                      <td class="text-right font-mono tabular-nums">{row.tasks_done}</td>
+                      <td class="text-right font-mono tabular-nums">
+                        {format_decimal(row.first_attempt_percent)}%
+                      </td>
+                      <td class="text-right font-mono tabular-nums">
+                        {format_delta(row.delta_points)}
+                      </td>
+                      <td class="text-right font-mono tabular-nums">
+                        {format_decimal(row.average_cycles)}
+                      </td>
                       <td class="text-xs">{row.top_rejection || "-"}</td>
                     </tr>
                   </tbody>
@@ -520,7 +530,9 @@ defmodule FactoryWeb.BoardLive do
                   <div class="truncate">{task.title}</div>
                   <div class="mt-1 text-xs text-base-content/60">
                     attempts: {task.attempts} · {task.specialist || "no specialist"} ·
-                    <span class="whitespace-nowrap">US$ {format_usd(task.cost_usd)}</span>
+                    <span class="whitespace-nowrap font-mono tabular-nums">US$ {format_usd(
+                      task.cost_usd
+                    )}</span>
                   </div>
                   <div :if={task.controls?} class="mt-2">
                     <.live_component
