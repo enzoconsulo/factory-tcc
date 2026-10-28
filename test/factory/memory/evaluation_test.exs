@@ -105,7 +105,11 @@ defmodule Factory.Memory.EvaluationTest do
       %{project: project}
     end
 
-    test "recall@8 is computed over the whole answer key, and so is the baseline",
+    # Merged into one test (they were three): each separate test ingested the REAL corpus of
+    # `_management/` again, and ingestion is the dominant cost of the suite. The three checks
+    # still prove exactly what they proved, against ONE ingestion.
+    test "recall@8 is computed over the answer key, the baseline finds a right answer, " <>
+           "and the actuator switches the block off when retrieval falls below it",
          %{project: project} do
       current = Evaluation.measure(project.id)
       floor = Evaluation.baseline(project.id)
@@ -114,21 +118,13 @@ defmodule Factory.Memory.EvaluationTest do
       assert current.recall_at_8 >= 0.0 and current.recall_at_8 <= 1.0
       assert floor.questions == current.questions
       assert floor.recall_at_8 >= 0.0 and floor.recall_at_8 <= 1.0
-    end
 
-    test "the keyword baseline finds at least one right answer in the real corpus",
-         %{project: project} do
-      # Otherwise the actuator test below would prove little: a searcher that never finds
+      # Otherwise the actuator check below would prove little: a searcher that never finds
       # anything would tie with a zero floor instead of falling below it.
-      floor = Evaluation.baseline(project.id)
-
       assert floor.recall_at_8 > 0.0,
              "keyword search found no right answer in the real corpus — " <>
                "check that the answer key still matches the current text of _management/"
-    end
 
-    test "the actuator SWITCHES OFF the context block when retrieval falls below the baseline",
-         %{project: project} do
       {question, _target_phrase} = hd(Evaluation.answer_key())
 
       # A searcher that never finds anything is, by construction, below any baseline that finds
@@ -156,10 +152,16 @@ defmodule Factory.Memory.EvaluationTest do
 
     test "build_safe_context/3 SWITCHES OFF the block when the searcher errors, instead of crashing" do
       project = project!()
-      result = ingest_real_history!(project.id)
 
-      assert result.inserted > 0,
-             "ingestion stored no chunk — is the _management/ corpus empty?"
+      # The REAL corpus is not needed here: one small chunk that keyword search finds is enough
+      # to keep the baseline above zero, which is what proves "the actuator still switches the
+      # block off with a non-zero floor".
+      sources = [
+        %{path: "doc.md", content: "no precompiled XLA archive available for this target"}
+      ]
+
+      assert %{inserted: inserted} = Ingestion.process(project.id, sources)
+      assert inserted > 0
 
       failing_searcher = fn _project_id, _term ->
         {:error, {:query_embedding, :service_down}}
