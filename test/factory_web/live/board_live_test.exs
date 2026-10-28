@@ -254,4 +254,51 @@ defmodule FactoryWeb.BoardLiveTest do
       send(pid, :finish)
     end
   end
+
+  describe "team - performance per specialist version" do
+    test "with no specialist in the project, shows the readable empty state", %{conn: conn} do
+      project = project_fixture()
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      render_async(view)
+
+      assert has_element?(view, "#team-empty")
+      refute has_element?(view, "#team-table")
+    end
+
+    test "shows the table with the specialist versions and the delta in percentage points",
+         %{conn: conn} do
+      project = project_fixture()
+      v1 = specialist_fixture(project, %{identifier: "builder", active: false})
+      v2 = specialist_fixture(project, %{identifier: "builder", active: true})
+
+      task_fixture(project, %{status: :done, attempts: 1, specialist_id: v1.id})
+      reworked = task_fixture(project, %{status: :done, attempts: 2, specialist_id: v1.id})
+
+      Repo.insert!(
+        Cycle.changeset(%Cycle{}, %{
+          task_id: reworked.id,
+          number: 1,
+          role: "verifier",
+          outcome: "criteria_failed"
+        })
+      )
+
+      task_fixture(project, %{status: :done, attempts: 1, specialist_id: v2.id})
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      html = render_async(view)
+
+      assert has_element?(view, "#team-table")
+      refute has_element?(view, "#team-empty")
+
+      assert html =~ "builder"
+      assert html =~ "50.0"
+      assert html =~ "100.0"
+      assert html =~ "1.5"
+      assert html =~ "criteria_failed"
+      # v2 against v1: 100.0 - 50.0 = +50.0 percentage points
+      assert html =~ "+50.0"
+    end
+  end
 end

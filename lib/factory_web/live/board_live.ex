@@ -31,6 +31,7 @@ defmodule FactoryWeb.BoardLive do
   alias Factory.Projects.Project
   alias Factory.Repo
   alias Factory.Tasks.Task
+  alias Factory.Team.Performance
   alias FactoryWeb.Components
   alias Phoenix.LiveView.AsyncResult
 
@@ -63,7 +64,8 @@ defmodule FactoryWeb.BoardLive do
        page: :select,
        project: nil,
        projects: [],
-       board: AsyncResult.loading()
+       board: AsyncResult.loading(),
+       team: AsyncResult.loading()
      )}
   end
 
@@ -102,15 +104,19 @@ defmodule FactoryWeb.BoardLive do
 
   # Event-driven reload is synchronous on purpose: it is one fast query, and staying
   # synchronous avoids a race between the event and the next render.
-  defp reload(%{assigns: %{page: :project, project: project, board: board}} = socket) do
-    assign(socket, :board, AsyncResult.ok(board, build_board(project.id)))
+  defp reload(%{assigns: %{page: :project, project: project, board: board, team: team}} = socket) do
+    socket
+    |> assign(:board, AsyncResult.ok(board, build_board(project.id)))
+    |> assign(:team, AsyncResult.ok(team, build_team(project.id)))
   end
 
   defp reload(socket), do: socket
 
   # The initial load is async so the page has a real "loading" state on first paint.
   defp load_board(%{assigns: %{project: project}} = socket) do
-    assign_async(socket, :board, fn -> {:ok, %{board: build_board(project.id)}} end)
+    assign_async(socket, [:board, :team], fn ->
+      {:ok, %{board: build_board(project.id), team: build_team(project.id)}}
+    end)
   end
 
   defp build_board(project_id) do
@@ -124,6 +130,38 @@ defmodule FactoryWeb.BoardLive do
 
     Enum.map(@columns, fn state -> {state, Map.get(by_state, state, [])} end)
   end
+
+  # A version's difference is always against the previous version of the SAME identifier -
+  # never against the row above it in the table, which may be another role.
+  # `Performance.by_version/1` returns rows ordered by identifier and then version, so "the
+  # last row seen for this identifier" is enough to find the previous one in a single pass.
+  defp build_team(project_id) do
+    {rows, _last_per_identifier} =
+      project_id
+      |> Performance.by_version()
+      |> Enum.map_reduce(%{}, fn row, last ->
+        previous = Map.get(last, row.identifier)
+        delta = previous && points_delta(row, previous)
+
+        {Map.put(row, :delta_points, delta), Map.put(last, row.identifier, row)}
+      end)
+
+    rows
+  end
+
+  defp points_delta(row, previous) do
+    Float.round(row.first_attempt_percent - previous.first_attempt_percent, 1)
+  end
+
+  defp format_delta(nil), do: "-"
+
+  defp format_delta(value) do
+    sign = if value > 0, do: "+", else: ""
+    sign <> format_decimal(value)
+  end
+
+  defp format_decimal(nil), do: "-"
+  defp format_decimal(value), do: :erlang.float_to_binary(value, decimals: 1)
 
   defp project_tasks(project_id) do
     Repo.all(
@@ -311,6 +349,60 @@ defmodule FactoryWeb.BoardLive do
             Total project cost:
             <span class="whitespace-nowrap">US$ {format_usd(total_cost(columns))}</span>
           </p>
+
+          <div id="team" class="mt-6">
+            <h3 class="text-sm font-semibold uppercase tracking-wide">Team</h3>
+
+            <.async_result :let={team_rows} assign={@team}>
+              <:loading>
+                <p id="team-loading" class="mt-2 text-xs text-base-content/70">Loading team…</p>
+              </:loading>
+              <:failed :let={_failure}>
+                <p id="team-error" class="mt-2 text-xs text-error">
+                  Could not load the team performance.
+                </p>
+              </:failed>
+
+              <p
+                :if={team_rows == []}
+                id="team-empty"
+                class="mt-2 rounded-lg border border-dashed border-base-300 p-4 text-center text-xs text-base-content/70"
+              >
+                No specialists in this project yet.
+              </p>
+
+              <div :if={team_rows != []} id="team-table" class="mt-2 overflow-x-auto">
+                <table class="table table-sm">
+                  <thead>
+                    <tr>
+                      <th>Identifier</th>
+                      <th>Version</th>
+                      <th>Origin</th>
+                      <th>Done</th>
+                      <th>% first attempt</th>
+                      <th>Δ pp</th>
+                      <th>Average cycles</th>
+                      <th>Top rejection</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr :for={row <- team_rows} id={"team-#{row.identifier}-v#{row.version}"}>
+                      <td class="font-mono text-xs">
+                        {row.identifier}{if !row.active, do: " (inactive)"}
+                      </td>
+                      <td>{row.version}</td>
+                      <td>{row.origin || "-"}</td>
+                      <td>{row.tasks_done}</td>
+                      <td>{format_decimal(row.first_attempt_percent)}%</td>
+                      <td>{format_delta(row.delta_points)}</td>
+                      <td>{format_decimal(row.average_cycles)}</td>
+                      <td class="text-xs">{row.top_rejection || "-"}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </.async_result>
+          </div>
 
           <div id="board-columns" class="mt-6 overflow-x-auto">
             <div class="flex gap-4 pb-2">
