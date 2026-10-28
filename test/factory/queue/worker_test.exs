@@ -658,14 +658,20 @@ defmodule Factory.Queue.WorkerTest do
 
       {:ok, _oban1} =
         start_supervised(
-          {Oban,
-           name: name,
-           repo: Repo,
-           testing: :disabled,
-           notifier: Oban.Notifiers.PG,
-           peer: Oban.Peers.Global,
-           plugins: [],
-           queues: [builder: 1]},
+          {
+            Oban,
+            # The job frozen in `Process.sleep(:infinity)` never finishes on its own: without
+            # this, `stop_supervised/1` below would wait the default 15 s grace period for a
+            # polite shutdown the scenario ("the node crashed") does not want to prove.
+            name: name,
+            repo: Repo,
+            testing: :disabled,
+            notifier: Oban.Notifiers.PG,
+            peer: Oban.Peers.Global,
+            plugins: [],
+            shutdown_grace_period: 0,
+            queues: [builder: 1]
+          },
           restart: :temporary
         )
 
@@ -707,6 +713,7 @@ defmodule Factory.Queue.WorkerTest do
            notifier: Oban.Notifiers.PG,
            peer: Oban.Peers.Global,
            plugins: [{Factory.Queue.Rescue, interval: 50, rescue_after: 50}],
+           shutdown_grace_period: 0,
            queues: false},
           restart: :temporary
         )
