@@ -12,6 +12,7 @@ defmodule FactoryWeb.BoardLiveTest do
   alias Factory.Tasks.Dispatch
   alias Factory.Tasks.Task, as: TaskSchema
   alias Factory.Tasks.Usage
+  alias Factory.Team.Lesson
 
   defp project_fixture(attrs \\ %{}) do
     number = System.unique_integer([:positive])
@@ -299,6 +300,66 @@ defmodule FactoryWeb.BoardLiveTest do
       assert html =~ "criteria_failed"
       # v2 against v1: 100.0 - 50.0 = +50.0 percentage points
       assert html =~ "+50.0"
+    end
+  end
+
+  describe "pending lessons (FAB-707.8)" do
+    defp lesson_fixture(project, attrs) do
+      base = %{
+        project_id: project.id,
+        identifier: "builder",
+        text: "does not handle nil"
+      }
+
+      %Lesson{}
+      |> Lesson.changeset(Map.merge(base, attrs))
+      |> Repo.insert!()
+    end
+
+    test "with no pending lesson, shows the readable empty state", %{conn: conn} do
+      project = project_fixture()
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      render_async(view)
+
+      assert has_element?(view, "#lessons-empty")
+      refute has_element?(view, "#lessons-list")
+    end
+
+    test "Promote creates the new version and leaves the pending list", %{conn: conn} do
+      project = project_fixture()
+      specialist_fixture(project, %{identifier: "builder"})
+      task = task_fixture(project, %{status: :in_review})
+      lesson = lesson_fixture(project, %{task_id: task.id})
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      render_async(view)
+
+      assert has_element?(view, "#lesson-promote-#{lesson.id}")
+
+      view |> element("#lesson-promote-#{lesson.id}") |> render_click()
+
+      assert has_element?(view, "#lessons-empty")
+      refute has_element?(view, "#lesson-#{lesson.id}")
+      assert has_element?(view, "#team-builder-v2")
+      assert Repo.get!(Lesson, lesson.id).state == :promoted
+    end
+
+    test "Reject changes the state and creates no version", %{conn: conn} do
+      project = project_fixture()
+      specialist_fixture(project, %{identifier: "builder"})
+      task = task_fixture(project, %{status: :in_review})
+      lesson = lesson_fixture(project, %{task_id: task.id})
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      render_async(view)
+
+      view |> element("#lesson-reject-#{lesson.id}") |> render_click()
+
+      assert has_element?(view, "#lessons-empty")
+      refute has_element?(view, "#lesson-#{lesson.id}")
+      refute has_element?(view, "#team-builder-v2")
+      assert Repo.get!(Lesson, lesson.id).state == :rejected
     end
   end
 end

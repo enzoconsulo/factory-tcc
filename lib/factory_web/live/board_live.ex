@@ -21,6 +21,13 @@ defmodule FactoryWeb.BoardLive do
 
   The columns are a fixed-width row inside an `overflow-x-auto` container, so the page height
   does not grow with the number of columns; only the board scrolls.
+
+  ## Pending lessons (FAB-707.8)
+
+  Inside the Team section, below the performance table: the proposals of
+  `Factory.Team.Lessons.pending/1`, each with "Promote" (calls `Lessons.promote/1`, without
+  waiting for a second task to repeat the finding) and "Reject" (`Lessons.reject/1`, never
+  creates a version). The screen decides nothing - it only calls.
   """
 
   use FactoryWeb, :live_view
@@ -31,6 +38,7 @@ defmodule FactoryWeb.BoardLive do
   alias Factory.Projects.Project
   alias Factory.Repo
   alias Factory.Tasks.Task
+  alias Factory.Team.Lessons
   alias Factory.Team.Performance
   alias FactoryWeb.Components
   alias Phoenix.LiveView.AsyncResult
@@ -65,7 +73,8 @@ defmodule FactoryWeb.BoardLive do
        project: nil,
        projects: [],
        board: AsyncResult.loading(),
-       team: AsyncResult.loading()
+       team: AsyncResult.loading(),
+       lessons: AsyncResult.loading()
      )}
   end
 
@@ -102,20 +111,50 @@ defmodule FactoryWeb.BoardLive do
 
   def handle_info({:factory, _name, _measurements, _metadata}, socket), do: {:noreply, socket}
 
+  # The two buttons decide nothing: they only call `Factory.Team.Lessons`. The `reload/1`
+  # afterwards covers both the Team table (promoting inserts a new version) and the pending
+  # list (the lesson leaves it in both cases).
+  @impl true
+  def handle_event("promote_lesson", %{"id" => id}, socket) do
+    _ = Lessons.promote(String.to_integer(id))
+    {:noreply, reload(socket)}
+  end
+
+  def handle_event("reject_lesson", %{"id" => id}, socket) do
+    _ = Lessons.reject(String.to_integer(id))
+    {:noreply, reload(socket)}
+  end
+
   # Event-driven reload is synchronous on purpose: it is one fast query, and staying
   # synchronous avoids a race between the event and the next render.
-  defp reload(%{assigns: %{page: :project, project: project, board: board, team: team}} = socket) do
+  defp reload(
+         %{
+           assigns: %{
+             page: :project,
+             project: project,
+             board: board,
+             team: team,
+             lessons: lessons
+           }
+         } = socket
+       ) do
     socket
     |> assign(:board, AsyncResult.ok(board, build_board(project.id)))
     |> assign(:team, AsyncResult.ok(team, build_team(project.id)))
+    |> assign(:lessons, AsyncResult.ok(lessons, Lessons.pending(project.id)))
   end
 
   defp reload(socket), do: socket
 
   # The initial load is async so the page has a real "loading" state on first paint.
   defp load_board(%{assigns: %{project: project}} = socket) do
-    assign_async(socket, [:board, :team], fn ->
-      {:ok, %{board: build_board(project.id), team: build_team(project.id)}}
+    assign_async(socket, [:board, :team, :lessons], fn ->
+      {:ok,
+       %{
+         board: build_board(project.id),
+         team: build_team(project.id),
+         lessons: Lessons.pending(project.id)
+       }}
     end)
   end
 
@@ -401,6 +440,62 @@ defmodule FactoryWeb.BoardLive do
                   </tbody>
                 </table>
               </div>
+            </.async_result>
+
+            <h4 class="mt-4 text-xs font-semibold uppercase tracking-wide">Pending lessons</h4>
+
+            <.async_result :let={lessons} assign={@lessons}>
+              <:loading>
+                <p id="lessons-loading" class="mt-2 text-xs text-base-content/70">
+                  Loading lessons…
+                </p>
+              </:loading>
+              <:failed :let={_failure}>
+                <p id="lessons-error" class="mt-2 text-xs text-error">
+                  Could not load the lessons.
+                </p>
+              </:failed>
+
+              <p
+                :if={lessons == []}
+                id="lessons-empty"
+                class="mt-2 rounded-lg border border-dashed border-base-300 p-4 text-center text-xs text-base-content/70"
+              >
+                No pending lessons.
+              </p>
+
+              <ul :if={lessons != []} id="lessons-list" class="mt-2 flex flex-col gap-2">
+                <li
+                  :for={lesson <- lessons}
+                  id={"lesson-#{lesson.id}"}
+                  class="flex items-center justify-between gap-2 rounded border border-base-200 p-2 text-xs"
+                >
+                  <span>
+                    <span class="font-mono text-base-content/60">{lesson.identifier}</span>
+                    — {lesson.text}
+                  </span>
+                  <span class="flex gap-1">
+                    <button
+                      type="button"
+                      id={"lesson-promote-#{lesson.id}"}
+                      phx-click="promote_lesson"
+                      phx-value-id={lesson.id}
+                      class="btn btn-xs btn-primary"
+                    >
+                      Promote
+                    </button>
+                    <button
+                      type="button"
+                      id={"lesson-reject-#{lesson.id}"}
+                      phx-click="reject_lesson"
+                      phx-value-id={lesson.id}
+                      class="btn btn-xs btn-error"
+                    >
+                      Reject
+                    </button>
+                  </span>
+                </li>
+              </ul>
             </.async_result>
           </div>
 

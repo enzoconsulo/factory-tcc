@@ -12,6 +12,7 @@ defmodule Factory.Tasks.Transition do
   | a row in `cycles` | when `:role` is given | the stage's report |
   | a row in `dispatches` | when `:dispatch` is given | provider and model |
   | N rows in `usages` | when `:usages` is given | one per turn |
+  | N rows in `lessons` | only when entering `done` | `Factory.Team.Lessons.propose/2`, from the rejected cycles already written |
 
   None of these is required together (handing a task to the builder has no report yet), but
   a report or a cost is never written without the status change that explains it.
@@ -38,6 +39,7 @@ defmodule Factory.Tasks.Transition do
   alias Factory.Tasks.StateMachine
   alias Factory.Tasks.Task
   alias Factory.Tasks.Usage
+  alias Factory.Team.Lessons
 
   @type error ::
           {:invalid_transition, atom(), atom()}
@@ -97,6 +99,7 @@ defmodule Factory.Tasks.Transition do
     |> maybe_cycle(opts)
     |> maybe_dispatch(opts)
     |> usages(opts)
+    |> maybe_lessons(to)
   end
 
   # Read inside the transaction with a row lock: the status checked and the attempts
@@ -169,6 +172,15 @@ defmodule Factory.Tasks.Transition do
       end)
     end)
   end
+
+  # Reaching `done` is the ONLY trigger of the specialist lessons. Generation lives in
+  # `Factory.Team.Lessons`; this transition only calls it, inside the SAME transaction that
+  # closes the task - the proposal is born (or not) together with the state that causes it.
+  defp maybe_lessons(multi, :done) do
+    Multi.run(multi, :lessons, fn repo, %{task: task} -> {:ok, Lessons.propose(repo, task)} end)
+  end
+
+  defp maybe_lessons(multi, _to), do: multi
 
   defp with_dispatch(attrs, dispatch, position) do
     attrs
