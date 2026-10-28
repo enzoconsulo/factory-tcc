@@ -107,6 +107,7 @@ Cada tarefa corresponde a um pacote do plano de desenvolvimento. Abaixo, o resum
 | [FAB-604](E6-memoria-do-projeto/FAB-604-entregar-o-contexto-com-a-fonte-citada.md) | **Entregar o contexto com a fonte citada** | Montar o bloco de contexto recuperado, com a fonte de cada trecho, pronto para entrar no despacho depois da faixa cacheada. | ✅ Concluída |
 | [FAB-604.1](E6-memoria-do-projeto/FAB-604.1-falha-na-busca-de-memoria-despacha-sem-o-bloco.md) | **↳ Falha na busca de memória despacha sem o bloco de contexto** | Subtarefa de FAB-604: Se a busca de memória falha, o despacho segue sem o bloco de contexto e com um aviso no log. | ✅ Concluída |
 | [FAB-605](E6-memoria-do-projeto/FAB-605-avaliar-a-qualidade-da-busca.md) | **Avaliar a qualidade da busca** | Conjunto de perguntas com resposta conhecida; recall@8, recall@1 e MRR; busca abaixo da linha de base desliga o bloco. | ✅ Concluída |
+| [FAB-605.1](E6-memoria-do-projeto/FAB-605.1-corpus-real-ingerido-uma-vez-nos-testes.md) | **↳ Corpus real ingerido uma vez nos testes de avaliação** | Subtarefa de FAB-605: Os 3 testes contra o corpus real viram 1, com uma única ingestão; o teste do buscador com erro usa um corpus pequeno. | ✅ Concluída |
 | [FAB-606](E6-memoria-do-projeto/FAB-606-marco-e6-o-agente-cita-a-decisao-anterior.md) | **MARCO E6 — o agente cita a decisão anterior** | Observar um agente real recebendo o bloco recuperado e citando a decisão anterior com a fonte certa. | ⛔ Bloqueada |
 
 ## E7 — Painel e automação
