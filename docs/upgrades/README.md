@@ -19,6 +19,7 @@ headed "Plus of FAB-<parent>".
 | [FAB-707.7](../tasks/en/E7-dashboard-and-automation/FAB-707.7-performance-per-specialist-version-on-the-project-page.md) | FAB-707 | Performance per specialist version on the project page | The team was already versioned, but nothing answered "is the new version better than the previous one?" |
 | [FAB-707.8](../tasks/en/E7-dashboard-and-automation/FAB-707.8-specialist-lessons-promoted-on-repetition-or-approval.md) | FAB-707 | Specialist lessons: gate findings become one-line deltas, promoted on repetition or human approval | What a gate rejected was lost; a lesson must reach the specialist without rewriting its text |
 | [FAB-702.2](../tasks/en/E7-dashboard-and-automation/FAB-702.2-board-visual-identity-guided-by-the-catalog.md) | FAB-702 | Visual identity of the board, guided by the catalog's `interface` entry, with an automated contrast check | Proof that a catalog entry works: the text that guides generated projects also guided the factory's own interface |
+| [FAB-707.9](../tasks/en/E7-dashboard-and-automation/FAB-707.9-security-audit-at-the-phase-milestone.md) | FAB-707 | Security audit at the phase milestone: catalog entry `security-audit`, one pass finds, another tries to refute each finding; the planner now stores the plan phases | The per-task gates only see that task's diff; a flaw born from several tasks together showed up in none of them |
 
 The cards with the details are in `docs/tasks/en/E7-dashboard-and-automation/`.
 
@@ -45,9 +46,6 @@ itself.
 
 ### Future candidates
 
-- **Security audit at phase milestones** (would be FAB-707.9): one pass finds an issue and a
-  second one tries to refute it, once per milestone, never per task and never in the
-  verifier.
 - **External dynamic scanner via GitHub Actions**: it needs containers and its own
   credentials, so it stays outside the local machine.
 
@@ -68,6 +66,7 @@ depois dele entra como **plus**: numerado como subtarefa da tarefa do plano que 
 | [FAB-707.7](../tasks/pt/E7-painel-e-automacao/FAB-707.7-desempenho-por-versao-de-especialista-na-pagina-do-projeto.md) | FAB-707 | Desempenho por versão de especialista na página do projeto | A equipe já era versionada, mas nada respondia "a versão nova é melhor que a anterior?" |
 | [FAB-707.8](../tasks/pt/E7-painel-e-automacao/FAB-707.8-licoes-do-especialista-promovidas-por-repeticao-ou-aprovacao.md) | FAB-707 | Lições do especialista: achados dos portões viram deltas de uma linha, promovidos por repetição ou aprovação humana | O que um portão reprovava se perdia; a lição precisa chegar ao especialista sem reescrever o texto dele |
 | [FAB-702.2](../tasks/pt/E7-painel-e-automacao/FAB-702.2-identidade-visual-do-painel-guiada-pelo-catalogo.md) | FAB-702 | Identidade visual do painel, guiada pela entrada `interface` do catálogo, com checagem automática de contraste | Prova de que a entrada do catálogo funciona: o texto que orienta os projetos gerados orientou a interface da própria fábrica |
+| [FAB-707.9](../tasks/pt/E7-painel-e-automacao/FAB-707.9-auditoria-de-seguranca-no-marco-de-fase.md) | FAB-707 | Auditoria de segurança no marco de fase: entrada `security-audit` no catálogo, uma passada encontra e outra tenta derrubar cada achado; o planejador passa a gravar as fases do plano | Os portões de cada tarefa só veem o diff dela; falha que nasce da soma de várias tarefas não aparecia em nenhum deles |
 
 Os cartões com o detalhe estão em `docs/tasks/pt/E7-painel-e-automacao/`.
 
@@ -94,8 +93,5 @@ não acrescenta nada por si só.
 
 ### Candidatos futuros
 
-- **Auditoria de segurança no marco de fase** (seria a FAB-707.9): uma passada encontra o
-  problema e outra tenta derrubar o achado, uma vez por marco, nunca por tarefa e nunca no
-  verificador.
 - **Varredura dinâmica externa via GitHub Actions**: exige contêineres e credenciais
   próprias, então fica fora da máquina local.
