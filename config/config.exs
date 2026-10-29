@@ -44,7 +44,11 @@ config :factory, Oban,
   notifier: Oban.Notifiers.PG,
   peer: Oban.Peers.Global,
   plugins: [Factory.Queue.Rescue],
-  queues: [builder: max_builders, verifier: 1, reviewer: 1]
+  queues: [builder: max_builders, verifier: 1, reviewer: 1, security: 1]
+
+# The security audit at each plan phase milestone (`Factory.Security.Audit`): a finder pass and a
+# refuter pass over the code of a finished phase. Set `enabled: false` to turn it off.
+config :factory, :security_audit, enabled: true
 
 # Configure LiveView
 config :phoenix_live_view,

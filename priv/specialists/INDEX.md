@@ -18,3 +18,4 @@ Rules of an entry (checked by format, not by goodwill):
 | `sql-ecto` | schema, migration, query or transaction with Ecto/Postgres | `mix ecto.migrate && mix test` |
 | `react-typescript` | React front end with TypeScript | `npm test` and `npx tsc --noEmit` |
 | `interface` | any screen: visual identity, hierarchy, states, accessibility | screenshot + contrast check |
+| `security-audit` | phase-milestone security audit: finder and refuter over the code of a finished phase | the report lists `file:line` and the entry point of each surviving finding |

@@ -44,11 +44,11 @@ defmodule Factory.CatalogTest do
   end
 
   describe "the project's real catalog" do
-    test "the 4 real entries pass without problems" do
+    test "the 5 real entries pass without problems" do
       entries = Catalog.list()
 
       assert Enum.map(entries, & &1.id) ==
-               ~w[elixir-phoenix interface react-typescript sql-ecto]
+               ~w[elixir-phoenix interface react-typescript security-audit sql-ecto]
 
       for entry <- entries do
         assert Catalog.validate(entry) == [],

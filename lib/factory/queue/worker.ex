@@ -74,6 +74,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Publishing.Git
   alias Factory.Repo
   alias Factory.Rework.Ladder
+  alias Factory.Security.Audit
   alias Factory.Tasks.Scheduler
   alias Factory.Tasks.Task
   alias Factory.Tasks.Transition
@@ -356,7 +357,7 @@ defmodule Factory.Queue.Worker do
 
     case dispatch(task.id, to, opts) do
       {:ok, _} ->
-        if to == :done, do: promote_dependents(task)
+        if to == :done, do: after_done(task)
         emit_stop(task, summary.outcome, summary)
 
       {:error, reason} ->
@@ -401,6 +402,25 @@ defmodule Factory.Queue.Worker do
     end
 
     emit_stop(task, :error, %{turns: 0, spent_usd: 0.0})
+  end
+
+  # Everything that follows a completion. The phase security audit is enqueued last and may
+  # never undo or delay the completion: a failure to enqueue only warns.
+  defp after_done(task) do
+    promote_dependents(task)
+
+    try do
+      case Audit.maybe_enqueue(task) do
+        {:ok, _new_jobs} -> :ok
+        :disabled -> :ok
+      end
+    rescue
+      exception ->
+        Logger.warning(
+          "queue: task #{task.id} completed, but enqueuing the phase audit failed: " <>
+            Exception.message(exception)
+        )
+    end
   end
 
   # Called only when the task completes. Promotion failures only warn: the completion is

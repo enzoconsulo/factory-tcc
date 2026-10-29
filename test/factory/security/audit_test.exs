@@ -1,0 +1,187 @@
+defmodule Factory.Security.AuditTest do
+  @moduledoc """
+  The phase-milestone security audit (Plus FAB-707.9): finder + refuter with a fake provider,
+  and a trigger that fires once per completed phase.
+
+  `async: false`: one test changes the application config.
+  """
+
+  use Factory.DataCase, async: false
+  use Oban.Testing, repo: Factory.Repo
+
+  alias Factory.Projects.Milestone
+  alias Factory.Projects.Phase
+  alias Factory.Projects.Project
+  alias Factory.Provider.Fake
+  alias Factory.Security.Audit
+  alias Factory.Security.Audit.Worker
+  alias Factory.Tasks.Task
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "audit-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    on_exit(fn -> File.rm_rf(root) end)
+
+    project =
+      %Project{}
+      |> Project.changeset(%{name: "audit-#{System.unique_integer([:positive])}", path: root})
+      |> Repo.insert!()
+
+    phase = phase!(project, "v1", ["T-001", "T-002"])
+    %{project: project, phase: phase}
+  end
+
+  defp phase!(project, version, codes) do
+    phase =
+      %Phase{}
+      |> Phase.changeset(%{project_id: project.id, version: version, title: "Core", position: 1})
+      |> Repo.insert!()
+
+    codes
+    |> Enum.with_index(1)
+    |> Enum.each(fn {code, position} ->
+      %Milestone{}
+      |> Milestone.changeset(%{
+        phase_id: phase.id,
+        title: "milestone #{code}",
+        task_code: code,
+        position: position
+      })
+      |> Repo.insert!()
+    end)
+
+    phase
+  end
+
+  defp task!(project, code, status) do
+    %Task{}
+    |> Task.changeset(%{project_id: project.id, code: code, title: "task #{code}"})
+    |> Repo.insert!()
+    |> Task.changeset(%{status: status})
+    |> Repo.update!()
+  end
+
+  defp json(map), do: %{type: :text, text: "```json\n#{Jason.encode!(map)}\n```"}
+
+  defp finding(id, file) do
+    %{
+      "id" => id,
+      "class" => "path-traversal",
+      "title" => "upload name reaches File.write",
+      "file" => file,
+      "line" => 12,
+      "entry_point" => "POST /upload, field filename",
+      "evidence" => "File.write(Path.join(dir, name)) with no expand/confine"
+    }
+  end
+
+  describe "run/3 - finder and refuter" do
+    test "the finder finds 2, the refuter knocks 1 down: the report lists 1", ctx do
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(
+              blocks: [
+                json(%{"findings" => [finding("F1", "lib/a.ex"), finding("F2", "lib/b.ex")]})
+              ]
+            ),
+            Fake.response(
+              blocks: [
+                json(%{
+                  "verdicts" => [
+                    %{"id" => "F1", "refuted" => true, "reason" => "name is sanitised in plug"},
+                    %{"id" => "F2", "refuted" => false, "reason" => "path holds"}
+                  ]
+                })
+              ]
+            )
+          ]
+        )
+
+      assert {:ok, result} = Audit.run(ctx.project, ctx.phase, needle: needle)
+      assert [%{id: "F2", file: "lib/b.ex"}] = result.survivors
+      assert [{%{id: "F1"}, "name is sanitised in plug"}] = result.refuted
+
+      report = File.read!(Audit.report_path(ctx.project, ctx.phase))
+      assert report =~ "Surviving findings: 1"
+      assert report =~ "`lib/b.ex:12`"
+      assert report =~ "POST /upload, field filename"
+      assert report =~ "name is sanitised in plug"
+
+      [finder, refuter] = Fake.seen(needle)
+      assert hd(finder.prefix).text =~ "What proves a finding"
+      assert hd(refuter.messages).content =~ "KNOCK EACH ONE DOWN"
+    end
+
+    test "a finding without an entry point is dropped before the refuter", ctx do
+      bad = finding("F1", "lib/a.ex") |> Map.put("entry_point", "")
+
+      {:ok, needle} =
+        Fake.start(script: [Fake.response(blocks: [json(%{"findings" => [bad]})])])
+
+      assert {:ok, %{found: [], survivors: []}} =
+               Audit.run(ctx.project, ctx.phase, needle: needle)
+
+      assert length(Fake.seen(needle)) == 1
+    end
+
+    test "a phase that already has a report is not audited again", ctx do
+      {:ok, needle} = Fake.start(script: [Fake.response(blocks: [json(%{"findings" => []})])])
+
+      assert {:ok, _result} = Audit.run(ctx.project, ctx.phase, needle: needle)
+      assert {:error, :already_audited} = Audit.run(ctx.project, ctx.phase, needle: needle)
+      assert length(Fake.seen(needle)) == 1
+    end
+
+    test "unreadable finder output is an error, not an empty report", ctx do
+      {:ok, needle} = Fake.start(script: [Fake.response(blocks: [%{type: :text, text: "ok"}])])
+
+      assert {:error, {:unreadable, :finder}} = Audit.run(ctx.project, ctx.phase, needle: needle)
+      refute File.exists?(Audit.report_path(ctx.project, ctx.phase))
+    end
+  end
+
+  describe "maybe_enqueue/2 - the trigger" do
+    test "the completion of the last task of the phase enqueues 1 audit; a repeat does not duplicate",
+         ctx do
+      task!(ctx.project, "T-001", :done)
+      last = task!(ctx.project, "T-002", :done)
+
+      assert {:ok, 1} = Audit.maybe_enqueue(last, enabled: true)
+      assert {:ok, 0} = Audit.maybe_enqueue(last, enabled: true)
+
+      assert [_one] = all_enqueued(worker: Worker)
+      assert_enqueued(worker: Worker, args: %{project_id: ctx.project.id, phase_id: ctx.phase.id})
+    end
+
+    test "an incomplete phase does not fire", ctx do
+      first = task!(ctx.project, "T-001", :done)
+      task!(ctx.project, "T-002", :in_review)
+
+      assert {:ok, 0} = Audit.maybe_enqueue(first, enabled: true)
+      refute_enqueued(worker: Worker)
+    end
+
+    test "a phase citing a task the project does not have does not fire", ctx do
+      only = task!(ctx.project, "T-001", :done)
+
+      assert {:ok, 0} = Audit.maybe_enqueue(only, enabled: true)
+      refute_enqueued(worker: Worker)
+    end
+
+    test "turned off, it does not fire (option and config)", ctx do
+      task!(ctx.project, "T-001", :done)
+      last = task!(ctx.project, "T-002", :done)
+
+      assert :disabled = Audit.maybe_enqueue(last, enabled: false)
+      refute_enqueued(worker: Worker)
+
+      previous = Application.get_env(:factory, :security_audit)
+      Application.put_env(:factory, :security_audit, enabled: false)
+      on_exit(fn -> Application.put_env(:factory, :security_audit, previous) end)
+
+      assert :disabled = Audit.maybe_enqueue(last)
+      refute_enqueued(worker: Worker)
+    end
+  end
+end
