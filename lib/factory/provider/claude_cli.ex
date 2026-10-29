@@ -57,14 +57,19 @@ defmodule Factory.Provider.ClaudeCLI do
       the model as an error result, and the action cap lives in the session. The audit of
       half 2 then only covers built-in tools; the server's calls were already judged.
       Measured against the real binary by `priv/probes/cli_tool_server.exs`.
+    * **Shell served by the factory on native Windows.** There the CLI's `Bash` had no sandbox
+      and only `Bash(<prefix>:*)` rules, so with the server on `run` is served instead (judged
+      by the same `windows_bash_prefixes/1`, counted in the action cap) and `Bash` leaves
+      `--tools`. On Linux/macOS/WSL2 the shell stays the CLI's `Bash`, in the OS sandbox.
     * **Long root.** The working directory, the tool server and the audit all use the root
       with Windows short segments expanded (`long_root/2`); a root that cannot be expanded is
       refused before the CLI starts.
     * **The remaining gap.** Shell commands cannot be judged by path. The options were:
       (a) do not allow the shell tool under `:full_agent`; (b) serve the factory's tools over
       MCP; (c) accept the gap and declare it; (d) confine the shell in the CLI's
-      OS-level sandbox. The file tools use (b); the shell uses (d) and can still read
-      outside the root.
+      OS-level sandbox. The file tools use (b); the shell uses (d) where the sandbox exists
+      and can still read outside the root, and (b) with the prefix list on native Windows,
+      where a permitted command (such as `mix test`) runs the agent's code unconfined.
     * **The role's doctrine travels on stdin.** `prompt_text/1` writes `request.prefix` FIRST,
       a fixed delimiter, and only then the conversation. Without a prefix the text is just the
       conversation. The prefix never reaches the command line.
@@ -264,7 +269,7 @@ defmodule Factory.Provider.ClaudeCLI do
     # The model is checked first: an untranslated one fails before any process or temp file.
     with {:ok, _model} <- cli_model(request.model),
          {:ok, root} <- long_root(Keyword.get(opts, :root, ".")),
-         {:ok, served} <- open_tool_server(request, root, opts) do
+         {:ok, served} <- open_tool_server(request, root, :os.type(), opts) do
       {:ok, line} = command_line(request, root: root, served: served)
       prompt_file = write_prompt(prompt_text(request))
 
@@ -286,20 +291,27 @@ defmodule Factory.Provider.ClaudeCLI do
 
   # One tool server per dispatch, serving the caller's BOUND tools (`opts[:tools]`, the same
   # map `Agents.Loop` runs on the `:model_endpoint` path) restricted to the request's
-  # vocabulary. With nothing to serve (no map, or only the shell), the CLI keeps its built-in
-  # tools and the path audit, as before.
-  defp open_tool_server(request, root, opts) do
-    tools =
-      opts |> Keyword.get(:tools, %{}) |> Map.take(catalogue_names(request) -- ["run"])
+  # vocabulary. The shell is served only on native Windows, judged by the prefix list. With
+  # nothing to serve (no map, or only an unserved shell), the CLI keeps its built-in tools and
+  # the path audit, as before.
+  defp open_tool_server(request, root, platform, opts) do
+    {names, shell} =
+      if native_windows?(platform),
+        do: {catalogue_names(request), [run_prefixes: windows_bash_prefixes(root)]},
+        else: {catalogue_names(request) -- ["run"], []}
+
+    tools = opts |> Keyword.get(:tools, %{}) |> Map.take(names)
 
     if tool_server?() and map_size(tools) > 0 do
       with {:ok, session} <-
              ToolServer.open(
-               root: root,
-               tools: tools,
-               max_actions:
-                 opts[:max_actions] ||
-                   Application.get_env(:factory, :claude_cli_max_actions, 60)
+               [
+                 root: root,
+                 tools: tools,
+                 max_actions:
+                   opts[:max_actions] ||
+                     Application.get_env(:factory, :claude_cli_max_actions, 60)
+               ] ++ shell
              ) do
         config = write_prompt(ToolServer.mcp_config(session))
         {:ok, %{session: session, config: config}}
@@ -496,10 +508,14 @@ defmodule Factory.Provider.ClaudeCLI do
     ~s(--tools "#{Enum.join(tools, ",")}" ) <> approved(shell_rules(tools, root, platform))
   end
 
-  # Served by the factory: of the built-in tools only the shell remains (it cannot be judged
-  # by path, so it keeps its own rules); the file tools are the server's, approved by name.
+  # Served by the factory: of the built-in tools only the shell can remain, with its own rules,
+  # and only when the server does not serve `run`; the server's tools are approved by name.
   defp tool_flags(tools, %{session: session, config: config}, root, platform) do
-    shell = Enum.filter(tools, &(&1 == @cli_shell))
+    shell =
+      if ToolServer.serves?(session, "run"),
+        do: [],
+        else: Enum.filter(tools, &(&1 == @cli_shell))
+
     served = Enum.map(ToolServer.cli_names(session), &~s("#{&1}"))
 
     ~s(--tools "#{Enum.join(shell, ",")}" ) <>

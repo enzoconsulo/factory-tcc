@@ -24,8 +24,14 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   (server-initiated stream) gets `405`. Four methods did not justify a dependency: the Hex
   libraries for it were pre-1.0 when this was written.
 
-  The shell (`run`) is not served here: a command cannot be judged by path. It stays the
-  CLI's `Bash`, inside the OS sandbox (see `Factory.Provider.ClaudeCLI`).
+  The shell (`run`) is served only when the caller passes `:run_prefixes`, which
+  `Factory.Provider.ClaudeCLI` does on native Windows, where the CLI's `Bash` has no OS sandbox
+  and was already limited to `Bash(<prefix>:*)` rules. A command cannot be judged by path, so
+  it is judged by the SAME prefix list, token by token, and it runs through
+  `Factory.Tools.Command` with no shell in between (`&&`, `|` and `>` are plain arguments).
+  What serving adds is the cap and the record: every command counts against `max_actions`
+  and is in `calls/1`. Elsewhere the shell stays the CLI's `Bash`, inside the OS sandbox,
+  which `Factory.Tools.Command` does not have.
   """
 
   @server_name "factory"
@@ -36,8 +42,15 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   # 53 and only 1 of the 605 went past 60 (65). The cap catches a runaway loop, not normal work.
   @default_max_actions 60
 
-  # Catalogue name -> MCP tool definition. `run` is absent on purpose (see the moduledoc).
+  # Catalogue name -> MCP tool definition. `run` is served only with `:run_prefixes`.
   @tools %{
+    "run" => %{
+      description:
+        "Runs a command in the project directory, with no shell: `program` plus `args`. " <>
+          "Only the approved command prefixes run; anything else is refused.",
+      schema: %{"program" => "string", "args" => "array"},
+      required: ["program"]
+    },
     "read" => %{
       description: "Reads a project file. `path` is relative to the project root.",
       schema: %{"path" => "string"},
@@ -101,13 +114,16 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   Opens a session for one dispatch.
 
   Options: `:root` (required), `:tools` (the bound tool map `%{name => fun}`, as in
-  `Factory.Agents.Loop.run(tools: ...)`; names this server does not serve are dropped) and
-  `:max_actions` (default #{@default_max_actions}).
+  `Factory.Agents.Loop.run(tools: ...)`; names this server does not serve are dropped),
+  `:max_actions` (default #{@default_max_actions}) and `:run_prefixes` (the approved command
+  prefixes; without it `run` is not served even when bound).
   """
   @spec open(keyword()) :: {:ok, session()} | {:error, term()}
   def open(opts) do
     root = Keyword.fetch!(opts, :root)
-    tools = opts |> Keyword.get(:tools, %{}) |> Map.take(Map.keys(@tools))
+    run_prefixes = Keyword.get(opts, :run_prefixes)
+    servable = if run_prefixes, do: Map.keys(@tools), else: Map.keys(@tools) -- ["run"]
+    tools = opts |> Keyword.get(:tools, %{}) |> Map.take(servable)
 
     {:ok, agent} =
       Agent.start(fn ->
@@ -115,6 +131,7 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
           root: root,
           tools: tools,
           max_actions: Keyword.get(opts, :max_actions, @default_max_actions),
+          run_prefixes: run_prefixes || [],
           calls: []
         }
       end)
@@ -145,6 +162,32 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   def cli_names(%{agent: agent}) do
     agent |> Agent.get(&served_names/1) |> Enum.map(&"mcp__#{@server_name}__#{&1}")
   end
+
+  @doc "Tells whether the session serves the catalogue tool `name`."
+  @spec serves?(session(), String.t()) :: boolean()
+  def serves?(%{agent: agent}, name), do: Agent.get(agent, &Map.has_key?(&1.tools, name))
+
+  @doc """
+  The command `run` would execute, as `[program | args]`, when it starts with one of
+  `prefixes` token by token (`"mix test"` approves `mix test test/a_test.exs`, never
+  `mix testx`); `:error` otherwise. A `program` that carries the whole line, or `args` sent as
+  one string, are split as a shell would quote them (`OptionParser.split/1`), then judged.
+  """
+  @spec approved_command([String.t()], map()) :: {:ok, [String.t()]} | :error
+  def approved_command(prefixes, arguments) do
+    command = split(arguments["program"]) ++ split(arguments["args"])
+
+    if command != [] and Enum.any?(prefixes, &prefix_of?(String.split(&1), command)),
+      do: {:ok, command},
+      else: :error
+  end
+
+  defp split(nil), do: []
+  defp split(text) when is_binary(text), do: OptionParser.split(text)
+  defp split(list) when is_list(list), do: Enum.map(list, &to_string/1)
+  defp split(_other), do: []
+
+  defp prefix_of?(prefix, command), do: prefix != [] and List.starts_with?(command, prefix)
 
   @doc "The `--mcp-config` JSON for this session."
   @spec mcp_config(session()) :: String.t()
@@ -247,6 +290,9 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
          "action_cap: this dispatch already used its #{state.max_actions} actions. " <>
            "Stop and report what was done."}
 
+      name == "run" ->
+        run_command(arguments, state)
+
       true ->
         run(name, arguments, state)
     end
@@ -258,11 +304,28 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
 
   defp served_names(state), do: state.tools |> Map.keys() |> Enum.sort()
 
+  defp run_command(arguments, state) do
+    case approved_command(state.run_prefixes, arguments) do
+      {:ok, [program | args]} ->
+        run("run", %{"program" => program, "args" => args}, state)
+
+      :error ->
+        {true,
+         "refused: command not approved. Approved prefixes: " <>
+           Enum.join(state.run_prefixes, ", ")}
+    end
+  end
+
   defp run(name, arguments, state) do
     state.tools |> Map.fetch!(name) |> apply([arguments, state.root]) |> text()
   end
 
-  # Bound tools return `{:ok, _}` / `{:error, reason}`; `report_result` returns its reply map.
+  # Bound tools return `{:ok, _}` / `{:error, reason}`; `report_result` returns its reply map,
+  # `run` a `Factory.Tools.Command` result (an error when it fails or does not end normally).
+  defp text({:ok, %{code: code, stdout: stdout, reason: reason}}),
+    do: {code != 0 or reason != :normal, "exit #{code} (#{reason})
+#{stdout}"}
+
   defp text({:ok, content}) when is_binary(content), do: {false, content}
   defp text({:ok, items}) when is_list(items), do: {false, Enum.map_join(items, "
 ", &line/1)}

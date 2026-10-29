@@ -259,6 +259,94 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
     end
   end
 
+  describe "the shell, served with the prefix list (native Windows)" do
+    @prefixes ["mix test", "git status"]
+
+    defp shell_session(root) do
+      ran = fn args, _ ->
+        {:ok,
+         %{code: 0, stdout: Enum.join([args["program"] | args["args"]], " "), reason: :normal}}
+      end
+
+      {:ok, session} =
+        ToolServer.open(
+          root: root,
+          tools: %{"run" => ran, "read" => fn _, _ -> {:ok, "x"} end},
+          run_prefixes: @prefixes,
+          max_actions: 2
+        )
+
+      on_exit(fn -> ToolServer.close(session) end)
+      session
+    end
+
+    test "approved_command/2 judges token by token, never by substring" do
+      assert {:ok, ~w(mix test test/a_test.exs)} =
+               ToolServer.approved_command(@prefixes, %{
+                 "program" => "mix",
+                 "args" => ["test", "test/a_test.exs"]
+               })
+
+      assert {:ok, ~w(git status --short)} =
+               ToolServer.approved_command(@prefixes, %{"program" => "git status --short"})
+
+      assert :error = ToolServer.approved_command(@prefixes, %{"program" => "mix testx"})
+
+      assert :error =
+               ToolServer.approved_command(@prefixes, %{"program" => "git", "args" => "push"})
+
+      assert :error = ToolServer.approved_command(@prefixes, %{"program" => "powershell"})
+      assert :error = ToolServer.approved_command(@prefixes, %{})
+    end
+
+    test "run is served only with the prefix list", %{session: session, root: root} do
+      refute ToolServer.serves?(session, "run")
+      assert ToolServer.serves?(shell_session(root), "run")
+    end
+
+    test "an approved command runs with no shell; another is refused BEFORE it runs", %{
+      root: root
+    } do
+      session = shell_session(root)
+
+      assert %{"isError" => false, "content" => [%{"text" => text}]} =
+               call(session, "run", %{"program" => "mix", "args" => ["test", "a && rm -rf /"]})
+
+      assert text =~ "exit 0 (normal)"
+      assert text =~ "mix test a && rm -rf /"
+
+      assert %{"isError" => true, "content" => [%{"text" => refused}]} =
+               call(session, "run", %{"program" => "git", "args" => ["push"]})
+
+      assert refused =~ "not approved"
+      assert refused =~ "mix test, git status"
+    end
+
+    test "commands count in the action cap like any other action", %{root: root} do
+      session = shell_session(root)
+      call(session, "run", %{"program" => "git status"})
+      call(session, "read", %{"path" => "x"})
+
+      assert %{"isError" => true, "content" => [%{"text" => text}]} =
+               call(session, "run", %{"program" => "git status"})
+
+      assert text =~ "action_cap"
+      assert Enum.map(ToolServer.calls(session), & &1.name) == ~w(run read run)
+    end
+
+    test "with run served, Bash leaves the command line", %{root: root} do
+      served = %{session: shell_session(root), config: "C:/tmp/mcp.json"}
+      request = %Request{role: "builder", model: "haiku", messages: []}
+
+      {:ok, line} = ClaudeCLI.command_line(request, served: served, platform: {:win32, :nt})
+
+      assert line =~ ~s(--tools "" )
+      assert line =~ ~s("mcp__factory__read" "mcp__factory__run" )
+      refute line =~ "Bash"
+      refute line =~ "--settings"
+    end
+  end
+
   describe "the after-the-fact audit" do
     defp stdout(tool, path) do
       [
