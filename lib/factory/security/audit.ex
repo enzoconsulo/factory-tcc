@@ -10,6 +10,9 @@ defmodule Factory.Security.Audit do
 
   ## Trigger
 
+  The phases and milestones it reads are written by the planner (`phases` in the plan JSON,
+  see `Factory.Planner`), in the same transaction as the tasks.
+
   `maybe_enqueue/2` is called by `Factory.Queue.Worker` right after a task reaches `done`. It
   looks for the phases whose milestones cite that task's `code`, keeps those whose cited tasks
   are ALL `done` (and that cite at least one), and inserts one `Factory.Security.Audit.Worker`

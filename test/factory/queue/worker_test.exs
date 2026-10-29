@@ -1237,6 +1237,81 @@ defmodule Factory.Queue.WorkerTest do
     end
   end
 
+  describe "execute/2 — the planner's phases fire the security audit" do
+    setup do
+      provider_before = Application.get_env(:factory, :provider)
+
+      on_exit(fn ->
+        case provider_before do
+          nil -> Application.delete_env(:factory, :provider)
+          module -> Application.put_env(:factory, :provider, module)
+        end
+
+        Application.delete_env(:factory, :test_needle)
+      end)
+
+      :ok
+    end
+
+    test "a plan with 1 phase citing 2 tasks: both reach done through the worker, exactly 1 audit job",
+         %{project: project} do
+      tasks =
+        for id <- 1..8 do
+          %{
+            "id" => id,
+            "title" => "task #{id}",
+            "goal" => "part #{id} exists",
+            "areas" => ["lib/part_#{id}.ex"],
+            "criteria" => [%{"text" => "part #{id} works"}]
+          }
+        end
+
+      phases = [
+        %{
+          "version" => "v1",
+          "title" => "core",
+          "milestones" => [
+            %{"title" => "one", "task" => 1},
+            %{"title" => "two", "task" => 2}
+          ]
+        }
+      ]
+
+      plan = Jason.encode!(%{"tasks" => tasks, "phases" => phases})
+
+      {:ok, plan_needle} =
+        Fake.start(script: [Fake.response(blocks: [text("```json
+" <> plan <> "
+```")])])
+
+      assert {:ok, %{tasks: [first, second | _]}} =
+               Factory.Planner.plan("phased", project, needle: plan_needle)
+
+      Application.put_env(:factory, :provider, TestProvider)
+
+      for task <- [first, second] do
+        task |> TaskSchema.changeset(%{status: :in_review}) |> Repo.update!()
+
+        {:ok, needle} =
+          Fake.start(
+            script: [
+              Fake.response(
+                blocks: [report("[conformance] conforming")],
+                stop_reason: :tool_use
+              ),
+              Fake.response()
+            ]
+          )
+
+        Application.put_env(:factory, :test_needle, needle)
+        assert :ok = Worker.execute(task.id, :reviewer)
+        assert Repo.get!(TaskSchema, task.id).status == :done
+      end
+
+      assert [_one] = all_enqueued(worker: Factory.Security.Audit.Worker)
+    end
+  end
+
   describe "dispatch/3 — enqueue and transition in the same transaction" do
     test "a transition to a state with a role writes the task AND the job together", %{
       project: project

@@ -29,6 +29,15 @@ defmodule Factory.Planner do
   atomic; the partial unique index (`specialists_active_per_project`) guarantees the
   invariant on both paths.
 
+  ## Phases feed the security audit
+
+  The plan JSON accepts `phases` (optional; absent means none, so old plans keep working): a
+  list of `{"version", "title", "milestones": [{"title", "task"}]}` where `task` is the local
+  `id` of a task of the SAME plan. Versions must be unique and every `task` must exist, or the
+  whole plan is refused. They are written in the same `Ecto.Multi` as the tasks, with the real
+  task `code` in each milestone: this is what `Factory.Security.Audit.maybe_enqueue/2` reads
+  when a task reaches `done`.
+
   The doctrine follows the project's track (`Factory.Tracks.for_domain/1`): `:software` reads
   `priv/doctrine/planner.md`, `:generic` reads `priv/doctrine/generic/planner.md`. The JSON
   format is the same in both; the generic doctrine additionally requires a foundation task and a
@@ -44,6 +53,8 @@ defmodule Factory.Planner do
   alias Ecto.Multi
   alias Factory.Catalog, as: SpecialistCatalog
   alias Factory.Index.CodeMap
+  alias Factory.Projects.Milestone
+  alias Factory.Projects.Phase
   alias Factory.Projects.Project
   alias Factory.Projects.Specialist
   alias Factory.Prompt.Prefix
@@ -195,6 +206,7 @@ defmodule Factory.Planner do
 
   defp validate_plan(%{"tasks" => tasks} = raw) when is_list(tasks) do
     team = Map.get(raw, "team", [])
+    phases = Map.get(raw, "phases", [])
 
     cond do
       length(tasks) not in @min_tasks..@max_tasks ->
@@ -212,8 +224,12 @@ defmodule Factory.Planner do
       (reason = validate_task_specialists(tasks, team)) != :ok ->
         reason
 
+      (reason = validate_phases(phases, tasks)) != :ok ->
+        reason
+
       true ->
-        {:ok, %{tasks: normalize(tasks), team: normalize_team(team)}}
+        {:ok,
+         %{tasks: normalize(tasks), team: normalize_team(team), phases: normalize_phases(phases)}}
     end
   end
 
@@ -374,6 +390,57 @@ defmodule Factory.Planner do
     end
   end
 
+  # --- phases: versions unique, every milestone cites a task of this very plan ------------------
+
+  defp validate_phases(phases, tasks) when is_list(phases) do
+    ids = MapSet.new(tasks, & &1["id"])
+    versions = Enum.map(phases, &(is_map(&1) && &1["version"]))
+
+    cond do
+      Enum.any?(phases, &invalid_phase?/1) ->
+        {:error, :incomplete_phase}
+
+      Enum.uniq(versions) != versions ->
+        {:error, :duplicate_phase_version}
+
+      true ->
+        phases
+        |> Enum.flat_map(& &1["milestones"])
+        |> Enum.map(& &1["task"])
+        |> Enum.reject(&(&1 in ids))
+        |> case do
+          [] -> :ok
+          [first | _] -> {:error, {:unknown_milestone_task, first}}
+        end
+    end
+  end
+
+  defp validate_phases(_phases, _tasks), do: {:error, {:invalid_plan, :invalid_phases}}
+
+  defp invalid_phase?(%{"version" => version, "milestones" => milestones})
+       when is_list(milestones) do
+    blank?(version) or not is_binary(version) or
+      Enum.any?(milestones, &invalid_milestone?/1)
+  end
+
+  defp invalid_phase?(_phase), do: true
+
+  defp invalid_milestone?(%{"title" => title, "task" => task}),
+    do: blank?(title) or not is_binary(title) or is_nil(task)
+
+  defp invalid_milestone?(_milestone), do: true
+
+  defp normalize_phases(phases) do
+    Enum.map(phases, fn phase ->
+      %{
+        version: String.trim(phase["version"]),
+        title: phase["title"] |> text_or_empty() |> String.trim(),
+        milestones:
+          Enum.map(phase["milestones"], &%{title: String.trim(&1["title"]), task: &1["task"]})
+      }
+    end)
+  end
+
   defp normalize_team(team), do: Enum.map(team, &normalize_specialist/1)
 
   defp normalize_specialist(specialist) do
@@ -430,11 +497,11 @@ defmodule Factory.Planner do
 
   # --- write everything in one transaction ------------------------------------------------
 
-  defp write(project, %{tasks: tasks, team: team}) do
+  defp write(project, %{tasks: tasks, team: team, phases: phases}) do
     next = next_number(project)
 
     project
-    |> build_multi(tasks, team, next)
+    |> build_multi(tasks, team, phases, next)
     |> Repo.transaction()
     |> case do
       {:ok, changes} -> {:ok, %{project: project, tasks: written_tasks(changes, tasks)}}
@@ -460,7 +527,7 @@ defmodule Factory.Planner do
 
   defp code(number), do: "T-#{number |> Integer.to_string() |> String.pad_leading(3, "0")}"
 
-  defp build_multi(project, tasks, team, next_number) do
+  defp build_multi(project, tasks, team, phases, next_number) do
     multi = insert_team(Multi.new(), project, team)
 
     tasks
@@ -472,6 +539,40 @@ defmodule Factory.Planner do
       |> insert_criteria(task)
     end)
     |> insert_dependencies(tasks)
+    |> insert_phases(project, phases)
+  end
+
+  defp insert_phases(multi, project, phases) do
+    phases
+    |> Enum.with_index(1)
+    |> Enum.reduce(multi, fn {phase, position}, multi ->
+      multi
+      |> Multi.insert(
+        {:phase, position},
+        Phase.changeset(%Phase{}, %{
+          project_id: project.id,
+          version: phase.version,
+          title: phase.title,
+          position: position
+        })
+      )
+      |> insert_milestones(phase, position)
+    end)
+  end
+
+  defp insert_milestones(multi, phase, phase_position) do
+    phase.milestones
+    |> Enum.with_index(1)
+    |> Enum.reduce(multi, fn {milestone, position}, multi ->
+      Multi.insert(multi, {:milestone, phase_position, position}, fn changes ->
+        Milestone.changeset(%Milestone{}, %{
+          phase_id: Map.fetch!(changes, {:phase, phase_position}).id,
+          title: milestone.title,
+          task_code: Map.fetch!(changes, {:task, milestone.task}).code,
+          position: position
+        })
+      end)
+    end)
   end
 
   # The team goes in BEFORE the tasks: inserting each task (below) must read the id of the

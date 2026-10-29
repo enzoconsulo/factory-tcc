@@ -10,6 +10,7 @@ defmodule Factory.PlannerTest do
 
   alias Factory.Criteria.Suite
   alias Factory.Planner
+  alias Factory.Projects.Phase
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
   alias Factory.Tasks.Task
@@ -147,6 +148,65 @@ defmodule Factory.PlannerTest do
 
       codes = Enum.map(tasks, & &1.code) |> Enum.sort()
       assert codes == Enum.map(6..13, &"T-#{String.pad_leading(to_string(&1), 3, "0")}")
+    end
+  end
+
+  describe "phases and milestones" do
+    defp phased_plan(phases), do: Map.put(valid_plan(8), "phases", phases)
+
+    defp phase_json(version, tasks) do
+      %{
+        "version" => version,
+        "title" => "phase #{version}",
+        "milestones" => Enum.map(tasks, &%{"title" => "task #{&1} done", "task" => &1})
+      }
+    end
+
+    test "phases are written with milestones citing the real task codes", %{project: project} do
+      needle = script!(phased_plan([phase_json("v1", [1, 2]), phase_json("v2", [8])]))
+
+      assert {:ok, %{tasks: tasks}} = Planner.plan("phased", project, needle: needle)
+
+      phases =
+        Phase
+        |> from(where: [project_id: ^project.id], order_by: :position, preload: :milestones)
+        |> Repo.all()
+
+      assert [%{version: "v1", position: 1}, %{version: "v2", position: 2}] = phases
+      [first, second] = phases
+
+      assert first.milestones |> Enum.sort_by(& &1.position) |> Enum.map(& &1.task_code) ==
+               tasks |> Enum.take(2) |> Enum.map(& &1.code)
+
+      assert [%{task_code: code, position: 1}] = second.milestones
+      assert code == List.last(tasks).code
+    end
+
+    test "a milestone citing a task that is not in the plan refuses the whole plan",
+         %{project: project} do
+      needle = script!(phased_plan([phase_json("v1", [1, 99])]))
+
+      assert {:error, {:unknown_milestone_task, 99}} =
+               Planner.plan("phased", project, needle: needle)
+
+      assert count_tasks(project) == 0
+      assert Repo.aggregate(from(p in Phase, where: p.project_id == ^project.id), :count) == 0
+    end
+
+    test "a repeated version refuses the plan", %{project: project} do
+      needle = script!(phased_plan([phase_json("v1", [1]), phase_json("v1", [2])]))
+
+      assert {:error, :duplicate_phase_version} =
+               Planner.plan("phased", project, needle: needle)
+
+      assert count_tasks(project) == 0
+    end
+
+    test "a plan without phases is still accepted", %{project: project} do
+      needle = script!(valid_plan(8))
+
+      assert {:ok, _plan} = Planner.plan("old format", project, needle: needle)
+      assert Repo.aggregate(from(p in Phase, where: p.project_id == ^project.id), :count) == 0
     end
   end
 

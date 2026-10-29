@@ -110,6 +110,19 @@ And each task may carry `"specialist": "elixir-phoenix"`, referencing an `identi
 - A task that references `"specialist"` must point to an `identifier` present in `team`;
   pointing to one that was not composed is refused, like `dependencies` on a nonexistent `id`.
 
+## Phases: one milestone per task that closes them
+
+An optional key, `phases`, groups the tasks the way the PLAN groups them. Each phase has a
+unique `version` and a `title`, and one milestone per task that closes it; `task` is the local
+`id` of a task in this same list. The code audits the security of the delivered code when the
+last cited task of a phase is done. An unknown `id` or a repeated `version` refuses the plan.
+
+```json
+"phases": [
+  {"version": "v1", "title": "core", "milestones": [{"title": "storage works", "task": 3}]}
+]
+```
+
 ## The `command` contract: it passes with exit code 0 — and nothing else
 
 When a criterion has a `command`, `Factory.Criteria` runs it — **without a shell**, as argv split
