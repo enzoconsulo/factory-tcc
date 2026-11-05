@@ -40,8 +40,19 @@ defmodule Factory.Stack do
     {"python", "python"},
     {"pandas", "pandas"},
     {"sqlite", "sqlite"},
-    {"postgres", "postgres"}
+    {"postgres", "postgres"},
+    {"fastapi", "fastapi"},
+    {"golang", "go"},
+    {"rust", "rust"},
+    {"playwright", "playwright"},
+    {"docker", "docker"}
   ]
+
+  # Names that are also ordinary English words: matched CASE-SENSITIVELY, so "Go" (the
+  # language) is named but "let's go" is not. "Go" at the start of a sentence still matches;
+  # the cost of that rare false positive is one extra catalog entry, never a wrong stack
+  # layer unless the type has no backend of its own.
+  @case_sensitive_vocabulary [{"Go", "go"}]
 
   # Which LAYER each label belongs to. A nameable label that competes with no layer (e.g.
   # `postgres`) is absent and never displaces anything from the default.
@@ -59,6 +70,10 @@ defmodule Factory.Stack do
     "pandas" => :backend,
     "elixir" => :backend,
     "phoenix" => :backend,
+    "fastapi" => :backend,
+    "go" => :backend,
+    "rust" => :backend,
+    "playwright" => :test,
     "node-test" => :test,
     "pytest" => :test
   }
@@ -81,6 +96,22 @@ defmodule Factory.Stack do
   @doc "The closed table `type -> labels of the default path`."
   @spec default_paths() :: %{String.t() => [String.t()]}
   def default_paths, do: @default_paths
+
+  @doc """
+  Every label the stack can emit: those of the default paths plus those of the closed
+  vocabulary. A catalog entry whose labels are all outside this set can never be injected
+  by a stack (the invariant test in `stack_test.exs` checks the catalog against it).
+  """
+  @spec reachable_labels() :: MapSet.t(String.t())
+  def reachable_labels do
+    from_vocabulary = for {_name, label} <- @vocabulary ++ @case_sensitive_vocabulary, do: label
+
+    @default_paths
+    |> Map.values()
+    |> List.flatten()
+    |> Enum.concat(from_vocabulary)
+    |> MapSet.new()
+  end
 
   @doc "The known types: the keys of `default_paths/0`."
   @spec types() :: [String.t()]
@@ -143,6 +174,13 @@ defmodule Factory.Stack do
   defp named_in(request) do
     text = String.downcase(request)
 
-    for {name, label} <- @vocabulary, Regex.match?(~r/\b#{name}\b/, text), do: label
+    insensitive = for {name, label} <- @vocabulary, Regex.match?(~r/\b#{name}\b/, text), do: label
+
+    sensitive =
+      for {name, label} <- @case_sensitive_vocabulary,
+          Regex.match?(~r/\b#{name}\b/, request),
+          do: label
+
+    Enum.uniq(insensitive ++ sensitive)
   end
 end

@@ -89,30 +89,56 @@ defmodule Factory.StackTest do
       Catalog.list() |> Enum.flat_map(&Catalog.labels/1) |> MapSet.new()
     end
 
-    # Types the table lists whose default path has no catalog entry TODAY. Declared and
-    # closed: it must shrink as FAB-707.13 adds entries, and it fails if a type listed here
-    # becomes covered (the list must not go stale).
-    @declared_gaps ~w(api cli data deck document)
-
     test "the catalog declares the labels of the React and Elixir entries" do
       labels = MapSet.new(~w(react typescript elixir phoenix liveview))
       assert MapSet.subset?(labels, covered_labels())
     end
 
-    test "each type is covered or declared as a gap, never both" do
-      problems =
-        Enum.flat_map(Stack.default_paths(), fn {type, labels} ->
-          covered? = Enum.any?(labels, &MapSet.member?(covered_labels(), &1))
-          declared? = type in @declared_gaps
+    # Area entries and the audit are injected by task area or milestone, not by stack label.
+    @not_by_stack ~w(interface sql-ecto security-audit)
 
-          cond do
-            covered? and declared? -> ["#{type}: declared as a gap but the catalog covers it"]
-            not covered? and not declared? -> ["#{type}: no catalog coverage and no declared gap"]
-            true -> []
-          end
-        end)
+    test "every entry that is injected by stack has a label the stack can emit" do
+      reachable = Stack.reachable_labels()
 
-      assert problems == []
+      unreachable =
+        for entry <- Catalog.list(),
+            entry.id not in @not_by_stack,
+            not Enum.any?(Catalog.labels(entry), &MapSet.member?(reachable, &1)),
+            do: entry.id
+
+      assert unreachable == []
+    end
+
+    test "a request naming Go, FastAPI, Rust, Playwright or Docker reaches its entry" do
+      cases = [
+        {"A service written in Go", "api", "go", "go-core"},
+        {"An API in FastAPI", "api", "fastapi", "python-fastapi"},
+        {"A tool in Rust", "cli", "rust", "rust-core"},
+        {"E2E tests with Playwright", "web", "playwright", "playwright-e2e"},
+        {"Ship it with Docker", "api", "docker", "docker-compose"}
+      ]
+
+      for {request, type, label, id} <- cases do
+        proposal = %{type: type, stack: [], deviation: nil}
+        assert {:ok, result} = Stack.resolve(request, proposal)
+        assert label in result.labels, "#{request}: #{inspect(result.labels)}"
+        assert id in Catalog.Selection.for_project(result.labels), "#{request}: #{id}"
+      end
+    end
+
+    test "lowercase go is an ordinary word, not the language" do
+      proposal = %{type: "cli", stack: [], deviation: nil}
+      assert {:ok, result} = Stack.resolve("let's go build a tool", proposal)
+      assert result.labels == ~w(node node-test)
+    end
+
+    test "each type's default path is covered by at least one catalog entry" do
+      uncovered =
+        for {type, labels} <- Stack.default_paths(),
+            not Enum.any?(labels, &MapSet.member?(covered_labels(), &1)),
+            do: type
+
+      assert uncovered == []
     end
   end
 end

@@ -19,3 +19,12 @@ Rules of an entry (checked by format, not by goodwill):
 | `react-typescript` | React front end with TypeScript | `npm test` and `npx tsc --noEmit` |
 | `interface` | any screen: visual identity, hierarchy, states, accessibility | screenshot + contrast check |
 | `security-audit` | phase-milestone security audit: finder and refuter over the code of a finished phase | the report lists `file:line` and the entry point of each surviving finding |
+| `node-core` | CLI, HTTP/WebSocket server or script in plain Node | `node --test` |
+| `python-pytest` | any Python project with tests in pytest | `uv run pytest` |
+| `python-pptx` | generation of a `.pptx` presentation with python-pptx | the deck generator run with the project's verifier |
+| `document` | generation of a `.docx` text document (python-docx) and derived `.md`/`.pdf` | the generator run with the verifier that rereads the `.docx` |
+| `python-fastapi` | Python API with FastAPI + pydantic v2 + SQLAlchemy async | `uv run pytest` |
+| `go-core` | Go project (tests, toolchain, concurrency) | `go test ./...` and `go vet ./...` |
+| `rust-core` | Rust project (test organization, clippy, coverage, benchmark, async) | `cargo test` and `cargo clippy --all-targets -- -D warnings` |
+| `playwright-e2e` | E2E test with Playwright (waits, retries, trace, `webServer`) | `npx playwright test` |
+| `docker-compose` | Dockerfile and Docker Compose: multi-stage build, non-root user, `.dockerignore`, service readiness | `docker compose config` and `docker build` |
