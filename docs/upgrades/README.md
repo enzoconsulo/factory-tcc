@@ -20,8 +20,30 @@ headed "Plus of FAB-<parent>".
 | [FAB-707.8](../tasks/en/E7-dashboard-and-automation/FAB-707.8-specialist-lessons-promoted-on-repetition-or-approval.md) | FAB-707 | Specialist lessons: gate findings become one-line deltas, promoted on repetition or human approval | What a gate rejected was lost; a lesson must reach the specialist without rewriting its text |
 | [FAB-702.2](../tasks/en/E7-dashboard-and-automation/FAB-702.2-board-visual-identity-guided-by-the-catalog.md) | FAB-702 | Visual identity of the board, guided by the catalog's `interface` entry, with an automated contrast check | Proof that a catalog entry works: the text that guides generated projects also guided the factory's own interface |
 | [FAB-707.9](../tasks/en/E7-dashboard-and-automation/FAB-707.9-security-audit-at-the-phase-milestone.md) | FAB-707 | Security audit at the phase milestone: catalog entry `security-audit`, one pass finds, another tries to refute each finding; the planner now stores the plan phases | The per-task gates only see that task's diff; a flaw born from several tasks together showed up in none of them |
+| [FAB-707.11](../tasks/en/E7-dashboard-and-automation/FAB-707.11-project-stack-decided-by-code.md) | FAB-707 | Project stack decided by code (`Factory.Stack`): a technology named in the request binds, a deviation from the type's default needs a criterion and a reason | Letting the model pick the stack leans it toward what it knows best; the stack must be project data for the catalog to know what to inject |
+| [FAB-707.12](../tasks/en/E7-dashboard-and-automation/FAB-707.12-catalog-entries-injected-into-the-dispatch-by-stack-and-area.md) | FAB-707 | Entries labelled and injected into each dispatch: up to 2 by stack, 1 by task area, recorded in `dispatches.injected_entries` | A catalog entry only reached the builder if the planner picked it; the choice now lives in code and leaves a record |
+| [FAB-707.13](../tasks/en/E7-dashboard-and-automation/FAB-707.13-nine-new-catalog-entries.md) | FAB-707 | Nine new catalog entries (14 in total), all reachable from the stack | A stack label with no entry left the dispatch without curated knowledge |
+| [FAB-707.14](../tasks/en/E7-dashboard-and-automation/FAB-707.14-project-profile-and-catalog-gap-as-a-task.md) | FAB-707 | Project profile derived from its files and sent in every dispatch; a catalog gap becomes a blocked task | Old projects were not born with a stack; what the catalog does not cover must be visible |
+| [FAB-707.15](../tasks/en/E7-dashboard-and-automation/FAB-707.15-lean-a-b-canary-to-measure-a-catalog-entry.md) | FAB-707 | Lean A/B canary (`mix factory.canary`): the same mini-project WITH and WITHOUT an entry, hidden criteria, keep or retire | Each entry promises an exit (`remove-when`); without a measurement nobody knows when to take it |
 
 The cards with the details are in `docs/tasks/en/E7-dashboard-and-automation/`.
+
+### Catalog entries added with FAB-707.13
+
+Nine entries joined the five that existed (14 in total). Each one is reachable from some stack
+(or, for `interface`, `sql-ecto` and `security-audit`, by task area or milestone).
+
+| Entry | When it applies | Proof |
+|---|---|---|
+| `node-core` | CLI, HTTP/WebSocket server or script in plain Node | `node --test` |
+| `python-pytest` | Python project with tests in pytest | `uv run pytest` |
+| `python-pptx` | Generation of a `.pptx` presentation | the generator run with the project's verifier |
+| `document` | Generation of a `.docx` document and derived `.md`/`.pdf` | the generator run with the verifier that rereads the `.docx` |
+| `python-fastapi` | Python API with FastAPI + pydantic v2 + SQLAlchemy async | `uv run pytest` |
+| `go-core` | Go project | `go test ./...` and `go vet ./...` |
+| `rust-core` | Rust project | `cargo test` and `cargo clippy --all-targets -- -D warnings` |
+| `playwright-e2e` | E2E test with Playwright | `npx playwright test` |
+| `docker-compose` | Dockerfile and Docker Compose | `docker compose config` and `docker build` |
 
 ### How a new technology enters (and leaves)
 
@@ -38,6 +60,13 @@ The cards with the details are in `docs/tasks/en/E7-dashboard-and-automation/`.
 4. **It is measured before it becomes a default.** The team tab of the project page
    (FAB-707.7) compares the specialist version that uses the entry against the previous
    one: first-attempt approval, mean cycles and main rejection reason.
+5. **It is measured with the canary before it is retired.** `mix factory.canary <mini-project>
+   --n 10` builds the same mini-project n times WITH the entry and n WITHOUT it, checks
+   criteria the agent never saw and answers `keep` or `retire` (FAB-707.15). An entry is retired
+   only if it ties on every model tested; a gain of 30% of the runs on any criterion, or a
+   higher mean score, keeps it. Measured on 7 entries, two models, n=10 per arm: none tied,
+   all stayed, and a criterion where an entry made things worse (contrast in `interface`) was
+   fixed. The table is in the FAB-707.15 card.
 
 An entry holds **pure domain knowledge**: pitfalls, invariants and the command that proves a
 criterion. No mandatory checklist, no process, no persona: excess procedure is the largest
@@ -67,8 +96,31 @@ depois dele entra como **plus**: numerado como subtarefa da tarefa do plano que 
 | [FAB-707.8](../tasks/pt/E7-painel-e-automacao/FAB-707.8-licoes-do-especialista-promovidas-por-repeticao-ou-aprovacao.md) | FAB-707 | Lições do especialista: achados dos portões viram deltas de uma linha, promovidos por repetição ou aprovação humana | O que um portão reprovava se perdia; a lição precisa chegar ao especialista sem reescrever o texto dele |
 | [FAB-702.2](../tasks/pt/E7-painel-e-automacao/FAB-702.2-identidade-visual-do-painel-guiada-pelo-catalogo.md) | FAB-702 | Identidade visual do painel, guiada pela entrada `interface` do catálogo, com checagem automática de contraste | Prova de que a entrada do catálogo funciona: o texto que orienta os projetos gerados orientou a interface da própria fábrica |
 | [FAB-707.9](../tasks/pt/E7-painel-e-automacao/FAB-707.9-auditoria-de-seguranca-no-marco-de-fase.md) | FAB-707 | Auditoria de segurança no marco de fase: entrada `security-audit` no catálogo, uma passada encontra e outra tenta derrubar cada achado; o planejador passa a gravar as fases do plano | Os portões de cada tarefa só veem o diff dela; falha que nasce da soma de várias tarefas não aparecia em nenhum deles |
+| [FAB-707.11](../tasks/pt/E7-painel-e-automacao/FAB-707.11-pilha-do-projeto-decidida-por-codigo.md) | FAB-707 | Pilha do projeto decidida por código (`Factory.Stack`): tecnologia citada no pedido manda, desvio do padrão do tipo exige critério e motivo | Deixar o modelo escolher a pilha o inclina ao que ele conhece melhor; a pilha precisa ser dado do projeto para o catálogo saber o que injetar |
+| [FAB-707.12](../tasks/pt/E7-painel-e-automacao/FAB-707.12-entradas-do-catalogo-injetadas-no-despacho-por-pilha-e-area.md) | FAB-707 | Entradas etiquetadas e injetadas em cada despacho: até 2 pela pilha, 1 pela área da tarefa, registradas em `dispatches.injected_entries` | A entrada do catálogo só chegava ao construtor se o planejador a escolhesse; a escolha agora está em código e deixa rastro |
+| [FAB-707.13](../tasks/pt/E7-painel-e-automacao/FAB-707.13-nove-entradas-novas-no-catalogo.md) | FAB-707 | Nove entradas novas no catálogo (14 ao todo), todas alcançáveis pela pilha | Rótulo da pilha sem entrada deixava o despacho sem conhecimento curado |
+| [FAB-707.14](../tasks/pt/E7-painel-e-automacao/FAB-707.14-perfil-do-projeto-e-lacuna-de-catalogo-como-tarefa.md) | FAB-707 | Perfil do projeto derivado dos arquivos e enviado em todo despacho; lacuna de catálogo vira tarefa bloqueada | Projeto antigo não nasceu com pilha; o que o catálogo não cobre precisa ficar visível |
+| [FAB-707.15](../tasks/pt/E7-painel-e-automacao/FAB-707.15-canario-a-b-enxuto-para-medir-uma-entrada-do-catalogo.md) | FAB-707 | Canário A/B enxuto (`mix factory.canary`): o mesmo mini-projeto COM e SEM uma entrada, critérios ocultos, manter ou aposentar | Cada entrada promete uma saída (`remove-when`); sem medição ninguém sabe quando cumpri-la |
 
 Os cartões com o detalhe estão em `docs/tasks/pt/E7-painel-e-automacao/`.
+
+### Entradas do catálogo acrescentadas com a FAB-707.13
+
+Nove entradas se somaram às cinco que já existiam (14 ao todo). Cada uma é alcançável por
+alguma pilha (ou, no caso de `interface`, `sql-ecto` e `security-audit`, pela área da tarefa
+ou pelo marco).
+
+| Entrada | Quando vale | Prova |
+|---|---|---|
+| `node-core` | CLI, servidor HTTP/WebSocket ou script em Node puro | `node --test` |
+| `python-pytest` | Projeto Python com testes em pytest | `uv run pytest` |
+| `python-pptx` | Geração de apresentação `.pptx` | o gerador rodado com o verificador do projeto |
+| `document` | Geração de documento `.docx` e `.md`/`.pdf` derivados | o gerador rodado com o verificador que relê o `.docx` |
+| `python-fastapi` | API Python com FastAPI + pydantic v2 + SQLAlchemy async | `uv run pytest` |
+| `go-core` | Projeto em Go | `go test ./...` e `go vet ./...` |
+| `rust-core` | Projeto em Rust | `cargo test` e `cargo clippy --all-targets -- -D warnings` |
+| `playwright-e2e` | Teste E2E com Playwright | `npx playwright test` |
+| `docker-compose` | Dockerfile e Docker Compose | `docker compose config` e `docker build` |
 
 ### Como uma tecnologia nova entra (e sai)
 
@@ -85,6 +137,13 @@ Os cartões com o detalhe estão em `docs/tasks/pt/E7-painel-e-automacao/`.
 4. **É medida antes de virar padrão.** A aba de equipe da página do projeto (FAB-707.7)
    compara a versão do especialista que usa a entrada com a anterior: aprovação na primeira
    tentativa, média de ciclos e principal motivo de reprovação.
+5. **É medida com o canário antes de ser aposentada.** `mix factory.canary <mini-projeto>
+   --n 10` faz o mesmo mini-projeto n vezes COM a entrada e n SEM ela, confere critérios que o
+   agente nunca viu e responde `keep` ou `retire` (FAB-707.15). A entrada só é aposentada se
+   empatar em todos os modelos testados; ganho de 30% das execuções em qualquer critério, ou
+   nota média maior, a mantém. Medido em 7 entradas, dois modelos, n=10 por braço: nenhuma
+   empatou, todas ficaram, e um critério em que uma entrada piorava o resultado (contraste na
+   `interface`) foi corrigido. A tabela está no cartão da FAB-707.15.
 
 Uma entrada guarda **domínio puro**: armadilhas, invariantes e o comando que prova um
 critério. Nada de checklist obrigatório, processo ou persona: procedimento em excesso é a
