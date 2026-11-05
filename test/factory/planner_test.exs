@@ -657,4 +657,42 @@ defmodule Factory.PlannerTest do
       assert stored.stack != []
     end
   end
+
+  describe "profile fallback for an old project (FAB-707.14)" do
+    test "a project with no stack receives the profile's", %{project: project} do
+      File.write!(Path.join(project.path, "mix.exs"), "")
+
+      assert {:ok, %{project: stored}} =
+               Planner.plan("x", project, needle: script!(valid_plan(8)))
+
+      assert stored.stack == ["elixir"]
+      assert Repo.get!(Project, project.id).stack == ["elixir"]
+    end
+
+    test "never overwrites a stack the resolver decided", %{project: project} do
+      File.write!(Path.join(project.path, "mix.exs"), "")
+
+      assert {:ok, %{project: stored}} =
+               plan_with("a command line tool", project, %{"type" => "cli", "stack" => []})
+
+      assert stored.stack == ["node", "node-test"]
+    end
+
+    test "never overwrites a stack the user fixed", %{project: project} do
+      File.write!(Path.join(project.path, "mix.exs"), "")
+      project = project |> Project.changeset(%{stack_fixed: true}) |> Repo.update!()
+
+      assert {:ok, %{project: stored}} =
+               Planner.plan("x", project, needle: script!(valid_plan(8)))
+
+      assert stored.stack == []
+    end
+
+    test "no marker: the stack stays empty", %{project: project} do
+      assert {:ok, %{project: stored}} =
+               Planner.plan("x", project, needle: script!(valid_plan(8)))
+
+      assert stored.stack == []
+    end
+  end
 end

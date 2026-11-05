@@ -7,6 +7,7 @@ defmodule Factory.DispatchTest do
 
   use Factory.DataCase, async: true
 
+  import Ecto.Query, only: [from: 2]
   import ExUnit.CaptureLog
 
   alias Ecto.Adapters.SQL
@@ -356,6 +357,65 @@ defmodule Factory.DispatchTest do
 
       assert {:ok, prefix} = build!(task, :builder, "role", entries: :none)
       refute prefix.text =~ "<knowledge>"
+    end
+  end
+
+  describe "the project profile (FAB-707.14)" do
+    test "the <profile> block ends the doctrine band, BEFORE <knowledge>", %{project: project} do
+      File.write!(Path.join(project.path, "mix.exs"), "defp deps, do: []")
+      project = project |> Project.changeset(%{stack: ["elixir"]}) |> Repo.update!()
+      task = project |> task!() |> reload()
+
+      assert {:ok, prefix} = build!(task, :builder, "role")
+      doctrine = Enum.find(prefix.blocks, &(&1.kind == :doctrine))
+
+      assert doctrine.text =~ "<profile>
+stack: elixir"
+      {profile_at, _} = :binary.match(doctrine.text, "<profile>")
+      {knowledge_at, _} = :binary.match(doctrine.text, "<knowledge>")
+      assert profile_at < knowledge_at
+    end
+
+    test "a project with no marker gets no <profile>", %{project: project} do
+      task = project |> task!() |> reload()
+
+      assert {:ok, prefix} = build!(task, :builder, "role")
+      refute prefix.text =~ "<profile>"
+    end
+
+    test "profile: :none disables it", %{project: project} do
+      File.write!(Path.join(project.path, "mix.exs"), "")
+      task = project |> task!() |> reload()
+
+      assert {:ok, prefix} = build!(task, :builder, "role", profile: :none, gap: :none)
+      refute prefix.text =~ "<profile>"
+    end
+
+    test "the block is byte-stable across two dispatches", %{project: project} do
+      File.write!(Path.join(project.path, "mix.exs"), "")
+      task = project |> task!() |> reload()
+
+      doctrine = fn ->
+        {:ok, p} = build!(task, :builder, "role")
+        Enum.find(p.blocks, &(&1.kind == :doctrine)).text
+      end
+
+      assert doctrine.() == doctrine.()
+    end
+
+    test "a profile label with no catalog entry registers one blocked task, once", %{
+      project: project
+    } do
+      File.write!(Path.join(project.path, "mix.exs"), "")
+      empty = Path.join(project.path, "empty-catalog")
+      File.mkdir_p!(empty)
+      task = project |> task!() |> reload()
+
+      build!(task, :builder, "role", directory: empty)
+      build!(task, :builder, "role", directory: empty)
+
+      gap = Repo.all(from t in Task, where: t.project_id == ^project.id and t.status == :blocked)
+      assert [%Task{title: "Catalog gap: elixir"}] = gap
     end
   end
 end

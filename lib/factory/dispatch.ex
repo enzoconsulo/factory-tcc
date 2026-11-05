@@ -26,14 +26,29 @@ defmodule Factory.Dispatch do
   `opts[:entries]` overrides: `:none` injects nothing, a list of ids injects exactly those.
   `entries/2` returns only the ids, for the dispatch record.
 
+  ## The project profile goes BEFORE the knowledge block (FAB-707.14)
+
+  `Factory.Profile.derive/1` reads, by code and with no model, the real stack, proof command and
+  conventions of the task's project (never of this factory), and the block enters as
+  `<profile>...</profile>` at the end of the `:doctrine` band, BEFORE `<knowledge>`. A project
+  with no marker, `ci.json`, guide or map gets an empty block and nothing is injected.
+  `opts[:profile]: :none` disables it. Where the stack entries are resolved,
+  `Factory.Profile.Gap.register/2` runs first: a profile label with no active catalog entry
+  becomes a `blocked` task, idempotently; a failure to write it is only logged, never stops the
+  dispatch. `opts[:gap]: :none` disables it.
+
   Retrieved project memory (`Factory.Memory.Context`) is appended AFTER the prefix, never
   inside the cached bands. Without retrieved chunks the text is byte-for-byte the prefix;
   `memory: false` disables retrieval entirely.
   """
 
+  require Logger
+
   alias Factory.Catalog.Selection
   alias Factory.Index.CodeMap
   alias Factory.Memory.Context
+  alias Factory.Profile
+  alias Factory.Profile.Gap
   alias Factory.Prompt.Prefix
   alias Factory.Tasks.Task
   alias Factory.Team.Resolution
@@ -48,7 +63,7 @@ defmodule Factory.Dispatch do
   ...). `role_text` is the role's fixed doctrine, passed in so this stays testable.
 
   Options: `:model` (default `"#{@default_model}"`, only relevant to the prefix's minimum
-  cacheable warning) and `:memory` (default `true`). An unknown role returns
+  cacheable warning), `:memory` (default `true`), `:profile` and `:gap` (`:none` disables). An unknown role returns
   `{:error, :unknown_role}`, never silently empty tools.
   """
   @spec build(Task.t(), atom(), String.t(), keyword()) ::
@@ -88,10 +103,22 @@ defmodule Factory.Dispatch do
 
   defp project_ids(task, opts) do
     case Keyword.get(opts, :entries, :default) do
-      :none -> []
-      ids when is_list(ids) -> ids
-      :default -> Selection.for_project(task.project.stack || [], opts)
+      :none ->
+        []
+
+      ids when is_list(ids) ->
+        ids
+
+      :default ->
+        register_gap(task.project, opts)
+        Selection.for_project(task.project.stack || [], opts)
     end
+  end
+
+  defp register_gap(project, opts) do
+    if Keyword.get(opts, :gap, :default) != :none, do: Gap.register(project, opts)
+  rescue
+    error -> Logger.warning("Dispatch: failed to register a catalog gap: #{inspect(error)}")
   end
 
   defp task_id(task, project_ids, opts) do
@@ -127,7 +154,21 @@ defmodule Factory.Dispatch do
     role
     |> Resolution.resolve(reference, active)
     |> Resolution.doctrine(role_text)
+    |> append_block(profile_block(task, opts))
     |> append_block(knowledge_block(project_ids, opts))
+  end
+
+  defp profile_block(task, opts) do
+    if Keyword.get(opts, :profile, :default) == :none do
+      nil
+    else
+      case Profile.derive(task.project.path) do
+        %{block: ""} -> nil
+        %{block: block} -> "<profile>
+#{block}
+</profile>"
+      end
+    end
   end
 
   defp append_block(text, nil), do: text

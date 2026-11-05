@@ -64,6 +64,7 @@ defmodule Factory.Planner do
   alias Ecto.Multi
   alias Factory.Catalog, as: SpecialistCatalog
   alias Factory.Index.CodeMap
+  alias Factory.Profile
   alias Factory.Projects.Milestone
   alias Factory.Projects.Phase
   alias Factory.Projects.Project
@@ -517,7 +518,7 @@ defmodule Factory.Planner do
   defp write(request, project, plan) do
     %{tasks: tasks, team: team, phases: phases, stack_proposal: proposal} = plan
     next = next_number(project)
-    stack_attrs = stack_attrs(request, proposal)
+    stack_attrs = request |> stack_attrs(proposal) |> profile_fallback(project)
 
     project
     |> build_multi(tasks, team, phases, next, stack_attrs)
@@ -592,6 +593,22 @@ defmodule Factory.Planner do
         nil
     end
   end
+
+  # When the resolver decided no stack (`nil`, or an empty one), the project's profile - derived
+  # from disk by code - fills it, but only for a project with no stored stack that the user did
+  # not fix (FAB-707.14). A stack the resolver decided is never overwritten.
+  defp profile_fallback(nil, project), do: profile_attrs(project)
+  defp profile_fallback(%{stack: []} = attrs, project), do: profile_attrs(project) || attrs
+  defp profile_fallback(attrs, _project), do: attrs
+
+  defp profile_attrs(%Project{stack: [], stack_fixed: false} = project) do
+    case Profile.derive(project.path).stack do
+      [] -> nil
+      stack -> %{stack: stack}
+    end
+  end
+
+  defp profile_attrs(_project), do: nil
 
   defp log_accepted_deviation(%{deviation: nil}), do: :ok
 
