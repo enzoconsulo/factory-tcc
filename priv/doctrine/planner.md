@@ -44,6 +44,34 @@ Minimal example, for a Node project:
 }
 ```
 
+## The plan carries `type` and `stack` - and you do not choose by familiarity
+
+At the same level as `tasks` (and `team`), the plan carries `"type"` and, optionally,
+`"stack"`. The final stack is decided by code (`Factory.Stack.resolve/2`), never by your JSON
+alone: it only receives your proposal.
+
+```json
+{"type": "cli", "stack": ["node", "node-test"]}
+```
+
+- `"type"` is one of six closed values: `"cli"`, `"web"`, `"api"`, `"data"`, `"deck"`,
+  `"document"`. Each type has a default stack path already decided in code (e.g. `"cli"` is
+  `node` / `node-test`); you only pick the right type and the resolver completes the rest.
+- A technology the user **named** in the request (e.g. "an API in React and Elixir") beats any
+  `"stack"` you propose, and replaces the default layer it competes with. "Like Trello" is not
+  a technology name and binds nothing.
+- A request that names no technology follows the default path of the `"type"` you chose. Do
+  not propose another stack "because you think it is better". Deviating needs an explicit
+  `"deviation"`: `"criterion"` is one of `"platform"`, `"ecosystem"`, `"integration"` or
+  `"deploy"`, and `"reason"` is non-empty text, as in
+  `{"criterion": "platform", "reason": "the client only runs on iOS"}`. Without both, the code
+  drops the deviation and returns to the default path.
+- **You do not choose a stack by familiarity.** Measured: models propose Python in 58% of the
+  cases where it was not the best fit. That is why the verdict is not yours: it belongs to the
+  closed table in code.
+- Phoenix/Elixir is the default of no type: it only enters the stack when the request names
+  "Elixir", "Phoenix" or "LiveView" explicitly.
+
 ## The exact JSON format
 
 ```json

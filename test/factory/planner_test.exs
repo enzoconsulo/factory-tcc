@@ -561,4 +561,100 @@ defmodule Factory.PlannerTest do
       assert text =~ "judged"
     end
   end
+
+  describe "the project's stack (FAB-707.11)" do
+    defp plan_with(request, project, extra) do
+      Planner.plan(request, project, needle: script!(Map.merge(valid_plan(8), extra)))
+    end
+
+    test "type with an empty stack and no technology named stores the default path", %{
+      project: project
+    } do
+      assert {:ok, %{project: stored}} =
+               plan_with("build a command line tool", project, %{"type" => "cli", "stack" => []})
+
+      assert stored.type == "cli"
+      assert stored.stack == ["node", "node-test"]
+      assert stored.stack_fixed == false
+      assert %Project{stack: ["node", "node-test"]} = Repo.get!(Project, project.id)
+    end
+
+    test "a technology named in the request beats the plan's proposal", %{project: project} do
+      extra = %{"type" => "api", "stack" => ["python"]}
+
+      assert {:ok, %{project: stored}} = plan_with("an API in React and Elixir", project, extra)
+
+      assert stored.stack_fixed == true
+      assert "react" in stored.stack
+      assert "elixir" in stored.stack
+    end
+
+    test "a valid deviation is accepted and the proposed stack stored", %{project: project} do
+      extra = %{
+        "type" => "cli",
+        "stack" => ["python"],
+        "deviation" => %{"criterion" => "platform", "reason" => "only runs on iOS"}
+      }
+
+      assert {:ok, %{project: stored}} = plan_with("a tool", project, extra)
+      assert stored.stack == ["python"]
+      assert stored.stack_fixed == false
+    end
+
+    test "a plan without type is still written, with a warning and an empty stack", %{
+      project: project
+    } do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, %{project: stored}} = plan_with("build X", project, %{})
+          assert stored.stack == []
+          assert stored.type == nil
+          assert stored.stack_fixed == false
+        end)
+
+      assert log =~ "plan without type"
+    end
+
+    test "an unknown type is only a warning, nothing blocks the planning", %{project: project} do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, %{project: stored, tasks: tasks}} =
+                   plan_with("build something", project, %{"type" => "fantasy"})
+
+          assert length(tasks) == 8
+          assert stored.stack == []
+        end)
+
+      assert log =~ "unknown_type"
+    end
+
+    test "both doctrines carry the six closed types and the four deviation criteria" do
+      for path <- ["planner.md", "generic/planner.md"] do
+        text = [:code.priv_dir(:factory), "doctrine", path] |> Path.join() |> File.read!()
+
+        for word <- Factory.Stack.types() ++ ~w(platform ecosystem integration deploy) do
+          assert text =~ "\"#{word}\"", "#{path} does not cite \"#{word}\""
+        end
+
+        assert text =~ "\"stack\""
+      end
+    end
+
+    test "the software doctrine's type/stack example is accepted and stored", %{project: project} do
+      text = [:code.priv_dir(:factory), "doctrine", "planner.md"] |> Path.join() |> File.read!()
+
+      block =
+        ~r/```json\n(.*?)\n```/s
+        |> Regex.scan(text)
+        |> Enum.map(fn [_, body] -> body end)
+        |> Enum.find(&(&1 =~ "\"type\"" and not (&1 =~ "tasks")))
+
+      assert block, "the doctrine has no json example with only type/stack"
+      assert {:ok, example} = Jason.decode(block)
+
+      assert {:ok, %{project: stored}} = plan_with("a command line tool", project, example)
+      assert stored.type == example["type"]
+      assert stored.stack != []
+    end
+  end
 end

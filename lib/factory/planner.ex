@@ -38,6 +38,15 @@ defmodule Factory.Planner do
   task `code` in each milestone: this is what `Factory.Security.Audit.maybe_enqueue/2` reads
   when a task reaches `done`.
 
+  ## The stack is resolved here, never accepted from the agent blindly (FAB-707.11)
+
+  The JSON accepts `type`, `stack` and `deviation` (`{"criterion", "reason"}`), all optional,
+  at the same level as `tasks`: the agent's PROPOSAL. `Factory.Stack.resolve/2` decides,
+  reading the original request, and the result (`type`, `stack`, `stack_fixed`) is written to
+  the project in the same `Multi` as the tasks. A plan without `type`, or with a type the
+  resolver does not know, does NOT fail the planning: it only logs a warning and the project
+  keeps `stack: []`.
+
   The doctrine follows the project's track (`Factory.Tracks.for_domain/1`): `:software` reads
   `priv/doctrine/planner.md`, `:generic` reads `priv/doctrine/generic/planner.md`. The JSON
   format is the same in both; the generic doctrine additionally requires a foundation task and a
@@ -50,6 +59,8 @@ defmodule Factory.Planner do
 
   import Ecto.Query, only: [from: 2]
 
+  require Logger
+
   alias Ecto.Multi
   alias Factory.Catalog, as: SpecialistCatalog
   alias Factory.Index.CodeMap
@@ -61,6 +72,7 @@ defmodule Factory.Planner do
   alias Factory.Provider
   alias Factory.Provider.Request
   alias Factory.Repo
+  alias Factory.Stack
   alias Factory.Tasks.Area
   alias Factory.Tasks.Criterion
   alias Factory.Tasks.Dependency
@@ -94,7 +106,7 @@ defmodule Factory.Planner do
     with {:ok, response} <- ask(request, project, opts),
          {:ok, raw} <- extract_json(response.blocks),
          {:ok, plan} <- validate_plan(raw) do
-      write(project, plan)
+      write(request, project, plan)
     end
   end
 
@@ -229,7 +241,12 @@ defmodule Factory.Planner do
 
       true ->
         {:ok,
-         %{tasks: normalize(tasks), team: normalize_team(team), phases: normalize_phases(phases)}}
+         %{
+           tasks: normalize(tasks),
+           team: normalize_team(team),
+           phases: normalize_phases(phases),
+           stack_proposal: stack_proposal(raw)
+         }}
     end
   end
 
@@ -497,15 +514,21 @@ defmodule Factory.Planner do
 
   # --- write everything in one transaction ------------------------------------------------
 
-  defp write(project, %{tasks: tasks, team: team, phases: phases}) do
+  defp write(request, project, plan) do
+    %{tasks: tasks, team: team, phases: phases, stack_proposal: proposal} = plan
     next = next_number(project)
+    stack_attrs = stack_attrs(request, proposal)
 
     project
-    |> build_multi(tasks, team, phases, next)
+    |> build_multi(tasks, team, phases, next, stack_attrs)
     |> Repo.transaction()
     |> case do
-      {:ok, changes} -> {:ok, %{project: project, tasks: written_tasks(changes, tasks)}}
-      {:error, step, reason, _changes} -> {:error, {:write_failed, step, reason}}
+      {:ok, changes} ->
+        written = Map.get(changes, :project, project)
+        {:ok, %{project: written, tasks: written_tasks(changes, tasks)}}
+
+      {:error, step, reason, _changes} ->
+        {:error, {:write_failed, step, reason}}
     end
   end
 
@@ -527,7 +550,65 @@ defmodule Factory.Planner do
 
   defp code(number), do: "T-#{number |> Integer.to_string() |> String.pad_leading(3, "0")}"
 
-  defp build_multi(project, tasks, team, phases, next_number) do
+  # --- the stack: only the agent's PROPOSAL here; `Factory.Stack.resolve/2` decides -----------
+
+  defp stack_proposal(raw) do
+    case raw["type"] do
+      type when is_binary(type) and type != "" ->
+        %{type: type, stack: List.wrap(raw["stack"]), deviation: deviation(raw["deviation"])}
+
+      _type ->
+        nil
+    end
+  end
+
+  defp deviation(%{"criterion" => criterion, "reason" => reason}) when is_binary(reason) do
+    case Enum.find(Stack.deviation_criteria(), &(Atom.to_string(&1) == criterion)) do
+      nil -> nil
+      atom -> %{criterion: atom, reason: reason}
+    end
+  end
+
+  defp deviation(_deviation), do: nil
+
+  # `nil` means "do not touch the project": no `type`, or a type the resolver refuses.
+  defp stack_attrs(_request, nil) do
+    Logger.warning("Planner: plan without type/stack; the project keeps stack: [].")
+    nil
+  end
+
+  defp stack_attrs(request, proposal) do
+    case Stack.resolve(request, proposal) do
+      {:ok, result} ->
+        log_accepted_deviation(result)
+        %{type: result.type, stack: result.labels, stack_fixed: result.fixed_by_user}
+
+      {:error, :unknown_type} ->
+        Logger.warning(
+          "Planner: Stack.resolve/2 refused type #{inspect(proposal.type)} (unknown_type); " <>
+            "the project keeps stack: []."
+        )
+
+        nil
+    end
+  end
+
+  defp log_accepted_deviation(%{deviation: nil}), do: :ok
+
+  defp log_accepted_deviation(%{deviation: deviation, type: type, labels: labels}) do
+    Logger.info(
+      "Planner: deviation from the default stack of #{inspect(type)} accepted " <>
+        "(criterion: #{deviation.criterion}, reason: #{deviation.reason}); " <>
+        "stack: #{inspect(labels)}."
+    )
+  end
+
+  defp insert_stack(multi, _project, nil), do: multi
+
+  defp insert_stack(multi, project, attrs),
+    do: Multi.update(multi, :project, Project.changeset(project, attrs))
+
+  defp build_multi(project, tasks, team, phases, next_number, stack_attrs) do
     multi = insert_team(Multi.new(), project, team)
 
     tasks
@@ -540,6 +621,7 @@ defmodule Factory.Planner do
     end)
     |> insert_dependencies(tasks)
     |> insert_phases(project, phases)
+    |> insert_stack(project, stack_attrs)
   end
 
   defp insert_phases(multi, project, phases) do

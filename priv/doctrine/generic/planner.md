@@ -66,6 +66,26 @@ A request such as "create a product presentation for a fictional investor" yield
   with a `## Rubric` in the `context`: `- presents the problem`, `- presents the solution`,
   `- has a clear call to action`.
 
+## The plan carries `type` and `stack` - and you do not choose by familiarity
+
+At the same level as `tasks` (and `team`), the plan carries `"type"` and, optionally,
+`"stack"`. The final stack is decided by code (`Factory.Stack.resolve/2`), never by your JSON
+alone.
+
+- `"type"` is one of six closed values: `"cli"`, `"web"`, `"api"`, `"data"`, `"deck"`,
+  `"document"`. In this track the request almost always resolves to `"deck"` or `"document"`.
+- **Deck** (`"type": "deck"`) has the default path `"stack": ["python-pptx"]`. **Document**
+  (`"type": "document"`) has the default path `"stack": ["python-docx", "markdown"]`. Do not
+  propose anything else "because you think it is better": the resolver completes from the table.
+- A technology the user **named** in the request beats the proposal; a request that names none
+  follows the default path of the `"type"`. Deviating needs an explicit `"deviation"`:
+  `"criterion"` is one of `"platform"`, `"ecosystem"`, `"integration"` or `"deploy"`, and
+  `"reason"` is non-empty text, as in `{"criterion": "ecosystem", "reason": "the rest of the
+  portfolio is all Python"}`. Without both, the code drops the deviation and returns to the
+  default path.
+- **You do not choose a stack by familiarity.** Measured: models propose Python in 58% of the
+  cases where it was not the best fit. The verdict belongs to the closed table in code.
+
 ## The exact JSON format
 
 ```json
