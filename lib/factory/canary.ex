@@ -1,0 +1,190 @@
+defmodule Factory.Canary do
+  @moduledoc """
+  A lean A/B canary: does ONE catalog entry make the builder deliver better? The results that
+  justify the catalog (n=10 runs per arm, 7 entries) are in the E7 report; this module is the
+  procedure that produced them, small enough to read in one sitting.
+
+  For each of the `n` runs of each arm - WITH the entry (`entries: [entry]`) and WITHOUT it
+  (`entries: :none`) - it copies the mini-project's `seed/` into a NEW temporary root, builds
+  the prompt with `Factory.Dispatch` and runs the builder ONCE through `Factory.Agents.Loop`
+  with the configured provider (`Factory.Provider.configured/0`). Only then does it copy
+  `hidden/` into the root (the agent never saw it) and run each criterion command there,
+  recording pass/fail. Runs are sequential; the root is deleted at the end.
+
+  A mini-project is a directory with `canary.json` (`title`, `goal`, `areas`, `visible`
+  and `hidden` criteria as `{text, command}`), `seed/` and `hidden/`. The only one that ships
+  is `priv/canaries/node-core`.
+
+      mix factory.canary node-core --n 10
+
+  The score of a run is the fraction of criteria that passed; `summarize/1` averages it per arm
+  and `Factory.Canary.Verdict.decide/2` turns the two arms into keep/retire. Tests use the
+  fake provider and spend no quota.
+  """
+
+  alias Factory.Agents.Loop
+  alias Factory.Agents.Tools, as: AgentTools
+  alias Factory.Canary.Verdict
+  alias Factory.Dispatch
+  alias Factory.Projects.Project
+  alias Factory.Queue.Worker
+  alias Factory.Tasks.Area
+  alias Factory.Tasks.Criterion
+  alias Factory.Tasks.Task
+  alias Factory.Tools.Command
+  alias Factory.Tools.ReportResult
+
+  @criterion_timeout :timer.seconds(120)
+
+  @typedoc "One run: the outcome of the agent loop and `{criterion text, passed?}`."
+  @type execution :: %{outcome: term(), criteria: [{String.t(), boolean()}]}
+
+  @doc """
+  Runs the canary: `n` executions of each arm. Options: `:dir` (mini-project, default
+  `priv/canaries/node-core`), `:catalog` (catalog directory), `:provider`, `:needle` (fake
+  provider script), `:max_turns` (default 40), `:model`.
+  """
+  @spec run(String.t(), pos_integer(), keyword()) :: map()
+  def run(entry, n, opts \\ []) do
+    spec = load(dir(opts))
+
+    arms =
+      Map.new([with: [entry], without: :none], fn {arm, entries} ->
+        {arm, Enum.map(1..n, fn _ -> execute(spec, entries, opts) end)}
+      end)
+
+    summary = Map.new(arms, fn {arm, runs} -> {arm, summarize(runs)} end)
+
+    %{
+      entry: entry,
+      n: n,
+      runs: arms,
+      arms: summary,
+      verdict: Verdict.decide(summary.with, summary.without)
+    }
+  end
+
+  @doc "Reads and checks `canary.json` of a mini-project directory."
+  @spec load(Path.t()) :: map()
+  def load(dir) do
+    spec = dir |> Path.join("canary.json") |> File.read!() |> Jason.decode!()
+    Map.put(spec, "dir", dir)
+  end
+
+  @doc """
+  Per arm: `mean_score` (average of each run's fraction of criteria passed) and, per criterion,
+  `passed` of `runs`, in the order the criteria first appear.
+  """
+  @spec summarize([execution()]) :: Verdict.arm()
+  def summarize(runs) do
+    scores = Enum.map(runs, &score/1)
+
+    criteria =
+      runs
+      |> Enum.flat_map(& &1.criteria)
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.map(fn {text, results} ->
+        %{text: text, passed: Enum.count(results, & &1), runs: length(results)}
+      end)
+
+    %{mean_score: mean(scores), criteria: Enum.sort_by(criteria, & &1.text)}
+  end
+
+  @doc "The table `criterion | WITH x/n | WITHOUT y/n`, the mean scores and the verdict."
+  @spec render(map()) :: String.t()
+  def render(%{entry: entry, n: n, arms: arms, verdict: {kind, reason}}) do
+    rows =
+      Enum.map(arms.with.criteria, fn %{text: text, passed: passed} ->
+        without = Enum.find(arms.without.criteria, &(&1.text == text))
+        "#{text} | WITH #{passed}/#{n} | WITHOUT #{(without && without.passed) || 0}/#{n}"
+      end)
+
+    Enum.join(
+      ["canary: #{entry} (n=#{n} per arm)" | rows] ++
+        [
+          "mean score | WITH #{fmt(arms.with.mean_score)} | WITHOUT #{fmt(arms.without.mean_score)}",
+          "verdict: #{kind} - #{reason}"
+        ],
+      "\n"
+    )
+  end
+
+  defp score(%{criteria: []}), do: 0.0
+  defp score(%{criteria: criteria}), do: Enum.count(criteria, &elem(&1, 1)) / length(criteria)
+
+  defp mean([]), do: 0.0
+  defp mean(scores), do: Enum.sum(scores) / length(scores)
+
+  defp fmt(score), do: :erlang.float_to_binary(score * 1.0, decimals: 2)
+
+  defp dir(opts),
+    do: Keyword.get(opts, :dir, Application.app_dir(:factory, "priv/canaries/node-core"))
+
+  # One execution in its own fresh root.
+  defp execute(spec, entries, opts) do
+    root = Path.join(System.tmp_dir!(), "canary-#{System.unique_integer([:positive])}")
+
+    try do
+      _ = File.cp_r!(Path.join(spec["dir"], "seed"), root)
+      outcome = build(spec, root, entries, opts)
+      _ = File.cp_r!(Path.join(spec["dir"], "hidden"), root)
+
+      criteria = for c <- spec["visible"] ++ spec["hidden"], do: {c["text"], passes?(root, c)}
+      %{outcome: outcome, criteria: criteria}
+    after
+      File.rm_rf(root)
+    end
+  end
+
+  defp build(spec, root, entries, opts) do
+    task = %Task{
+      code: "CANARY",
+      title: spec["title"],
+      goal: spec["goal"],
+      context: "",
+      project: %Project{path: root, stack: []},
+      specialist: nil,
+      areas: Enum.map(spec["areas"], &%Area{path: &1}),
+      criteria:
+        spec["visible"]
+        |> Enum.with_index(1)
+        |> Enum.map(fn {c, i} -> %Criterion{id: i, text: c["text"], command: c["command"]} end)
+    }
+
+    dispatch_opts = [
+      entries: entries,
+      memory: false,
+      profile: :none,
+      gap: :none,
+      directory: Keyword.get(opts, :catalog, "priv/specialists")
+    ]
+
+    {:ok, prefix} =
+      Dispatch.build(task, :builder, Worker.doctrine_for(task, :builder), dispatch_opts)
+
+    {:ok, collector} = ReportResult.start_collector()
+    {:ok, tools} = AgentTools.build("builder", root, task.areas, collector)
+
+    {:ok, summary} =
+      Loop.run(
+        [
+          root: root,
+          model: Keyword.get(opts, :model, "sonnet-5"),
+          role: "builder",
+          messages: [%{role: :user, content: prefix.text}],
+          max_turns: Keyword.get(opts, :max_turns, 40),
+          tools: tools,
+          quota: nil
+        ] ++ Keyword.take(opts, [:provider, :needle])
+      )
+
+    summary.outcome
+  end
+
+  defp passes?(root, %{"command" => command}) do
+    match?(
+      {:ok, %{code: 0}},
+      Command.run_split_streams(root, command, timeout: @criterion_timeout)
+    )
+  end
+end

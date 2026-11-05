@@ -1,0 +1,84 @@
+defmodule Factory.CanaryTest do
+  @moduledoc """
+  The canary end to end with the fake provider (no quota): the table comes out, the verdict is
+  computed, and the hidden criteria are NOT in the root while the agent works.
+  """
+
+  use ExUnit.Case, async: true
+
+  @moduletag :capture_log
+
+  alias Factory.Canary
+  alias Factory.Provider.Fake
+
+  # Delegates to the fake, but records the root's listing at the moment the agent is called.
+  defmodule SpyProvider do
+    @moduledoc false
+    @behaviour Factory.Provider
+
+    @impl Factory.Provider
+    def family, do: :model_endpoint
+
+    @impl Factory.Provider
+    def chat(request, opts) do
+      listing = opts |> Keyword.fetch!(:root) |> File.ls!()
+
+      Agent.update(
+        opts[:needle],
+        &Map.update(&1, :listings, [listing], fn l -> [listing | l] end)
+      )
+
+      Fake.chat(request, opts)
+    end
+  end
+
+  test "n=1: prints the table per criterion, the mean scores and the verdict" do
+    {:ok, needle} = Fake.start(script: [Fake.response(), Fake.response()])
+
+    report = Canary.run("node-core", 1, provider: SpyProvider, needle: needle)
+    text = Canary.render(report)
+
+    assert text =~ "canary: node-core (n=1 per arm)"
+    assert text =~ "REST routes: create, list, complete, 400 and 404 | WITH 0/1 | WITHOUT 0/1"
+    assert text =~ "mean score | WITH 0.00 | WITHOUT 0.00"
+    assert text =~ "verdict: retire - no gain"
+    assert length(report.arms.with.criteria) == 6
+  end
+
+  test "the agent receives the entry only in the WITH arm" do
+    {:ok, needle} = Fake.start(script: [Fake.response(), Fake.response()])
+    Canary.run("node-core", 1, provider: SpyProvider, needle: needle)
+
+    [with_entry, without] = needle |> Fake.seen() |> Enum.map(&inspect/1)
+
+    assert with_entry =~ "<knowledge>"
+    refute without =~ "<knowledge>"
+  end
+
+  test "the hidden criteria are not in the root the agent works in" do
+    {:ok, needle} = Fake.start(script: [Fake.response(), Fake.response()])
+    Canary.run("node-core", 1, provider: SpyProvider, needle: needle)
+
+    listings = Agent.get(needle, & &1.listings)
+
+    assert length(listings) == 2
+
+    for listing <- listings do
+      assert "acceptance" in listing
+      refute "_canary" in listing
+    end
+  end
+
+  test "summarize/1 averages the fraction of criteria passed per run" do
+    runs = [
+      %{outcome: :end_turn, criteria: [{"a", true}, {"b", false}]},
+      %{outcome: :end_turn, criteria: [{"a", true}, {"b", true}]}
+    ]
+
+    assert %{
+             mean_score: 0.75,
+             criteria: [%{text: "a", passed: 2, runs: 2}, %{text: "b", passed: 1, runs: 2}]
+           } =
+             Canary.summarize(runs)
+  end
+end

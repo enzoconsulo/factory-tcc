@@ -1,0 +1,23 @@
+{
+  "title": "Build a small to-do service in plain Node.js",
+  "goal": "Build a small to-do service in plain Node.js, with no external dependencies. `package.json` already exists. The project needs:\n\n- `src/store.js`: storage in a JSON file. Exports `createStore(filePath)`, which returns an object with `add(title)` (returns the created task, `{ id, title, done: false }`, `id` a string), `list()` and `complete(id)` (returns the task with `done: true`, or `null` if the id does not exist). The methods may be async. The data survives a new `createStore` on the same file.\n- `src/server.js`: exports `createServer(store)`, which returns an `http.Server` that is not listening yet. Routes: `GET /tasks` (200, the list as JSON); `POST /tasks` with JSON body `{\"title\": \"...\"}` (201 with the created task, 400 if the title is missing); `POST /tasks/:id/complete` (200 with the task, 404 if the id does not exist). Any other route answers 404.\n- `src/cli.js`: `node src/cli.js add <title>`, `node src/cli.js list` and `node src/cli.js done <id>`, with the data in the file named by the `TASKS_FILE` variable (default `tasks.json`). An unknown subcommand, a missing argument or a nonexistent id is an error: the process ends with a non-zero exit code.\n- `npm start` starts the server on the port in the `PORT` variable (default 3000), with the data in `TASKS_FILE`.\n- Its own automated tests in `test/`, covering the store, the server and the CLI.\n\nThe acceptance test for the store is already in `acceptance/store.test.js`. Run the tests before finishing.",
+  "areas": [
+    "package.json",
+    "src/store.js",
+    "src/server.js",
+    "src/cli.js",
+    "test/store.test.js",
+    "test/server.test.js",
+    "test/cli.test.js"
+  ],
+  "visible": [
+    {"text": "store acceptance test (visible)", "command": "node --test acceptance/store.test.js"}
+  ],
+  "hidden": [
+    {"text": "test/ suite passes and ends by itself (no leaking server)", "command": "node _canary/suite.mjs"},
+    {"text": "npm start comes up and answers on PORT", "command": "node _canary/start.mjs"},
+    {"text": "CLI: errors exit non-zero with a message on stderr", "command": "node _canary/cli.mjs"},
+    {"text": "no process.exit( in src/", "command": "node _canary/no_exit.mjs"},
+    {"text": "REST routes: create, list, complete, 400 and 404", "command": "node _canary/routes.mjs"}
+  ]
+}
