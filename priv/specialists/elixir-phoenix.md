@@ -6,6 +6,7 @@ license: "own"
 reviewed: 2026-10-26
 remove-when: "the factory stops generating Elixir projects, or first-attempt approval with this entry does not beat the generic role over 10 tasks"
 proof: "mix test"
+labels: elixir, phoenix, liveview
 ---
 
 ## Environment and database

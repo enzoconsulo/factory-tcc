@@ -45,6 +45,23 @@ defmodule Factory.Catalog do
   end
 
   @doc """
+  The labels of an entry: the comma-separated `labels` field, trimmed. An empty list when the
+  field is absent. Labels are the vocabulary shared with `Factory.Stack` (`react`, `elixir`,
+  `node`...); `Factory.Catalog.Selection` matches them by exact equality.
+  """
+  @spec labels(entry()) :: [String.t()]
+  def labels(entry) do
+    case Map.get(entry.fields, "labels") do
+      nil -> []
+      value -> parse_labels(value)
+    end
+  end
+
+  @doc "Is the entry retired (`retired: yes` in the frontmatter)? Selection never injects it."
+  @spec retired?(entry()) :: boolean()
+  def retired?(entry), do: Map.get(entry.fields, "retired") == "yes"
+
+  @doc """
   The problems of ONE entry: a required field missing or empty, a `version` that is not an
   integer, a `reviewed` that is not an ISO date, an `id` that does not match the file name, a
   body outside the 200-450 word range, and absence from the `INDEX.md` table. An empty list
@@ -57,6 +74,7 @@ defmodule Factory.Catalog do
     |> id_problems(entry)
     |> body_problems(entry)
     |> index_problems(entry, opts)
+    |> label_problems(entry)
     |> Enum.reverse()
   end
 
@@ -218,6 +236,36 @@ defmodule Factory.Catalog do
     else
       ["id `#{entry.id}` is not listed in the INDEX.md table" | problems]
     end
+  end
+
+  @valid_label ~r/\A[a-z0-9-]+\z/
+
+  # `labels` is optional in the format (an entry with none is simply never selected by stack),
+  # but when present it must be a non-empty list of `[a-z0-9-]+` terms.
+  defp label_problems(problems, entry) do
+    case Map.get(entry.fields, "labels") do
+      nil ->
+        problems
+
+      value ->
+        labels = parse_labels(value)
+        invalid = Enum.reject(labels, &Regex.match?(@valid_label, &1))
+
+        cond do
+          labels == [] ->
+            ["field `labels` is present but empty" | problems]
+
+          invalid != [] ->
+            ["field `labels` has items outside [a-z0-9-]+: #{inspect(invalid)}" | problems]
+
+          true ->
+            problems
+        end
+    end
+  end
+
+  defp parse_labels(value) do
+    value |> String.split(",") |> Enum.map(&String.trim/1) |> Enum.reject(&(&1 == ""))
   end
 
   defp add(problems, new), do: Enum.reduce(new, problems, &[&1 | &2])

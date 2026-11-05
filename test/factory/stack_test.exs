@@ -84,31 +84,25 @@ defmodule Factory.StackTest do
   end
 
   describe "invariant: the stack table against the specialist catalog" do
-    # Which catalog entry covers which label. The catalog has no labels yet (FAB-707.12 adds
-    # them); until then the map lives here. An entry id absent from the catalog is a failure.
-    @covers %{
-      "react" => "react-typescript",
-      "typescript" => "react-typescript",
-      "elixir" => "elixir-phoenix",
-      "phoenix" => "elixir-phoenix",
-      "liveview" => "elixir-phoenix"
-    }
+    # Which labels the real catalog covers: read from the entries' `labels` field.
+    defp covered_labels do
+      Catalog.list() |> Enum.flat_map(&Catalog.labels/1) |> MapSet.new()
+    end
 
     # Types the table lists whose default path has no catalog entry TODAY. Declared and
     # closed: it must shrink as FAB-707.13 adds entries, and it fails if a type listed here
     # becomes covered (the list must not go stale).
     @declared_gaps ~w(api cli data deck document)
 
-    test "every entry named in the cover map exists in the real catalog" do
-      for id <- Map.values(@covers) do
-        assert Catalog.get(id), "catalog has no entry `#{id}`"
-      end
+    test "the catalog declares the labels of the React and Elixir entries" do
+      labels = MapSet.new(~w(react typescript elixir phoenix liveview))
+      assert MapSet.subset?(labels, covered_labels())
     end
 
     test "each type is covered or declared as a gap, never both" do
       problems =
         Enum.flat_map(Stack.default_paths(), fn {type, labels} ->
-          covered? = Enum.any?(labels, &Map.has_key?(@covers, &1))
+          covered? = Enum.any?(labels, &MapSet.member?(covered_labels(), &1))
           declared? = type in @declared_gaps
 
           cond do

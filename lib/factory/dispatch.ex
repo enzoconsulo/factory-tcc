@@ -16,11 +16,22 @@ defmodule Factory.Dispatch do
   the job of whoever prepares the task for dispatch; an inactive preloaded specialist falls
   back to the generic role and records the defect.
 
+  ## Catalog entries are injected by code, never by the agent's choice
+
+  `Factory.Catalog.Selection` decides WHICH entries go in: `for_project/2` (up to 2, by label
+  of the project's `stack`) at the END of the `:doctrine` band, in a `<knowledge>` block -
+  stable text per project, which is what the cache reads; `for_task/3` (at most +1, by area
+  rule) at the START of the `:task` band, so the cached block is not invalidated. An empty
+  stack and no matching area: no block, and the text is byte-for-byte what it was before.
+  `opts[:entries]` overrides: `:none` injects nothing, a list of ids injects exactly those.
+  `entries/2` returns only the ids, for the dispatch record.
+
   Retrieved project memory (`Factory.Memory.Context`) is appended AFTER the prefix, never
   inside the cached bands. Without retrieved chunks the text is byte-for-byte the prefix;
   `memory: false` disables retrieval entirely.
   """
 
+  alias Factory.Catalog.Selection
   alias Factory.Index.CodeMap
   alias Factory.Memory.Context
   alias Factory.Prompt.Prefix
@@ -50,26 +61,77 @@ defmodule Factory.Dispatch do
       {:ok, tools} ->
         model = Keyword.get(opts, :model, @default_model)
 
+        project_ids = project_ids(task, opts)
+        task_id = task_id(task, project_ids, opts)
+
         prefix =
           Prefix.build(model,
             tools: tools,
-            doctrine: doctrine(task, role, role_text),
+            doctrine: doctrine(task, role, role_text, project_ids, opts),
             index: index(task),
-            task: task_band(task)
+            task: knowledge_before(task_band(task), task_id, opts)
           )
 
         {:ok, with_memory(prefix, task, opts)}
     end
   end
 
-  defp doctrine(task, role, role_text) do
+  @doc """
+  The ids of the catalog entries `build/4` injects for this `task`, without assembling the
+  prefix. Same semantics as `opts[:entries]` in the moduledoc.
+  """
+  @spec entries(Task.t(), keyword()) :: [String.t()]
+  def entries(%Task{} = task, opts \\ []) do
+    project_ids = project_ids(task, opts)
+    project_ids ++ List.wrap(task_id(task, project_ids, opts))
+  end
+
+  defp project_ids(task, opts) do
+    case Keyword.get(opts, :entries, :default) do
+      :none -> []
+      ids when is_list(ids) -> ids
+      :default -> Selection.for_project(task.project.stack || [], opts)
+    end
+  end
+
+  defp task_id(task, project_ids, opts) do
+    case Keyword.get(opts, :entries, :default) do
+      :default -> Selection.for_task(task.areas, project_ids, opts)
+      _other -> nil
+    end
+  end
+
+  defp knowledge_block([], _opts), do: nil
+
+  defp knowledge_block(ids, opts) do
+    body =
+      ids
+      |> Enum.map(&Factory.Catalog.get(&1, opts))
+      |> Enum.reject(&is_nil/1)
+      |> Enum.map_join("\n\n", &"<entry id=\"#{&1.id}\">\n#{&1.body}\n</entry>")
+
+    if body == "", do: nil, else: "<knowledge>\n#{body}\n</knowledge>"
+  end
+
+  defp knowledge_before(band, id, opts) do
+    case knowledge_block(List.wrap(id), opts) do
+      nil -> band
+      block -> block <> "\n\n" <> band
+    end
+  end
+
+  defp doctrine(task, role, role_text, project_ids, opts) do
     reference = task.specialist && task.specialist.identifier
     active = List.wrap(task.specialist)
 
     role
     |> Resolution.resolve(reference, active)
     |> Resolution.doctrine(role_text)
+    |> append_block(knowledge_block(project_ids, opts))
   end
+
+  defp append_block(text, nil), do: text
+  defp append_block(text, block), do: text <> "\n\n" <> block
 
   defp index(task) do
     [root: task.project.path]

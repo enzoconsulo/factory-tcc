@@ -6,6 +6,7 @@ license: "frontend-design: see the skill's LICENSE.txt; impeccable: Apache-2.0; 
 reviewed: 2026-10-27
 remove-when: "the contrast check and the screenshots show no difference against the generic role, or the factory stops generating screens"
 proof: "screenshot of the screen (capture script) + automated AA contrast check"
+labels: interface
 ---
 
 ## Visual base

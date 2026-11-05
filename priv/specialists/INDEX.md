@@ -6,7 +6,7 @@ into the dispatch of whoever uses it, not into the planner's.
 
 Rules of an entry (checked by format, not by goodwill):
 
-- frontmatter with `id`, `version`, `origin`, `license`, `reviewed`, `remove-when`, `proof`;
+- frontmatter with `id`, `version`, `origin`, `license`, `reviewed`, `remove-when`, `proof` and `labels` (comma-separated `[a-z0-9-]+` terms, the same vocabulary as the stack: `react`, `elixir`, `node`...; the dispatch injects the entry when a label matches the project stack);
 - a body of 200-450 words of PURE DOMAIN: pitfalls, invariants, the command that proves it.
   No process, mandatory checklist, commit, status or persona ("you are an expert in X" is
   not content);

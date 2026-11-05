@@ -471,6 +471,18 @@ defmodule Factory.Queue.WorkerTest do
       assert DateTime.compare(dispatch.finished_at, after_run) in [:lt, :eq]
     end
 
+    test "a finished dispatch records the catalog entries it injected", %{project: project} do
+      Application.put_env(:factory, :test_mode, :respond)
+      project = project |> Project.changeset(%{stack: ["elixir"]}) |> Repo.update!()
+      task = task!(project, %{status: :ready})
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert dispatch = Repo.get_by(Dispatch, cycle_id: cycle.id)
+      assert dispatch.injected_entries == ["elixir-phoenix"]
+    end
+
     test "wires the REAL tools: a 'write' request really writes to disk",
          %{project: _project} do
       root =

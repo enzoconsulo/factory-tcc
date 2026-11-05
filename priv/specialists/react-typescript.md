@@ -6,6 +6,7 @@ license: "MIT (everything-claude-code)"
 reviewed: 2026-10-26
 remove-when: "no active project uses React, or the per-version metric shows no gain over 10 tasks"
 proof: "npm test && npx tsc --noEmit"
+labels: react, typescript
 ---
 
 ## Hooks

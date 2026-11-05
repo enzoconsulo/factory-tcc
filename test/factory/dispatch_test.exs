@@ -302,4 +302,60 @@ defmodule Factory.DispatchTest do
       assert prefix_a.text != prefix_b.text
     end
   end
+
+  describe "catalog entries injected by code" do
+    defp with_stack!(project, stack) do
+      project |> Project.changeset(%{stack: stack}) |> Repo.update!()
+    end
+
+    test "the stack entries go at the end of the doctrine band, in a <knowledge> block", %{
+      project: project
+    } do
+      project = with_stack!(project, ["elixir"])
+      task = project |> task!() |> reload()
+
+      assert {:ok, prefix} = build!(task, :builder, "role")
+      doctrine = Enum.find(prefix.blocks, &(&1.kind == :doctrine))
+
+      assert doctrine.text =~ "<knowledge>"
+      assert doctrine.text =~ ~s(<entry id="elixir-phoenix">)
+      assert String.ends_with?(doctrine.text, "</knowledge>")
+      assert Dispatch.entries(task) == ["elixir-phoenix"]
+    end
+
+    test "an area rule adds +1 at the START of the task band", %{project: project} do
+      project = with_stack!(project, ["elixir"])
+      task = task!(project)
+      area!(task, "assets/App.tsx")
+      task = reload(task)
+
+      assert {:ok, prefix} = build!(task, :builder, "role")
+      band = Enum.find(prefix.blocks, &(&1.kind == :task))
+
+      assert String.starts_with?(band.text, "<knowledge>")
+      assert band.text =~ ~s(<entry id="interface">)
+      assert Dispatch.entries(task) == ["elixir-phoenix", "interface"]
+    end
+
+    test "no stack and no matching area: no block and no entries", %{project: project} do
+      task = project |> task!() |> reload()
+
+      assert {:ok, prefix} = build!(task, :builder, "role")
+      refute prefix.text =~ "<knowledge>"
+      assert Dispatch.entries(task) == []
+    end
+
+    test "opts[:entries] overrides: :none injects nothing, a list injects exactly those", %{
+      project: project
+    } do
+      project = with_stack!(project, ["elixir"])
+      task = project |> task!() |> reload()
+
+      assert Dispatch.entries(task, entries: :none) == []
+      assert Dispatch.entries(task, entries: ["interface"]) == ["interface"]
+
+      assert {:ok, prefix} = build!(task, :builder, "role", entries: :none)
+      refute prefix.text =~ "<knowledge>"
+    end
+  end
 end

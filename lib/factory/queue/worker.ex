@@ -349,6 +349,7 @@ defmodule Factory.Queue.Worker do
         model: @model,
         turns: summary.turns,
         outcome: outcome,
+        injected_entries: Dispatch.entries(task),
         started_at: started_at,
         finished_at: DateTime.utc_now()
       },

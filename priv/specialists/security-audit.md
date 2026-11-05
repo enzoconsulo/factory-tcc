@@ -6,6 +6,7 @@ license: "MIT (cloudflare/security-audit-skill)"
 reviewed: 2026-10-29
 remove-when: "the refuter stops dropping findings (every finding survives over 3 phase audits), or the factory stops auditing at phase milestones"
 proof: "the audit report lists, for every surviving finding, file:line and the controllable entry point"
+labels: security
 ---
 
 ## Classes of failure to look for

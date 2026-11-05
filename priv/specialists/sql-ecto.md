@@ -6,6 +6,7 @@ license: "own"
 reviewed: 2026-10-26
 remove-when: "no active project uses Ecto, or the per-version metric shows no gain over 10 tasks"
 proof: "mix ecto.migrate && mix test"
+labels: ecto, postgres
 ---
 
 ## Migrations

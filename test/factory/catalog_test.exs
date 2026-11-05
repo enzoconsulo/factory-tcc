@@ -163,4 +163,48 @@ defmodule Factory.CatalogTest do
       assert Catalog.validate_catalog(directory: directory) == []
     end
   end
+
+  describe "labels" do
+    test "labels/1 splits the comma-separated field, trimmed; absent means empty", %{
+      directory: directory
+    } do
+      write(
+        directory,
+        "a.md",
+        entry(Map.merge(@valid_fields, %{id: "a", labels: "react, typescript"}))
+      )
+
+      write(directory, "b.md", entry(Map.put(@valid_fields, :id, "b")))
+
+      assert Catalog.labels(Catalog.get("a", directory: directory)) == ~w(react typescript)
+      assert Catalog.labels(Catalog.get("b", directory: directory)) == []
+    end
+
+    test "an empty labels field or an item outside [a-z0-9-]+ is a format problem", %{
+      directory: directory
+    } do
+      write(directory, "INDEX.md", index_with(["a", "b"]))
+      write(directory, "a.md", entry(Map.merge(@valid_fields, %{id: "a", labels: ","})))
+      write(directory, "b.md", entry(Map.merge(@valid_fields, %{id: "b", labels: "React, ok"})))
+
+      problems = Catalog.validate_catalog(directory: directory)
+
+      assert Enum.any?(problems, fn {file, p} -> file == "a.md" and p =~ "present but empty" end)
+      assert Enum.any?(problems, fn {file, p} -> file == "b.md" and p =~ "outside [a-z0-9-]+" end)
+    end
+
+    test "retired?/1 reads `retired: yes`", %{directory: directory} do
+      write(directory, "a.md", entry(Map.merge(@valid_fields, %{id: "a", retired: "yes"})))
+      assert Catalog.retired?(Catalog.get("a", directory: directory))
+      refute Catalog.retired?(%{fields: %{}})
+    end
+
+    # INVARIANT for whoever adds an entry: every real entry declares `labels`, in the format
+    # above. An entry without labels is never selected by stack, so it would be dead weight.
+    test "every real catalog entry declares at least one label" do
+      for entry <- Catalog.list() do
+        assert Catalog.labels(entry) != [], "#{entry.id} has no `labels` field"
+      end
+    end
+  end
 end
