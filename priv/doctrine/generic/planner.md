@@ -4,6 +4,13 @@ what must this request make exist?** Here, though, the final artifact is not cod
 the request describes (a document, a presentation, a deck), and the mechanical proof of "done"
 does not come for free — someone in the plan itself has to build it.
 
+**Exception: a project that already has a finished task.** When the message that comes with the
+request says this project already has at least one `done` task, the accepted range becomes
+**1 to 12** - deliver only what the request asks for, no more. "Add `--version` to the CLI" on a
+finished project is ONE task, not eight: padding the plan to reach a number is as wrong here as
+cutting a larger request to fit 12. Without that notice in the message the range is the default
+(8 to 12) - do not assume the exception on your own.
+
 ## Your tools
 
 `read`, `list`, `search` and `report_result` (`Factory.Tools.Catalog.for_role/1`). **You get no
@@ -110,7 +117,9 @@ alone.
 The code that reads this JSON **checks these rules and refuses violations** — the same as on
 the software track:
 
-- **8 to 12 items in `tasks`**, no fewer, no more.
+- **8 to 12 items in `tasks`, on a new project** (no `done` task). When the message that comes
+  with the request says the project already has a `done` task, the accepted range becomes
+  **1 to 12** - the range that holds is always the one the MESSAGE states, never one you assume.
 - `id` is a number local to this list, 1 to N — never a real code (`T-NNN`); the system assigns
   real codes after writing, continuing the project's sequence.
 - `areas` are always **files**, never directories: nothing ending in `/`.

@@ -695,4 +695,84 @@ defmodule Factory.PlannerTest do
       assert stored.stack == []
     end
   end
+
+  describe "a small request on a project with finished work (FAB-407.3)" do
+    defp finished!(project, status \\ :done) do
+      %Task{}
+      |> Task.changeset(%{
+        project_id: project.id,
+        code: "T-#{System.unique_integer([:positive]) + 100}",
+        title: "earlier work",
+        status: status
+      })
+      |> Repo.insert!()
+    end
+
+    defp new_tasks(project), do: count_tasks(project) - 1
+
+    test "1 task is accepted when the project has a done task", %{project: project} do
+      finished!(project)
+
+      assert {:ok, %{tasks: [_one]}} =
+               Planner.plan("add --version", project, needle: script!(valid_plan(1)))
+
+      assert new_tasks(project) == 1
+    end
+
+    test "the range goes in the MESSAGE, never in the prefix", %{project: project} do
+      finished!(project)
+      needle = script!(valid_plan(2))
+      {:ok, _} = Planner.plan("add --version", project, needle: needle)
+
+      [request] = Fake.seen(needle)
+      [%{content: message}] = request.messages
+      assert message =~ "add --version"
+      assert message =~ "1 to 12"
+      refute Enum.any?(request.prefix, &(&1.text =~ "the plan accepts"))
+    end
+
+    test "the default range sends the request untouched", %{project: project} do
+      needle = script!(valid_plan(8))
+      {:ok, _} = Planner.plan("build X", project, needle: needle)
+
+      assert [%{messages: [%{content: "build X"}]}] = Fake.seen(needle)
+    end
+
+    test "a new project still refuses fewer than 8", %{project: project} do
+      assert {:error, {:task_count_out_of_range, 1}} =
+               Planner.plan("x", project, needle: script!(valid_plan(1)))
+    end
+
+    test "a task that is not done does not count", %{project: project} do
+      finished!(project, :blocked)
+      finished!(project, :cancelled)
+
+      assert {:error, {:task_count_out_of_range, 1}} =
+               Planner.plan("x", project, needle: script!(valid_plan(1)))
+    end
+
+    test "a done task of ANOTHER project does not count", %{project: project} do
+      other =
+        %Project{}
+        |> Project.changeset(%{
+          name: "other-#{System.unique_integer([:positive])}",
+          path: "/tmp/o"
+        })
+        |> Repo.insert!()
+
+      finished!(other)
+
+      assert {:error, {:task_count_out_of_range, 1}} =
+               Planner.plan("x", project, needle: script!(valid_plan(1)))
+    end
+
+    test "the upper bound stays 12", %{project: project} do
+      finished!(project)
+
+      assert {:error, {:task_count_out_of_range, 13}} =
+               Planner.plan("x", project, needle: script!(valid_plan(13)))
+
+      assert new_tasks(project) == 0
+    end
+  end
 end

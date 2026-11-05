@@ -1,7 +1,8 @@
 defmodule Factory.Planner do
   @moduledoc """
-  Turns a natural-language request into a graph of 8 to 12 tasks, written to the database in a
-  single transaction — or nothing is written.
+  Turns a natural-language request into a graph of tasks - 8 to 12 on a new project, 1 to 12
+  when the project already has a `done` task (FAB-407.3) - written to the database in a single
+  transaction, or nothing is written.
 
   The plan comes back as a ```` ```json ```` code block in the agent's LAST message (format
   defined in `priv/doctrine/planner.md`), not through `report_result`, whose fields describe a
@@ -12,7 +13,7 @@ defmodule Factory.Planner do
   needs no factory tool loop (exploration runs inside a single adapter session).
 
   Every task, area, criterion, dependency and specialist (the `team`, FAB-707.6) enters one
-  `Ecto.Multi`. A response without valid JSON, a task count outside 8..12, an area ending in
+  `Ecto.Multi`. A response without valid JSON, a task count outside the accepted range, an area ending in
   `/` (a directory), a dependency cycle, a `base` id outside the catalog or a task pointing at
   a specialist that was not composed is refused BEFORE touching the database, and a changeset
   failure inside the `Multi` rolls back everything. There is never a partial plan.
@@ -85,7 +86,8 @@ defmodule Factory.Planner do
   @role "planner"
   @default_model "sonnet-5"
   @default_max_turns 30
-  @min_tasks 8
+  @min_tasks_new_project 8
+  @min_tasks_existing_project 1
   @max_tasks 12
   @max_specialists 5
   @max_base 3
@@ -98,29 +100,48 @@ defmodule Factory.Planner do
   #{@default_max_turns}), `:needle` (the `Factory.Provider.Fake` needle, required in tests) and
   `:root` (default `project.path`, passed to the `Factory.Provider.ClaudeCLI` confinement audit).
 
+  The plan has 8 to 12 tasks, **unless `project` already has at least one `done` task** - then
+  the range is 1 to 12: a small request on a finished project need not become a big plan. The
+  range goes in the MESSAGE sent to the agent, never in the (cached) prefix, because the
+  doctrine itself would otherwise make the agent refuse before the validator runs.
+
   Returns `{:ok, %{project: project, tasks: [task, ...]}}` with the tasks persisted and
   preloaded (`:areas`, `:criteria`, `:dependencies`), or `{:error, reason}` having written
   nothing.
   """
   @spec plan(String.t(), Project.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def plan(request, %Project{} = project, opts \\ []) when is_binary(request) do
-    with {:ok, response} <- ask(request, project, opts),
+    range = task_range(project)
+
+    with {:ok, response} <- ask(request, project, range, opts),
          {:ok, raw} <- extract_json(response.blocks),
-         {:ok, plan} <- validate_plan(raw) do
+         {:ok, plan} <- validate_plan(raw, range) do
       write(request, project, plan)
     end
   end
 
+  # 1..12 only when THIS project has a `done` task - the sign that there is delivered work.
+  # Created, cancelled or blocked tasks prove nothing, and neither does another project's.
+  defp task_range(project) do
+    if Repo.exists?(from t in Task, where: t.project_id == ^project.id and t.status == :done) do
+      @min_tasks_existing_project..@max_tasks
+    else
+      default_range()
+    end
+  end
+
+  defp default_range, do: @min_tasks_new_project..@max_tasks
+
   # --- the provider exchange -------------------------------------------------------------
 
-  defp ask(request, project, opts) do
+  defp ask(request, project, range, opts) do
     model = Keyword.get(opts, :model, @default_model)
 
     provider_request = %Request{
       model: model,
       role: @role,
       prefix: prefix(project, model),
-      messages: [%{role: :user, content: request}],
+      messages: [%{role: :user, content: message(request, range)}],
       tools: role_tools(),
       max_turns: Keyword.get(opts, :max_turns, @default_max_turns)
     }
@@ -215,14 +236,29 @@ defmodule Factory.Planner do
     end
   end
 
+  # The range goes in the message, never in the cached prefix. The default range needs no
+  # notice: the doctrine already covers it and the request goes untouched.
+  defp message(request, range) do
+    if range == default_range() do
+      request
+    else
+      request <>
+        "
+
+(This project already has a finished task: the plan accepts #{range.first} to " <>
+        "#{range.last} tasks - deliver only what the request asks for, without padding to " <>
+        "reach a number.)"
+    end
+  end
+
   # --- validate the plan before touching the database --------------------------------------
 
-  defp validate_plan(%{"tasks" => tasks} = raw) when is_list(tasks) do
+  defp validate_plan(%{"tasks" => tasks} = raw, range) when is_list(tasks) do
     team = Map.get(raw, "team", [])
     phases = Map.get(raw, "phases", [])
 
     cond do
-      length(tasks) not in @min_tasks..@max_tasks ->
+      length(tasks) not in range ->
         {:error, {:task_count_out_of_range, length(tasks)}}
 
       (reason = validate_tasks(tasks)) != :ok ->
@@ -251,7 +287,7 @@ defmodule Factory.Planner do
     end
   end
 
-  defp validate_plan(_other), do: {:error, {:invalid_plan, :tasks_field_missing}}
+  defp validate_plan(_other, _range), do: {:error, {:invalid_plan, :tasks_field_missing}}
 
   defp validate_tasks(tasks) do
     ids = Enum.map(tasks, & &1["id"])
