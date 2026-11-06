@@ -10,10 +10,10 @@ The stage proof: three real agent processes running at once; one is killed mid-r
 
 ```mermaid
 flowchart LR
-  L["3 em voo"] --> AB["A e B terminam"]
-  L --> C["C é morto"]
-  C --> Q["volta à fila<br/>com o motivo"]
-  Q --> R["saneamento commita<br/>o parcial de C"]
+  L["3 in flight"] --> AB["A and B finish"]
+  L --> C["C is killed"]
+  C --> Q["back to the queue<br/>with the reason"]
+  Q --> R["cleanup commits<br/>C's partial work"]
 ```
 
 ## What was done
