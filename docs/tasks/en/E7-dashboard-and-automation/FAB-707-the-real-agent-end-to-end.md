@@ -1,6 +1,6 @@
 # FAB-707 · The real agent end to end
 
-> ✅ Done · Stage **E7 — Dashboard and automation** · Package Integração · Story
+> ✅ Done · Stage **E7 — Dashboard and automation** · Package Integration · Story
 
 ## The idea
 
