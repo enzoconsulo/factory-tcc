@@ -43,6 +43,12 @@ defmodule Factory.Queue.Worker do
       (`Factory.Gates.Reviewer.parse_conformance/1`); findings from both the reports and the
       agent's message text, deduplicated; judged by `Factory.Gates.Reviewer.judge/2`.
 
+  The builder's dispatch asks `Factory.Rework.Ladder.next_step/1` when `attempts >= 1`: the
+  reinforced model (id from `config :factory, :models`), no specialist on `:switch_specialist`,
+  and the turn cap and focus files from `Factory.Rework.Diagnosis` over the last failed gate's
+  report. `{:stop, _}` (round cap) takes the task out of the round with no transition.
+  `dispatches.model` records the model actually used.
+
   A failed verifier or reviewer sends the task back to `in_progress` only while attempts remain;
   once `Factory.Rework.Ladder.max_attempts/0` is reached it goes to `blocked` instead, and no
   builder is enqueued. The same rule applies when the work raises before the agent answers: the
@@ -73,11 +79,16 @@ defmodule Factory.Queue.Worker do
   alias Factory.Provider
   alias Factory.Publishing.Git
   alias Factory.Repo
+  alias Factory.Rework.Diagnosis
   alias Factory.Rework.Ladder
+  alias Factory.Rework.Policy
   alias Factory.Security.Audit
+  alias Factory.Tasks.Cycle
   alias Factory.Tasks.Scheduler
   alias Factory.Tasks.Task
   alias Factory.Tasks.Transition
+  alias Factory.Team
+  alias Factory.Team.Resolution
   alias Factory.Tools.ReportResult
   alias Factory.Tracks
 
@@ -89,7 +100,14 @@ defmodule Factory.Queue.Worker do
     reviewer: "reviewer.md"
   }
 
-  @model "sonnet-5"
+  # Fallback for `config :factory, :models` (concrete model id per role and ladder tier). The
+  # ladder only says `:base | :reinforced`; this is where it becomes an id. Only the builder is
+  # reinforced: verifier and reviewer keep their own model.
+  @default_models %{
+    builder: %{base: "sonnet-5", reinforced: "opus-5"},
+    verifier: %{base: "sonnet-5", reinforced: "sonnet-5"},
+    reviewer: %{base: "sonnet-5", reinforced: "sonnet-5"}
+  }
   @max_turns 30
   # Consecutive unreadable-output walls the same job takes before falling through to judgement.
   @unreadable_output_wall_limit 3
@@ -182,24 +200,38 @@ defmodule Factory.Queue.Worker do
   `{:snooze, seconds}`. Unreadable output only counts as a wall up to a limit of consecutive
   occurrences for the same `{task_id, role}`.
   """
-  @spec execute(integer(), atom()) :: :ok | {:wall, pos_integer()}
-  def execute(task_id, role) when role in @roles do
+  @spec execute(integer(), atom(), keyword()) :: :ok | {:wall, pos_integer()}
+  def execute(task_id, role, opts \\ []) when role in @roles do
     task = load(task_id)
     track = Tracks.for_domain(task.project.domain)
     Logger.info("queue: starting #{role} agent (#{track}) for task #{task_id}")
 
-    _ = ensure_in_progress(task, role)
+    case plan(task, role, opts) do
+      {:stop, reason} ->
+        # No next dispatch (round cap, or the ladder is at its end): the task leaves the round
+        # as it is — no transition, no failure.
+        Logger.warning("queue: task #{task_id} (#{role}) left the round: #{inspect(reason)}")
+        :ok
 
-    Events.dispatch_start(%{task_id: task_id, role: role, model: @model})
+      {:ok, plan} ->
+        _ = ensure_in_progress(task, role)
+        run_and_judge(task, role, plan)
+    end
+  end
+
+  defp run_and_judge(task, role, plan) do
+    task_id = task.id
+
+    Events.dispatch_start(%{task_id: task_id, role: role, model: plan.model})
 
     started_at = DateTime.utc_now()
 
     try do
-      case run_agent(task, role) do
+      case run_agent(task, role, plan) do
         {:finished, summary} ->
           case classify_outcome(summary, task_id, role) do
             :wall -> hold(task, role, summary)
-            :judge -> finish(task, role, summary, started_at)
+            :judge -> finish(task, role, summary, plan, started_at)
           end
 
         {:dead, reason} ->
@@ -224,6 +256,98 @@ defmodule Factory.Queue.Worker do
     end
   end
 
+  # How this dispatch runs: model, turn cap, message and a note for the cycle report. Only the
+  # builder asks the ladder; a first run (`attempts == 0`) gets the base model and the whole
+  # task. `attempts` is read here, never written (only `Transition` writes it).
+  defp plan(task, :builder, opts) do
+    situation = %{
+      attempts: task.attempts,
+      replanned_from: task.replanned_from_id,
+      dispatches_in_round: Keyword.get(opts, :dispatches_in_round, 0),
+      specialists_used: specialists_used(task)
+    }
+
+    case Ladder.next_step(situation) do
+      {:stop, reason} -> {:stop, reason}
+      {:ok, _decision} when task.attempts == 0 -> {:ok, first_plan(task, :builder)}
+      {:ok, %{step: step}} when step in [:replan, :block] -> {:stop, step}
+      {:ok, decision} -> {:ok, rework_plan(task, decision)}
+    end
+  end
+
+  defp plan(task, role, _opts), do: {:ok, first_plan(task, role)}
+
+  defp first_plan(task, role) do
+    model = model_for(role, :base)
+
+    %{
+      model: model,
+      max_turns: @max_turns,
+      message: initial_message(task, role, model),
+      note: nil
+    }
+  end
+
+  defp rework_plan(task, decision) do
+    policy = Diagnosis.diagnose(last_failure(task), attempts: task.attempts)
+    resolution = resolve_specialist(task, decision)
+    model = model_for(:builder, decision.model)
+
+    %{
+      model: model,
+      max_turns: policy.turns,
+      message: Policy.for_dispatch(policy) <> "\n\n" <> initial_message(task, :builder, model),
+      note: "Ladder: #{decision.step} (#{decision.reason}). #{describe(resolution)}"
+    }
+  end
+
+  defp model_for(role, tier) do
+    models = Application.get_env(:factory, :models, @default_models)
+    by_role = Map.get(models, role) || Map.fetch!(@default_models, role)
+    Map.get(by_role, tier) || Map.fetch!(by_role, :base)
+  end
+
+  # The specialist is dropped (generic reinforced builder) only on `:switch_specialist`.
+  defp resolve_specialist(_task, %{specialist: :generic_reinforced}),
+    do: Resolution.resolve(:builder, nil, [])
+
+  defp resolve_specialist(task, _decision), do: Team.resolve(task, :builder)
+
+  defp describe(%Resolution{specialist: nil}), do: "Specialist: none (generic builder)."
+  defp describe(%Resolution{specialist: s}), do: "Specialist: #{s.identifier}."
+
+  # Every builder run so far used the task's specialist: the switch is what ends that.
+  defp specialists_used(%Task{specialist_id: nil}), do: []
+
+  defp specialists_used(task) do
+    identifier =
+      case Team.resolve(task, :builder) do
+        %Resolution{specialist: %{identifier: identifier}} -> identifier
+        _other -> nil
+      end
+
+    List.duplicate(identifier, task.attempts)
+  end
+
+  # The failure of the last gate (verifier or reviewer), read from its recorded report.
+  defp last_failure(task) do
+    cycle =
+      Repo.one(
+        from c in Cycle,
+          where: c.task_id == ^task.id and c.role in ["verifier", "reviewer"],
+          order_by: [desc: c.id],
+          limit: 1
+      )
+
+    report = if cycle, do: cycle.report || "", else: ""
+
+    %{
+      findings: Reviewer.parse_findings(report),
+      conformance: Reviewer.parse_conformance(report),
+      goal: task.goal || task.title
+    }
+  end
+
   defp load(task_id) do
     Task
     |> Repo.get!(task_id)
@@ -239,10 +363,10 @@ defmodule Factory.Queue.Worker do
 
   defp ensure_in_progress(_task, _role), do: :ok
 
-  defp run_agent(task, role) do
+  defp run_agent(task, role, plan) do
     owner = self()
     ref = make_ref()
-    messages = [%{role: :user, content: initial_message(task, role)}]
+    messages = [%{role: :user, content: plan.message}]
 
     # In-memory collector for `report_result` calls: the `cycles` row only exists at the END
     # of the dispatch. It lives and dies with this dispatch.
@@ -252,10 +376,10 @@ defmodule Factory.Queue.Worker do
       result =
         Loop.run(
           root: task.project.path,
-          model: @model,
+          model: plan.model,
           role: Atom.to_string(role),
           messages: messages,
-          max_turns: @max_turns,
+          max_turns: plan.max_turns,
           tools: tools_for(task, role, collector)
         )
 
@@ -306,8 +430,8 @@ defmodule Factory.Queue.Worker do
     tools
   end
 
-  defp initial_message(task, role) do
-    {:ok, prefix} = Dispatch.build(task, role, doctrine_for(task, role), model: @model)
+  defp initial_message(task, role, model) do
+    {:ok, prefix} = Dispatch.build(task, role, doctrine_for(task, role), model: model)
     prefix.text
   end
 
@@ -333,7 +457,7 @@ defmodule Factory.Queue.Worker do
     |> File.read!()
   end
 
-  defp finish(task, role, summary, started_at) do
+  defp finish(task, role, summary, plan, started_at) do
     {to, gate_reason, gate_report} = judge(role, task, summary)
     outcome = to_string(gate_reason)
 
@@ -343,17 +467,17 @@ defmodule Factory.Queue.Worker do
     opts = [
       role: Atom.to_string(role),
       outcome: outcome,
-      report: cycle_report(role, summary, gate_report, commit_report),
+      report: cycle_report(role, summary, gate_report, commit_report, plan),
       dispatch: %{
         provider: inspect(Provider.configured()),
-        model: @model,
+        model: plan.model,
         turns: summary.turns,
         outcome: outcome,
         injected_entries: Dispatch.entries(task),
         started_at: started_at,
         finished_at: DateTime.utc_now()
       },
-      usages: usages_to_record(summary)
+      usages: usages_to_record(summary, plan.model)
     ]
 
     case dispatch(task.id, to, opts) do
@@ -595,10 +719,11 @@ defmodule Factory.Queue.Worker do
 
   # What the engine observed, merged with what the agent reported via `report_result`, then the
   # gate report and the commit report when there are any.
-  defp cycle_report(role, summary, gate_report, commit_report) do
+  defp cycle_report(role, summary, gate_report, commit_report, plan) do
     system =
       "Role #{role}: loop ended with #{summary.outcome} after #{summary.turns} turn(s); " <>
-        "estimated spend US$ #{summary.spent_usd}."
+        "estimated spend US$ #{summary.spent_usd}. Model: #{plan.model}." <>
+        if(plan.note, do: " " <> plan.note, else: "")
 
     base =
       case ReportResult.format_reports(Map.get(summary, :reports, [])) do
@@ -606,8 +731,21 @@ defmodule Factory.Queue.Worker do
         agent_report -> system <> "\n\n---\n\n" <> agent_report
       end
 
-    [base, gate_report, commit_report]
-    |> Enum.reject(&is_nil/1)
+    # Findings the reviewer wrote only in its message must survive into the cycle row: the next
+    # rework diagnoses from it.
+    from_text =
+      if role == :reviewer do
+        summary
+        |> agent_report()
+        |> Reviewer.parse_findings()
+        |> Enum.map(&Reviewer.format/1)
+        |> Enum.reject(&String.contains?(base, &1))
+        |> Enum.join("
+")
+      end
+
+    [base, gate_report, commit_report, from_text]
+    |> Enum.reject(&(&1 in [nil, ""]))
     |> Enum.join("\n\n---\n\n")
   end
 
@@ -700,12 +838,12 @@ defmodule Factory.Queue.Worker do
     |> Enum.map_join("\n", &(&1[:text] || ""))
   end
 
-  defp usages_to_record(summary) do
+  defp usages_to_record(summary, model) do
     summary.usages
     |> Enum.with_index(1)
     |> Enum.flat_map(fn {reported, turn} ->
       # `dispatch_id: 0` is a placeholder; `Transition` replaces it with the real id.
-      case CostUsage.to_record(@model, reported, dispatch_id: 0, turn: turn) do
+      case CostUsage.to_record(model, reported, dispatch_id: 0, turn: turn) do
         {:ok, record} -> [record]
         {:error, _reason} -> []
       end
