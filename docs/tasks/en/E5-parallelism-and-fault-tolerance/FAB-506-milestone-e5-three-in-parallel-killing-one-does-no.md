@@ -1,6 +1,6 @@
 # FAB-506 · MILESTONE E5 — three in parallel, killing one does not bring down the others
 
-> ✅ Done · Stage **E5 — Parallelism and fault tolerance** · Package Marco · Milestone · R6, R13
+> ✅ Done · Stage **E5 — Parallelism and fault tolerance** · Package Milestone · Milestone · R6, R13
 
 ## The idea
 
