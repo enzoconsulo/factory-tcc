@@ -72,4 +72,28 @@ defmodule Factory.BudgetTest do
       assert Budget.default_estimate() == 11.04
     end
   end
+
+  describe "cascade of estimates and the redispatch cap" do
+    test "round mean, else history, else empty (default)" do
+      assert Budget.cascade([4.0], [0.33]) == [4.0]
+      assert Budget.cascade([], [0.33]) == [0.33]
+      assert Budget.cascade([], []) == []
+    end
+
+    test "redispatch cap is the smaller of the fraction and 10x the mean" do
+      assert Budget.redispatch_cap(20.0, 0.33) == 10 * 0.33
+      assert Budget.redispatch_cap(20.0, 5.0) == 6.0
+    end
+
+    test "without a mean, only the fraction" do
+      assert Budget.redispatch_cap(20.0, nil) == Budget.task_cap(20.0)
+    end
+
+    test "a task that already spent 10x the mean is not redispatched" do
+      cap = Budget.redispatch_cap(100.0, 0.33)
+
+      assert Budget.check_task(3.5, cap) == {:stop, :task_budget}
+      assert Budget.check_task(3.0, cap) == :ok
+    end
+  end
 end

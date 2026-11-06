@@ -24,6 +24,9 @@ defmodule Factory.Budget do
 
   @default_task_fraction 0.3
 
+  # A task that already cost this many times the mean task is not worth another dispatch.
+  @task_mean_multiple 10
+
   @typedoc "Why the dispatch cannot start."
   @type reason :: :budget | :task_budget
 
@@ -33,6 +36,10 @@ defmodule Factory.Budget do
   @doc "The declared default for when the job has measured nothing yet (US$ 11.04)."
   @spec default_estimate() :: float()
   def default_estimate, do: @default_estimate
+
+  @doc "How many times the mean task cost a single task may reach before it is not redispatched."
+  @spec task_mean_multiple() :: pos_integer()
+  def task_mean_multiple, do: @task_mean_multiple
 
   @doc "The fraction of the round cap used as the per-task cap when the caller declares none."
   @spec default_task_fraction() :: float()
@@ -57,6 +64,26 @@ defmodule Factory.Budget do
     sum = Enum.sum(completed_task_costs)
     sum / length(completed_task_costs)
   end
+
+  @doc """
+  The cascade of estimates: the costs measured in the round, else the project's history of
+  `done` tasks, else (empty list) the declared default. Returns the list to hand to
+  `estimate_next_task/1`.
+
+  ## Examples
+
+      iex> Factory.Budget.cascade([4.0], [0.33])
+      [4.0]
+
+      iex> Factory.Budget.cascade([], [0.33])
+      [0.33]
+
+      iex> Factory.Budget.cascade([], [])
+      []
+  """
+  @spec cascade([number()], [number()]) :: [number()]
+  def cascade([], history_costs), do: history_costs
+  def cascade(round_costs, _history_costs), do: round_costs
 
   @doc "Does the next task FIT in the round cap? `spent + estimate <= cap`."
   @spec fits_round?(number(), number(), number()) :: boolean()
@@ -86,6 +113,39 @@ defmodule Factory.Budget do
       {:stop, :budget}
     end
   end
+
+  @doc """
+  The cap for REDISPATCHING a task: the smaller of the fraction of the round cap and
+  `task_mean_multiple/0` times the mean task cost. With no mean (`nil`), only the fraction.
+
+  ## Examples
+
+      iex> Factory.Budget.redispatch_cap(20.0, 0.5)
+      5.0
+
+      iex> Factory.Budget.redispatch_cap(20.0, nil)
+      6.0
+  """
+  @spec redispatch_cap(number(), number() | nil) :: float()
+  def redispatch_cap(round_cap, nil), do: task_cap(round_cap)
+
+  def redispatch_cap(round_cap, mean) do
+    min(task_cap(round_cap), @task_mean_multiple * mean)
+  end
+
+  @doc """
+  A readable sentence for a `:budget` stop: what the next task is estimated at and why it
+  does not fit.
+  """
+  @spec explain(number(), number(), [number()]) :: String.t()
+  def explain(spent_so_far, round_cap, costs) do
+    estimate = estimate_next_task(costs)
+
+    "the next task, estimated at US$ #{money(estimate)}, does not fit: " <>
+      "spent #{money(spent_so_far)} of #{money(round_cap)}"
+  end
+
+  defp money(number), do: :erlang.float_to_binary(number / 1, decimals: 2)
 
   @doc """
   The cap a single task may consume: a fraction of the round cap. It catches a task eating most

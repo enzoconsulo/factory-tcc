@@ -85,6 +85,10 @@ defmodule FactoryWeb.Components.Autopilot do
 
   defp status_text(%{enabled?: false, stop_reason: nil}), do: "Disabled"
 
+  defp status_text(%{enabled?: false, stop_reason: :budget, stop_detail: detail})
+       when is_binary(detail),
+       do: "Stopped: #{detail}"
+
   defp status_text(%{enabled?: false, stop_reason: reason}),
     do: "Stopped: #{reason_text(reason)}"
 
@@ -97,6 +101,7 @@ defmodule FactoryWeb.Components.Autopilot do
   defp reason_text(:stalled), do: "consecutive rounds without finishing any work"
   defp reason_text(:failure), do: "the last round failed"
   defp reason_text(:spend_cap), do: "spend cap reached"
+  defp reason_text(:budget), do: "the next task does not fit in the spend cap"
   defp reason_text(:max_rounds), do: "maximum rounds reached"
   defp reason_text(reason), do: reason |> to_string() |> String.replace("_", " ")
 

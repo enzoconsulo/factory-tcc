@@ -51,6 +51,52 @@ defmodule Factory.Autopilot.DecisionTest do
     end
   end
 
+  describe "decide/1 — the budget is asked BEFORE launching the round" do
+    test "spent 15 of 20, mean 7: the next task does not fit, stops" do
+      situation = base(%{spend_cap: 20.0, total_spent: 15.0, round_costs: [7.0]})
+
+      assert Decision.decide(situation) == {:stop, :budget}
+
+      assert Decision.budget_message(situation) ==
+               "the next task, estimated at US$ 7.00, does not fit: spent 15.00 of 20.00"
+    end
+
+    test "spent 15 of 20, mean 3: fits, continues" do
+      situation = base(%{spend_cap: 20.0, total_spent: 15.0, round_costs: [3.0]})
+
+      assert Decision.decide(situation) == :continue
+    end
+
+    test "a round with no measurement uses the project history (0.33)" do
+      situation =
+        base(%{spend_cap: 20.0, total_spent: 19.0, round_costs: [], history_costs: [0.33]})
+
+      assert Decision.decide(situation) == :continue
+
+      too_much = %{situation | total_spent: 19.9}
+      assert Decision.budget_message(too_much) =~ "estimated at US$ 0.33"
+    end
+
+    test "no round and no history: falls back to the declared default" do
+      situation = base(%{spend_cap: 20.0, total_spent: 10.0})
+
+      assert Decision.decide(situation) == {:stop, :budget}
+      assert Decision.budget_message(situation) =~ "estimated at US$ 11.04"
+    end
+
+    test "money already over the cap is still the spend_cap safety net" do
+      assert Decision.decide(base(%{spend_cap: 20.0, total_spent: 20.0, round_costs: [1.0]})) ==
+               {:stop, :spend_cap}
+    end
+
+    test "the round's mean beats the history" do
+      situation =
+        base(%{spend_cap: 20.0, total_spent: 15.0, round_costs: [3.0], history_costs: [9.0]})
+
+      assert Decision.decide(situation) == :continue
+    end
+  end
+
   describe "decide/1 — each stop rule in isolation" do
     test "continues when nothing asks to stop" do
       assert Decision.decide(base()) == :continue

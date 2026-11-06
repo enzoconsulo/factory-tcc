@@ -18,9 +18,13 @@ defmodule Factory.Autopilot.Decision do
   4. **replanning requested** — the planner, not the autopilot, decides the new size.
   5. **two consecutive rounds without finishing anything** — spinning without output.
   6. **failure** — an error the round cannot absorb.
-  7. **spend cap reached**.
-  8. **max rounds reached**.
+  7. **spend cap reached** (the safety net: money already spent).
+  8. **the next task does not fit** (`Factory.Budget.check_round/3`), asked BEFORE launching
+     the round, estimated by the cascade round mean -> project history -> default.
+  9. **max rounds reached**.
   """
+
+  alias Factory.Budget
 
   @typedoc "Why the autopilot stopped."
   @type stop_reason ::
@@ -30,6 +34,7 @@ defmodule Factory.Autopilot.Decision do
           | :stalled
           | :failure
           | :spend_cap
+          | :budget
           | :max_rounds
 
   @typedoc "Continue, sleep until a time (`nil` = unknown), or stop with a reason."
@@ -49,7 +54,9 @@ defmodule Factory.Autopilot.Decision do
           ready_task?: boolean(),
           replan_requested?: boolean(),
           failed?: boolean(),
-          quota: quota()
+          quota: quota(),
+          round_costs: [number()],
+          history_costs: [number()]
         }
 
   @stall_threshold 2
@@ -133,12 +140,28 @@ defmodule Factory.Autopilot.Decision do
     end
   end
 
-  # Rules 7 and 8: the two mandatory brakes.
+  # Rules 7 to 9: the brakes. The `>=` stays as the safety net; the budget check is the one
+  # that normally fires, before the money is spent.
   defp check_brakes(situation) do
     cond do
       situation.total_spent >= situation.spend_cap -> {:stop, :spend_cap}
+      budget_check(situation) != :ok -> {:stop, :budget}
       situation.rounds_done >= situation.max_rounds -> {:stop, :max_rounds}
       true -> :continue
     end
+  end
+
+  defp budget_check(situation) do
+    Budget.check_round(situation.total_spent, situation.spend_cap, estimate_costs(situation))
+  end
+
+  defp estimate_costs(situation) do
+    Budget.cascade(Map.get(situation, :round_costs, []), Map.get(situation, :history_costs, []))
+  end
+
+  @doc "The readable reason for `{:stop, :budget}`, with the estimate used."
+  @spec budget_message(situation()) :: String.t()
+  def budget_message(situation) do
+    Budget.explain(situation.total_spent, situation.spend_cap, estimate_costs(situation))
   end
 end

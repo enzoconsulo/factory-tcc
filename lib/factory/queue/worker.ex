@@ -70,6 +70,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Agents.Loop
   alias Factory.Agents.Supervisor, as: AgentSupervisor
   alias Factory.Agents.Tools, as: AgentTools
+  alias Factory.Autopilot.History
   alias Factory.Cost.Usage, as: CostUsage
   alias Factory.Criteria
   alias Factory.Dispatch
@@ -267,15 +268,41 @@ defmodule Factory.Queue.Worker do
       specialists_used: specialists_used(task)
     }
 
-    case Ladder.next_step(situation) do
+    with :ok <- check_redispatch_budget(task),
+         step <- Ladder.next_step(situation) do
+      plan_from_step(task, step)
+    end
+  end
+
+  defp plan(task, role, _opts), do: {:ok, first_plan(task, role)}
+
+  # A task being dispatched AGAIN (`attempts >= 1`) must fit in its own cap — checked only
+  # here, before anything starts, so no dispatch in flight is ever cut. A task over its cap
+  # is blocked: left `in_progress` with no job it would keep the autopilot waiting forever.
+  defp check_redispatch_budget(task) do
+    case redispatch_check(task) do
+      :ok ->
+        :ok
+
+      {:stop, reason} ->
+        _ = Transition.apply(task, :blocked)
+        Events.dispatch_stop(%{task_id: task.id, outcome: reason, turns: 0, spent_usd: 0})
+        {:stop, reason}
+    end
+  end
+
+  # The first run (zero attempts) is not a redispatch: nothing to check.
+  defp redispatch_check(task) when task.attempts == 0, do: :ok
+  defp redispatch_check(task), do: History.check_redispatch(task)
+
+  defp plan_from_step(task, step) do
+    case step do
       {:stop, reason} -> {:stop, reason}
       {:ok, _decision} when task.attempts == 0 -> {:ok, first_plan(task, :builder)}
       {:ok, %{step: step}} when step in [:replan, :block] -> {:stop, step}
       {:ok, decision} -> {:ok, rework_plan(task, decision)}
     end
   end
-
-  defp plan(task, role, _opts), do: {:ok, first_plan(task, role)}
 
   defp first_plan(task, role) do
     model = model_for(role, :base)

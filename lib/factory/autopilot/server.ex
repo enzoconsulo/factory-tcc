@@ -55,6 +55,7 @@ defmodule Factory.Autopilot.Server do
   import Ecto.Query, only: [from: 2]
 
   alias Factory.Autopilot.Decision
+  alias Factory.Autopilot.History
   alias Factory.Events
   alias Factory.Queue.Exclusion
   alias Factory.Queue.Worker
@@ -80,7 +81,8 @@ defmodule Factory.Autopilot.Server do
           rounds_done: non_neg_integer(),
           rounds_without_progress: non_neg_integer(),
           sleeping_until: DateTime.t() | nil,
-          stop_reason: atom() | nil
+          stop_reason: atom() | nil,
+          stop_detail: String.t() | nil
         }
 
   defstruct project_id: nil,
@@ -94,6 +96,8 @@ defmodule Factory.Autopilot.Server do
             rounds_without_progress: 0,
             sleeping_until: nil,
             stop_reason: nil,
+            stop_detail: nil,
+            task_spend: %{},
             in_flight_task_id: nil,
             wall_attempts: 0
 
@@ -253,6 +257,8 @@ defmodule Factory.Autopilot.Server do
               spend_cap: config.spend_cap,
               max_rounds: config.max_rounds,
               stop_reason: nil,
+              stop_detail: nil,
+              task_spend: %{},
               sleeping_until: nil
           }
           |> evaluate_and_act()
@@ -282,6 +288,7 @@ defmodule Factory.Autopilot.Server do
   @impl GenServer
   def handle_info({:factory, [:factory, :dispatch, :stop], _measurements, metadata}, state) do
     task_id = Map.get(metadata, :task_id)
+    state = record_task_spend(state, task_id, metadata)
 
     cond do
       not is_nil(state.in_flight_task_id) and task_id == state.in_flight_task_id ->
@@ -310,6 +317,15 @@ defmodule Factory.Autopilot.Server do
     do: {:noreply, evaluate_and_act(%{state | sleeping_until: nil})}
 
   def handle_info(:retry, state), do: {:noreply, evaluate_and_act(state)}
+
+  # The round's own measurement: what each task cost in this run, so that the estimate can use
+  # the mean of the tasks that finished here before falling back to the project history.
+  defp record_task_spend(%{enabled?: true} = state, task_id, metadata) when not is_nil(task_id) do
+    spent = Map.get(metadata, :spent_usd, 0)
+    %{state | task_spend: Map.update(state.task_spend, task_id, spent / 1, &(&1 + spent))}
+  end
+
+  defp record_task_spend(state, _task_id, _metadata), do: state
 
   defp result_from_event(metadata) do
     outcome = Map.get(metadata, :outcome)
@@ -373,6 +389,7 @@ defmodule Factory.Autopilot.Server do
     case Decision.decide(situation) do
       :continue -> start_round(state)
       {:sleep, time} -> sleep(state, time)
+      {:stop, :budget} -> stop(state, :budget, Decision.budget_message(situation))
       {:stop, reason} -> stop(state, reason)
     end
   end
@@ -388,7 +405,9 @@ defmodule Factory.Autopilot.Server do
       ready_task?: work_pending?(state.project_id),
       replan_requested?: Map.get(result, :replan_requested?, false),
       failed?: Map.get(result, :failed?, false),
-      quota: quota_now()
+      quota: quota_now(),
+      round_costs: History.done_costs_of(Map.to_list(state.task_spend)),
+      history_costs: History.done_task_costs(state.project_id)
     }
   end
 
@@ -425,11 +444,12 @@ defmodule Factory.Autopilot.Server do
     persist(%{state | sleeping_until: time, wall_attempts: attempts})
   end
 
-  defp stop(state, reason) do
+  defp stop(state, reason, detail \\ nil) do
     persist(%{
       state
       | enabled?: false,
         stop_reason: reason,
+        stop_detail: detail,
         sleeping_until: nil,
         in_flight_task_id: nil
     })
@@ -464,7 +484,8 @@ defmodule Factory.Autopilot.Server do
       rounds_done: state.rounds_done,
       rounds_without_progress: state.rounds_without_progress,
       sleeping_until: state.sleeping_until,
-      stop_reason: state.stop_reason
+      stop_reason: state.stop_reason,
+      stop_detail: state.stop_detail
     }
   end
 
@@ -488,6 +509,7 @@ defmodule Factory.Autopilot.Server do
       rounds_without_progress: state.rounds_without_progress,
       sleeping_until: state.sleeping_until && DateTime.to_iso8601(state.sleeping_until),
       stop_reason: state.stop_reason,
+      stop_detail: state.stop_detail,
       in_flight_task_id: state.in_flight_task_id
     }
   end
@@ -512,6 +534,7 @@ defmodule Factory.Autopilot.Server do
         rounds_without_progress: Map.get(data, "rounds_without_progress", 0),
         sleeping_until: data |> Map.get("sleeping_until") |> parse_datetime(),
         stop_reason: data |> Map.get("stop_reason") |> parse_reason(),
+        stop_detail: Map.get(data, "stop_detail"),
         in_flight_task_id: Map.get(data, "in_flight_task_id")
     }
   end
@@ -535,6 +558,7 @@ defmodule Factory.Autopilot.Server do
     "stalled" => :stalled,
     "failure" => :failure,
     "spend_cap" => :spend_cap,
+    "budget" => :budget,
     "max_rounds" => :max_rounds
   }
 

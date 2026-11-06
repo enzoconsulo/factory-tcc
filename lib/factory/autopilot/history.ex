@@ -1,0 +1,95 @@
+defmodule Factory.Autopilot.History do
+  @moduledoc """
+  What a project has already cost, read from the recorded `usages` — the numbers
+  `Factory.Budget` needs and, being pure, cannot fetch.
+
+  A generated project costs cents per task; the declared default (US$ 11.04) comes from the
+  factory's own much larger tasks. So the estimate for the next task is taken from the project's
+  own `done` tasks whenever there are any.
+  """
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Factory.Autopilot.Server
+  alias Factory.Budget
+  alias Factory.Repo
+  alias Factory.Tasks.Task
+
+  @doc "One total per `done` task of the project: the sum of its turns' `cost_usd`."
+  @spec done_task_costs(term()) :: [float()]
+  def done_task_costs(project_id) do
+    from(t in Task,
+      join: c in assoc(t, :cycles),
+      join: d in assoc(c, :dispatches),
+      join: u in assoc(d, :usages),
+      where: t.project_id == ^project_id and t.status == :done,
+      group_by: t.id,
+      select: sum(u.cost_usd)
+    )
+    |> Repo.all()
+    |> Enum.map(&to_float/1)
+  end
+
+  @doc "Everything one task has cost so far (all its dispatches, all stages)."
+  @spec task_spent(integer()) :: float()
+  def task_spent(task_id) do
+    from(c in Factory.Tasks.Cycle,
+      join: d in assoc(c, :dispatches),
+      join: u in assoc(d, :usages),
+      where: c.task_id == ^task_id,
+      select: sum(u.cost_usd)
+    )
+    |> Repo.one()
+    |> to_float()
+  end
+
+  @doc """
+  The costs of the given tasks that are `done` now — the round's own measurement, used before
+  falling back to the project history.
+  """
+  @spec done_costs_of([{integer(), number()}]) :: [float()]
+  def done_costs_of([]), do: []
+
+  def done_costs_of(spend_by_task) do
+    ids = Enum.map(spend_by_task, &elem(&1, 0))
+    done = from(t in Task, where: t.id in ^ids and t.status == :done, select: t.id) |> Repo.all()
+
+    for {id, spent} <- spend_by_task, id in done, do: spent / 1
+  end
+
+  @doc """
+  Checks whether a task may be dispatched AGAIN. The cap is the smaller of the fraction of the
+  autopilot's spend cap and 10 times the project's mean task cost (fraction only when there is
+  no history). Without an enabled autopilot there is no declared cap, so nothing is checked.
+  Asked only BEFORE launching; it never touches a dispatch in flight.
+  """
+  @spec check_redispatch(Task.t()) :: Budget.decision()
+  def check_redispatch(%Task{} = task) do
+    case autopilot_state(task.project_id) do
+      %{enabled?: true, spend_cap: cap} ->
+        mean =
+          case done_task_costs(task.project_id) do
+            [] -> nil
+            costs -> Budget.estimate_next_task(costs)
+          end
+
+        Budget.check_task(task_spent(task.id), Budget.redispatch_cap(cap, mean))
+
+      _no_cap ->
+        :ok
+    end
+  end
+
+  defp autopilot_state(project_id) do
+    case GenServer.whereis(Server.name(project_id)) do
+      nil -> nil
+      pid -> Server.state(pid)
+    end
+  catch
+    :exit, _ -> nil
+  end
+
+  defp to_float(nil), do: 0.0
+  defp to_float(%Decimal{} = d), do: Decimal.to_float(d)
+  defp to_float(n), do: n / 1
+end
