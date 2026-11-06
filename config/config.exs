@@ -46,6 +46,14 @@ config :factory, Oban,
   plugins: [Factory.Queue.Rescue],
   queues: [builder: max_builders, verifier: 1, reviewer: 1]
 
+# Concrete model per role and ladder tier (`Factory.Rework.Ladder` says only base/reinforced).
+# Only the builder escalates; verifier and reviewer keep their own model.
+config :factory, :models, %{
+  builder: %{base: "sonnet-5", reinforced: "opus-5"},
+  verifier: %{base: "sonnet-5", reinforced: "sonnet-5"},
+  reviewer: %{base: "sonnet-5", reinforced: "sonnet-5"}
+}
+
 # Configure LiveView
 config :phoenix_live_view,
   # the attribute set on all root tags. Used for Phoenix.LiveView.ColocatedCSS.
