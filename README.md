@@ -62,12 +62,15 @@ to run again: it only redoes what is missing.
 
 ### By hand
 
-Requires PostgreSQL on `127.0.0.1:5432`. The `pg_dump`/`pg_restore` location is set with
-`FACTORY_PG_BIN` (default `C:/pgsql/18/bin`).
+Requires PostgreSQL 18 on `127.0.0.1:5432`. Paths come from `FACTORY_PG_BIN` and `FACTORY_PG_DATA`
+(defaults above).
 
 ```
-mix setup          # dependencies, database and assets
-mix phx.server     # http://localhost:4000  (/board, /projects/new, /console)
+mix factory.db init    # once, on a new machine: creates the cluster
+mix factory.db start   # starts PostgreSQL on 127.0.0.1:5432
+mix setup              # dependencies, database and assets
+mix phx.server         # http://localhost:4000  (/board, /projects/new, /console)
+mix factory.db stop    # when done
 ```
 
 The project page runs the factory: the board in columns, the autopilot (enable it with a
@@ -101,6 +104,7 @@ provider and embedder are fakes.
 ## Other tasks
 
 - `mix factory.plan "<request>" --project <name>` — turn a request into tasks
+- `mix factory.db start | stop | status | init` — the local PostgreSQL cluster
 - `mix factory.backup` / `mix factory.restore --latest` — database dump and restore
 - `mix factory.map` — generate the dense project index
 - `mix factory.syntax <file>` — check a file's syntax without running it

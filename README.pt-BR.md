@@ -62,12 +62,15 @@ refaz o que falta.
 
 ### À mão
 
-Exige o PostgreSQL em `127.0.0.1:5432`. A pasta do `pg_dump`/`pg_restore` vem de
-`FACTORY_PG_BIN` (padrão `C:/pgsql/18/bin`).
+Exige o PostgreSQL 18 em `127.0.0.1:5432`. Os caminhos vêm de `FACTORY_PG_BIN` e `FACTORY_PG_DATA`
+(padrões acima).
 
 ```
-mix setup          # dependências, banco e assets
-mix phx.server     # http://localhost:4000  (/board, /projects/new, /console)
+mix factory.db init    # uma vez, em máquina nova: cria o cluster
+mix factory.db start   # sobe o PostgreSQL em 127.0.0.1:5432
+mix setup              # dependências, banco e assets
+mix phx.server         # http://localhost:4000  (/board, /projects/new, /console)
+mix factory.db stop    # ao terminar
 ```
 
 A página do projeto opera a fábrica: o quadro em colunas, o piloto automático (ligado com um teto
@@ -101,6 +104,7 @@ o embedder configurados são falsos.
 ## Outras tarefas
 
 - `mix factory.plan "<pedido>" --project <nome>` — transforma um pedido em tarefas
+- `mix factory.db start | stop | status | init` — o cluster PostgreSQL local
 - `mix factory.backup` / `mix factory.restore --latest` — dump e restauração do banco
 - `mix factory.map` — gera o índice denso do projeto
 - `mix factory.syntax <arquivo>` — confere a sintaxe de um arquivo sem rodá-lo
