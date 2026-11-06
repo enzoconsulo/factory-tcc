@@ -46,6 +46,7 @@ defmodule Factory.Queue.WorkerTest do
     def chat(request, opts) do
       if owner = Application.get_env(:factory, :test_controller) do
         send(owner, {:in_flight, AgentSupervisor.list()})
+        send(owner, {:requested, request})
       end
 
       case Application.get_env(:factory, :test_needle) do
@@ -530,6 +531,145 @@ defmodule Factory.Queue.WorkerTest do
 
       # Unlike the wall: the gate really judged and recorded a cycle.
       assert [_cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+    end
+  end
+
+  describe "execute/3 — the rework ladder reaches the dispatch" do
+    setup do
+      provider_before = Application.get_env(:factory, :provider)
+      Application.put_env(:factory, :provider, TestProvider)
+      Application.put_env(:factory, :test_controller, self())
+      Application.put_env(:factory, :test_mode, :respond)
+
+      on_exit(fn ->
+        if provider_before,
+          do: Application.put_env(:factory, :provider, provider_before),
+          else: Application.delete_env(:factory, :provider)
+
+        Application.delete_env(:factory, :test_controller)
+        Application.delete_env(:factory, :test_mode)
+      end)
+
+      :ok
+    end
+
+    # A task that already failed `attempts` times: back in `in_progress`, with the failed gate's
+    # cycle recorded the way `finish/4` records it.
+    defp failed_task!(project, attempts, report, attrs \\ %{}) do
+      task = task!(project, Map.merge(%{status: :in_progress, attempts: attempts}, attrs))
+
+      Repo.insert!(%Cycle{
+        task_id: task.id,
+        number: attempts,
+        role: "reviewer",
+        outcome: "failed",
+        report: report
+      })
+
+      task
+    end
+
+    defp builder_models(task_id) do
+      Repo.all(
+        from(d in Dispatch,
+          join: c in Cycle,
+          on: c.id == d.cycle_id,
+          where: c.task_id == ^task_id and c.role == "builder",
+          order_by: d.id,
+          select: d.model
+        )
+      )
+    end
+
+    test "the 1st dispatch uses the base model and the 2nd the reinforced one", %{
+      project: project
+    } do
+      first = task!(project, %{status: :ready})
+      assert :ok = Worker.execute(first.id, :builder)
+      assert_receive {:requested, %{model: "sonnet-5", max_turns: 30}}, 2_000
+      assert builder_models(first.id) == ["sonnet-5"]
+
+      second = failed_task!(project, 1, "[high] lib/a.ex:1 — x")
+      assert :ok = Worker.execute(second.id, :builder)
+      assert_receive {:requested, %{model: "opus-5"}}, 2_000
+      assert builder_models(second.id) == ["opus-5"]
+    end
+
+    test "the verifier and the reviewer keep their own model in a rework", %{project: project} do
+      task = failed_task!(project, 1, "x", %{status: :in_review})
+      assert :ok = Worker.execute(task.id, :reviewer)
+      assert_receive {:requested, %{model: "sonnet-5"}}, 2_000
+    end
+
+    test "the 3rd dispatch under the same specialist drops it for the generic builder", %{
+      project: project
+    } do
+      {:ok, specialist} =
+        Factory.Team.define(project.id, %{identifier: "front", name: "Front", prompt: "ui"})
+
+      keep = failed_task!(project, 1, "x", %{specialist_id: specialist.id})
+      assert :ok = Worker.execute(keep.id, :builder)
+      assert_receive {:requested, %{model: "opus-5"}}, 2_000
+      assert last_report(keep.id, "builder") =~ "escalate_model"
+      assert last_report(keep.id, "builder") =~ "Specialist: front"
+
+      switch = failed_task!(project, 2, "x", %{specialist_id: specialist.id})
+      assert :ok = Worker.execute(switch.id, :builder)
+      assert_receive {:requested, %{model: "opus-5"}}, 2_000
+      assert last_report(switch.id, "builder") =~ "switch_specialist"
+      assert last_report(switch.id, "builder") =~ "Specialist: none (generic builder)"
+    end
+
+    test "a low-severity finding with file and line gives an 8-turn rework focused on that file",
+         %{
+           project: project
+         } do
+      task = failed_task!(project, 1, "[low] lib/a.ex:42 — missing guard")
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert_receive {:requested, request}, 2_000
+      assert request.max_turns == 8
+      [%{content: message}] = request.messages
+      assert String.starts_with?(message, "<rework>")
+      assert message =~ "ONLY these files: lib/a.ex"
+      assert message =~ "[low] lib/a.ex:42"
+    end
+
+    test "a functional failure without findings gets the medium cap and the whole task", %{
+      project: project
+    } do
+      task = failed_task!(project, 1, "Role verifier: loop ended")
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert_receive {:requested, request}, 2_000
+      assert request.max_turns == 18
+      [%{content: message}] = request.messages
+      assert message =~ "Scope: the whole task"
+    end
+
+    test "round cap: the task leaves the round with no transition and no dispatch", %{
+      project: project
+    } do
+      task = failed_task!(project, 1, "x")
+
+      assert :ok = Worker.execute(task.id, :builder, dispatches_in_round: 12)
+
+      refute_received {:requested, _}
+      after_task = Repo.get!(TaskSchema, task.id)
+      assert after_task.status == :in_progress
+      assert after_task.attempts == 1
+      assert builder_models(task.id) == []
+    end
+
+    defp last_report(task_id, role) do
+      Repo.one(
+        from(c in Cycle,
+          where: c.task_id == ^task_id and c.role == ^role,
+          order_by: [desc: c.id],
+          limit: 1,
+          select: c.report
+        )
+      )
     end
   end
 
