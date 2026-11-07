@@ -77,6 +77,19 @@ defmodule Factory.Catalog.SelectionTest do
       assert Selection.for_task(["priv/static/app.css"], [], opts) == ["interface"]
     end
 
+    test "a .tsx, .css or .html area selects `interface` and `a11y-wcag` (html: only a11y)", %{
+      opts: opts,
+      directory: directory
+    } do
+      put(directory, "interface", "interface")
+      put(directory, "a11y-wcag", "a11y")
+
+      assert Selection.for_task(["assets/App.tsx"], [], opts) == ["interface", "a11y-wcag"]
+      assert Selection.for_task(["priv/static/app.css"], [], opts) == ["interface", "a11y-wcag"]
+      assert Selection.for_task(["public/index.html"], [], opts) == ["a11y-wcag"]
+      assert Selection.for_task(["assets/App.tsx"], ["interface"], opts) == ["a11y-wcag"]
+    end
+
     test "a migration area selects `sql-ecto`", %{opts: opts, directory: directory} do
       put(directory, "sql-ecto", "ecto")
       assert Selection.for_task(["priv/repo/migrations/1_x.exs"], [], opts) == ["sql-ecto"]

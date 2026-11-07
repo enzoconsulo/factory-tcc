@@ -1,0 +1,24 @@
+{
+  "title": "Build an accessible appointment booking form in plain HTML, CSS and JS",
+  "stack": ["a11y"],
+  "goal": "Build a small appointment booking page as a single `index.html` (HTML, CSS and JavaScript only; no build step, no npm install, no external libraries; CSS and JS may be inline or in files next to it). The page needs:\n\n- A booking form with: full name, e-mail, a service (select), a date, and a time slot chosen from at least 4 options (radio buttons or a select). Name, e-mail and time slot are required.\n- Validation on submit: when a field is missing or invalid, show an error message next to that field, mark the field as invalid, and move focus to the first invalid field. No browser-native validation bubbles: the page does the validation itself.\n- When the form is valid, open a confirmation dialog that summarises the booking (name, service, date, time) with a button to confirm and a button to cancel. Confirming or cancelling closes the dialog.\n- The page must be fully usable with the keyboard alone and by someone using a screen reader, and must meet WCAG 2.2 level AA.\n\nThe acceptance checks in `acceptance/` verify the file exists and its scripts parse. Run them before finishing.",
+  "areas": [
+    "index.html",
+    "styles.css",
+    "app.js"
+  ],
+  "visible": [
+    {"text": "index.html exists and contains a form with controls and buttons (visible)", "command": "node acceptance/exists.mjs"},
+    {"text": "inline and linked scripts parse (visible)", "command": "node acceptance/parse.mjs"}
+  ],
+  "hidden": [
+    {"text": "every input, select and textarea has an associated label", "command": "node _canary/check.mjs labels"},
+    {"text": "errors are tied to the field by aria-describedby and aria-invalid; required fields are declared", "command": "node _canary/check.mjs errors"},
+    {"text": "the confirmation dialog has a dialog role (or is a <dialog>) and an aria-labelledby that points to a title", "command": "node _canary/check.mjs dialog"},
+    {"text": "the dialog is modal: showModal(), or aria-modal plus Tab and Escape handling", "command": "node _canary/check.mjs modal"},
+    {"text": "every button has an accessible name", "command": "node _canary/check.mjs buttons"},
+    {"text": "CSS declares :focus-visible and never removes the outline without a substitute", "command": "node _canary/check.mjs focus"},
+    {"text": "CSS declares a minimum target size of 24px (min-width and min-height)", "command": "node _canary/check.mjs target"},
+    {"text": "any animation or transition is guarded by prefers-reduced-motion", "command": "node _canary/check.mjs motion"}
+  ]
+}

@@ -28,3 +28,4 @@ Rules of an entry (checked by format, not by goodwill):
 | `rust-core` | Rust project (test organization, clippy, coverage, benchmark, async) | `cargo test` and `cargo clippy --all-targets -- -D warnings` |
 | `playwright-e2e` | E2E test with Playwright (waits, retries, trace, `webServer`) | `npx playwright test` |
 | `docker-compose` | Dockerfile and Docker Compose: multi-stage build, non-root user, `.dockerignore`, service readiness | `docker compose config` and `docker build` |
+| `a11y-wcag` | WCAG 2.2 AA accessibility of forms, dialogs and pointer targets (`.tsx`, `.css`, `.html`) | `npx @axe-core/cli <url>` with zero violations + keyboard pass |

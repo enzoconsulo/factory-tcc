@@ -26,9 +26,10 @@ defmodule Factory.Catalog.Selection do
   @role_limit 2
   @role_prefix "role-"
 
-  # Glob -> entry id. The first rule whose glob matches some area wins.
+  # Glob -> entry id. Every rule that matches contributes; the cut is `@area_limit`.
   @area_rules [
     {["**/*.tsx", "**/*.css"], "interface"},
+    {["**/*.tsx", "**/*.css", "**/*.html"], "a11y-wcag"},
     {["priv/repo/migrations/**", "**/schema*.ex"], "sql-ecto"}
   ]
 
