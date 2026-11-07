@@ -73,6 +73,20 @@ defmodule Factory.Publishing.Git do
     end
   end
 
+  @doc """
+  The changed paths in the tree at `root` that sit INSIDE `paths` (a path equal to one of them,
+  or below one used as a directory): work in the declared areas that no commit holds yet.
+  """
+  @spec uncommitted(Path.t(), [path()]) :: {:ok, [path()]} | {:error, term()}
+  def uncommitted(root, paths) do
+    with {:ok, changed} <- changed_paths(root) do
+      areas = Enum.map(paths, &(&1 |> normalize() |> String.trim_trailing("/")))
+      {:ok, Enum.filter(changed, fn file -> Enum.any?(areas, &inside?(file, &1)) end)}
+    end
+  end
+
+  defp inside?(file, area), do: file == area or String.starts_with?(file, area <> "/")
+
   # Every changed path in the whole tree, normalised, unique and sorted.
   defp changed_paths(root) do
     # `--untracked-files=all`: otherwise a brand-new directory collapses to "?? lib/", which

@@ -10,6 +10,7 @@ defmodule Factory.Tasks.StateMachine do
       backlog     -> ready        (every dependency done)
       ready       -> in_progress  (dispatched to the builder)
       in_progress -> in_testing   (builder finished)
+      in_progress -> in_progress  (builder's commit refused: nothing was delivered)
       in_testing  -> in_review    (verifier approved)
       in_testing  -> in_progress  (verifier rejected)
       in_review   -> done         (reviewer approved)
@@ -33,7 +34,7 @@ defmodule Factory.Tasks.StateMachine do
   @transitions %{
     backlog: [:ready, :blocked, :cancelled],
     ready: [:in_progress, :blocked, :cancelled],
-    in_progress: [:in_testing, :blocked, :cancelled],
+    in_progress: [:in_testing, :in_progress, :blocked, :cancelled],
     in_testing: [:in_review, :in_progress, :blocked, :cancelled],
     in_review: [:done, :in_progress, :blocked, :cancelled],
     done: [],

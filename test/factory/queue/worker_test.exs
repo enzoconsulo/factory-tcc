@@ -43,6 +43,7 @@ defmodule Factory.Queue.WorkerTest do
   alias Factory.Tasks.Usage
   alias Factory.Tools.Command
   alias Factory.Tools.ReportResult
+  alias Mix.Tasks.Factory.Plan, as: PlanTask
 
   # Test provider: runs INSIDE the agent process, so it snapshots the Registry before
   # answering — or hangs, when the test wants to kill it in flight. Delegates response
@@ -683,7 +684,7 @@ defmodule Factory.Queue.WorkerTest do
     end
 
     @tag :capture_log
-    test "a change outside the areas refuses the commit, but the task goes on with the refusal and the paths in the report" do
+    test "a change outside the areas refuses the commit and the task goes BACK to the builder with the motive" do
       root = git_root!()
       write(root, "lib/a.ex", "declared")
 
@@ -696,12 +697,91 @@ defmodule Factory.Queue.WorkerTest do
 
       assert :ok = Worker.execute(task.id, :builder)
 
-      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+      # Not delivered: never reaches testing, counts an attempt and the builder is enqueued.
+      reloaded = Repo.get!(TaskSchema, task.id)
+      assert reloaded.status == :in_progress
+      assert reloaded.attempts == 2
       assert {:ok, %{code: 128}} = git(root, ["rev-parse", "HEAD"])
 
       assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
-      assert cycle.report =~ "Commit refused"
-      assert cycle.report =~ "lib/outside.ex"
+      assert cycle.outcome == "commit_refused"
+      assert cycle.report =~ "commit refused: changes outside the task's areas: lib/outside.ex"
+      assert_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    @tag :capture_log
+    test "a refused commit on the last attempt blocks the task instead of sending it back" do
+      root = git_root!()
+      write(root, "lib/a.ex", "declared")
+      write(root, "lib/outside.ex", "outside the area")
+
+      project = project_at!(root)
+      task = task!(project, %{status: :in_progress, attempts: 3, code: "T-205", title: "stuck"})
+      area!(task, "lib/a.ex")
+
+      Application.put_env(:factory, :test_mode, :respond)
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert Repo.get!(TaskSchema, task.id).status in [:blocked, :cancelled]
+      refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    test "with __pycache__ generated and the initial .gitignore, the commit passes" do
+      root = git_root!()
+      write(root, ".gitignore", PlanTask.default_gitignore())
+      {:ok, _} = git(root, ["add", "--", ".gitignore"])
+      {:ok, _} = git(root, ["commit", "-m", "init"])
+      write(root, "lib/a.ex", "code")
+      write(root, "lib/__pycache__/x.pyc", "bytecode")
+
+      project = project_at!(root)
+      task = task!(project, %{status: :ready, code: "T-206", title: "with cache"})
+      area!(task, "lib/a.ex")
+
+      Application.put_env(:factory, :test_mode, :respond)
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+      assert last_commit_subject(root) == "T-206: with cache"
+    end
+
+    @tag :capture_log
+    test "the REVIEWER does not take a task to done while its areas hold uncommitted work" do
+      root = git_root!()
+      write(root, "lib/a.ex", "loose work, never committed")
+
+      project = project_at!(root)
+      task = task!(project, %{status: :in_review, code: "T-207", title: "loose"})
+      area!(task, "lib/a.ex")
+
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(
+              blocks: [
+                %{
+                  type: :tool_use,
+                  id: "1",
+                  name: "report_result",
+                  arguments: %{"summary" => "[conformance] conforming"}
+                }
+              ],
+              stop_reason: :tool_use
+            ),
+            Fake.response()
+          ]
+        )
+
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.outcome == "uncommitted_work"
+      assert cycle.report =~ "lib/a.ex"
     end
 
     @tag :capture_log

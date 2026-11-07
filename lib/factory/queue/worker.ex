@@ -530,11 +530,20 @@ defmodule Factory.Queue.Worker do
     {to, gate_reason, gate_report} = judge(role, task, summary)
 
     # Only the builder commits, BEFORE `dispatch/3` applies the transition below.
-    {commit_report, leaked?} = commit_for(role, task)
+    {commit_report, commit_status} = commit_for(role, task)
+    leaked? = commit_status == :leaked
 
     # A secret in the work BLOCKS the task (never the testing queue): a human must remove it,
-    # and a replan would only re-split work that is not too big.
-    {to, gate_reason} = if leaked?, do: {:blocked, :secrets_found}, else: {to, gate_reason}
+    # and a replan would only re-split work that is not too big. A refused commit (changes
+    # outside the areas) is a rejection of the builder: the work is not delivered, so the task
+    # takes the same ladder as any rework (counts an attempt, blocks once exhausted).
+    {to, gate_reason} =
+      case commit_status do
+        :leaked -> {:blocked, :secrets_found}
+        :refused -> {if_approved(false, :in_testing, task), :commit_refused}
+        :ok -> {to, gate_reason}
+      end
+
     outcome = to_string(gate_reason)
 
     opts = [
@@ -804,7 +813,27 @@ defmodule Factory.Queue.Worker do
       )
 
     verdict = Reviewer.judge(conformance, findings)
-    {if_approved(verdict.approved, :done, task), verdict.reason, warnings_text(verdict)}
+
+    # Approval only closes a task whose work is committed: HEAD holds it, or there was nothing
+    # left to commit. Work still loose in the areas goes back to the builder.
+    case if(verdict.approved, do: uncommitted_areas(task), else: []) do
+      [] ->
+        {if_approved(verdict.approved, :done, task), verdict.reason, warnings_text(verdict)}
+
+      loose ->
+        {if_approved(false, :done, task), :uncommitted_work,
+         "Not done: the work is not committed (changes in the task's areas): " <>
+           Enum.join(loose, ", ")}
+    end
+  end
+
+  # Loose changes inside the task's areas. A repository that cannot be read does not block: it
+  # is the infrastructure, not the work (the same rule as the commit itself).
+  defp uncommitted_areas(task) do
+    case Git.uncommitted(task.project.path, Enum.map(task.areas, & &1.path)) do
+      {:ok, loose} -> loose
+      _ -> []
+    end
   end
 
   # `:criterion_unrunnable` stops the task at once (reworking cannot fix a criterion; the worker
@@ -1004,7 +1033,8 @@ defmodule Factory.Queue.Worker do
             inspect(outside)
         )
 
-        "Commit refused: changes outside the task's `areas`: " <> Enum.join(outside, ", ")
+        {:refused,
+         "commit refused: changes outside the task's areas: " <> Enum.join(outside, ", ")}
 
       {:error, {:secrets, findings}} ->
         {:secrets, secrets_text(task, findings)}
@@ -1031,12 +1061,13 @@ defmodule Factory.Queue.Worker do
 
   defp commit_for(:builder, task) do
     case commit_areas(task) do
-      {:secrets, text} -> {text, true}
-      text -> {text, false}
+      {:secrets, text} -> {text, :leaked}
+      {:refused, text} -> {text, :refused}
+      text -> {text, :ok}
     end
   end
 
-  defp commit_for(_role, _task), do: {nil, false}
+  defp commit_for(_role, _task), do: {nil, :ok}
 
   # Where and which kind — never the value, which must not reach the database or the logs.
   defp secrets_text(task, findings) do
