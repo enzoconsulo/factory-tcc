@@ -1,5 +1,5 @@
 defmodule Factory.Canary.VerdictTest do
-  @moduledoc "The D-036 rule, pure: retire only without a score gain AND without a 30% criterion."
+  @moduledoc "The D-036 rule, pure: retire only when the score drops AND no criterion gained 30%; a tie keeps."
 
   use ExUnit.Case, async: true
 
@@ -15,11 +15,18 @@ defmodule Factory.Canary.VerdictTest do
     }
   end
 
-  test "a tie in score and in every criterion retires the entry" do
+  test "a tie in score and in every criterion keeps the entry" do
     same = arm(0.5, [{"a", 5, 10}, {"b", 5, 10}])
 
-    assert {:retire, reason} = Verdict.decide(same, same)
-    assert reason =~ "no gain"
+    assert {:keep, reason} = Verdict.decide(same, same)
+    assert reason =~ "tie"
+  end
+
+  test "a lower score without a 30% criterion retires the entry" do
+    assert {:retire, reason} =
+             Verdict.decide(arm(0.4, [{"a", 4, 10}]), arm(0.6, [{"a", 6, 10}]))
+
+    assert reason =~ "worse with the entry"
   end
 
   test "a higher mean score keeps the entry, citing both scores" do
@@ -37,9 +44,9 @@ defmodule Factory.Canary.VerdictTest do
     assert reason =~ "a (WITH 3/10 x WITHOUT 0/10)"
   end
 
-  test "a gain of 2 of 10 runs is not enough" do
+  test "a gain of 2 of 10 runs is not enough to offset a lower score" do
     assert {:retire, _} =
-             Verdict.decide(arm(0.4, [{"a", 2, 10}]), arm(0.4, [{"a", 0, 10}]))
+             Verdict.decide(arm(0.3, [{"a", 2, 10}]), arm(0.4, [{"a", 0, 10}]))
   end
 
   test "the threshold is exact: 7/10 against 4/10 is a 30% gain, with no float rounding" do
@@ -56,6 +63,6 @@ defmodule Factory.Canary.VerdictTest do
 
   test "a criterion missing in an arm counts as zero there" do
     assert {:keep, _} = Verdict.decide(arm(0.3, [{"a", 4, 10}]), arm(0.3, []))
-    assert {:retire, _} = Verdict.decide(arm(0.3, []), arm(0.3, [{"a", 4, 10}]))
+    assert {:retire, _} = Verdict.decide(arm(0.2, []), arm(0.3, [{"a", 4, 10}]))
   end
 end

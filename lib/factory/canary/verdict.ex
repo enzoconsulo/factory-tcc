@@ -4,9 +4,11 @@ defmodule Factory.Canary.Verdict do
 
   An arm is `%{mean_score: float, criteria: [%{text: String.t(), passed: integer, runs: integer}]}`
   (what `Factory.Canary.summarize/1` produces). `decide/2` answers `{:retire, reason}` ONLY when
-  the mean score WITH the entry is not greater than WITHOUT it AND no criterion gained 30% or
-  more of the runs (passed WITH minus passed WITHOUT, as a fraction of the runs). Otherwise it
-  answers `{:keep, reason}`, naming the criterion with the largest gain, or the two scores.
+  the entry HURTS: the mean score WITH it is lower than WITHOUT it AND no criterion gained 30% or
+  more of the runs (passed WITH minus passed WITHOUT, as a fraction of the runs). A tie keeps the
+  entry: it costs a few hundred tokens and may help where the canary does not look (FAB-707.17,
+  lote 2). Otherwise `{:keep, reason}`, naming the criterion with the largest gain, the two
+  scores, or the tie.
 
   The gain is compared with integers (no float rounding at exactly 30%).
   """
@@ -24,9 +26,14 @@ defmodule Factory.Canary.Verdict do
          "mean score is higher with the entry: WITH #{format(with_arm.mean_score)} x " <>
            "WITHOUT #{format(without_arm.mean_score)}"}
 
+      with_arm.mean_score == without_arm.mean_score ->
+        {:keep,
+         "tie, kept (no measured gain, no harm): mean score WITH #{format(with_arm.mean_score)} x " <>
+           "WITHOUT #{format(without_arm.mean_score)}"}
+
       true ->
         {:retire,
-         "no gain: mean score WITH #{format(with_arm.mean_score)} x " <>
+         "worse with the entry: mean score WITH #{format(with_arm.mean_score)} x " <>
            "WITHOUT #{format(without_arm.mean_score)}, and no criterion gained 30%"}
     end
   end
