@@ -13,7 +13,10 @@ defmodule Factory.Canary.Planner do
   `"plan_covers"` item of `canary.json` (alternatives separated by `|`) appears in the text of
   the plan. `"plan_requires"` switches on the stricter checks: `concrete_criteria` (a criterion
   with a number or quoted value AND an allowlisted command in 80% of the tasks) and
-  `persona_before_ui` (a persona/journey task that every UI task depends on, transitively). The write runs inside a transaction that is rolled back, so the canary leaves
+  `persona_before_ui` (a persona/journey task that every UI task depends on, transitively),
+  `invariant_proof` (a criterion that repeats an action and expects refusal, with a command),
+  `edge_criteria` (error/edge criteria with a command in at least 2 tasks) and `boundary_proof`
+  (a criterion that acts as the wrong actor and expects refusal, with a command). The write runs inside a transaction that is rolled back, so the canary leaves
   nothing in the database (it does need the database, like any `Factory.Planner` call).
   """
 
@@ -25,6 +28,10 @@ defmodule Factory.Canary.Planner do
   @min_fraction 0.8
   @range 1..12
   @persona ~r/persona|journey|user flow/
+  @repeat ~r/(twice|second|again|same|duplicate|overlap|already|concurrent|simultaneous)/
+  @refusal ~r/(reject|refus|den(y|ied)|403|401|forbidden|409|422|conflict|taken|error|fail|not allowed|unavailable)/
+  @edge ~r/(past|empty|blank|invalid|missing|unknown|not found|404|expired|zero|negative|maximum|too long|cancelled twice|already cancelled)/
+  @actor ~r/(another user|other user|not the owner|wrong user|unauthori[sz]ed|forbidden|403|401|anonymous|without permission|non-admin)/
   @ui ~r/\b(ui|screen|page|form|template|liveview|html|component|view)\b/
 
   @doc "One execution: `%{outcome, criteria: [{check text, passed?}], ...}` (shape of `Factory.Canary`)."
@@ -103,6 +110,28 @@ defmodule Factory.Canary.Planner do
   defp require_text("persona_before_ui"),
     do: "a persona/journey task exists and every UI task depends on it"
 
+  defp require_text("invariant_proof"),
+    do:
+      "a criterion tries to break an invariant (repeated action) and expects refusal, with a command"
+
+  defp require_text("edge_criteria"),
+    do: "edge or error cases are criteria of their own, with a command, in at least 2 tasks"
+
+  defp require_text("boundary_proof"),
+    do: "a criterion acts as the wrong actor and expects refusal, with a command"
+
+  defp requirement?("invariant_proof", tasks),
+    do: any_criterion?(tasks, &(Regex.match?(@repeat, &1) and Regex.match?(@refusal, &1)))
+
+  defp requirement?("boundary_proof", tasks),
+    do: any_criterion?(tasks, &(Regex.match?(@actor, &1) and Regex.match?(@refusal, &1)))
+
+  defp requirement?("edge_criteria", tasks) do
+    Enum.count(tasks, fn task ->
+      Enum.any?(task.criteria, &(command_ok?(&1) and Regex.match?(@edge, down(&1.text))))
+    end) >= 2
+  end
+
   defp requirement?("concrete_criteria", tasks) do
     fraction(tasks, fn task ->
       Enum.any?(task.criteria, fn c ->
@@ -127,6 +156,15 @@ defmodule Factory.Canary.Planner do
       if dep in acc, do: acc, else: ancestors(dep, deps, [dep | acc])
     end)
   end
+
+  defp any_criterion?(tasks, fun),
+    do:
+      Enum.any?(tasks, fn task ->
+        Enum.any?(task.criteria, &(command_ok?(&1) and fun.(down(&1.text))))
+      end)
+
+  defp command_ok?(criterion), do: match?({:ok, _}, Allowlist.check(criterion.command))
+  defp down(text), do: String.downcase(text || "")
 
   defp head_text(task), do: String.downcase(task.title <> " " <> task.goal)
 

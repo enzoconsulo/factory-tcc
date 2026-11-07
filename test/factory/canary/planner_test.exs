@@ -159,6 +159,43 @@ defmodule Factory.Canary.PlannerTest do
     end
   end
 
+  describe "invariant_proof, edge_criteria and boundary_proof (FAB-707.17)" do
+    defp crit(id, text, command \\ "mix test"),
+      do: %{
+        id: id,
+        title: "t#{id}",
+        goal: "",
+        context: "",
+        areas: [%{path: "lib/a.ex"}],
+        criteria: [%{text: text, command: command}],
+        dependencies: []
+      }
+
+    defp ok?(tasks, req),
+      do: tasks |> Canary.Planner.checks([], [req]) |> List.last() |> elem(1)
+
+    test "invariant_proof needs a repeated action refused, with an allowlisted command" do
+      assert ok?([crit(1, "booking the same court twice returns 409")], "invariant_proof")
+      refute ok?([crit(1, "booking a court returns 201")], "invariant_proof")
+
+      refute ok?(
+               [crit(1, "booking the same court twice returns 409", "rm -rf x")],
+               "invariant_proof"
+             )
+    end
+
+    test "edge_criteria needs edge cases in at least two tasks" do
+      edge = [crit(1, "a past date is rejected"), crit(2, "an unknown id returns 404")]
+      assert ok?(edge, "edge_criteria")
+      refute ok?([crit(1, "a past date is rejected"), crit(2, "lists courts")], "edge_criteria")
+    end
+
+    test "boundary_proof needs the wrong actor refused" do
+      assert ok?([crit(1, "another user cancelling it gets 403")], "boundary_proof")
+      refute ok?([crit(1, "the owner cancels it and gets 200")], "boundary_proof")
+    end
+  end
+
   # Plain maps shaped like the preloaded tasks (a nil command cannot go through the planner).
   defp persisted(tasks) do
     Enum.map(tasks, fn t ->
