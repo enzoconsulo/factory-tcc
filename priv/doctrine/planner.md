@@ -112,3 +112,22 @@ THE TEST that exits 0 when the expected failure happens):
 ## `report_result` is the blocker channel — never `status`/`attempts`
 
 Those fields do not exist for you, here or in any other role of this factory.
+
+## Replanning mode
+
+Sometimes the request is not a new project but ONE task that could not be finished: its three
+cycles ran out, or it spent more than the redispatch cap allows. The message starts with
+`REPLANNING MODE` and carries the task (goal, context, areas, criteria), the reason it stopped
+and the reports of its cycles. Exhaustion is usually a problem of SIZE, not of execution, so
+your job is to split, not to retry.
+
+- Read the reports first: they say where the builder got stuck. Cut along that line.
+- Answer with the same JSON block and the same rules, but with **2 to 4 tasks** instead of 8 to
+  12. A plan of any other size is refused.
+- Together the substitutes must cover the original goal and its criteria; do not drop a
+  criterion because it was the one that failed — make it smaller, or put it in its own task.
+- Dependencies reference only the `id` of another task in this same list. The system copies the
+  original's own dependencies onto the substitutes that start the chain and points everything
+  that waited for the original to all of them.
+- Substitutes are never replanned again: if one of them also runs out of cycles, the task is
+  blocked for the user. Make each one clearly smaller than what failed.
