@@ -13,6 +13,7 @@ same entry is chosen with `--dir`.
 | `interface` | `interface` | shipments admin page |
 | `react-typescript` | `react-typescript` | team activity feed |
 | `python-fastapi` | `python-fastapi` | members API |
+| `python-fastapi` | `python-fastapi-2` (`--dir`) | tool library API |
 | `python-pytest` | `python-pytest` | test suite for a CSV report CLI |
 
 Every seed has a neutral client request (`goal`), 1-2 visible checks and 8-10 hidden, static,
