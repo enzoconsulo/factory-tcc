@@ -52,6 +52,7 @@ defmodule Factory.Dispatch do
 
   require Logger
 
+  alias Factory.Catalog.Levers
   alias Factory.Catalog.Selection
   alias Factory.Index.CodeMap
   alias Factory.Memory.Context
@@ -90,7 +91,15 @@ defmodule Factory.Dispatch do
         prefix =
           Prefix.build(model,
             tools: tools,
-            doctrine: doctrine(task, role, role_text, project_ids, opts),
+            doctrine:
+              doctrine(
+                task,
+                role,
+                role_text,
+                project_ids,
+                project_ids ++ List.wrap(task_id),
+                opts
+              ),
             index: index(task),
             task: knowledge_before(task_band(task), task_id, opts)
           )
@@ -155,14 +164,14 @@ defmodule Factory.Dispatch do
     end
   end
 
-  defp doctrine(task, role, role_text, project_ids, opts) do
+  defp doctrine(task, role, role_text, project_ids, injected, opts) do
     reference = task.specialist && task.specialist.identifier
     active = List.wrap(task.specialist)
 
     role
     |> Resolution.resolve(reference, active)
     |> Resolution.doctrine(role_text)
-    |> append_block(index_block(opts))
+    |> append_block(index_block(injected, opts))
     |> append_block(profile_block(task, opts))
     |> append_block(knowledge_block(project_ids, opts))
   end
@@ -170,20 +179,49 @@ defmodule Factory.Dispatch do
   # The catalog index: one line per active entry, ordered by id, identical bytes for the same
   # catalog directory. It goes BEFORE the per-project blocks so the stable part of the cached
   # prefix is as long as possible. `opts[:index]: :none` disables it.
-  defp index_block(opts) do
+  defp index_block(injected, opts) do
     with :default <- Keyword.get(opts, :index, :default),
          [_ | _] = summaries <- Factory.Catalog.summaries(opts) do
-      lines = Enum.map(summaries, fn {id, summary} -> "- `#{id}`: #{summary}" end)
-
-      header =
-        "Specialist notes you can read on demand: call the `catalog` tool with an id to get " <>
-          "the entry body. Entries already injected into this prompt need not be requested. " <>
-          "Request one only when the task needs it."
-
-      Enum.join(["<catalog-index>", header] ++ lines ++ ["</catalog-index>"], "\n")
+      if Levers.on?(:l1, opts),
+        do: trigger_index(summaries, injected),
+        else: plain_index(summaries)
     else
       _ -> nil
     end
+  end
+
+  # Lever L1 (FAB-707.23): the index as a trigger. Only the entries NOT injected in this
+  # dispatch (the body of the others is already in the prompt), each line saying WHEN to call
+  # the tool. Same injected set, same bytes. Every entry injected: no block at all.
+  defp trigger_index(summaries, injected) do
+    case Enum.reject(summaries, fn {id, _} -> id in injected end) do
+      [] ->
+        nil
+
+      pending ->
+        lines =
+          Enum.map(pending, fn {id, summary} ->
+            "- `#{id}` — Use when working on #{summary}"
+          end)
+
+        header =
+          "Specialist notes NOT in this prompt. When the task or a file you are about to " <>
+            "change matches a line below, call the `catalog` tool with its id BEFORE changing " <>
+            "anything and follow what it returns."
+
+        Enum.join(["<catalog-index>", header] ++ lines ++ ["</catalog-index>"], "\n")
+    end
+  end
+
+  defp plain_index(summaries) do
+    lines = Enum.map(summaries, fn {id, summary} -> "- `#{id}`: #{summary}" end)
+
+    header =
+      "Specialist notes you can read on demand: call the `catalog` tool with an id to get " <>
+        "the entry body. Entries already injected into this prompt need not be requested. " <>
+        "Request one only when the task needs it."
+
+    Enum.join(["<catalog-index>", header] ++ lines ++ ["</catalog-index>"], "\n")
   end
 
   defp profile_block(task, opts) do
