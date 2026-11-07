@@ -7,6 +7,7 @@ reviewed: 2026-11-07
 remove-when: "plans written with and without this entry show the same share of criteria with a concrete value and a command, and the same edge and error criteria"
 proof: "each story's criteria are rows of a table: situation, value, command; the command runs and fails when the behaviour is removed"
 labels: role-planner
+retired: yes
 ---
 
 ## Scope
