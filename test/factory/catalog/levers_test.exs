@@ -52,15 +52,21 @@ defmodule Factory.Catalog.LeversTest do
 
   describe "Selection.for_path/3" do
     test "an area glob matches the path, active entries only" do
-      assert Selection.for_path("src/App.tsx", []) == ["interface"]
-      assert Selection.for_path("./src/App.tsx", []) == ["interface"]
+      assert Selection.for_path("src/App.tsx", []) == ["interface", "a11y-wcag"]
+      assert Selection.for_path("./src/App.tsx", []) == ["interface", "a11y-wcag"]
       assert Selection.for_path("priv/repo/migrations/1_x.exs", []) == ["sql-ecto"]
       assert Selection.for_path("src/x.js", []) == []
     end
 
     test "the project stack brings the entries whose labels intersect it" do
       assert Selection.for_path("src/x.js", ["node"]) == ["node-core"]
-      assert Selection.for_path("src/App.tsx", ["node"]) == ["interface", "node-core"]
+
+      assert Selection.for_path("src/App.tsx", ["node"]) == [
+               "interface",
+               "a11y-wcag",
+               "node-core"
+             ]
+
       assert Selection.for_path("src/x.js", ["no-such-label"]) == []
     end
   end

@@ -95,7 +95,7 @@ defmodule Factory.StackTest do
     end
 
     # Area entries and the audit are injected by task area or milestone, not by stack label.
-    @not_by_stack ~w(interface sql-ecto security-audit)
+    @not_by_stack ~w(a11y-wcag interface sql-ecto security-audit)
 
     test "every entry that is injected by stack has a label the stack can emit" do
       reachable = Stack.reachable_labels()
