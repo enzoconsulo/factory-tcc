@@ -11,8 +11,10 @@ defmodule Factory.Canary.Planner do
   carry a command criterion the allowlist accepts (the sensor of FAB-407.10), the task count is
   in 1..12, the dependencies point at existing tasks and have no cycle, and each
   `"plan_covers"` item of `canary.json` (alternatives separated by `|`) appears in the text of
-  the plan. `"plan_requires"` switches on the stricter checks: `concrete_criteria` (a criterion
-  with a number or quoted value AND an allowlisted command in 80% of the tasks) and
+  the plan. `"plan_requires"` switches on the stricter checks: `concrete_criteria` (in at least
+  60% of the tasks a criterion with an allowlisted command AND concrete data: a number, a
+  quoted/backticked value or an input -> output example in its text, or a number/quoted value
+  in the arguments of its command; "works correctly" never counts) and
   `persona_before_ui` (a persona/journey task that every UI task depends on, transitively),
   `invariant_proof` (a criterion that repeats an action and expects refusal, with a command),
   `edge_criteria` (error/edge criteria with a command in at least 2 tasks) and `boundary_proof`
@@ -26,6 +28,7 @@ defmodule Factory.Canary.Planner do
   alias Factory.Repo
 
   @min_fraction 0.8
+  @concrete_fraction 0.6
   @range 1..12
   @persona ~r/persona|journey|user flow/
   @repeat ~r/(twice|second|again|same|duplicate|overlap|already|concurrent|simultaneous)/
@@ -57,7 +60,11 @@ defmodule Factory.Canary.Planner do
               |> Repo.insert!()
 
             {outcome, tasks} =
-              case Planner.plan(spec["goal"], project, plan_opts) do
+              case Planner.plan(
+                     spec["goal"],
+                     project,
+                     plan_opts ++ [on_invalid: dump_fun(spec, opts)]
+                   ) do
                 {:ok, %{tasks: tasks}} ->
                   {:planned, Repo.preload(tasks, [:areas, :criteria, :dependencies])}
 
@@ -82,6 +89,30 @@ defmodule Factory.Canary.Planner do
       }
     after
       File.rm_rf(root)
+    end
+  end
+
+  # When the plan is refused, the RAW answer and the reason go to
+  # `<dir>/canary-invalid-<id>-<timestamp>.txt` (`:invalid_dir`, default the tmp dir) and the path
+  # is printed to stderr: an invalid plan zeroes every criterion, so it must be diagnosable.
+  defp dump_fun(spec, opts) do
+    dir = Keyword.get(opts, :invalid_dir, System.tmp_dir!())
+    id = spec["dir"] |> to_string() |> Path.basename()
+
+    fn raw, reason ->
+      stamp = System.os_time(:millisecond)
+
+      path =
+        Path.join(dir, "canary-invalid-#{id}-#{stamp}-#{System.unique_integer([:positive])}.txt")
+
+      reason_text = inspect(reason, limit: :infinity, printable_limit: :infinity)
+      _ = File.mkdir_p(dir)
+      _ = File.write(path, "reason: #{reason_text}
+
+--- raw response ---
+#{raw}
+")
+      IO.puts(:stderr, "canary: invalid plan dumped to #{path}")
     end
   end
 
@@ -134,10 +165,8 @@ defmodule Factory.Canary.Planner do
 
   defp requirement?("concrete_criteria", tasks) do
     fraction(tasks, fn task ->
-      Enum.any?(task.criteria, fn c ->
-        Regex.match?(~r/\d|["'`]/, c.text || "") and match?({:ok, _}, Allowlist.check(c.command))
-      end)
-    end) >= @min_fraction
+      Enum.any?(task.criteria, &(command_ok?(&1) and concrete?(&1)))
+    end) >= @concrete_fraction
   end
 
   defp requirement?("persona_before_ui", tasks) do
@@ -162,6 +191,15 @@ defmodule Factory.Canary.Planner do
       Enum.any?(tasks, fn task ->
         Enum.any?(task.criteria, &(command_ok?(&1) and fun.(down(&1.text))))
       end)
+
+  # Data in the text, or a literal in the command's arguments (the runner itself and path
+  # digits such as `python3` / `test_2.py` do not count).
+  defp concrete?(criterion) do
+    args = criterion.command |> to_string() |> String.split(~r/\s+/, parts: 2) |> Enum.at(1, "")
+
+    Regex.match?(~r/\d|["'`]|->|=>|→/u, criterion.text || "") or
+      Regex.match?(~r/["']|(?<![\w.\/-])\d+(?![\w])/, args)
+  end
 
   defp command_ok?(criterion), do: match?({:ok, _}, Allowlist.check(criterion.command))
   defp down(text), do: String.downcase(text || "")

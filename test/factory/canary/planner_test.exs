@@ -94,6 +94,34 @@ defmodule Factory.Canary.PlannerTest do
     assert report.arms.with.mean_score == 0.0
   end
 
+  test "an invalid plan dumps the raw answer and the reason, and prints the path" do
+    dir = Path.expand("canary-dump-#{System.unique_integer([:positive])}", System.tmp_dir!())
+    on_exit(fn -> File.rm_rf(dir) end)
+    bad = Fake.response(blocks: [%{type: :text, text: "```json
+{not json
+```"}])
+
+    {:ok, needle} = Fake.start(script: [bad, bad])
+
+    err =
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        Canary.run("node-core", 1,
+          dir: @dir,
+          needle: needle,
+          catalog: "priv/specialists",
+          invalid_dir: dir
+        )
+      end)
+
+    files = Path.wildcard(Path.join(dir, "canary-invalid-planner-scheduling-*.txt"))
+    assert length(files) == 2
+    [file | _] = files
+    assert err =~ Path.basename(file)
+    body = File.read!(file)
+    assert body =~ "invalid_json"
+    assert body =~ "{not json"
+  end
+
   test "commands the allowlist refuses lower the executable-criteria check" do
     tasks = Enum.map(1..8, &task_json(&1, command: nil))
     checks = Canary.Planner.checks(persisted(tasks), [])
@@ -156,6 +184,49 @@ defmodule Factory.Canary.PlannerTest do
 
       assert verdict([t(1, "a", [])], ["concrete_criteria"], text)
       refute verdict([t(1, "a", [], "it works")], ["concrete_criteria"], text)
+    end
+
+    test "concrete_criteria accepts realistic concrete plans and still rejects vague ones" do
+      text =
+        "most tasks have a criterion with concrete data (a number or a quoted value) and a command"
+
+      concrete = fn id, crit_text, command ->
+        %{t(id, "task #{id}", [], crit_text) | criteria: [%{text: crit_text, command: command}]}
+      end
+
+      good = [
+        concrete.(1, "booking at 22:00 is refused with 409", "node --test test/x.test.js"),
+        concrete.(2, "GET /courts -> 200 with 6 courts", "node --test test/y.test.js"),
+        concrete.(
+          3,
+          "cancel by id returns the booking as `cancelled`",
+          "mix test test/c_test.exs"
+        ),
+        concrete.(4, "the seed data loads", ~s(mix test --only tag:"seed")),
+        concrete.(5, "the page renders without errors", "mix test test/page_test.exs")
+      ]
+
+      # 4 of 5 tasks concrete (80%) and 3 of 5 (60%) pass; 2 of 5 does not.
+      assert verdict(good, ["concrete_criteria"], text)
+
+      assert verdict(
+               Enum.take(good, 3) ++
+                 [
+                   concrete.(6, "works correctly", "mix test"),
+                   concrete.(7, "is fine", "mix test")
+                 ],
+               ["concrete_criteria"],
+               text
+             )
+
+      vague = [
+        concrete.(1, "works correctly", "node --test test/x.test.js"),
+        concrete.(2, "the feature behaves as expected", "mix test"),
+        concrete.(3, "everything is fine", "python3 -m pytest tests/test_2.py"),
+        concrete.(4, "booking at 22:00 is refused with 409", "mix test")
+      ]
+
+      refute verdict(vague, ["concrete_criteria"], text)
     end
   end
 

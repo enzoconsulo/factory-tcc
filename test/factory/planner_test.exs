@@ -827,6 +827,38 @@ defmodule Factory.PlannerTest do
       assert Repo.get!(Task, original.id).status == :blocked
     end
 
+    test "a closing example block after the plan does not hide it; on_invalid sees the raw text",
+         %{project: project} do
+      original = stuck_task!(project)
+      plan = Jason.encode!(%{"tasks" => [task_json(1), task_json(2, dependencies: [1])]})
+
+      text = "Plan:
+```json
+#{plan}
+```
+To run it:
+```bash
+mix test
+```
+"
+      {:ok, needle} = Fake.start(script: [Fake.response(blocks: [%{type: :text, text: text}])])
+      assert {:ok, _} = Planner.replan(original, "stuck", needle: needle)
+
+      me = self()
+      bad = "```json
+{not json
+```"
+      {:ok, needle} = Fake.start(script: [Fake.response(blocks: [%{type: :text, text: bad}])])
+
+      assert {:error, {:invalid_json, _}} =
+               Planner.plan("build X", project,
+                 needle: needle,
+                 on_invalid: fn raw, error -> send(me, {:invalid, raw, error}) end
+               )
+
+      assert_received {:invalid, ^bad, {:invalid_json, _}}
+    end
+
     test "a failure inside the write rolls back the cancellation too", %{project: project} do
       original = stuck_task!(project)
       stuck_task!(project, %{code: "T-020a", status: :done})

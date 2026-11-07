@@ -133,9 +133,24 @@ defmodule Factory.Planner do
     opts = Keyword.put(opts, :phase, :plan)
 
     case converse(message(request, range), project, opts, range) do
-      {:ok, plan, responses} -> write(request, project, plan, run_opts(responses, model))
-      {:error, error, _responses} -> {:error, error}
+      {:ok, plan, responses} ->
+        write(request, project, plan, run_opts(responses, model))
+
+      {:error, error, responses} ->
+        notify_invalid(opts, error, responses)
+        {:error, error}
     end
+  end
+
+  # `on_invalid: fn raw_text, error -> ... end` (used by the canary) sees the RAW answer of the
+  # model that was refused, which `{:error, reason}` alone loses.
+  defp notify_invalid(opts, error, responses) do
+    with fun when is_function(fun, 2) <- Keyword.get(opts, :on_invalid),
+         [_ | _] <- responses do
+      fun.(response_text(List.last(responses).blocks), error)
+    end
+
+    :ok
   end
 
   # 1..12 only when THIS project has a `done` task - the sign that there is delivered work.
@@ -373,16 +388,20 @@ defmodule Factory.Planner do
     end
   end
 
-  # The LAST fenced block: the end of the conversation decides, never an earlier excerpt.
+  # The LAST fenced block that is the plan (a JSON object with "tasks"): the end of the
+  # conversation decides, never an earlier excerpt. A closing example block after the plan
+  # (```bash, ```text) must not hide it; with no such block, the last block is the one reported.
+  # Tolerates CRLF and a fence closed without a preceding newline.
   defp last_json_block(text) do
-    ~r/```(?:json)?\s*\n(.*?)\n```/s
-    |> Regex.scan(text)
-    |> List.last()
-    |> case do
-      [_, body] -> body
-      _ -> nil
-    end
+    blocks =
+      ~r/```[a-zA-Z]*[ \t]*\r?\n(.*?)\s*```/s
+      |> Regex.scan(text)
+      |> Enum.map(fn [_, body] -> body end)
+
+    Enum.find(Enum.reverse(blocks), &plan_json?/1) || List.last(blocks)
   end
+
+  defp plan_json?(body), do: match?({:ok, %{"tasks" => _}}, Jason.decode(body))
 
   # The range goes in the message, never in the cached prefix. The default range needs no
   # notice: the doctrine already covers it and the request goes untouched.
