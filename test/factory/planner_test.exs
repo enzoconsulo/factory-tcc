@@ -124,11 +124,49 @@ defmodule Factory.PlannerTest do
       directory: directory
     } do
       needle = script!(valid_plan(9))
-      assert {:ok, _} = Planner.plan("build X", project, needle: needle, directory: directory)
+
+      assert {:ok, _} =
+               Planner.plan("build X", project,
+                 needle: needle,
+                 directory: directory,
+                 planner_entries: nil
+               )
 
       text = prefix_text(needle)
       assert text =~ ~s(<entry id="persona-craft">)
       assert text =~ "body of persona-craft"
+    end
+
+    test "plan/3 injects the :plan map entries, not the :replan ones", %{
+      project: project,
+      directory: directory
+    } do
+      for id <- ["only-plan", "only-replan"] do
+        File.write!(Path.join(directory, "#{id}.md"), """
+        ---
+        id: #{id}
+        labels: role-planner
+        ---
+
+        body of #{id}
+        """)
+      end
+
+      map = %{plan: ["only-plan"], replan: ["only-replan"]}
+
+      needle = script!(valid_plan(9))
+
+      assert {:ok, _} =
+               Planner.plan("build X", project,
+                 needle: needle,
+                 directory: directory,
+                 planner_entries: map
+               )
+
+      text = prefix_text(needle)
+      assert text =~ ~s(<entry id="only-plan">)
+      refute text =~ "only-replan"
+      refute text =~ "persona-craft"
     end
 
     test "entries: :none leaves the block out", %{project: project, directory: directory} do
@@ -655,6 +693,38 @@ defmodule Factory.PlannerTest do
         end
 
       script!(%{"tasks" => tasks})
+    end
+
+    test "replan/3 injects the :replan map entries, not the :plan ones", %{project: project} do
+      directory =
+        Path.join(System.tmp_dir!(), "planner-rp-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(directory)
+      on_exit(fn -> File.rm_rf(directory) end)
+
+      for id <- ["only-plan", "only-replan"] do
+        File.write!(Path.join(directory, "#{id}.md"), """
+        ---
+        id: #{id}
+        labels: role-planner
+        ---
+
+        body of #{id}
+        """)
+      end
+
+      needle = replan_script(2)
+
+      assert {:ok, _} =
+               Planner.replan(stuck_task!(project), "stuck",
+                 needle: needle,
+                 directory: directory,
+                 planner_entries: %{plan: ["only-plan"], replan: ["only-replan"]}
+               )
+
+      text = prefix_text(needle)
+      assert text =~ ~s(<entry id="only-replan">)
+      refute text =~ "only-plan"
     end
 
     test "2 to 4 substitutes: original cancelled, referenced, codes with suffix", %{

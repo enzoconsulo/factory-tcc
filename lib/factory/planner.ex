@@ -130,6 +130,7 @@ defmodule Factory.Planner do
   def plan(request, %Project{} = project, opts \\ []) when is_binary(request) do
     range = task_range(project)
     model = Keyword.get(opts, :model, @default_model)
+    opts = Keyword.put(opts, :phase, :plan)
 
     case converse(message(request, range), project, opts, range) do
       {:ok, plan, responses} -> write(request, project, plan, run_opts(responses, model))
@@ -166,6 +167,7 @@ defmodule Factory.Planner do
   def replan(%Task{} = task, reason, opts \\ []) when is_binary(reason) do
     task = Repo.preload(task, [:project, :areas, :criteria])
     model = Keyword.get(opts, :model, @default_model)
+    opts = Keyword.put(opts, :phase, :replan)
 
     range = @replan_min_tasks..@replan_max_tasks
 
@@ -308,12 +310,13 @@ defmodule Factory.Planner do
 
   defp append_knowledge(doctrine, opts) do
     catalog_opts = Keyword.take(opts, [:directory])
+    role_opts = Keyword.take(opts, [:directory, :phase, :planner_entries])
 
     ids =
       case Keyword.get(opts, :entries, :default) do
         :none -> []
         ids when is_list(ids) -> ids
-        :default -> Selection.for_role(:planner, catalog_opts)
+        :default -> Selection.for_role(:planner, role_opts)
       end
 
     case PromptDispatch.knowledge_block(ids, catalog_opts) do

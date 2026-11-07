@@ -76,18 +76,54 @@ defmodule Factory.Catalog.Selection do
   @doc """
   Up to 2 ids of active entries labelled `role-<role>` (`:planner`, `:documenter`), ordered by
   id. Retired entries are filtered BEFORE the cut.
+
+  With `phase:` (planner only) and a map configured for it, returns instead the ids of that map,
+  IN THE MAP'S ORDER, keeping only those that exist, are active and carry the role label, cut
+  at 2. A phase with no map keeps the behaviour above.
   """
   @spec for_role(atom() | String.t(), keyword()) :: [String.t()]
   def for_role(role, opts \\ []) do
     label = @role_prefix <> to_string(role)
+    entries = Catalog.list(opts)
 
-    opts
-    |> Catalog.list()
-    |> Enum.filter(&(label in Catalog.labels(&1)))
-    |> Enum.reject(&Catalog.retired?/1)
-    |> Enum.take(@role_limit)
-    |> Enum.map(& &1.id)
+    case phase_ids(role, opts) do
+      nil ->
+        entries
+        |> Enum.filter(&(label in Catalog.labels(&1)))
+        |> Enum.reject(&Catalog.retired?/1)
+        |> Enum.take(@role_limit)
+        |> Enum.map(& &1.id)
+
+      ids ->
+        eligible =
+          entries
+          |> Enum.filter(&(label in Catalog.labels(&1)))
+          |> Enum.reject(&Catalog.retired?/1)
+          |> MapSet.new(& &1.id)
+
+        ids
+        |> Enum.filter(&MapSet.member?(eligible, &1))
+        |> Enum.uniq()
+        |> Enum.take(@role_limit)
+    end
   end
+
+  # The configured ids for `opts[:phase]` (`config :factory, :planner_entries, %{phase => ids}`;
+  # `opts[:planner_entries]` overrides the config, for tests). `nil` = no map for the phase.
+  defp phase_ids(:planner, opts) do
+    with phase when not is_nil(phase) <- Keyword.get(opts, :phase),
+         map when is_map(map) <-
+           Keyword.get_lazy(opts, :planner_entries, fn ->
+             Application.get_env(:factory, :planner_entries)
+           end),
+         ids when is_list(ids) <- Map.get(map, phase) do
+      ids
+    else
+      _ -> nil
+    end
+  end
+
+  defp phase_ids(_role, _opts), do: nil
 
   @doc """
   The ids of the active entries that apply to ONE file `path` (FAB-707.23, lever L3): every

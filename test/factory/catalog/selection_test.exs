@@ -147,6 +147,46 @@ defmodule Factory.Catalog.SelectionTest do
       assert Selection.for_role(:planner, opts) == ["b", "c"]
     end
 
+    test "with a phase map: map order, only existing/active/labelled ids, cut at 2", %{
+      opts: opts,
+      directory: directory
+    } do
+      put(directory, "a", "role-planner")
+      put(directory, "b", "role-planner")
+      put(directory, "c", "role-planner")
+      put(directory, "retired", "role-planner", "retired: yes")
+      put(directory, "unlabelled", "react")
+
+      map = %{plan: ["c", "ghost", "retired", "unlabelled", "a", "b"], replan: ["b", "a"]}
+      opts = [phase: :plan, planner_entries: map] ++ opts
+
+      assert Selection.for_role(:planner, opts) == ["c", "a"]
+      assert Selection.for_role(:planner, Keyword.put(opts, :phase, :replan)) == ["b", "a"]
+    end
+
+    test "a phase with no map, or no map at all, keeps the by-id behaviour", %{
+      opts: opts,
+      directory: directory
+    } do
+      put(directory, "a", "role-planner")
+      put(directory, "b", "role-planner")
+      put(directory, "c", "role-planner")
+
+      map = %{plan: ["c"]}
+
+      assert Selection.for_role(:planner, [phase: :replan, planner_entries: map] ++ opts) == [
+               "a",
+               "b"
+             ]
+
+      assert Selection.for_role(:planner, [phase: :plan, planner_entries: nil] ++ opts) == [
+               "a",
+               "b"
+             ]
+
+      assert Selection.for_role(:planner, [planner_entries: map] ++ opts) == ["a", "b"]
+    end
+
     test "a role-* label never matches as a stack", %{opts: opts, directory: directory} do
       put(directory, "p", "role-planner")
       put(directory, "r", "react, role-planner")
