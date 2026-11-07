@@ -10,6 +10,8 @@ defmodule Factory.Publishing.GitTest do
 
   @moduletag :capture_log
 
+  doctest Factory.Publishing.Git
+
   setup do
     root =
       Path.join([
@@ -148,6 +150,64 @@ defmodule Factory.Publishing.GitTest do
       write(root, "lib/a.ex", "def a, do: 1")
       assert {:ok, _} = Git.commit(root, ["lib/a.ex"], "T-061: clean")
       assert log(root) == "T-061: clean"
+    end
+  end
+
+  describe "a manifest in the areas brings its lockfile" do
+    test "the lockfile is inside the areas and goes into the commit", %{root: root} do
+      write(root, "pyproject.toml", "[project]")
+      write(root, "uv.lock", "lock")
+
+      assert {:ok, []} = Git.changes_outside(root, ["pyproject.toml"])
+      assert {:ok, _} = Git.commit(root, ["pyproject.toml"], "T-070: manifest")
+
+      assert {:ok, %{stdout: files}} = git(root, ["show", "--name-only", "--format=", "HEAD"])
+      assert files |> String.split() |> Enum.sort() == ["pyproject.toml", "uv.lock"]
+    end
+
+    test "works in a subdirectory and for the other ecosystems", %{root: root} do
+      write(root, "web/package.json", "{}")
+      write(root, "web/pnpm-lock.yaml", "lock")
+      write(root, "mix.exs", "x")
+      write(root, "mix.lock", "x")
+
+      assert {:ok, []} = Git.changes_outside(root, ["web/package.json", "mix.exs"])
+      assert {:ok, _} = Git.commit(root, ["web/package.json", "mix.exs"], "T-071: manifests")
+      assert {:ok, %{stdout: status}} = git(root, ["status", "--porcelain"])
+      assert String.trim(status) == ""
+    end
+
+    test "the lockfile WITHOUT its manifest in the areas stays outside", %{root: root} do
+      write(root, "lib/a.ex", "code")
+      write(root, "uv.lock", "lock")
+
+      assert {:ok, ["uv.lock"]} = Git.changes_outside(root, ["lib/a.ex"])
+
+      assert {:error, {:changes_outside_areas, ["uv.lock"]}} =
+               Git.commit(root, ["lib/a.ex"], "T-072: no manifest")
+    end
+
+    test "a lockfile in another directory than the manifest stays outside", %{root: root} do
+      write(root, "app/pyproject.toml", "[project]")
+      write(root, "uv.lock", "lock")
+
+      assert {:ok, ["uv.lock"]} = Git.changes_outside(root, ["app/pyproject.toml"])
+    end
+
+    test "an absent lockfile does not break the commit", %{root: root} do
+      write(root, "Cargo.toml", "[package]")
+      assert {:ok, _} = Git.commit(root, ["Cargo.toml"], "T-073: no lock yet")
+    end
+
+    test "the secret scan covers the companion too", %{root: root} do
+      write(root, "package.json", "{}")
+      write(root, "yarn.lock", "token \"#{"AKIA" <> "ABCDEFGHIJKLMNOP"}\"
+")
+
+      assert {:error, {:secrets, [%{file: "yarn.lock", pattern: :aws_key}]}} =
+               Git.commit(root, ["package.json"], "T-074: leak in lock")
+
+      assert {:ok, %{code: 128}} = git(root, ["rev-parse", "HEAD"])
     end
   end
 

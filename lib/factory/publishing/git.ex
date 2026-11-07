@@ -6,6 +6,13 @@ defmodule Factory.Publishing.Git do
   lies outside the declared paths, returning the list so the caller can decide (add it to
   `areas`, discard, investigate). Nothing is committed silently; there is no `git add -A`.
 
+  **A manifest in the `paths` brings its lockfile** (see `@lockfiles`): running the project's own
+  tests or installer rewrites the lockfile (`uv run pytest` writes `uv.lock`), and that file is
+  never in the task's `areas`. Without this rule the commit was refused as "changes outside the
+  areas" for a file nobody chose to write. The companion counts as inside the areas, is
+  committed, and is scanned for secrets like any other file; a lockfile whose manifest is NOT in
+  the paths stays outside.
+
   Runs git through `Factory.Tools.Command`, which confines the working directory, kills the
   process tree if git hangs, and measures duration.
   """
@@ -13,6 +20,41 @@ defmodule Factory.Publishing.Git do
   alias Factory.Tools.Command
 
   @type path :: String.t()
+
+  # The ONE place that declares which lockfiles follow which manifest (same directory).
+  @lockfiles %{
+    "pyproject.toml" => ["uv.lock", "poetry.lock"],
+    "package.json" => ["package-lock.json", "pnpm-lock.yaml", "yarn.lock"],
+    "mix.exs" => ["mix.lock"],
+    "Cargo.toml" => ["Cargo.lock"],
+    "Gemfile" => ["Gemfile.lock"]
+  }
+
+  @doc "The manifest -> lockfiles table (the only declaration)."
+  @spec lockfiles() :: %{path() => [path()]}
+  def lockfiles, do: @lockfiles
+
+  @doc """
+  The lockfiles that accompany the manifests present in `paths`, in the manifest's directory.
+
+  ## Examples
+
+      iex> Factory.Publishing.Git.companions(["pyproject.toml", "app/package.json", "README.md"])
+      ["uv.lock", "poetry.lock", "app/package-lock.json", "app/pnpm-lock.yaml", "app/yarn.lock"]
+  """
+  @spec companions([path()]) :: [path()]
+  def companions(paths) do
+    paths
+    |> Enum.map(&normalize/1)
+    |> Enum.flat_map(fn path ->
+      dir = Path.dirname(path)
+
+      @lockfiles
+      |> Map.get(Path.basename(path), [])
+      |> Enum.map(&if(dir == ".", do: &1, else: dir <> "/" <> &1))
+    end)
+    |> Enum.uniq()
+  end
 
   @doc "The canonical commit message of a task: `T-NNN: title`."
   @spec message(String.t(), String.t()) :: String.t()
@@ -25,22 +67,27 @@ defmodule Factory.Publishing.Git do
   """
   @spec changes_outside(Path.t(), [path()]) :: {:ok, [path()]} | {:error, term()}
   def changes_outside(root, paths) do
+    with {:ok, changed} <- changed_paths(root) do
+      allowed = MapSet.new(paths ++ companions(paths), &normalize/1)
+      {:ok, Enum.reject(changed, &MapSet.member?(allowed, &1))}
+    end
+  end
+
+  # Every changed path in the whole tree, normalised, unique and sorted.
+  defp changed_paths(root) do
     # `--untracked-files=all`: otherwise a brand-new directory collapses to "?? lib/", which
     # never matches a declared area.
     case Command.run(root, "git", ["status", "--porcelain", "--untracked-files=all"]) do
       {:ok, %{code: 0, stdout: output}} ->
-        allowed = MapSet.new(paths, &normalize/1)
-
-        outside =
+        changed =
           output
           |> String.split(~r/\r?\n/, trim: true)
           |> Enum.flat_map(&line_paths/1)
           |> Enum.map(&normalize/1)
-          |> Enum.reject(&MapSet.member?(allowed, &1))
           |> Enum.uniq()
           |> Enum.sort()
 
-        {:ok, outside}
+        {:ok, changed}
 
       {:ok, result} ->
         {:error, {:git_failed, result}}
@@ -68,8 +115,10 @@ defmodule Factory.Publishing.Git do
   def commit(root, paths, message) do
     with {:ok, outside} <- changes_outside(root, paths),
          :ok <- no_outside(outside),
-         :ok <- scan_secrets(root, paths) do
-      add_and_commit(root, paths, message)
+         {:ok, changed} <- changed_paths(root),
+         to_commit = paths ++ Enum.filter(companions(paths), &(&1 in changed)),
+         :ok <- scan_secrets(root, to_commit) do
+      add_and_commit(root, to_commit, message)
     end
   end
 
