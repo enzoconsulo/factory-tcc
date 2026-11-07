@@ -63,6 +63,32 @@ defmodule Factory.Catalog.Selection do
     end)
   end
 
+  @doc """
+  The ids of the active entries that apply to ONE file `path` (FAB-707.23, lever L3): every
+  rule of the area table whose glob matches the path, then the entries whose labels intersect
+  the project's `stack`. Ordered, without repetition. It does not know what was injected: the
+  caller filters.
+  """
+  @spec for_path(String.t(), [String.t()], keyword()) :: [String.t()]
+  def for_path(path, stack, opts \\ []) do
+    path = String.trim_leading(path, "./")
+
+    by_area =
+      for {globs, id} <- @area_rules,
+          Enum.any?(globs, &any_path_matches?([path], &1)),
+          active?(id, opts),
+          do: id
+
+    by_stack =
+      opts
+      |> Catalog.list()
+      |> Enum.reject(&Catalog.retired?/1)
+      |> Enum.filter(fn entry -> Enum.any?(Catalog.labels(entry), &(&1 in stack)) end)
+      |> Enum.map(& &1.id)
+
+    Enum.uniq(by_area ++ by_stack)
+  end
+
   defp active?(id, opts) do
     case Catalog.get(id, opts) do
       nil -> false

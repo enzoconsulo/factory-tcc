@@ -504,7 +504,8 @@ defmodule Factory.Queue.Worker do
         task.project.path,
         task.areas,
         collector,
-        catalog_log: catalog_log
+        catalog_log: catalog_log,
+        hints: %{injected: Dispatch.entries(task, gap: :none), stack: task.project.stack || []}
       )
 
     tools

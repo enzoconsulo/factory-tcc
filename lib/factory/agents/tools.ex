@@ -9,7 +9,9 @@ defmodule Factory.Agents.Tools do
   The closures capture `root` and the task `areas` at build time. `write` and `edit` refuse
   any path outside the task areas (the rule itself lives in `Factory.Tools.Files`).
   `catalog` is read-only and goes to every role, the gates included; `opts[:catalog_log]`
-  (`Factory.Tools.CatalogEntry.start_log/0`) records which ids the agent asked for.
+  (`Factory.Tools.CatalogEntry.start_log/0`) records which ids the agent asked for. With
+  `opts[:hints]` and lever L3 on, read/write/edit results also carry the contextual hint
+  of `Factory.Tools.CatalogHint`.
   `report_result` captures a collector (`Factory.Tools.ReportResult.start_collector/0`)
   instead: the caller reads `ReportResult.reports/1` from the same collector after the loop
   ends, and persists it together with the cycle.
@@ -21,9 +23,11 @@ defmodule Factory.Agents.Tools do
   not a full command allowlist: other programs can still be launched.
   """
 
+  alias Factory.Catalog.Levers
   alias Factory.Tasks.Area
   alias Factory.Tools.Catalog
   alias Factory.Tools.CatalogEntry
+  alias Factory.Tools.CatalogHint
   alias Factory.Tools.Command
   alias Factory.Tools.Files
   alias Factory.Tools.Guards
@@ -46,9 +50,29 @@ defmodule Factory.Agents.Tools do
       map =
         role_tools
         |> Map.keys()
-        |> Map.new(&{&1, build_tool(&1, root, areas, collector, opts)})
+        |> Map.new(&{&1, build_tool(&1, root, areas, collector, opts) |> hinted(&1, opts)})
 
       {:ok, map}
+    end
+  end
+
+  # Lever L3 (FAB-707.23): read/write/edit results carry the contextual catalog hint when
+  # `opts[:hints]` (`%{injected: ids, stack: labels}`) is given, the lever is on and the
+  # role has the `catalog` tool. Without them the tool is exactly the bound function.
+  defp hinted(tool, name, opts) do
+    hints = Keyword.get(opts, :hints)
+    log = Keyword.get(opts, :catalog_log)
+
+    if name in ~w(read write edit) and is_map(hints) and log != nil and
+         Levers.on?(:l3, opts) do
+      CatalogHint.wrap(tool, %{
+        log: log,
+        injected: Map.get(hints, :injected, []),
+        stack: Map.get(hints, :stack, []),
+        opts: Keyword.take(opts, [:directory])
+      })
+    else
+      tool
     end
   end
 

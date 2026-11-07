@@ -19,7 +19,24 @@ defmodule Factory.Tools.CatalogEntry do
 
   @doc "The ids served so far, in request order, without repetition."
   @spec requested(pid()) :: [String.t()]
-  def requested(log), do: log |> Agent.get(& &1) |> Enum.reverse() |> Enum.uniq()
+  def requested(log),
+    do: log |> Agent.get(& &1) |> Enum.reverse() |> Enum.filter(&is_binary/1) |> Enum.uniq()
+
+  @doc "The ids a contextual hint already named (`Factory.Tools.CatalogHint`), without repetition."
+  @spec hinted(pid()) :: [String.t()]
+  def hinted(log),
+    do:
+      log
+      |> Agent.get(& &1)
+      |> Enum.flat_map(fn
+        {:hinted, id} -> [id]
+        _ -> []
+      end)
+      |> Enum.uniq()
+
+  @doc "Records that a hint named `id`, so it is not repeated in this dispatch."
+  @spec record_hint(pid(), String.t()) :: :ok
+  def record_hint(log, id), do: Agent.update(log, &[{:hinted, id} | &1])
 
   @doc "Stops the log. Call it after reading `requested/1`."
   @spec stop_log(pid()) :: :ok
