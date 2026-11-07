@@ -852,6 +852,9 @@ defmodule Factory.Queue.Worker do
       announce_replan(task, :requested)
       before = History.task_spent(task.id)
       result = replan(task, reason, Keyword.get(opts, :planner, []))
+      # The substitutes with nothing to wait for are `ready` BEFORE the autopilot is told the
+      # planner is done: that event lifts its brake, and it must find them dispatchable.
+      with {:ok, _written} <- result, do: promote_dependents(task)
       announce_replan(task, :done)
       # The planner run is a dispatch like any other: its spend reaches the autopilot cap.
       Events.dispatch_stop(%{

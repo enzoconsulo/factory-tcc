@@ -31,6 +31,13 @@ defmodule Factory.Autopilot.Server do
   decides the size, not the autopilot. With no round in flight the stop is immediate; with one,
   it comes at the end of that round (the decision is only valid between rounds).
 
+  The brake lifts with the planner's own `:done` event (substitutes written, or the replan
+  refused and the task blocked): an autopilot that stopped for `:replanning` and was not
+  disabled by the user meanwhile resumes by itself, within the same cap and rounds. The queue
+  promotes the substitutes that have nothing to wait for BEFORE emitting `:done`, so the
+  resumed autopilot finds them dispatchable. The first stop reason is kept: a later
+  re-evaluation of a stopped server never overwrites it with `:disabled`.
+
   ## Every dispatch of the project counts toward the spend cap
 
   A rejected task returns to `in_progress` with its builder re-enqueued by
@@ -281,7 +288,9 @@ defmodule Factory.Autopilot.Server do
 
   @impl GenServer
   def handle_call(:disable, _from, state) do
-    new_state = persist(%{state | enabled?: false, sleeping_until: nil})
+    # The user's choice beats a pending automatic resume after a replan.
+    reason = if state.stop_reason == :replanning, do: :disabled, else: state.stop_reason
+    new_state = persist(%{state | enabled?: false, sleeping_until: nil, stop_reason: reason})
     {:reply, :ok, new_state}
   end
 
@@ -355,8 +364,17 @@ defmodule Factory.Autopilot.Server do
     end
   end
 
+  # The planner is done (substitutes written, or the replan refused and the task blocked): the
+  # brake it put on lifts. An autopilot that stopped for `:replanning` and was not disabled by
+  # the user since resumes on its own, with the SAME cap and rounds.
   defp track_replanning(state, task_id, _done) do
-    %{state | replanning: List.delete(state.replanning, task_id)}
+    state = %{state | replanning: List.delete(state.replanning, task_id)}
+
+    if not state.enabled? and state.stop_reason == :replanning and state.replanning == [] do
+      evaluate_and_act(%{state | enabled?: true, stop_reason: nil, stop_detail: nil})
+    else
+      state
+    end
   end
 
   defp result_from_event(metadata) do

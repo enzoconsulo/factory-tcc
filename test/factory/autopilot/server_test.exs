@@ -644,6 +644,61 @@ defmodule Factory.Autopilot.ServerTest do
       assert resumed.enabled?
     end
 
+    test "the planner's end lifts the brake: the autopilot takes the substitutes on its own (FAB-405.4)",
+         %{project: project, directory: directory} do
+      stuck = task!(project, %{status: :cancelled, code: "T-610"})
+      task!(project, %{status: :in_progress, code: "T-620"})
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      announce(project, stuck, :requested)
+      eventually(fn -> Server.state(pid).stop_reason == :replanning end)
+
+      substitute = task!(project, %{status: :ready, code: "T-610a"})
+      announce(project, stuck, :done)
+
+      eventually(fn -> Repo.get!(Task, substitute.id).status == :in_progress end)
+      state = Server.state(pid)
+      assert state.enabled?
+      assert state.stop_reason == nil
+      assert {state.spend_cap, state.max_rounds} == {50.0, 10}
+    end
+
+    test "a refused replan (nothing dispatchable) also lifts the brake, then stops for lack of work",
+         %{project: project, directory: directory} do
+      stuck = task!(project, %{status: :blocked, code: "T-611"})
+      busy = task!(project, %{status: :in_progress, code: "T-621"})
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      announce(project, stuck, :requested)
+      eventually(fn -> Server.state(pid).stop_reason == :replanning end)
+      finish!(busy)
+
+      announce(project, stuck, :done)
+
+      eventually(fn -> Server.state(pid).stop_reason == :no_ready_task end)
+    end
+
+    test "the user's disable during the replan cancels the automatic resume", %{
+      project: project,
+      directory: directory
+    } do
+      stuck = task!(project, %{status: :cancelled, code: "T-612"})
+      task!(project, %{status: :in_progress, code: "T-622"})
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      announce(project, stuck, :requested)
+      eventually(fn -> Server.state(pid).stop_reason == :replanning end)
+      :ok = Server.disable(pid)
+
+      substitute = task!(project, %{status: :ready, code: "T-612a"})
+      announce(project, stuck, :done)
+      Process.sleep(150)
+
+      refute Server.state(pid).enabled?
+      assert Server.state(pid).stop_reason == :disabled
+      assert Repo.get!(Task, substitute.id).status == :ready
+    end
+
     test "a late re-evaluation does not overwrite the reason of the first stop (FAB-704.2)", %{
       project: project,
       directory: directory

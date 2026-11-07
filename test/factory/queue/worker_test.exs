@@ -1718,7 +1718,8 @@ defmodule Factory.Queue.WorkerTest do
         Repo.all(from(t in TaskSchema, where: t.replanned_from_id == ^task.id, order_by: t.code))
 
       assert Enum.map(substitutes, & &1.code) == ["T-050a", "T-050b", "T-050c"]
-      assert Enum.all?(substitutes, &(&1.status == :backlog))
+      # the one that starts the chain is dispatchable at once; the others wait for it
+      assert Enum.map(substitutes, & &1.status) == [:ready, :backlog, :backlog]
 
       # whoever waited for the original now waits for every substitute
       waited =
@@ -1890,10 +1891,8 @@ defmodule Factory.Queue.WorkerTest do
       assert Fake.seen(needle) == []
     end
 
-    test "the pilot stops with :replanning when a task is split by spend", %{
-      project: project,
-      pilot: pilot
-    } do
+    test "the pilot waits while the task is split by spend and takes the substitutes after (FAB-405.4)",
+         %{project: project, pilot: pilot} do
       {:ok, needle} = Fake.start(script: [plan_response(2)])
       Application.put_env(:factory, :test_needle, needle)
       task = task!(project, %{status: :in_progress, attempts: 2})
@@ -1901,12 +1900,20 @@ defmodule Factory.Queue.WorkerTest do
 
       Worker.execute(task.id, :builder)
 
-      Enum.find(1..40, fn _ ->
+      # No intervention: the brake of the planner lifts with its `:done` event and the first
+      # substitute (ready, promoted by the replan) becomes the next round, same cap and rounds.
+      first = Repo.get_by!(TaskSchema, code: "#{task.code}a")
+
+      Enum.find(1..80, fn _ ->
         Process.sleep(25)
-        Server.state(pilot).stop_reason == :replanning
+        Repo.get!(TaskSchema, first.id).status == :in_progress
       end)
 
-      assert Server.state(pilot).stop_reason == :replanning
+      assert Repo.get!(TaskSchema, first.id).status == :in_progress
+      state = Server.state(pilot)
+      assert state.enabled?
+      assert state.stop_reason == nil
+      assert state.spend_cap == 100.0
     end
   end
 
