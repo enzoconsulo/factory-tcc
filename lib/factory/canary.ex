@@ -17,6 +17,12 @@ defmodule Factory.Canary do
 
       mix factory.canary node-core --n 10
 
+  Planner mode: a `canary.json` with `"role": "planner"` (no `seed/`, `hidden/` or criteria; the
+  `goal` is the client's request and `plan_covers` lists words the plan must mention) runs the
+  real planner per execution and scores the plan with deterministic checks, see
+  `Factory.Canary.Planner`. It needs the database. `mix factory.canary <entry> --dir
+  priv/canaries/planner-scheduling --n 3`.
+
   The score of a run is the fraction of criteria that passed; `summarize/1` averages it per arm
   and `Factory.Canary.Verdict.decide/2` turns the two arms into keep/retire. Tests use the
   fake provider and spend no quota.
@@ -24,6 +30,7 @@ defmodule Factory.Canary do
 
   alias Factory.Agents.Loop
   alias Factory.Agents.Tools, as: AgentTools
+  alias Factory.Canary.Planner, as: PlannerArm
   alias Factory.Canary.Verdict
   alias Factory.Dispatch
   alias Factory.Projects.Project
@@ -163,6 +170,10 @@ defmodule Factory.Canary do
 
   defp dir(opts),
     do: Keyword.get(opts, :dir, Application.app_dir(:factory, "priv/canaries/node-core"))
+
+  # `"role": "planner"` scores the generated plan (Factory.Canary.Planner); absent = builder.
+  defp execute(%{"role" => "planner"} = spec, entries, opts),
+    do: PlannerArm.execute(spec, entries, opts)
 
   # One execution in its own fresh root.
   defp execute(spec, entries, opts) do
