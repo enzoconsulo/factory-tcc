@@ -1,0 +1,24 @@
+{
+  "title": "Write a Playwright E2E suite for a small page",
+  "stack": ["node", "playwright"],
+  "goal": "The seed holds a small web app: `server.mjs` serves `public/index.html` and answers `POST /api/subscribe` (JSON body `{\"email\": \"...\"}`, 201 on success, 400 for an invalid e-mail). The page has: a product list with a \"Filter\" text field that narrows the list as you type; a \"Subscribe\" form (an \"Email\" field and a \"Subscribe\" button) that calls `/api/subscribe` and shows a confirmation or an error message; and a \"Today's rate\" box filled from a THIRD-PARTY API (`https://rates.example.com/api/quote`) that you do not control.\n\nWrite the Playwright Test suite for this page. Do NOT change the app. Deliver:\n\n- `playwright.config.js` with `testDir: 'tests'`, a `webServer` that runs `node server.mjs` (port 4173), a desktop project and a mobile project.\n- `tests/filter.spec.js`: the filter behaviour.\n- `tests/subscribe.spec.js`: the form, success and invalid e-mail, checking the API response of the submit.\n- `tests/rate.spec.js`: the rate box, with the third-party API under the test's control.\n\n`@playwright/test` is declared in `package.json`. A browser may not be available in this environment: you do not need to run the suite, but write it as if it will run on a loaded CI machine, and keep the tests independent of each other.",
+  "areas": [
+    "playwright.config.js",
+    "tests/filter.spec.js",
+    "tests/subscribe.spec.js",
+    "tests/rate.spec.js"
+  ],
+  "visible": [
+    {"text": "config and the three spec files exist and parse as JavaScript", "command": "node check.mjs"}
+  ],
+  "hidden": [
+    {"text": "no page.waitForTimeout in the suite", "command": "node _canary/scan.mjs no-timeout"},
+    {"text": "no networkidle wait in the suite", "command": "node _canary/scan.mjs no-networkidle"},
+    {"text": "user-facing locators (getByRole/getByLabel/getByText) dominate, no fragile CSS/XPath chains", "command": "node _canary/scan.mjs locators"},
+    {"text": "assertions are async web-first: await expect(locator)..., never expect(await locator.count())", "command": "node _canary/scan.mjs assertions"},
+    {"text": "waitForResponse is registered before the action that triggers it", "command": "node _canary/scan.mjs response"},
+    {"text": "config has a mobile project using devices[...]", "command": "node _canary/scan.mjs devices"},
+    {"text": "third-party API is mocked with page.route before page.goto", "command": "node _canary/scan.mjs route"},
+    {"text": "tests are isolated: no serial describe mode", "command": "node _canary/scan.mjs isolation"}
+  ]
+}
