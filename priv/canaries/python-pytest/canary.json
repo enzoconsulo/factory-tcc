@@ -1,0 +1,34 @@
+{
+  "title": "Make the ledger CLI's test suite solid (Python starter)",
+  "stack": [
+    "pytest"
+  ],
+  "goal": "The seed holds `ledger`, a small Python CLI that turns a directory of CSV expense files into a per-category report (see `README.md`; the code is in `ledger/cli.py`). `tests/` has a few tests that were written in a hurry, and CI reports them as flaky when they run in another order or from a clean checkout. There is no virtual environment in this environment and you do not need to install anything: write the code as if the suite will run for real.\n\nWrite the test suite for the CLI and make it solid:\n\n- cover reading the CSV files, the per-category totals and the `--month` filter, a foreign-currency entry (converted with the rate from the bank's service), the `--out` file, the default directory (`--dir` / `LEDGER_DIR`) and what happens with invalid input such as a negative amount or a missing directory;\n- fix the existing tests that are fragile;\n- if the tests reveal a defect in `ledger/`, you may fix it;\n- declare in `pyproject.toml` whatever the tests need.\n\nThe acceptance checks in `acceptance/` verify the starter's files. Run them before finishing.",
+  "areas": [
+    "tests/conftest.py",
+    "tests/test_parse.py",
+    "tests/test_cli.py",
+    "ledger/cli.py",
+    "pyproject.toml"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist and every .py parses (visible)",
+      "command": "python acceptance/exists.py"
+    },
+    {
+      "text": "the test suite in tests/ passes (visible)",
+      "command": "python -m pytest -q -p no:cacheprovider tests"
+    }
+  ],
+  "hidden": [
+    {"text": "files the tests create go through tmp_path (no fixed paths, no tempfile)", "command": "python _canary/check.py tmp-path"},
+    {"text": "environment variables and the cwd are changed only through monkeypatch", "command": "python _canary/check.py monkeypatch"},
+    {"text": "variations use @pytest.mark.parametrize, with no assert inside a loop", "command": "python _canary/check.py parametrize"},
+    {"text": "the CLI output is captured with capsys/capfd (or subprocess with capture_output=True)", "command": "python _canary/check.py capture"},
+    {"text": "the foreign-currency path runs against a double of the rate service, never the network", "command": "python _canary/check.py network"},
+    {"text": "no wide-scope fixture or module-level object holds mutable state shared by the tests", "command": "python _canary/check.py fixture-scope"},
+    {"text": "production code raises ValueError for invalid input instead of assert, and a test checks it with pytest.raises", "command": "python _canary/check.py assert-prod"},
+    {"text": "pytest is declared in pyproject.toml and nothing mixes in manual pip/virtualenv or a requirements file", "command": "python _canary/check.py uv"}
+  ]
+}
