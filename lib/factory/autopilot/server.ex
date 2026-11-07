@@ -476,7 +476,16 @@ defmodule Factory.Autopilot.Server do
     persist(%{state | sleeping_until: time, wall_attempts: attempts})
   end
 
-  defp stop(state, reason, detail \\ nil) do
+  # The first reason is the true one: a re-evaluation of a server that already stopped (a
+  # late `:retry`, `:wake_up` or event) finds `enabled?: false` and would overwrite it with
+  # `:disabled`.
+  defp stop(state, reason, detail \\ nil)
+
+  defp stop(%{enabled?: false, stop_reason: first} = state, _reason, _detail)
+       when not is_nil(first),
+       do: state
+
+  defp stop(state, reason, detail) do
     persist(%{
       state
       | enabled?: false,

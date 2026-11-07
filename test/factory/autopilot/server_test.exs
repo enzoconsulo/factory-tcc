@@ -644,6 +644,25 @@ defmodule Factory.Autopilot.ServerTest do
       assert resumed.enabled?
     end
 
+    test "a late re-evaluation does not overwrite the reason of the first stop (FAB-704.2)", %{
+      project: project,
+      directory: directory
+    } do
+      stuck = task!(project, %{status: :in_progress, code: "T-613"})
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      announce(project, stuck, :requested)
+      eventually(fn -> Server.state(pid).stop_reason == :replanning end)
+
+      send(pid, :retry)
+      send(pid, :wake_up)
+
+      public = Server.state(pid)
+      refute public.enabled?
+      assert public.stop_reason == :replanning
+      assert :sys.get_state(pid).stop_reason == :replanning
+    end
+
     test "a replan of ANOTHER project does not stop this autopilot", %{
       project: project,
       directory: directory
