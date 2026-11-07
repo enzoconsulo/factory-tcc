@@ -31,7 +31,6 @@ It would prove R8 and the thesis as a whole: the system drives a real project on
 - Followed on `FactoryWeb.BoardLive` and `FactoryWeb.ConsoleLive`, with the cap in `Factory.Autopilot.Decision`
 - Pending: wire the state-change and turn events, so the screen follows live
 - Pending: mount the autopilot and Stop/Resume components on a page
-- Pending: the queue sending the memory block (unblocks FAB-606)
 - Pending: authorisation of the spending cap for the real run, which spends quota
 - No files have been delivered for this milestone
 

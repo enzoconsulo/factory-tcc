@@ -31,7 +31,7 @@ Fecha o laço de ponta a ponta: sem esta integração, cada mecanismo funcionava
 - Doutrinas por papel em `priv/doctrine/builder.md`, `verifier.md` e `reviewer.md`
 - `Factory.Agents.Tools.build/4` liga cada nome do catálogo à função real, presa à raiz e às áreas da tarefa
 - `Factory.Queue.Worker.perform/1` sobe `Agents.Loop` sob o supervisor e julga por papel; cota batida devolve o mesmo job à fila sem gastar tentativa
-- Limite conhecido: o despacho anexa o bloco de memória ao texto, mas a fila monta a mensagem só com as faixas — o bloco não chega ao agente (é o que segura o marco da E6)
+- A fila envia `prefix.text` (faixas mais o bloco de memória recuperado) como primeira mensagem; o `Factory.Queue.WorkerTest` afirma que a fonte e o corpo do bloco chegam ao provedor
 - Risco conhecido e declarado: a ferramenta `run` pode chamar `git` direto, contornando o commit restrito às áreas
 
 **Exemplo:** `mix factory.syntax priv/probes/confinement_cli.exs` confirma que um probe que gastaria cota ao menos compila, sem rodá-lo.

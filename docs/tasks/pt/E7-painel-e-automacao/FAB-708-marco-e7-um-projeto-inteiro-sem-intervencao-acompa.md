@@ -31,7 +31,6 @@ Provaria R8 e a tese como um todo: o sistema conduz um projeto real sozinho, sob
 - Acompanhamento em `FactoryWeb.BoardLive` e `FactoryWeb.ConsoleLive`, com teto em `Factory.Autopilot.Decision`
 - Pendente: ligar os eventos de mudança de estado e de volta, para a tela acompanhar ao vivo
 - Pendente: montar os componentes do piloto e de Parar/Retomar numa página
-- Pendente: a fila enviar o bloco de memória (destrava o FAB-606)
 - Pendente: autorização do teto de gasto da execução real, que consome cota
 - Nenhum arquivo foi entregue para este marco
 
