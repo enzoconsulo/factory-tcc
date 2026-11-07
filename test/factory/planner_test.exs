@@ -8,12 +8,16 @@ defmodule Factory.PlannerTest do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Factory.Autopilot.History
   alias Factory.Criteria.Suite
   alias Factory.Planner
   alias Factory.Projects.Phase
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
+  alias Factory.Tasks.Cycle
+  alias Factory.Tasks.Dispatch
   alias Factory.Tasks.Task
+  alias Factory.Tasks.Usage
   alias Factory.Team
 
   setup do
@@ -161,10 +165,10 @@ defmodule Factory.PlannerTest do
 
       costs =
         Repo.all(
-          from(u in Factory.Tasks.Usage,
-            join: d in Factory.Tasks.Dispatch,
+          from(u in Usage,
+            join: d in Dispatch,
             on: d.id == u.dispatch_id,
-            join: c in Factory.Tasks.Cycle,
+            join: c in Cycle,
             on: c.id == d.cycle_id,
             where: c.task_id == ^first.id and c.role == "plan",
             select: u.cost_usd
@@ -174,7 +178,7 @@ defmodule Factory.PlannerTest do
       assert [cost] = costs
       assert Decimal.compare(cost, 0) == :gt
 
-      assert_in_delta Factory.Autopilot.History.planning_spent(project.id),
+      assert_in_delta History.planning_spent(project.id),
                       Decimal.to_float(cost),
                       1.0e-9
     end
@@ -183,7 +187,7 @@ defmodule Factory.PlannerTest do
       needle = script!("no json here")
 
       assert {:error, _} = Planner.plan("build module X", project, needle: needle)
-      assert Factory.Autopilot.History.planning_spent(project.id) == 0.0
+      assert History.planning_spent(project.id) == 0.0
     end
   end
 
@@ -454,7 +458,6 @@ defmodule Factory.PlannerTest do
   describe "replan/3 — replanning mode" do
     alias Factory.Tasks.Cycle
     alias Factory.Tasks.Dependency
-    alias Factory.Tasks.Usage
 
     defp stuck_task!(project, attrs \\ %{}) do
       %Task{}
