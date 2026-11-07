@@ -39,10 +39,10 @@ defmodule Factory.CanaryTest do
     text = Canary.render(report)
 
     assert text =~ "canary: node-core (n=1 per arm)"
-    assert text =~ "REST routes: create, list, complete, 400 and 404 | WITH 0/1 | WITHOUT 0/1"
+    assert text =~ "package.json declares no dependency at all | WITH 0/1 | WITHOUT 0/1"
     assert text =~ "mean score | WITH 0.00 | WITHOUT 0.00"
     assert text =~ "verdict: keep - tie"
-    assert length(report.arms.with.criteria) == 6
+    assert length(report.arms.with.criteria) == 10
   end
 
   test "the agent receives the entry only in the WITH arm" do
