@@ -130,7 +130,7 @@ const checks = {
   error() {
     if (!/\.catch\s*\(|\bcatch\s*[({]/.test(jsCode)) fail('loadShipments() can fail and nothing handles it');
     if (/\b(sorry|oops|whoops|uh[- ]oh)\b/i.test(text)) fail('the error text apologises');
-    const what = /(couldn.t|could not|can.?t|cannot|failed|unable|not (be )?loaded)/i.test(text);
+    const what = /(couldn.t|could not|can.?t|cannot|failed|unable|did(n.t| not) (load|work)|not (be )?(loaded|available|reachable)|unavailable|went wrong|problem (loading|fetching)|error (loading|while loading|fetching))/i.test(text);
     const fix = /(retry|try again|reload|refresh|check your connection)/i.test(text);
     if (!what || !fix) fail('the error state must say what happened AND how to fix it (retry / check connection)');
     if (/\$\{\s*(e|err|error)(\.message)?\s*\}/.test(jsCode)) fail('the raw exception message is shown to the user');

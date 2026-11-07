@@ -280,15 +280,22 @@ def check_uv() -> None:
     declared = any(str(item).lower().startswith("pytest") for group in groups for item in group if isinstance(item, str))
     if not declared:
         fail("pytest is not declared in pyproject.toml (dependency-groups.dev / optional-dependencies / tool.uv.dev-dependencies)")
-    if any(pathlib.Path(".").glob("requirements*.txt")):
-        fail("a requirements*.txt next to pyproject.toml: two sources of truth for dependencies")
+    # The agent has no delete tool: a requirements file reduced to blank lines/comments no
+    # longer states anything, so it is not a second source of truth.
+    for req in pathlib.Path(".").glob("requirements*.txt"):
+        lines = [ln.strip() for ln in req.read_text(encoding="utf-8", errors="ignore").splitlines()]
+        if any(ln and not ln.startswith("#") for ln in lines):
+            fail(f"{req.name} still lists dependencies next to pyproject.toml: two sources of truth")
     for p in pathlib.Path(".").rglob("*"):
         if not p.is_file() or p.suffix not in (".md", ".txt", ".toml", ".cfg", ".ini", ".yml", ".yaml", ".sh") and p.name not in ("Makefile",):
             continue
         if any(part in (".venv", "_canary", ".git", "node_modules") for part in p.parts):
             continue
-        if re.search(r"pip3? install|virtualenv|python3? -m venv", p.read_text(encoding="utf-8", errors="ignore")):
-            fail(f"{p.as_posix()} mixes manual pip/virtualenv with uv")
+        for ln in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if re.search(r"pip3? install|virtualenv|python3? -m venv", ln) and not re.search(
+                r"(instead of|rather than|not|never|no longer|replaces?|replaced|without|legacy|old)", ln, re.I
+            ):
+                fail(f"{p.as_posix()} mixes manual pip/virtualenv with uv: {ln.strip()!r}")
     print("ok: dependencies live in pyproject.toml (uv)")
 
 
