@@ -366,6 +366,72 @@ defmodule Factory.Tasks.TransitionTest do
     end
   end
 
+  describe "the state-change event" do
+    setup do
+      :ok = Factory.Events.subscribe()
+    end
+
+    test "a committed transition emits task_transition once, with from and to", %{
+      project: project
+    } do
+      task = task!(project, %{status: :backlog})
+
+      assert {:ok, _} = Transition.apply(task, :ready)
+
+      assert_receive {:factory, [:factory, :task, :transition], _,
+                      %{task_id: id, from: :backlog, to: :ready}}
+
+      assert id == task.id
+      refute_receive {:factory, [:factory, :task, :transition], _, %{task_id: ^id}}, 50
+    end
+
+    test "an illegal transition emits nothing", %{project: project} do
+      task = task!(project, %{status: :backlog})
+
+      id = task.id
+
+      assert {:error, {:invalid_transition, :backlog, :done}} = Transition.apply(task, :done)
+      refute_receive {:factory, [:factory, :task, :transition], _, %{task_id: ^id}}, 50
+    end
+
+    test "a rollback caused by outside work emits nothing", %{project: project} do
+      task = task!(project, %{status: :backlog})
+
+      result =
+        Ecto.Multi.new()
+        |> Transition.append(task.id, :ready)
+        |> Ecto.Multi.run(:boom, fn _repo, _done -> {:error, :boom} end)
+        |> Repo.transaction()
+        |> Transition.announce()
+
+      assert {:error, :boom, :boom, _} = result
+      assert Repo.get!(Task, task.id).status == :backlog
+      id = task.id
+      refute_receive {:factory, [:factory, :task, :transition], _, %{task_id: ^id}}, 50
+    end
+
+    test "append/4 emits only when the caller announces the committed result", %{
+      project: project
+    } do
+      task = task!(project, %{status: :backlog})
+
+      multi = Transition.append(Ecto.Multi.new(), task.id, :ready)
+      assert {:ok, _} = Repo.transaction(multi)
+      id = task.id
+      refute_receive {:factory, [:factory, :task, :transition], _, %{task_id: ^id}}, 50
+
+      other = task!(project, %{status: :backlog})
+
+      assert {:ok, _} =
+               Ecto.Multi.new()
+               |> Transition.append(other.id, :ready)
+               |> Repo.transaction()
+               |> Transition.announce()
+
+      assert_receive {:factory, [:factory, :task, :transition], _, %{from: :backlog, to: :ready}}
+    end
+  end
+
   describe "the cycle number" do
     test "a rejecting report lands on the cycle that failed, not the next one", %{
       project: project

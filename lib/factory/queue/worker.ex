@@ -154,6 +154,7 @@ defmodule Factory.Queue.Worker do
     id
     |> build(to, opts)
     |> Repo.transaction()
+    |> Transition.announce()
     |> translate()
   end
 

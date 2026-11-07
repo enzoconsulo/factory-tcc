@@ -980,6 +980,7 @@ defmodule Factory.Planner do
       rewire_dependents(repo, task, substitutes, changes)
     end)
     |> Repo.transaction()
+    |> Transition.announce()
     |> case do
       {:ok, changes} ->
         {:ok, %{cancelled: changes.task, tasks: written_tasks(changes, substitutes)}}

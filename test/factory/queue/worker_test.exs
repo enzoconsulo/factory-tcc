@@ -327,6 +327,26 @@ defmodule Factory.Queue.WorkerTest do
                Enum.map_join(prefix_without_memory.blocks, "\n\n", & &1.text)
     end
 
+    test "a real dispatch announces its turns and every state change to a subscriber",
+         %{project: project} do
+      :ok = Factory.Events.subscribe()
+      {:ok, needle} = Fake.start(script: [Fake.response()])
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{status: :ready})
+      id = task.id
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert_receive {:factory, [:factory, :dispatch, :turn], %{cost_usd: _},
+                      %{task_id: ^id, turn: 1}}
+
+      assert_receive {:factory, [:factory, :task, :transition], _,
+                      %{task_id: ^id, from: :ready, to: :in_progress}}
+
+      assert_receive {:factory, [:factory, :task, :transition], _,
+                      %{task_id: ^id, from: :in_progress, to: :in_testing}}
+    end
+
     test "builder: starts an agent visible via list/0 and moves ready -> in_testing",
          %{project: project} do
       Application.put_env(:factory, :test_mode, :respond)

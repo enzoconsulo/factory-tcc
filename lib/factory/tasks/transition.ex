@@ -33,6 +33,7 @@ defmodule Factory.Tasks.Transition do
   import Ecto.Query, only: [from: 2]
 
   alias Ecto.Multi
+  alias Factory.Events
   alias Factory.Repo
   alias Factory.Tasks.Cycle
   alias Factory.Tasks.Dispatch
@@ -75,9 +76,26 @@ defmodule Factory.Tasks.Transition do
       id
       |> build(to, opts)
       |> Repo.transaction()
+      |> announce()
       |> translate()
     end
   end
+
+  @doc """
+  Emits `[:factory, :task, :transition]` for a transaction result, ONLY if it committed.
+
+  `append/4` runs inside someone else's `Ecto.Multi`, so the event cannot leave from here: a
+  rollback would announce a change that never happened. Whoever runs the Multi passes the
+  `Repo.transaction/1` result through this function, which hands it back unchanged. A result
+  that is an error, or a Multi without a transition step, emits nothing.
+  """
+  @spec announce(term()) :: term()
+  def announce({:ok, %{checked: {from, to}, task: %Task{id: id}}} = result) do
+    Events.task_transition(%{task_id: id, from: from, to: to})
+    result
+  end
+
+  def announce(result), do: result
 
   @doc """
   The transition's `Ecto.Multi`, without running it. Public so tests can inspect a failed
