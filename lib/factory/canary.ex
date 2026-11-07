@@ -67,21 +67,31 @@ defmodule Factory.Canary do
 
   @doc """
   The index canary (FAB-707.18): `n` runs of each arm of `arms`, a list of
-  `{name, entries, index?}` (entries injected, and whether the `<catalog-index>` and the
-  `catalog` tool are on). Measures per run what the injection tradeoff turns on: did the agent
+  `{name, entries, index?}` or `{name, entries, index?, levers}` (entries injected, whether the
+  `<catalog-index>` and the `catalog` tool are on, and the `Factory.Catalog.Levers` of the arm,
+  FAB-707.23; the mini-project's optional "stack" feeds lever L3). Measures per run what the injection tradeoff turns on: did the agent
   call `catalog(id)`, the input tokens (input + cache write + cache read), the cache read, the
   estimated cost and the hidden-criteria score. Returns `%{arm_name => [run]}`; `index_summary/1`
   averages it. SPENDS quota like `run/3`.
   """
-  @spec run_index([{atom(), [String.t()] | :none, boolean()}], pos_integer(), keyword()) :: map()
+  @spec run_index([tuple()], pos_integer(), keyword()) :: map()
   def run_index(arms, n, opts \\ []) do
     spec = load(dir(opts))
 
-    Map.new(arms, fn {name, entries, index?} ->
-      arm_opts = Keyword.put(opts, :index, if(index?, do: :default, else: :none))
+    Map.new(arms, fn arm ->
+      {name, entries, index?, levers} = normalize_arm(arm)
+
+      arm_opts =
+        opts
+        |> Keyword.put(:index, if(index?, do: :default, else: :none))
+        |> Keyword.put(:levers, levers)
+
       {name, Enum.map(1..n, fn _ -> execute(spec, entries, arm_opts) end)}
     end)
   end
+
+  defp normalize_arm({name, entries, index?}), do: {name, entries, index?, []}
+  defp normalize_arm({_name, _entries, _index?, _levers} = arm), do: arm
 
   @doc "Averages the runs of one `run_index/3` arm."
   @spec index_summary([execution()]) :: map()
@@ -90,6 +100,7 @@ defmodule Factory.Canary do
       runs: length(runs),
       catalog_calls: runs |> Enum.map(&length(&1.requested)) |> Enum.sum(),
       runs_that_asked: Enum.count(runs, &(&1.requested != [])),
+      hints: runs |> Enum.map(&length(&1.hinted)) |> Enum.sum(),
       mean_input_tokens: mean(Enum.map(runs, & &1.input_tokens)),
       mean_cache_read: mean(Enum.map(runs, & &1.cache_read)),
       mean_cost_usd: mean(Enum.map(runs, & &1.cost_usd)),
@@ -159,7 +170,7 @@ defmodule Factory.Canary do
 
     try do
       _ = File.cp_r!(Path.join(spec["dir"], "seed"), root)
-      {summary, requested} = build(spec, root, entries, opts)
+      {summary, requested, hinted} = build(spec, root, entries, opts)
       _ = File.cp_r!(Path.join(spec["dir"], "hidden"), root)
 
       criteria = for c <- spec["visible"] ++ spec["hidden"], do: {c["text"], passes?(root, c)}
@@ -168,6 +179,7 @@ defmodule Factory.Canary do
         outcome: summary.outcome,
         criteria: criteria,
         requested: requested,
+        hinted: hinted,
         input_tokens:
           Enum.sum(
             Enum.map(
@@ -184,12 +196,15 @@ defmodule Factory.Canary do
   end
 
   defp build(spec, root, entries, opts) do
+    levers = Keyword.get(opts, :levers, [])
+    stack = Map.get(spec, "stack", [])
+
     task = %Task{
       code: "CANARY",
       title: spec["title"],
       goal: spec["goal"],
       context: "",
-      project: %Project{path: root, stack: []},
+      project: %Project{path: root, stack: stack},
       specialist: nil,
       areas: Enum.map(spec["areas"], &%Area{path: &1}),
       criteria:
@@ -204,11 +219,17 @@ defmodule Factory.Canary do
       profile: :none,
       gap: :none,
       index: Keyword.get(opts, :index, :none),
+      levers: levers,
       directory: Keyword.get(opts, :catalog, "priv/specialists")
     ]
 
     {:ok, prefix} =
-      Dispatch.build(task, :builder, Worker.doctrine_for(task, :builder), dispatch_opts)
+      Dispatch.build(
+        task,
+        :builder,
+        Worker.doctrine_for(task, :builder, levers: levers),
+        dispatch_opts
+      )
 
     {:ok, collector} = ReportResult.start_collector()
     {:ok, log} = CatalogEntry.start_log()
@@ -216,6 +237,8 @@ defmodule Factory.Canary do
     {:ok, tools} =
       AgentTools.build("builder", root, task.areas, collector,
         catalog_log: log,
+        levers: levers,
+        hints: %{injected: if(is_list(entries), do: entries, else: []), stack: stack},
         directory: Keyword.get(opts, :catalog, "priv/specialists")
       )
 
@@ -236,8 +259,9 @@ defmodule Factory.Canary do
       )
 
     requested = CatalogEntry.requested(log)
+    hinted = CatalogEntry.hinted(log)
     CatalogEntry.stop_log(log)
-    {summary, requested}
+    {summary, requested, hinted}
   end
 
   defp passes?(root, %{"command" => command}) do

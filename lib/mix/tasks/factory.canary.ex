@@ -47,19 +47,27 @@ defmodule Mix.Tasks.Factory.Canary do
   #   no_index       the entry is injected, no index, no tool (what ran before)
   #   index_only     nothing injected; the index and the tool are all the agent has
   defp render_index(entry, n, only) do
-    arms = [{:index, [entry], true}, {:no_index, [entry], false}, {:index_only, :none, true}]
+    arms = [
+      {:index, [entry], true},
+      {:no_index, [entry], false},
+      {:index_only, :none, true},
+      # FAB-707.23: the three levers, measured apart and together
+      {:l12, :none, true, [:l1, :l2]},
+      {:l123, :none, true, [:l1, :l2, :l3]},
+      {:injected_l123, [entry], true, [:l1, :l2, :l3]}
+    ]
 
     wanted =
       if only, do: String.split(only, ","), else: Enum.map(arms, &Atom.to_string(elem(&1, 0)))
 
     arms
-    |> Enum.filter(fn {name, _, _} -> Atom.to_string(name) in wanted end)
+    |> Enum.filter(fn arm -> Atom.to_string(elem(arm, 0)) in wanted end)
     |> Canary.run_index(n)
     |> Enum.sort_by(fn {name, _} -> name end)
     |> Enum.map_join("\n", fn {name, runs} ->
       s = Canary.index_summary(runs)
 
-      "#{name}: runs=#{s.runs} asked=#{s.runs_that_asked} catalog_calls=#{s.catalog_calls} " <>
+      "#{name}: runs=#{s.runs} asked=#{s.runs_that_asked} catalog_calls=#{s.catalog_calls} hints=#{s.hints} " <>
         "input_tokens=#{round(s.mean_input_tokens)} cache_read=#{round(s.mean_cache_read)} " <>
         "score=#{Float.round(s.mean_score, 2)} cost_usd=#{Float.round(s.mean_cost_usd, 3)}"
     end)
