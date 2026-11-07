@@ -126,6 +126,23 @@ defmodule Factory.PlanTaskTest do
   end
 
   describe "plan/3 — project git repository" do
+    test "the initial .gitignore covers the caches the catalog's stacks generate", %{
+      root: root,
+      name: name
+    } do
+      needle = script!(valid_plan(8))
+      assert {:ok, _report} = Plan.plan("build something new", name, needle: needle, path: root)
+
+      for entry <- ~w(__pycache__/ *.pyc .pytest_cache/ .venv/ .mypy_cache/ .ruff_cache/
+                      node_modules/ dist/ coverage/ _build/ deps/ target/ .DS_Store Thumbs.db) do
+        assert File.read!(Path.join(root, ".gitignore")) =~ entry
+      end
+
+      File.mkdir_p!(Path.join(root, "tests/__pycache__"))
+      File.write!(Path.join(root, "tests/__pycache__/x.pyc"), "bytecode")
+      assert git!(root, ["status", "--porcelain", "--untracked-files=all"]) == ""
+    end
+
     test "a new project gets its own .git and one commit", %{root: root, name: name} do
       needle = script!(valid_plan(8))
 

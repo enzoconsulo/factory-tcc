@@ -45,10 +45,33 @@ defmodule Mix.Tasks.Factory.Plan do
   alias Factory.Tasks.Transition
   alias Factory.Tools.Command
 
+  # Caches and artifacts the catalog's stacks generate while the tests run. Untracked and outside
+  # every task's areas, they would make `Git.commit/3` refuse each task's commit.
   @default_gitignore """
+  # System
   .DS_Store
   Thumbs.db
+  # Python
+  __pycache__/
+  *.pyc
+  .pytest_cache/
+  .venv/
+  .mypy_cache/
+  .ruff_cache/
+  # Node
+  node_modules/
+  dist/
+  coverage/
+  # Elixir
+  _build/
+  deps/
+  # Rust
+  target/
   """
+
+  @doc "The `.gitignore` every new project starts with (also used by the new-project page)."
+  @spec default_gitignore() :: String.t()
+  def default_gitignore, do: @default_gitignore
 
   @impl Mix.Task
   def run(args) do
