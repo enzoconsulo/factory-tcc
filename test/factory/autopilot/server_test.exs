@@ -733,6 +733,56 @@ defmodule Factory.Autopilot.ServerTest do
     end
   end
 
+  describe "the cost of planning counts toward the cap (FAB-407.8)" do
+    test "enabling starts the total from what planning cost, once", %{
+      project: project,
+      directory: directory
+    } do
+      first = task!(project, %{status: :in_progress, code: "T-640"})
+      cycle = Repo.insert!(%Factory.Tasks.Cycle{task_id: first.id, number: 1, role: "plan"})
+
+      dispatch =
+        Repo.insert!(%Factory.Tasks.Dispatch{cycle_id: cycle.id, provider: "p", model: "m"})
+
+      Repo.insert!(%Factory.Tasks.Usage{
+        dispatch_id: dispatch.id,
+        turn: 1,
+        cost_usd: Decimal.from_float(0.75)
+      })
+
+      pid = autopilot!(project, directory)
+      {:ok, public} = Server.enable(pid, 50.0, 10)
+      assert_in_delta public.total_spent, 0.75, 1.0e-9
+
+      {:ok, again} = Server.enable(pid, 50.0, 10)
+      assert_in_delta again.total_spent, 0.75, 1.0e-9
+    end
+
+    test "a plan dearer than the cap stops the autopilot at once", %{
+      project: project,
+      directory: directory
+    } do
+      first = task!(project, %{status: :ready, code: "T-641"})
+      cycle = Repo.insert!(%Factory.Tasks.Cycle{task_id: first.id, number: 1, role: "plan"})
+
+      dispatch =
+        Repo.insert!(%Factory.Tasks.Dispatch{cycle_id: cycle.id, provider: "p", model: "m"})
+
+      Repo.insert!(%Factory.Tasks.Usage{
+        dispatch_id: dispatch.id,
+        turn: 1,
+        cost_usd: Decimal.from_float(2.0)
+      })
+
+      pid = autopilot!(project, directory)
+      {:ok, public} = Server.enable(pid, 1.0, 10)
+
+      refute public.enabled?
+      assert public.stop_reason == :spend_cap
+      assert Repo.get!(Task, first.id).status == :ready
+    end
+  end
+
   describe "wake_delay/2 — never schedules a delay <= 0" do
     test "time in the future: the delay is the real difference" do
       time = DateTime.add(DateTime.utc_now(), 10, :second)

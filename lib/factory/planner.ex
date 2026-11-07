@@ -126,11 +126,12 @@ defmodule Factory.Planner do
   @spec plan(String.t(), Project.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def plan(request, %Project{} = project, opts \\ []) when is_binary(request) do
     range = task_range(project)
+    model = Keyword.get(opts, :model, @default_model)
 
     with {:ok, response} <- ask(message(request, range), project, opts),
          {:ok, raw} <- extract_json(response.blocks),
          {:ok, plan} <- validate_plan(raw, range) do
-      write(request, project, plan)
+      write(request, project, plan, run_opts(response, model))
     end
   end
 
@@ -598,13 +599,14 @@ defmodule Factory.Planner do
 
   # --- write everything in one transaction ------------------------------------------------
 
-  defp write(request, project, plan) do
+  defp write(request, project, plan, run) do
     %{tasks: tasks, team: team, phases: phases, stack_proposal: proposal} = plan
     next = next_number(project)
     stack_attrs = request |> stack_attrs(proposal) |> profile_fallback(project)
 
     project
     |> build_multi(tasks, team, phases, next, stack_attrs)
+    |> record_planning(tasks, run)
     |> Repo.transaction()
     |> case do
       {:ok, changes} ->
@@ -714,6 +716,45 @@ defmodule Factory.Planner do
     |> insert_tasks(project, tasks, &code(next_number + &1), %{})
     |> insert_phases(project, phases)
     |> insert_stack(project, stack_attrs)
+  end
+
+  # The planner's own run costs money too. A cycle needs a task, so the cost is recorded on the
+  # first task of the plan, under the role `plan` (distinct from the `planner` of a replan),
+  # which keeps it out of that task's builder history and lets `Autopilot.History.planning_spent/1`
+  # find it.
+  defp record_planning(multi, [first | _] = tasks, run) do
+    Multi.run(multi, :planning, fn repo, changes ->
+      task = Map.fetch!(changes, {:task, first.id})
+
+      cycle =
+        repo.insert!(
+          Cycle.changeset(%Cycle{}, %{
+            task_id: task.id,
+            number: 1,
+            role: "plan",
+            outcome: "planned",
+            report: "Planned the project: #{length(tasks)} task(s)."
+          })
+        )
+
+      dispatch =
+        repo.insert!(
+          Dispatch.changeset(%Dispatch{}, Map.put(run[:dispatch], :cycle_id, cycle.id))
+        )
+
+      run[:usages]
+      |> Enum.with_index(1)
+      |> Enum.each(fn {attrs, turn} ->
+        repo.insert!(
+          Usage.changeset(
+            %Usage{},
+            attrs |> Map.put(:turn, turn) |> Map.put(:dispatch_id, dispatch.id)
+          )
+        )
+      end)
+
+      {:ok, cycle}
+    end)
   end
 
   defp insert_tasks(multi, project, tasks, code_for, extra) do

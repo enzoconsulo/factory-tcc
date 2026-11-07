@@ -151,6 +151,42 @@ defmodule Factory.PlannerTest do
     end
   end
 
+  describe "the planner's own run is recorded (FAB-407.8)" do
+    test "its usage is saved on the first task, with the role plan and a positive cost",
+         %{project: project} do
+      needle = script!(valid_plan(9))
+
+      assert {:ok, %{tasks: [first | _]}} =
+               Planner.plan("build module X", project, needle: needle)
+
+      costs =
+        Repo.all(
+          from(u in Factory.Tasks.Usage,
+            join: d in Factory.Tasks.Dispatch,
+            on: d.id == u.dispatch_id,
+            join: c in Factory.Tasks.Cycle,
+            on: c.id == d.cycle_id,
+            where: c.task_id == ^first.id and c.role == "plan",
+            select: u.cost_usd
+          )
+        )
+
+      assert [cost] = costs
+      assert Decimal.compare(cost, 0) == :gt
+
+      assert_in_delta Factory.Autopilot.History.planning_spent(project.id),
+                      Decimal.to_float(cost),
+                      1.0e-9
+    end
+
+    test "a refused plan records nothing", %{project: project} do
+      needle = script!("no json here")
+
+      assert {:error, _} = Planner.plan("build module X", project, needle: needle)
+      assert Factory.Autopilot.History.planning_spent(project.id) == 0.0
+    end
+  end
+
   describe "phases and milestones" do
     defp phased_plan(phases), do: Map.put(valid_plan(8), "phases", phases)
 

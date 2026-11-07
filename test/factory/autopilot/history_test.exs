@@ -55,6 +55,24 @@ defmodule Factory.Autopilot.HistoryTest do
     task
   end
 
+  defp planned!(task, cost) do
+    cycle = Repo.insert!(%Cycle{task_id: task.id, number: 1, role: "plan"})
+    dispatch = Repo.insert!(%Dispatch{cycle_id: cycle.id, provider: "p", model: "m"})
+
+    Repo.insert!(%Usage{dispatch_id: dispatch.id, turn: 1, cost_usd: Decimal.from_float(cost)})
+  end
+
+  test "planning_spent sums the plan cycles and stays out of the task's own cost (FAB-407.8)",
+       %{project: p} do
+    first = task!(p, :done, [0.10])
+    planned!(first, 0.40)
+
+    assert_in_delta History.planning_spent(p.id), 0.40, 1.0e-9
+    assert_in_delta History.task_spent(first.id), 0.10, 1.0e-9
+    assert_in_delta hd(History.done_task_costs(p.id)), 0.10, 1.0e-9
+    assert History.planning_spent(-1) == 0.0
+  end
+
   test "done_task_costs sums the usages per done task and ignores the others", %{project: p} do
     task!(p, :done, [0.10, 0.20])
     task!(p, :done, [0.05])

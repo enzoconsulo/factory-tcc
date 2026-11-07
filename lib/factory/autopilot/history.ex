@@ -22,7 +22,7 @@ defmodule Factory.Autopilot.History do
       join: c in assoc(t, :cycles),
       join: d in assoc(c, :dispatches),
       join: u in assoc(d, :usages),
-      where: t.project_id == ^project_id and t.status == :done,
+      where: t.project_id == ^project_id and t.status == :done and c.role != "plan",
       group_by: t.id,
       select: sum(u.cost_usd)
     )
@@ -36,7 +36,26 @@ defmodule Factory.Autopilot.History do
     from(c in Factory.Tasks.Cycle,
       join: d in assoc(c, :dispatches),
       join: u in assoc(d, :usages),
-      where: c.task_id == ^task_id,
+      where: c.task_id == ^task_id and c.role != "plan",
+      select: sum(u.cost_usd)
+    )
+    |> Repo.one()
+    |> to_float()
+  end
+
+  @doc """
+  What planning the project cost: the usages of the cycles with role `plan`, which sit on the
+  first task of each plan. They never pass through a `[:factory, :dispatch, :stop]` event, so
+  the autopilot reads them here when it is enabled (and they stay out of `task_spent/1` and of
+  the per-task mean, which would otherwise carry the planner's bill).
+  """
+  @spec planning_spent(term()) :: float()
+  def planning_spent(project_id) do
+    from(t in Task,
+      join: c in assoc(t, :cycles),
+      join: d in assoc(c, :dispatches),
+      join: u in assoc(d, :usages),
+      where: t.project_id == ^project_id and c.role == "plan",
       select: sum(u.cost_usd)
     )
     |> Repo.one()

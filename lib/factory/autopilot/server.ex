@@ -275,7 +275,8 @@ defmodule Factory.Autopilot.Server do
               stop_reason: nil,
               stop_detail: nil,
               task_spend: %{},
-              sleeping_until: nil
+              sleeping_until: nil,
+              total_spent: with_planning(state)
           }
           |> evaluate_and_act()
 
@@ -344,6 +345,14 @@ defmodule Factory.Autopilot.Server do
     do: {:noreply, evaluate_and_act(%{state | sleeping_until: nil})}
 
   def handle_info(:retry, state), do: {:noreply, evaluate_and_act(state)}
+
+  # A project that has not spent through the autopilot yet starts from what planning cost: that
+  # run emits no dispatch event, so the cap would otherwise ignore it. Assigned, not added, so
+  # enabling twice before the first round counts it once.
+  defp with_planning(%{total_spent: 0, rounds_done: 0} = state),
+    do: History.planning_spent(state.project_id)
+
+  defp with_planning(state), do: state.total_spent
 
   # The round's own measurement: what each task cost in this run, so that the estimate can use
   # the mean of the tasks that finished here before falling back to the project history.
