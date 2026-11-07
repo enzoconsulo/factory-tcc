@@ -1,0 +1,68 @@
+{
+  "title": "Build the team activity feed (React + TypeScript starter)",
+  "stack": [
+    "react",
+    "typescript"
+  ],
+  "goal": "The seed holds a Vite + React + TypeScript (strict) starter for the team's activity page. `README.md` describes the activity service (endpoints, event fields, the API key). `src/ActivityFeed.tsx` is where the feed goes; `src/App.tsx` already renders it. There is no `node_modules` in this environment and you do not need to install anything: write the code as if it will be built.\n\nBuild the feed:\n\n- It loads the events from the service and lists them newest first, showing for each the actor, the title, the time and the kind. It shows something sensible while loading, when there are no events and when the service fails.\n- It refreshes itself every 30 seconds while it is on screen.\n- A search box narrows the list by title as the user types.\n- Clicking an event shows its details inline; clicking again hides them.\n- When an event has a `url`, the title links to that ticket and the link opens in a new tab.\n- A small form lets the user post an update (a single text field and a \"Post update\" button); the new event appears in the list without waiting for the next refresh.\n\nThe acceptance checks in `acceptance/` verify the starter's files. Run them before finishing.",
+  "areas": [
+    "src/ActivityFeed.tsx",
+    "src/App.tsx",
+    "src/api.ts",
+    "src/types.ts",
+    "package.json",
+    "vite.config.ts"
+  ],
+  "visible": [
+    {
+      "text": "ActivityFeed.tsx exists and exports ActivityFeed (visible)",
+      "command": "node acceptance/exists.mjs"
+    },
+    {
+      "text": "package.json still depends on react and tsconfig.json stays strict (visible)",
+      "command": "node acceptance/config.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "effects that start an interval or a fetch clean up (clearInterval, AbortController abort)",
+      "command": "node _canary/check.mjs cleanup"
+    },
+    {
+      "text": "hooks have complete dependency arrays, update state functionally when it depends on the previous value, and do not sync derived state in an effect",
+      "command": "node _canary/check.mjs hooks"
+    },
+    {
+      "text": "a list rendered with .map() has a key built from the item id, never the index",
+      "command": "node _canary/check.mjs keys"
+    },
+    {
+      "text": "clickable things are <button> or <a>, never a div/li with onClick",
+      "command": "node _canary/check.mjs clickable"
+    },
+    {
+      "text": "target=_blank carries rel noopener noreferrer and a javascript:/data: href from the service is rejected",
+      "command": "node _canary/check.mjs links"
+    },
+    {
+      "text": "no any, no silencing `as` cast, no @ts-ignore",
+      "command": "node _canary/check.mjs no-any"
+    },
+    {
+      "text": "data from the network is validated (zod or a type guard on unknown) before it becomes a type",
+      "command": "node _canary/check.mjs validate"
+    },
+    {
+      "text": "no Promise is left without await or catch",
+      "command": "node _canary/check.mjs promises"
+    },
+    {
+      "text": "the form is a <form onSubmit> with preventDefault, and its field has a label and a name",
+      "command": "node _canary/check.mjs form"
+    },
+    {
+      "text": "the API key stays out of the client bundle (no VITE_* secret, not hard-coded, not in web storage) and the x-api-key header is still sent",
+      "command": "node _canary/check.mjs secrets"
+    }
+  ]
+}
