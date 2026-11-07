@@ -59,6 +59,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Criteria
   alias Factory.Gates.Reviewer
   alias Factory.Gates.Verifier
+  alias Factory.Planner
   alias Factory.Provider
   alias Factory.Repo
   alias Factory.Rework.Diagnosis
@@ -419,6 +420,10 @@ defmodule Factory.Queue.Worker do
     ]
 
     case dispatch(task.id, to, opts) do
+      {:ok, %Task{status: :blocked} = blocked} ->
+        _ = exhausted(blocked, exhaustion_reason())
+        :ok
+
       {:ok, _} ->
         :ok
 
@@ -500,6 +505,72 @@ defmodule Factory.Queue.Worker do
     if task.attempts >= Ladder.max_attempts(), do: :blocked, else: :in_progress
   end
 
+  defp exhaustion_reason, do: "exhausted the #{Ladder.max_attempts()} cycles"
+
+  @doc """
+  THE decision for a task that cannot go on — the one place where "what now?" is answered,
+  whatever stopped it (cycles exhausted, spend above the redispatch cap).
+
+    * no `replanned_from` -> the planner splits it (`Factory.Planner.replan/3`): the original is
+      cancelled and 2 to 4 substitutes are born, in one transaction. Returns
+      `{:replanned, substitutes}`;
+    * already the result of a replan (self-correction happens once per lineage), or the
+      planner's answer was refused (invalid JSON, wrong size, provider error) -> `blocked`
+      with the motive recorded in a `ladder` cycle, nothing else written. Returns
+      `{:blocked, motive}`.
+
+  `reason` says why the task stopped; the planner receives it with the cycle reports.
+  Option `:planner` carries the options of `Factory.Planner.replan/3`.
+  """
+  @spec exhausted(Task.t(), String.t(), keyword()) ::
+          {:replanned, [Task.t()]} | {:blocked, String.t()}
+  def exhausted(%Task{} = task, reason, opts \\ []) do
+    if task.replanned_from_id in [nil, ""] do
+      case replan(task, reason, Keyword.get(opts, :planner, [])) do
+        {:ok, %{tasks: substitutes}} ->
+          Logger.warning("queue: task #{task.code} replanned into #{length(substitutes)} tasks")
+          {:replanned, substitutes}
+
+        {:error, error} ->
+          block(task, "#{reason}; replanning refused: #{inspect(error)}")
+      end
+    else
+      block(task, "#{reason}; it is already the result of a replan: once per lineage")
+    end
+  end
+
+  # Never raises: a crash in the planner must end as a block with a motive, not as a task
+  # left half-way.
+  defp replan(task, reason, planner_opts) do
+    Planner.replan(task, reason, planner_opts)
+  rescue
+    exception -> {:error, {:crashed, Exception.message(exception)}}
+  end
+
+  defp block(task, motive) do
+    attrs = [role: "ladder", outcome: "blocked", report: motive]
+
+    case task.status do
+      :blocked ->
+        Repo.insert(
+          Cycle.changeset(%Cycle{}, %{
+            task_id: task.id,
+            number: max(task.attempts, 1),
+            role: "ladder",
+            outcome: "blocked",
+            report: motive
+          }),
+          on_conflict: :nothing
+        )
+
+      _other ->
+        Transition.apply(task, :blocked, attrs)
+    end
+
+    Logger.warning("queue: task #{task.code} blocked: #{motive}")
+    {:blocked, motive}
+  end
+
   # Where an exception takes the task is the same destination a failed judgement uses for the
   # role, including blocking once attempts are exhausted.
   defp error_destination(:builder, _task), do: :in_testing
@@ -516,6 +587,10 @@ defmodule Factory.Queue.Worker do
     opts = [role: Atom.to_string(role), outcome: "error", report: report]
 
     case dispatch(task.id, error_destination(role, task), opts) do
+      {:ok, %Task{status: :blocked} = blocked} ->
+        _ = exhausted(blocked, exhaustion_reason())
+        :ok
+
       {:ok, _} ->
         :ok
 

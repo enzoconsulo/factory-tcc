@@ -730,6 +730,175 @@ defmodule Factory.Queue.WorkerTest do
     end
   end
 
+  describe "exhausted/3 — replan once per lineage when the cycles run out" do
+    setup do
+      provider_before = Application.get_env(:factory, :provider)
+      Application.put_env(:factory, :provider, TestProvider)
+      Application.put_env(:factory, :test_mode, :respond)
+
+      on_exit(fn ->
+        case provider_before do
+          nil -> Application.delete_env(:factory, :provider)
+          module -> Application.put_env(:factory, :provider, module)
+        end
+
+        Application.delete_env(:factory, :test_mode)
+        Application.delete_env(:factory, :test_needle)
+      end)
+
+      :ok
+    end
+
+    defp plan_response(count) do
+      tasks =
+        for id <- 1..count do
+          %{
+            "id" => id,
+            "title" => "slice #{id}",
+            "goal" => "slice #{id} exists",
+            "areas" => ["lib/slice_#{id}.ex"],
+            "criteria" => [%{"text" => "slice #{id} works", "command" => "mix test"}],
+            "dependencies" => if(id == 1, do: [], else: [id - 1])
+          }
+        end
+
+      Fake.response(blocks: [text("```json\n" <> Jason.encode!(%{"tasks" => tasks}) <> "\n```")])
+    end
+
+    # The reviewer rejects on conformance (two responses: the report, then the closing text);
+    # the next response in the script, if any, is the planner's.
+    defp reviewer_script(extra) do
+      {:ok, needle} =
+        Fake.start(
+          script:
+            [
+              Fake.response(
+                blocks: [report("[conformance] nonconforming — built search, asked for sorting")],
+                stop_reason: :tool_use
+              ),
+              Fake.response()
+            ] ++ extra
+        )
+
+      Application.put_env(:factory, :test_needle, needle)
+      needle
+    end
+
+    defp tasks_of(project),
+      do: Repo.all(from(t in TaskSchema, where: t.project_id == ^project.id))
+
+    defp ladder_report(task_id) do
+      Repo.one(
+        from(c in Cycle, where: c.task_id == ^task_id and c.role == "ladder", select: c.report)
+      )
+    end
+
+    test "3 cycles without origin: the planner splits it, the original is cancelled", %{
+      project: project
+    } do
+      reviewer_script([plan_response(3)])
+      task = task!(project, %{code: "T-050", status: :in_review, attempts: 3})
+      dependent = task!(project, %{code: "T-051"})
+      Repo.insert!(%Factory.Tasks.Dependency{task_id: dependent.id, depends_on_id: task.id})
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert Repo.get!(TaskSchema, task.id).status == :cancelled
+
+      substitutes =
+        Repo.all(from(t in TaskSchema, where: t.replanned_from_id == ^task.id, order_by: t.code))
+
+      assert Enum.map(substitutes, & &1.code) == ["T-050a", "T-050b", "T-050c"]
+      assert Enum.all?(substitutes, &(&1.status == :backlog))
+
+      # whoever waited for the original now waits for every substitute
+      waited =
+        Repo.all(
+          from(d in Factory.Tasks.Dependency,
+            where: d.task_id == ^dependent.id,
+            select: d.depends_on_id
+          )
+        )
+
+      assert Enum.sort(waited) == Enum.sort(Enum.map(substitutes, & &1.id))
+      refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    test "the planner's run counts in the spend of the original task", %{project: project} do
+      reviewer_script([plan_response(2)])
+      task = task!(project, %{status: :in_review, attempts: 3})
+
+      Worker.execute(task.id, :reviewer)
+
+      planner_usages =
+        Repo.aggregate(
+          from(u in Usage,
+            join: d in Dispatch,
+            on: d.id == u.dispatch_id,
+            join: c in Cycle,
+            on: c.id == d.cycle_id,
+            where: c.task_id == ^task.id and c.role == "planner"
+          ),
+          :count
+        )
+
+      assert planner_usages == 1
+    end
+
+    test "a task that is already the result of a replan is blocked, planner not called", %{
+      project: project
+    } do
+      origin = task!(project, %{status: :cancelled})
+      needle = reviewer_script([plan_response(3)])
+      task = task!(project, %{status: :in_review, attempts: 3, replanned_from_id: origin.id})
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert Repo.get!(TaskSchema, task.id).status == :blocked
+      assert ladder_report(task.id) =~ "already the result of a replan"
+      # only the reviewer's two calls: the planner was never asked
+      assert length(Fake.seen(needle)) == 2
+      assert length(tasks_of(project)) == 2
+    end
+
+    test "invalid JSON from the planner: blocked with the motive and nothing else written", %{
+      project: project
+    } do
+      reviewer_script([Fake.response(blocks: [text("I would rather not.")])])
+      task = task!(project, %{status: :in_review, attempts: 3})
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert Repo.get!(TaskSchema, task.id).status == :blocked
+      assert ladder_report(task.id) =~ "replanning refused"
+      assert length(tasks_of(project)) == 1
+    end
+
+    test "a plan outside 2..4 tasks is refused: blocked, no substitutes", %{project: project} do
+      reviewer_script([plan_response(5)])
+      task = task!(project, %{status: :in_review, attempts: 3})
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert Repo.get!(TaskSchema, task.id).status == :blocked
+      assert ladder_report(task.id) =~ "task_count_out_of_range"
+      assert length(tasks_of(project)) == 1
+    end
+
+    test "exhausted/3 is the single decision, callable on any task", %{project: project} do
+      {:ok, needle} = Fake.start(script: [plan_response(2)])
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{code: "T-070", status: :in_progress, attempts: 1})
+
+      assert {:replanned, [%{code: "T-070a"}, %{code: "T-070b"}]} =
+               Worker.exhausted(task, "spent US$ 9, above the redispatch cap 5")
+
+      assert Repo.get!(TaskSchema, task.id).status == :cancelled
+      [request] = Fake.seen(needle)
+      assert inspect(request.messages) =~ "spent US$ 9, above the redispatch cap 5"
+    end
+  end
+
   describe "dispatch/3 — enqueue and transition in the same transaction" do
     test "a transition to a state with a role writes the task AND the job together", %{
       project: project
