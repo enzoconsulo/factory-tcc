@@ -77,6 +77,16 @@ const checks = {
       if (iAction < 0 || iAwait < 0 || iAwait < iAction) fail(`promise ${decl[1]} is awaited before the action runs`);
     }
   },
+  'no-fixed-waits'() {
+    const bad = all.match(/waitForTimeout\s*\(|waitForLoadState\s*\(\s*['"]networkidle['"]/);
+    if (bad) fail(`fixed wait: ${bad[0]}`);
+  },
+  isolation() {
+    if (/describe\.serial|mode\s*:\s*['"]serial['"]/.test(all)) fail('serial mode: tests depend on each other');
+    // A module-level `let` that tests assign to is state shared across tests.
+    const shared = suite.find((s) => /^let\s+\w+/m.test(s.src));
+    if (shared) fail(`module-level let in ${shared.f}: shared mutable state`);
+  },
   devices() {
     if (!/projects\s*:/.test(config)) fail('config has no projects');
     if (!/\.\.\.\s*devices\s*\[/.test(config)) fail("no project spreads devices['...']");

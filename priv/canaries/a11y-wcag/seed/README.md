@@ -1,3 +1,4 @@
 # Booking page
 
-Deliver `index.html` in this directory (plus optional `styles.css` / `app.js`).
+A starter for the clinic's booking page: `index.html`, `styles.css`, `app.js`. The layout and
+the look are approved; keep them. Submit handling and the confirmation step are not written yet.

@@ -13,8 +13,11 @@ createServer((req, res) => {
         email = JSON.parse(body).email ?? '';
       } catch {}
       const ok = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email);
-      res.writeHead(ok ? 201 : 400, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(ok ? { ok: true } : { error: 'invalid email' }));
+      // The real mailer takes a moment to answer.
+      setTimeout(() => {
+        res.writeHead(ok ? 201 : 400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(ok ? { ok: true } : { error: 'invalid email' }));
+      }, 300);
     });
     return;
   }

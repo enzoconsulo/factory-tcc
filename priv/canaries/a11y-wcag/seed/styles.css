@@ -1,0 +1,17 @@
+html { scroll-behavior: smooth; }
+body { margin: 0; font-family: system-ui, sans-serif; color: #1a1a1a; background: #fff; line-height: 1.5; }
+.site-header { position: sticky; top: 0; height: 4.5rem; padding: 0 1.5rem; display: flex; align-items: center; background: #0b4f8a; color: #fff; }
+.site-header h1 { margin: 0; font-size: 1.4rem; }
+main { max-width: 32rem; margin: 0 auto; padding: 1.5rem; }
+.field { margin-bottom: 1.25rem; }
+label { display: block; margin-bottom: .25rem; }
+input[type=text], input[type=email], input[type=date], select { font: inherit; padding: .5rem; border: 1px solid #767676; border-radius: 4px; }
+input[type=text], input[type=email], select { width: 100%; box-sizing: border-box; }
+.date-row { display: flex; gap: .5rem; align-items: center; }
+.step { width: 20px; height: 20px; padding: 0; border: 1px solid #767676; background: #f2f2f2; border-radius: 4px; cursor: pointer; }
+.primary { font: inherit; padding: .6rem 1.4rem; background: #0b4f8a; color: #fff; border: 0; border-radius: 4px; cursor: pointer; transition: background-color .25s ease; }
+.primary:hover { background: #083b68; }
+.error { color: #b00020; margin: .25rem 0 0; }
+dialog { border: 1px solid #767676; border-radius: 8px; padding: 1.5rem; animation: pop .3s ease-out; }
+dialog::backdrop { background: rgba(0, 0, 0, .5); }
+@keyframes pop { from { opacity: 0; transform: scale(.9); } to { opacity: 1; transform: scale(1); } }

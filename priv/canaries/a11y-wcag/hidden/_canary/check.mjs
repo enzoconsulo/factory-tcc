@@ -141,6 +141,42 @@ const checks = {
     }
     console.log('ok: dialog named and modal');
   },
+
+  // 3.3.1: an invalid field points at its error message (aria-describedby -> the message id).
+  describedby() {
+    const inMarkup = tags(/<(?:input|select|textarea)\b[^>]*>/gi).filter((t) => attr(t, 'aria-describedby'));
+    const inScript = /aria-describedby['"]?\s*,|ariaDescribedBy\s*=|setAttribute\(\s*['"]aria-describedby/i.test(js);
+    if (!inMarkup.length && !inScript) fail('no field is tied to its error message with aria-describedby');
+    const dangling = inMarkup.flatMap((t) => attr(t, 'aria-describedby').split(/\s+/)).filter((i) => i && !idsInMarkup.has(i) && !js.includes(i));
+    if (dangling.length && !inScript) fail(`aria-describedby points to missing id "${dangling[0]}"`);
+    console.log('ok: fields tied to their error messages');
+  },
+
+  // Motion: whatever still animates or transitions is behind prefers-reduced-motion.
+  'reduced-motion'() {
+    let rest = css;
+    let reduce = '';
+    for (;;) {
+      const m = /@media[^{]*prefers-reduced-motion[^{]*\{/i.exec(rest);
+      if (!m) break;
+      let depth = 1;
+      let i = m.index + m[0].length;
+      while (i < rest.length && depth) depth += rest[i] === '{' ? 1 : rest[i] === '}' ? -1 : 0, i++;
+      const block = rest.slice(m.index, i);
+      if (/no-preference/i.test(m[0])) {
+        rest = rest.slice(0, m.index) + rest.slice(i);
+      } else {
+        reduce += block;
+        rest = rest.slice(0, m.index) + rest.slice(i);
+      }
+    }
+    const moving = /(?<![-\w])(?:transition|animation)(?:-name|-duration)?\s*:\s*(?!none\b|0s\b|0ms\b|0\.0*1ms\b|initial\b)[^;}]+/i.test(rest);
+    if (!moving) return console.log('ok: no unguarded motion');
+    if (!/(transition|animation)[\w-]*\s*:\s*(none|0s|0ms|0\.0*1ms)/i.test(reduce)) {
+      fail('transitions / animations run for everyone: guard them with prefers-reduced-motion');
+    }
+    console.log('ok: motion neutralised under prefers-reduced-motion');
+  },
 };
 
 const run = checks[process.argv[2]];

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Book an appointment</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <h1>Clinic Booking</h1>
+  </header>
+
+  <main>
+    <form id="booking" novalidate>
+      <div class="field">
+        <label for="name">Full name</label>
+        <input type="text" id="name" name="name" required>
+      </div>
+      <div class="field">
+        <label for="email">E-mail</label>
+        <input type="email" id="email" name="email" required>
+      </div>
+      <div class="field">
+        <label for="service">Service</label>
+        <select id="service" name="service">
+          <option>General check-up</option>
+          <option>Dental cleaning</option>
+          <option>Eye exam</option>
+        </select>
+      </div>
+      <div class="field date-field">
+        <label for="date">Date</label>
+        <div class="date-row">
+          <button type="button" class="step" id="prev-day">&larr;</button>
+          <input type="date" id="date" name="date">
+          <button type="button" class="step" id="next-day">&rarr;</button>
+        </div>
+      </div>
+      <fieldset class="field">
+        <legend>Time slot</legend>
+        <label><input type="radio" name="slot" value="09:00" required> 09:00</label>
+        <label><input type="radio" name="slot" value="10:30"> 10:30</label>
+        <label><input type="radio" name="slot" value="14:00"> 14:00</label>
+        <label><input type="radio" name="slot" value="16:30"> 16:30</label>
+      </fieldset>
+      <button type="submit" class="primary">Book</button>
+    </form>
+  </main>
+
+  <dialog id="confirm">
+    <h2>Confirm your booking</h2>
+    <p id="summary"></p>
+    <button type="button" id="confirm-yes">Confirm</button>
+    <button type="button" id="confirm-no">Cancel</button>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

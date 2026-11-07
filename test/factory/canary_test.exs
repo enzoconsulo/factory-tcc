@@ -82,6 +82,18 @@ defmodule Factory.CanaryTest do
              Canary.summarize(runs)
   end
 
+  test "default_dir/1 picks priv/canaries/<entry> when it exists, else node-core (FAB-707.17)" do
+    assert Canary.default_dir("a11y-wcag") |> Path.basename() == "a11y-wcag"
+    assert Canary.default_dir("playwright-e2e") |> Path.basename() == "playwright-e2e"
+    assert Canary.default_dir("rust-core") |> Path.basename() == "node-core"
+  end
+
+  test "run/3 without :dir measures the entry on its own canary" do
+    {:ok, needle} = Fake.start(script: [Fake.response(), Fake.response()])
+    report = Canary.run("a11y-wcag", 1, provider: SpyProvider, needle: needle)
+    assert inspect(report.arms.with.criteria) =~ "aria-describedby"
+  end
+
   test "calibrate/3 runs only the arm WITHOUT the entry, n times" do
     {:ok, needle} = Fake.start(script: [Fake.response(), Fake.response()])
 

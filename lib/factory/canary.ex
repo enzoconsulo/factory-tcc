@@ -54,7 +54,7 @@ defmodule Factory.Canary do
   """
   @spec run(String.t(), pos_integer(), keyword()) :: map()
   def run(entry, n, opts \\ []) do
-    spec = load(dir(opts))
+    spec = load(dir(entry, opts))
 
     arms =
       Map.new([with: [entry], without: :none], fn {arm, entries} ->
@@ -80,7 +80,7 @@ defmodule Factory.Canary do
   """
   @spec calibrate(String.t(), pos_integer(), keyword()) :: map()
   def calibrate(entry, n, opts \\ []) do
-    spec = load(dir(opts))
+    spec = load(dir(entry, opts))
     runs = Enum.map(1..n, fn _ -> execute(spec, :none, opts) end)
     summary = summarize(runs)
     %{entry: entry, n: n, runs: runs, criteria: summary.criteria, mean_score: summary.mean_score}
@@ -118,7 +118,7 @@ defmodule Factory.Canary do
   """
   @spec run_index([tuple()], pos_integer(), keyword()) :: map()
   def run_index(arms, n, opts \\ []) do
-    spec = load(dir(opts))
+    spec = load(dir("node-core", opts))
 
     Map.new(arms, fn arm ->
       {name, entries, index?, levers} = normalize_arm(arm)
@@ -203,8 +203,20 @@ defmodule Factory.Canary do
 
   defp fmt(score), do: :erlang.float_to_binary(score * 1.0, decimals: 2)
 
-  defp dir(opts),
-    do: Keyword.get(opts, :dir, Application.app_dir(:factory, "priv/canaries/node-core"))
+  defp dir(entry, opts), do: Keyword.get_lazy(opts, :dir, fn -> default_dir(entry) end)
+
+  @doc """
+  The mini-project used when `--dir` is not given: `priv/canaries/<entry>` if it exists (an entry
+  with its own canary is measured on it), else the generic `node-core` (FAB-707.17).
+  """
+  @spec default_dir(String.t()) :: Path.t()
+  def default_dir(entry) do
+    own = Application.app_dir(:factory, Path.join("priv/canaries", entry))
+
+    if File.dir?(own),
+      do: own,
+      else: Application.app_dir(:factory, "priv/canaries/node-core")
+  end
 
   # `"role": "planner"` scores the generated plan (Factory.Canary.Planner); absent = builder.
   defp execute(%{"role" => "planner"} = spec, entries, opts),

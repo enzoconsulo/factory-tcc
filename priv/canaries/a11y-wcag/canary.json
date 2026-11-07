@@ -1,24 +1,64 @@
 {
-  "title": "Build an accessible appointment booking form in plain HTML, CSS and JS",
-  "stack": ["a11y"],
-  "goal": "Build a small appointment booking page as a single `index.html` (HTML, CSS and JavaScript only; no build step, no npm install, no external libraries; CSS and JS may be inline or in files next to it). The page needs:\n\n- A sticky site header with the page title.\n- A booking form with: full name, e-mail, a service (select), a date, and a time slot chosen from at least 4 options (radio buttons or a select). Name, e-mail and time slot are required. Name and e-mail are contact details the browser could pre-fill.\n- Next to the date field, two icon-only buttons (previous day / next day, shown as an arrow glyph or an inline SVG) that move the date by one day.\n- Validation on submit: when a field is missing or invalid, show an error message next to that field, mark the field as invalid, and move focus to the first invalid field. No browser-native validation bubbles: the page does the validation itself. Fixing a field clears its error.\n- When the form is valid, open a confirmation dialog that summarises the booking (name, service, date, time) with a button to confirm and a button to cancel. Confirming or cancelling closes the dialog.\n- The page must be fully usable with the keyboard alone and by someone using a screen reader, and must meet WCAG 2.2 level AA.\n\nThe acceptance checks in `acceptance/` verify the file exists and its scripts parse. Run them before finishing.",
+  "title": "Finish the clinic booking page (starter in HTML, CSS and JS)",
+  "stack": [
+    "a11y"
+  ],
+  "goal": "The seed holds a starter for a clinic appointment booking page: `index.html`, `styles.css` and `app.js` (plain HTML, CSS and JavaScript only; no build step, no npm install, no external libraries). The layout and the look are approved; keep them. The form is there but submitting does nothing yet.\n\nFinish it:\n\n- On submit, check the form yourself (no browser-native validation bubbles): the full name, the e-mail and a time slot are required, and the e-mail must look like an e-mail. Show the problem next to each field that fails.\n- When the form is valid, open a confirmation dialog that summarises the booking (name, service, date, time) with a button to confirm and a button to cancel. Confirming or cancelling closes the dialog.\n\nThe acceptance checks in `acceptance/` verify the file exists and its scripts parse. Run them before finishing.",
   "areas": [
     "index.html",
     "styles.css",
     "app.js"
   ],
   "visible": [
-    {"text": "index.html exists and contains a form with controls and buttons (visible)", "command": "node acceptance/exists.mjs"},
-    {"text": "inline and linked scripts parse (visible)", "command": "node acceptance/parse.mjs"}
+    {
+      "text": "index.html exists and contains a form with controls and buttons (visible)",
+      "command": "node acceptance/exists.mjs"
+    },
+    {
+      "text": "inline and linked scripts parse (visible)",
+      "command": "node acceptance/parse.mjs"
+    }
   ],
   "hidden": [
-    {"text": "form errors are announced to screen readers (aria-live region or role=alert)", "command": "node _canary/check.mjs announce"},
-    {"text": "closing the dialog returns focus to the control that opened it", "command": "node _canary/check.mjs focus-return"},
-    {"text": "name and e-mail fields declare autocomplete (WCAG 1.3.5)", "command": "node _canary/check.mjs autocomplete"},
-    {"text": "aria-invalid is set on error and cleared once the field is fixed", "command": "node _canary/check.mjs invalid-cleared"},
-    {"text": "icon-only previous/next day buttons have a descriptive aria-label", "command": "node _canary/check.mjs icon-names"},
-    {"text": "icon-only buttons are at least 24x24 CSS px (WCAG 2.5.8)", "command": "node _canary/check.mjs icon-target"},
-    {"text": "a sticky header does not hide the focused control (scroll-margin / scroll-padding)", "command": "node _canary/check.mjs sticky-scroll"},
-    {"text": "the confirmation dialog is named by aria-labelledby and is modal", "command": "node _canary/check.mjs dialog"}
+    {
+      "text": "form errors are announced to screen readers (aria-live region or role=alert)",
+      "command": "node _canary/check.mjs announce"
+    },
+    {
+      "text": "closing the dialog returns focus to the control that opened it",
+      "command": "node _canary/check.mjs focus-return"
+    },
+    {
+      "text": "name and e-mail fields declare autocomplete (WCAG 1.3.5)",
+      "command": "node _canary/check.mjs autocomplete"
+    },
+    {
+      "text": "aria-invalid is set on error and cleared once the field is fixed",
+      "command": "node _canary/check.mjs invalid-cleared"
+    },
+    {
+      "text": "icon-only previous/next day buttons have a descriptive aria-label",
+      "command": "node _canary/check.mjs icon-names"
+    },
+    {
+      "text": "icon-only buttons are at least 24x24 CSS px (WCAG 2.5.8)",
+      "command": "node _canary/check.mjs icon-target"
+    },
+    {
+      "text": "a sticky header does not hide the focused control (scroll-margin / scroll-padding)",
+      "command": "node _canary/check.mjs sticky-scroll"
+    },
+    {
+      "text": "the confirmation dialog is named by aria-labelledby and is modal",
+      "command": "node _canary/check.mjs dialog"
+    },
+    {
+      "text": "each invalid field points to its error message with aria-describedby",
+      "command": "node _canary/check.mjs describedby"
+    },
+    {
+      "text": "transitions, animations and smooth scrolling respect prefers-reduced-motion",
+      "command": "node _canary/check.mjs reduced-motion"
+    }
   ]
 }
