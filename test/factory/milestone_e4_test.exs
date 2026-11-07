@@ -16,6 +16,7 @@ defmodule Factory.MilestoneE4Test do
   alias Factory.Projects.Project
   alias Factory.Provider.Usage, as: ReportedUsage
   alias Factory.Publishing.Markdown
+  alias Factory.Queue.Worker
   alias Factory.Rework.Ladder
   alias Factory.Tasks.Cycle
   alias Factory.Tasks.Dispatch
@@ -123,8 +124,10 @@ defmodule Factory.MilestoneE4Test do
     assert decision.step == :escalate_model
     assert decision.model == :reinforced
 
-    model_cycle_1 = "sonnet-5"
-    model_cycle_2 = "opus-5"
+    # What the ladder chose, mapped to an id by the queue's own configuration (not typed here).
+    model_cycle_1 = Worker.model_for(:builder, :base)
+    model_cycle_2 = Worker.model_for(:builder, decision.model)
+    assert {model_cycle_1, model_cycle_2} == {"sonnet-5", "opus-5"}
     assert model_cycle_2 != model_cycle_1
 
     builder_usage_2 =

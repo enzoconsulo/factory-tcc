@@ -553,14 +553,16 @@ defmodule Factory.Queue.WorkerTest do
       :ok
     end
 
-    # A task that already failed `attempts` times: back in `in_progress`, with the failed gate's
-    # cycle recorded the way `finish/4` records it.
-    defp failed_task!(project, attempts, report, attrs \\ %{}) do
+    # A task that already failed `failures` times: back in `in_progress`, with the failed gate's
+    # cycle recorded the way `finish/4` records it. `attempts` counts builder hand-offs and
+    # already includes the run about to start (the rejection that sent the task back spent it).
+    defp failed_task!(project, failures, report, attrs \\ %{}) do
+      attempts = failures + 1
       task = task!(project, Map.merge(%{status: :in_progress, attempts: attempts}, attrs))
 
       Repo.insert!(%Cycle{
         task_id: task.id,
-        number: attempts,
+        number: failures,
         role: "reviewer",
         outcome: "failed",
         report: report
@@ -657,8 +659,63 @@ defmodule Factory.Queue.WorkerTest do
       refute_received {:requested, _}
       after_task = Repo.get!(TaskSchema, task.id)
       assert after_task.status == :in_progress
-      assert after_task.attempts == 1
+      assert after_task.attempts == 2
       assert builder_models(task.id) == []
+    end
+
+    defp record_dispatches!(task, count, inserted_at) do
+      for n <- 1..count do
+        cycle =
+          Repo.insert!(%Cycle{task_id: task.id, number: 100 + n, role: "verifier", outcome: "x"})
+
+        Repo.insert!(%Dispatch{
+          cycle_id: cycle.id,
+          provider: "p",
+          model: "m",
+          inserted_at: inserted_at
+        })
+      end
+    end
+
+    test "perform/1 counts the task's recent dispatches itself: 12 stop the builder", %{
+      project: project
+    } do
+      task = failed_task!(project, 1, "x")
+      record_dispatches!(task, 12, DateTime.utc_now())
+
+      assert :ok = Worker.perform(%Oban.Job{args: %{"task_id" => task.id, "role" => "builder"}})
+
+      refute_received {:requested, _}
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+      assert builder_models(task.id) == []
+    end
+
+    test "dispatches older than the round window do not count (no permanent trap)", %{
+      project: project
+    } do
+      task = failed_task!(project, 1, "x")
+      old = DateTime.add(DateTime.utc_now(), -24 * 3600, :second)
+      record_dispatches!(task, 12, old)
+
+      assert :ok = Worker.perform(%Oban.Job{args: %{"task_id" => task.id, "role" => "builder"}})
+      assert_receive {:requested, %{model: "opus-5"}}, 2_000
+    end
+
+    test "the 2nd cycle of a real flow escalates the model; the 3rd is still a rework", %{
+      project: project
+    } do
+      # Real counters: ready -> in_progress (1), 1st rejection -> in_progress (2), 2nd -> (3).
+      task = failed_task!(project, 1, "x")
+      assert Repo.get!(TaskSchema, task.id).attempts == 2
+      assert :ok = Worker.execute(task.id, :builder)
+      assert_receive {:requested, %{model: "opus-5"}}, 2_000
+      assert last_report(task.id, "builder") =~ "escalate_model"
+
+      third = failed_task!(project, 2, "x")
+      assert Repo.get!(TaskSchema, third.id).attempts == 3
+      assert :ok = Worker.execute(third.id, :builder)
+      assert_receive {:requested, %{model: "opus-5"}}, 2_000
+      assert builder_models(third.id) == ["opus-5"]
     end
 
     defp last_report(task_id, role) do
