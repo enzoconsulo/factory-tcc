@@ -54,6 +54,25 @@ defmodule Factory.Profile.GapTest do
     assert gaps(project) == []
   end
 
+  test "a base language label is covered by another label of its stack",
+       %{project: project, opts: opts, catalog: catalog} do
+    File.rm!(Path.join(project.path, "mix.exs"))
+    File.write!(Path.join(project.path, "pyproject.toml"), "dependencies = [\"fastapi\"]")
+    entry(catalog, "python-fastapi", "fastapi")
+
+    assert :ok = Gap.register(project, opts)
+    assert gaps(project) == []
+  end
+
+  test "a lone base label with no entry in the stack is still a gap",
+       %{project: project, opts: opts} do
+    File.rm!(Path.join(project.path, "mix.exs"))
+    File.write!(Path.join(project.path, "pyproject.toml"), "[project]\nname = \"x\"")
+
+    Gap.register(project, opts)
+    assert [%Task{title: "Catalog gap: python"}] = gaps(project)
+  end
+
   test "a retired entry does not cover the label", %{
     project: project,
     opts: opts,

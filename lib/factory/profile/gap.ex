@@ -33,13 +33,23 @@ defmodule Factory.Profile.Gap do
   def register(%Project{} = project, opts \\ []) do
     covered = covered_labels(opts)
 
-    project.path
-    |> Profile.derive()
-    |> Map.fetch!(:stack)
-    |> Enum.reject(&(&1 in covered))
+    stack = project.path |> Profile.derive() |> Map.fetch!(:stack)
+
+    stack
+    |> Enum.reject(&covered?(&1, stack, covered))
     |> Enum.each(&ensure(project, &1))
 
     :ok
+  end
+
+  # A base language label (python, node, ...) is a generic marker of the stack: it counts as
+  # covered when another label of the same stack already selects an entry (FAB-707.19).
+  # A lone base label still has no entry, so it stays a gap.
+  @base_labels ~w(python node typescript elixir)
+
+  defp covered?(label, stack, covered) do
+    label in covered or
+      (label in @base_labels and Enum.any?(stack, &(&1 != label and &1 in covered)))
   end
 
   defp covered_labels(opts) do

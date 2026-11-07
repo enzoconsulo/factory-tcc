@@ -73,7 +73,24 @@ defmodule Factory.Profile do
   defp python(path) do
     markers = ~w(pyproject.toml uv.lock requirements.txt)
 
-    if Enum.any?(markers, &File.exists?(Path.join(path, &1))), do: ["python"], else: []
+    present = Enum.filter(markers, &File.exists?(Path.join(path, &1)))
+
+    if present == [], do: [], else: python_labels(path, present)
+  end
+
+  defp python_labels(path, present) do
+    content = Enum.map_join(present, "\n", &read_downcased(Path.join(path, &1)))
+
+    ["python"]
+    |> add_if(content, "fastapi", "fastapi")
+    |> add_if(content, "pytest", "pytest")
+  end
+
+  defp read_downcased(file) do
+    case File.read(file) do
+      {:ok, text} -> String.downcase(text)
+      {:error, _reason} -> ""
+    end
   end
 
   defp add_if(labels, content, needle, label) do
