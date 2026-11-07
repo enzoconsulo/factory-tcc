@@ -12,15 +12,18 @@ defmodule Factory.Agents.Tools do
   instead: the caller reads `ReportResult.reports/1` from the same collector after the loop
   ends, and persists it together with the cycle.
 
-  `run` executes any program, so a builder can call `git` directly, bypassing
-  `Factory.Publishing.Git.commit/3` and its area confinement. This is a known operational
-  risk; no command allowlist is applied here, since it could be bypassed through a shell.
+  `run` executes programs, but `Factory.Tools.Guards.check_git/2` refuses `git` (and a shell
+  wrapper around it) unless it is read-only (`status`, `diff`, `log`, `show`): a builder
+  cannot bypass `Factory.Publishing.Git.commit/3` and its area confinement. The system's own
+  commit runs `git` through `Command`, not through this tool, so it is unaffected. This is
+  not a full command allowlist: other programs can still be launched.
   """
 
   alias Factory.Tasks.Area
   alias Factory.Tools.Catalog
   alias Factory.Tools.Command
   alias Factory.Tools.Files
+  alias Factory.Tools.Guards
   alias Factory.Tools.ReportResult
 
   @typedoc "A tool ready for `Factory.Agents.Loop.run(tools: ...)`."
@@ -90,7 +93,13 @@ defmodule Factory.Agents.Tools do
 
   defp build_tool("run", root, _areas, _collector) do
     fn args, _root ->
-      Command.run(root, fetch(args, "program"), fetch(args, "args", []))
+      program = fetch(args, "program")
+      argv = fetch(args, "args", [])
+
+      case Guards.check_git(program, argv) do
+        :allowed -> Command.run(root, program, argv)
+        {:refused, _reason, explanation} -> {:error, "refused: " <> explanation}
+      end
     end
   end
 

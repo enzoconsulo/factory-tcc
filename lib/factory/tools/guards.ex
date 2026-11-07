@@ -109,6 +109,62 @@ defmodule Factory.Tools.Guards do
     |> Enum.uniq()
   end
 
+  @git_read_only ~w[status diff log show]
+  @shells ~w[cmd powershell pwsh sh bash zsh]
+
+  @doc """
+  Judges a `git` call made through the agent's `run` tool.
+
+  Commits belong to the system (`Factory.Publishing.Git.commit/3`), restricted to the task's
+  areas; an agent running `git` itself would escape that. Only the read-only subcommands
+  `#{Enum.join(@git_read_only, ", ")}` pass, and the subcommand must come first (so `git -C x
+  commit` is refused too). A shell wrapper (`cmd /c git ...`) that mentions `git` is refused
+  as well. Pure: the system's own commit does not go through `run`.
+  """
+  @spec check_git(String.t() | nil, [term()]) :: verdict()
+  def check_git(program, args) when is_list(args) do
+    name = program_name(program)
+    words = Enum.map(args, &to_string/1)
+
+    cond do
+      name == "git" ->
+        check_git_subcommand(words)
+
+      name in @shells and Enum.any?(words, &Regex.match?(~r/\bgit(\.exe)?\b/i, &1)) ->
+        refuse_git()
+
+      true ->
+        :allowed
+    end
+  end
+
+  def check_git(program, _args), do: check_git(program, [])
+
+  defp check_git_subcommand([sub | rest]) when sub in @git_read_only do
+    if Enum.any?(rest, &String.starts_with?(&1, "--output")),
+      do: refuse_git(),
+      else: :allowed
+  end
+
+  defp check_git_subcommand(_words), do: refuse_git()
+
+  defp refuse_git do
+    {:refused, :git_write,
+     "commits are made by the system, restricted to the task's areas. The run tool only " <>
+       "allows read-only git (#{Enum.join(@git_read_only, ", ")}); write files with the " <>
+       "write/edit tools instead."}
+  end
+
+  defp program_name(program) when is_binary(program) do
+    program
+    |> String.replace("\\", "/")
+    |> Path.basename()
+    |> String.downcase()
+    |> String.replace_suffix(".exe", "")
+  end
+
+  defp program_name(_program), do: ""
+
   @typedoc "The tooling guard warning. It never refuses."
   @type warning :: %{tool: String.t(), use: String.t(), text: String.t()}
 

@@ -191,4 +191,32 @@ defmodule Factory.Tools.GuardsTest do
       refute Regex.match?(pattern, "MyFile.read!(x)")
     end
   end
+
+  describe "check_git/2" do
+    test "refuses writes, bare git, odd option order and shell wrappers" do
+      for {prog, args} <- [
+            {"git", ["add", "."]},
+            {"git", ["commit", "-m", "x"]},
+            {"git", ["push"]},
+            {"git", ["-C", ".", "commit"]},
+            {"git", []},
+            {"git", ["diff", "--output=x"]},
+            {~S"C:\Program Files\Git\git.exe", ["reset"]},
+            {"bash", ["-c", "git commit -m x"]}
+          ] do
+        assert {:refused, :git_write, text} = Guards.check_git(prog, args)
+        assert text =~ "commits are made by the system"
+      end
+    end
+
+    test "allows read-only git and unrelated programs" do
+      for sub <- ~w[status diff log show] do
+        assert :allowed = Guards.check_git("git", [sub])
+      end
+
+      assert :allowed = Guards.check_git("mix", ["test"])
+      assert :allowed = Guards.check_git("cmd", ["/c", "echo", "hi"])
+      assert :allowed = Guards.check_git(nil, nil)
+    end
+  end
 end

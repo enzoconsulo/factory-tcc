@@ -7,6 +7,7 @@ defmodule Factory.Agents.ToolsTest do
   use ExUnit.Case, async: true
 
   alias Factory.Agents.Tools
+  alias Factory.Publishing.Git
   alias Factory.Tasks.Area
   alias Factory.Tools.Catalog
   alias Factory.Tools.ReportResult
@@ -71,6 +72,94 @@ defmodule Factory.Agents.ToolsTest do
       refute Map.has_key?(tools, "edit")
       assert Map.has_key?(tools, "run")
       assert Map.has_key?(tools, "report_result")
+    end
+  end
+
+  describe "run — git writes go through the area-restricted commit, never through the tool" do
+    setup %{root: root} do
+      {_, 0} = System.cmd("git", ["init", "-q"], cd: root)
+      File.write!(Path.join(root, "lib/x.ex"), "x")
+      :ok
+    end
+
+    defp git_head(root) do
+      {out, _} = System.cmd("git", ["log", "--oneline"], cd: root, stderr_to_stdout: true)
+      out
+    end
+
+    test "git add / commit / push are refused and nothing is committed",
+         %{root: root, collector: collector} do
+      {:ok, tools} = Tools.build("builder", root, [], collector)
+      before = git_head(root)
+
+      for args <- [
+            ["add", "-A"],
+            ["commit", "-m", "x"],
+            ["push"],
+            ["-C", ".", "commit", "-m", "x"],
+            []
+          ] do
+        assert {:error, message} = tools["run"].(%{"program" => "git", "args" => args}, root)
+        assert message =~ "commits are made by the system, restricted to the task's areas"
+      end
+
+      assert {:error, _} = tools["run"].(%{"program" => "GIT.EXE", "args" => ["commit"]}, root)
+
+      assert {:error, _} =
+               tools["run"].(%{"program" => "cmd", "args" => ["/c", "git", "commit"]}, root)
+
+      assert git_head(root) == before
+    end
+
+    test "read-only git passes", %{root: root, collector: collector} do
+      {:ok, tools} = Tools.build("builder", root, [], collector)
+
+      assert {:ok, %{code: 0, stdout: out}} =
+               tools["run"].(%{"program" => "git", "args" => ["status", "--short"]}, root)
+
+      assert out =~ "lib/"
+    end
+
+    test "through the loop: an agent asking `run git commit` is refused, nothing committed",
+         %{root: root, collector: collector} do
+      alias Factory.Agents.Loop
+      alias Factory.Provider.Fake
+
+      {:ok, tools} = Tools.build("builder", root, [], collector)
+      before = git_head(root)
+
+      use_run = %{
+        type: :tool_use,
+        id: "u1",
+        name: "run",
+        arguments: %{"program" => "git", "args" => ["commit", "-am", "sneaky"]}
+      }
+
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(blocks: [use_run], stop_reason: :tool_use),
+            Fake.response(blocks: [%{type: :text, text: "done"}])
+          ]
+        )
+
+      assert {:ok, %{messages: messages}} =
+               Loop.run(needle: needle, tools: tools, model: "haiku-4.5", root: root)
+
+      [%{content: [result]}] = Enum.filter(messages, &(&1.role == :user))
+      assert inspect(result.content) =~ "restricted to the task's areas"
+      assert git_head(root) == before
+    end
+
+    test "the system's own commit still works", %{root: root} do
+      System.cmd("git", ["config", "user.email", "t@t"], cd: root)
+      System.cmd("git", ["config", "user.name", "t"], cd: root)
+      File.write!(Path.join(root, "lib/y.ex"), "y")
+
+      assert {:ok, _} =
+               Git.commit(root, ["lib/x.ex", "lib/y.ex"], "system commit")
+
+      assert git_head(root) =~ "system commit"
     end
   end
 

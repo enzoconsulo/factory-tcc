@@ -32,7 +32,7 @@ Closes the loop end to end: without this integration each mechanism worked in is
 - `Factory.Agents.Tools.build/4` binds each catalog name to the real function, bound to the task root and areas
 - `Factory.Queue.Worker.perform/1` starts `Agents.Loop` under the supervisor and judges by role; a quota hit puts the same job back in the queue without spending an attempt
 - The queue sends `prefix.text` (bands plus the retrieved memory block) as the first message; `Factory.Queue.WorkerTest` asserts the block's source and body reach the provider
-- Known, declared risk: the `run` tool can call `git` directly, bypassing the area-scoped commit
+- Former risk, now closed (FAB-707.20): the `run` tool refuses `git` writes; commits go only through the area-scoped commit
 
 **Example:** `mix factory.syntax priv/probes/confinement_cli.exs` confirms that a probe which would spend quota at least parses, without running it.
 

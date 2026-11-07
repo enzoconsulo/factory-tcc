@@ -1464,9 +1464,7 @@ defmodule Factory.Provider.ClaudeCLITest do
                "git status",
                "git diff",
                "git log",
-               "git show",
-               "git add",
-               "git commit"
+               "git show"
              ]
 
       for prefix <- prefixes do
@@ -1525,7 +1523,7 @@ defmodule Factory.Provider.ClaudeCLITest do
       on_exit(fn -> File.rm_rf(empty) end)
 
       assert ClaudeCLI.windows_bash_prefixes(empty) ==
-               ["git status", "git diff", "git log", "git show", "git add", "git commit"]
+               ["git status", "git diff", "git log", "git show"]
     end
 
     test "windows_bash_prefixes/1: the node ecosystem brings the npm installer, not the elixir one" do

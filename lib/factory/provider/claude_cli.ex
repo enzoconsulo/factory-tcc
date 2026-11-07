@@ -550,15 +550,13 @@ defmodule Factory.Provider.ClaudeCLI do
   defp native_windows?({:win32, _}), do: true
   defp native_windows?(_other), do: false
 
-  # Fixed `git` set accepted on native Windows: reading, and the two steps
-  # `Factory.Publishing.Git.commit/3` runs outside the shell. No bare `git`, no `git push`.
+  # Fixed `git` set accepted on native Windows: read-only only. Writing (`add`, `commit`) is
+  # the system's job (`Factory.Publishing.Git.commit/3`, restricted to the task's areas).
   @windows_git_prefixes [
     "git status",
     "git diff",
     "git log",
-    "git show",
-    "git add",
-    "git commit"
+    "git show"
   ]
 
   # Dependency installer per ecosystem DECLARED in `ci.json` (the declaration, not detection
