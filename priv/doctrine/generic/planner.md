@@ -158,6 +158,11 @@ spaces — `;`, `|`, `&&`, `$?` and redirection do not exist in that world — a
 **passes if and only if the command exits with code 0**. The artifact's checker (the one the
 first task installed) decides by that single number, not by what it prints.
 
+A criterion `command` is **ONE simple command**: no `;`, `&&`, `|`, redirection (`>`, `<`), `$`,
+backticks, and no inline script (`python -c "..."`, `node -e "..."`) — all are refused, and a plan
+that carries one is sent back to you to be rewritten. To check something in more than one step,
+**write a test in the task's test file and use the runner's command**.
+
 So a criterion whose EXPECTED behaviour is for the checker to **reject** the artifact ("missing
 title", "slide count out of range") cannot use the rejecting call itself as its `command`: its
 non-zero exit is read as "the task failed", even when the rejection is the right one. That

@@ -191,6 +191,125 @@ defmodule Factory.PlannerTest do
     end
   end
 
+  describe "command criteria are validated against the allowlist (Q08 g)" do
+    @bad_command ~s(uv run python -I -c "import json; assert 1")
+    @good_command "uv run pytest tests/test_one.py"
+
+    defp plan_with_command(command) do
+      criterion = %{"text" => "it is checked", "command" => command}
+      task = task_json(1, criteria: [criterion])
+      %{"tasks" => [task | Enum.map(2..8, &task_json/1)]}
+    end
+
+    defp two_answers(first, second) do
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(blocks: [json_block(first)]),
+            Fake.response(blocks: [json_block(second)])
+          ]
+        )
+
+      needle
+    end
+
+    defp criteria_commands(project) do
+      Repo.all(
+        from(c in Factory.Tasks.Criterion,
+          join: t in Task,
+          on: t.id == c.task_id,
+          where: t.project_id == ^project.id and not is_nil(c.command),
+          select: c.command
+        )
+      )
+    end
+
+    test "a refused command goes back ONCE; the corrected plan is written with 2 usages",
+         %{project: project} do
+      needle = two_answers(plan_with_command(@bad_command), plan_with_command(@good_command))
+
+      assert {:ok, %{tasks: [first | _]}} = Planner.plan("build it", project, needle: needle)
+
+      assert @good_command in criteria_commands(project)
+      refute @bad_command in criteria_commands(project)
+
+      # the second call carried the refusal (criterion + reason) and the planner's own answer
+      assert [_, second] = Fake.seen(needle)
+
+      assert [%{role: :user}, %{role: :assistant}, %{role: :user, content: feedback}] =
+               second.messages
+
+      assert feedback =~ "it is checked"
+      assert feedback =~ "chaining_forbidden"
+
+      usages =
+        Repo.aggregate(
+          from(u in Usage,
+            join: d in Dispatch,
+            on: d.id == u.dispatch_id,
+            join: c in Cycle,
+            on: c.id == d.cycle_id,
+            where: c.task_id == ^first.id and c.role == "plan"
+          ),
+          :count
+        )
+
+      assert usages == 2
+    end
+
+    test "a second refusal is an error and nothing is written", %{project: project} do
+      needle = two_answers(plan_with_command(@bad_command), plan_with_command(@bad_command))
+
+      assert {:error, {:criteria_refused, [refusal | _]}} =
+               Planner.plan("build it", project, needle: needle)
+
+      assert refusal.reason == :chaining_forbidden
+      assert count_tasks(project) == 0
+    end
+
+    test "a valid plan costs ONE call", %{project: project} do
+      needle = script!(plan_with_command(@good_command))
+      assert {:ok, _} = Planner.plan("build it", project, needle: needle)
+      assert [_] = Fake.seen(needle)
+    end
+
+    test "criteria without a command never reach the allowlist", %{project: project} do
+      inspected = %{"text" => "reads well", "level" => "inspected"}
+      tasks = [task_json(1, criteria: [inspected]) | Enum.map(2..8, &task_json/1)]
+      needle = script!(%{"tasks" => tasks})
+
+      assert {:ok, _} = Planner.plan("build it", project, needle: needle)
+      assert [_] = Fake.seen(needle)
+    end
+
+    test "replan/3 also gives the planner one chance, and records both runs",
+         %{project: project} do
+      original =
+        %Task{}
+        |> Task.changeset(%{
+          project_id: project.id,
+          code: "T-030",
+          title: "too big",
+          status: :blocked,
+          attempts: 3
+        })
+        |> Repo.insert!()
+
+      bad = %{
+        "tasks" => [
+          task_json(1, criteria: [%{"text" => "c", "command" => "a && b"}]),
+          task_json(2)
+        ]
+      }
+
+      good = %{"tasks" => [task_json(1), task_json(2)]}
+      needle = two_answers(bad, good)
+
+      assert {:ok, %{tasks: [_, _]}} = Planner.replan(original, "stuck", needle: needle)
+      assert length(Fake.seen(needle)) == 2
+    end
+  end
+
   describe "phases and milestones" do
     defp phased_plan(phases), do: Map.put(valid_plan(8), "phases", phases)
 
@@ -605,6 +724,18 @@ defmodule Factory.PlannerTest do
   end
 
   describe "the planner doctrine" do
+    for {track, path} <- [software: "planner.md", generic: "generic/planner.md"] do
+      @doctrine_path path
+
+      test "#{track}: a criterion command is ONE simple command, no inline script (Q08 g)" do
+        text = File.read!(Path.join([:code.priv_dir(:factory), "doctrine", @doctrine_path]))
+
+        assert text =~ "ONE simple command"
+        assert text =~ "python -c"
+        assert text =~ "write a test"
+      end
+    end
+
     test "states the exact expected response format" do
       text =
         [:code.priv_dir(:factory), "doctrine", "planner.md"]

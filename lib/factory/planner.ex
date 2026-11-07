@@ -70,6 +70,7 @@ defmodule Factory.Planner do
   alias Ecto.Multi
   alias Factory.Catalog, as: SpecialistCatalog
   alias Factory.Cost.Usage, as: CostUsage
+  alias Factory.Criteria.Allowlist
   alias Factory.Index.CodeMap
   alias Factory.Profile
   alias Factory.Projects.Milestone
@@ -128,10 +129,9 @@ defmodule Factory.Planner do
     range = task_range(project)
     model = Keyword.get(opts, :model, @default_model)
 
-    with {:ok, response} <- ask(message(request, range), project, opts),
-         {:ok, raw} <- extract_json(response.blocks),
-         {:ok, plan} <- validate_plan(raw, range) do
-      write(request, project, plan, run_opts(response, model))
+    case converse(message(request, range), project, opts, range) do
+      {:ok, plan, responses} -> write(request, project, plan, run_opts(responses, model))
+      {:error, error, _responses} -> {:error, error}
     end
   end
 
@@ -165,31 +165,100 @@ defmodule Factory.Planner do
     task = Repo.preload(task, [:project, :areas, :criteria])
     model = Keyword.get(opts, :model, @default_model)
 
-    with {:ok, response} <- ask(replan_request(task, reason), task.project, opts) do
-      outcome =
-        with {:ok, raw} <- extract_json(response.blocks),
-             {:ok, plan} <- validate_plan(raw, @replan_min_tasks..@replan_max_tasks) do
-          substitutes = Enum.map(plan.tasks, &Map.put(&1, :specialist, nil))
-          write_replan(task, substitutes, reason, response, model)
-        end
+    range = @replan_min_tasks..@replan_max_tasks
 
-      case outcome do
-        {:ok, _written} = ok -> ok
-        {:error, error} -> fail_replan(task, error, response, model)
-      end
+    case converse(replan_request(task, reason), task.project, opts, range) do
+      {:ok, plan, responses} ->
+        substitutes = Enum.map(plan.tasks, &Map.put(&1, :specialist, nil))
+        write_replan(task, substitutes, reason, responses, model)
+
+      {:error, {:provider, _reason} = error, []} ->
+        {:error, error}
+
+      {:error, error, responses} ->
+        fail_replan(task, error, responses, model)
     end
+  end
+
+  # --- one exchange, with ONE chance to fix refused commands ---------------------------------
+
+  # Asks for the plan and validates it. A plan whose only fault is command criteria the
+  # allowlist refuses goes back to the planner ONCE with the list of refusals; a second refusal
+  # is an error. Every response that came back is returned, so each one's cost is recorded.
+  defp converse(content, project, opts, range) do
+    case ask([%{role: :user, content: content}], project, opts) do
+      {:error, error} ->
+        {:error, error, []}
+
+      {:ok, first} ->
+        case parse(first, range) do
+          {:error, {:criteria_refused, refusals}} ->
+            retry(content, first, refusals, project, opts, range)
+
+          {:ok, plan} ->
+            {:ok, plan, [first]}
+
+          {:error, error} ->
+            {:error, error, [first]}
+        end
+    end
+  end
+
+  defp retry(content, first, refusals, project, opts, range) do
+    messages = [
+      %{role: :user, content: content},
+      %{role: :assistant, content: response_text(first.blocks)},
+      %{role: :user, content: refusal_message(refusals)}
+    ]
+
+    case ask(messages, project, opts) do
+      {:error, error} ->
+        {:error, error, [first]}
+
+      {:ok, second} ->
+        case parse(second, range) do
+          {:ok, plan} -> {:ok, plan, [first, second]}
+          {:error, error} -> {:error, error, [first, second]}
+        end
+    end
+  end
+
+  defp parse(response, range) do
+    with {:ok, raw} <- extract_json(response.blocks) do
+      validate_plan(raw, range)
+    end
+  end
+
+  defp refusal_message(refusals) do
+    lines =
+      Enum.map_join(refusals, "\n", fn refusal ->
+        "- task #{refusal.task}, criterion \"#{refusal.criterion}\": `#{refusal.command}` " <>
+          "refused (#{refusal.reason})"
+      end)
+
+    Enum.join(
+      [
+        "The plan was NOT written: these criterion commands are refused by the allowlist " <>
+          "(a command is ONE simple command - no `;`, `&&`, `|`, redirection, `$` or inline " <>
+          "script such as `python -c`; to check more, write a test and use the runner's " <>
+          "command):",
+        lines,
+        "Answer again with the WHOLE plan in a JSON block, with only those criteria fixed."
+      ],
+      "\n\n"
+    )
   end
 
   # --- the provider exchange -------------------------------------------------------------
 
-  defp ask(content, project, opts) do
+  defp ask(messages, project, opts) do
     model = Keyword.get(opts, :model, @default_model)
 
     provider_request = %Request{
       model: model,
       role: @role,
       prefix: prefix(project, model),
-      messages: [%{role: :user, content: content}],
+      messages: messages,
       tools: role_tools(),
       max_turns: Keyword.get(opts, :max_turns, @default_max_turns)
     }
@@ -255,11 +324,14 @@ defmodule Factory.Planner do
 
   # --- extract the JSON from the last message ---------------------------------------------
 
+  defp response_text(blocks) do
+    blocks
+    |> Enum.filter(&(&1[:type] == :text))
+    |> Enum.map_join("\n", &(&1[:text] || ""))
+  end
+
   defp extract_json(blocks) do
-    text =
-      blocks
-      |> Enum.filter(&(&1[:type] == :text))
-      |> Enum.map_join("\n", &(&1[:text] || ""))
+    text = response_text(blocks)
 
     case last_json_block(text) do
       nil ->
@@ -324,6 +396,9 @@ defmodule Factory.Planner do
       (reason = validate_phases(phases, tasks)) != :ok ->
         reason
 
+      (refusals = refused_commands(tasks)) != [] ->
+        {:error, {:criteria_refused, refusals}}
+
       true ->
         {:ok,
          %{
@@ -377,6 +452,23 @@ defmodule Factory.Planner do
   end
 
   defp valid_criterion?(_criterion), do: false
+
+  # The SAME sensor the verifier uses (`Allowlist.check/1`): a command the allowlist would
+  # refuse at verification time is refused here, while the planner can still fix it.
+  # `inspected`/`judged` criteria carry no command and never reach the allowlist.
+  defp refused_commands(tasks) do
+    for task <- tasks,
+        criterion <- task["criteria"],
+        command = command_or_nil(criterion["command"]),
+        {:refused, reason} <- [Allowlist.check(command)] do
+      %{
+        task: task["id"],
+        criterion: String.trim(criterion["text"]),
+        command: command,
+        reason: reason
+      }
+    end
+  end
 
   defp valid_level?(nil), do: true
   defp valid_level?(level), do: level in @valid_levels
@@ -998,7 +1090,7 @@ defmodule Factory.Planner do
     end
   end
 
-  defp write_replan(task, substitutes, reason, response, model) do
+  defp write_replan(task, substitutes, reason, responses, model) do
     base = String.replace(task.code, ~r/[a-z]+$/, "")
 
     extra = %{
@@ -1009,7 +1101,7 @@ defmodule Factory.Planner do
 
     cancel_opts =
       [role: "planner", outcome: "replanned", report: "Replanned: " <> reason] ++
-        run_opts(response, model)
+        run_opts(responses, model)
 
     Multi.new()
     |> insert_tasks(task.project, substitutes, &(base <> <<?a + &1>>), extra)
@@ -1067,8 +1159,8 @@ defmodule Factory.Planner do
   end
 
   # The run that did not produce a plan still cost money: it is recorded (and nothing else).
-  defp fail_replan(task, error, response, model) do
-    run = run_opts(response, model)
+  defp fail_replan(task, error, responses, model) do
+    run = run_opts(responses, model)
 
     Repo.transaction(fn ->
       cycle =
@@ -1114,15 +1206,23 @@ defmodule Factory.Planner do
   end
 
   # What is recorded for the planner's own run: provider, model and the priced usage.
-  defp run_opts(response, model) do
+  defp run_opts(responses, model) do
     usages =
-      case CostUsage.to_record(model, response.usage, dispatch_id: 0, turn: 1) do
-        {:ok, record} -> [record]
-        {:error, _reason} -> []
-      end
+      responses
+      |> Enum.with_index(1)
+      |> Enum.flat_map(fn {response, turn} ->
+        case CostUsage.to_record(model, response.usage, dispatch_id: 0, turn: turn) do
+          {:ok, record} -> [record]
+          {:error, _reason} -> []
+        end
+      end)
 
     [
-      dispatch: %{provider: inspect(Provider.configured()), model: model, turns: 1},
+      dispatch: %{
+        provider: inspect(Provider.configured()),
+        model: model,
+        turns: max(length(responses), 1)
+      },
       usages: usages
     ]
   end

@@ -168,6 +168,12 @@ shell to interpret them; a command that needs them is refused before running. Th
 binary: the criterion **passes if and only if the command exits with code 0**. What it prints is
 irrelevant — only the exit code counts.
 
+A criterion `command` is **ONE simple command**: no `;`, `&&`, `|`, redirection (`>`, `<`), `$`,
+backticks, and no inline script (`python -c "..."`, `node -e "..."`) — all of them are refused,
+and a plan that carries one is sent back to you to be rewritten. To check something that takes
+more than one step, **write a test in the task's test file and use the runner's command**
+(`mix test test/x_test.exs`, `node --test test/x.test.js`, `uv run pytest tests/test_x.py`).
+
 This has a consequence for a criterion whose EXPECTED behaviour is to **fail** ("invalid input is
 refused", "unknown command exits with an error"): the failing command itself **cannot be the
 criterion's `command`**, because its non-zero exit is read as "the task failed", even when the
