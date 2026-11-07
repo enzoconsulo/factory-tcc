@@ -891,6 +891,22 @@ defmodule Factory.Queue.WorkerTest do
                Reviewer.parse_findings(@finding)
     end
 
+    test "a LOW finding does not fail the task: it goes to done", %{project: project} do
+      low = "[low] uv.lock — lockfile left untracked"
+
+      assert review!(project, [report("[conformance] conforming
+" <> low)]) ==
+               {:done, "approved"}
+    end
+
+    test "a MEDIUM finding fails the task", %{project: project} do
+      medium = "[medium] lib/a.ex:3 — missing guard"
+
+      assert review!(project, [report("[conformance] conforming
+" <> medium)]) ==
+               {:in_progress, "defects"}
+    end
+
     test "a finding written only in the message TEXT still fails the task",
          %{project: project} do
       assert review!(project, [text(@finding), report("[conformance] conforming")]) ==

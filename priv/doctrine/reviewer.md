@@ -30,6 +30,12 @@ least severe). Omit `:line` when the defect belongs to the whole file or has no 
 (a missing test, a module that should not exist) — do not invent `:1`. The rework policy uses
 this line to decide how the task returns; free-prose findings cannot be classified.
 
+**Severity decides the verdict.** `critical`, `high` and `medium` findings are defects and send
+the task back. A `low` finding is only a WARNING: it is recorded in the report and does not
+reject (`Factory.Gates.Reviewer.judge/2`). Use `low` for what is worth saying but not worth
+a rework cycle; if it must block, it is not `low`. Nonconformance still rejects on its own,
+with no finding.
+
 ## The conformance line is mandatory, in an exact format
 
 Every report carries the conformance verdict on one of these lines, alone on its line:

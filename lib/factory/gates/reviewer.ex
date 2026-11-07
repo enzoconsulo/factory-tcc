@@ -38,6 +38,7 @@ defmodule Factory.Gates.Reviewer do
           approved: boolean(),
           conformance: conformance(),
           findings: [finding()],
+          warnings: [finding()],
           reason: :approved | :nonconforming | :defects
         }
 
@@ -73,7 +74,13 @@ defmodule Factory.Gates.Reviewer do
 
   @doc """
   Combines both answers into a verdict. Nonconforming fails even with zero findings; conforming
-  still fails if there are defects.
+  still fails if there is a defect.
+
+  **Severity decides.** `critical`, `high` and `medium` findings are defects and reject. A `low`
+  finding is a WARNING: it does not reject, it comes back in `:warnings` so the caller records it
+  in the cycle report, and the task goes on to `done`. (Measured in a real run: a `[low]` note
+  on an untracked lockfile burned all three cycles of a task whose delivery was conforming.)
+  Nonconformance still rejects with no finding at all.
 
   ## Examples
 
@@ -82,15 +89,18 @@ defmodule Factory.Gates.Reviewer do
         approved: false,
         conformance: {:nonconforming, "delivered something else"},
         findings: [],
+        warnings: [],
         reason: :nonconforming
       }
   """
   @spec judge(conformance(), [finding()]) :: verdict()
   def judge(conformance, findings \\ []) do
+    {warnings, defects} = Enum.split_with(findings, &(&1.severity == :low))
+
     reason =
       cond do
         match?({:nonconforming, _}, conformance) -> :nonconforming
-        findings != [] -> :defects
+        defects != [] -> :defects
         true -> :approved
       end
 
@@ -98,6 +108,7 @@ defmodule Factory.Gates.Reviewer do
       approved: reason == :approved,
       conformance: conformance,
       findings: findings,
+      warnings: warnings,
       reason: reason
     }
   end

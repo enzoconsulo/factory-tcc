@@ -796,8 +796,19 @@ defmodule Factory.Queue.Worker do
       )
 
     verdict = Reviewer.judge(conformance, findings)
-    {if_approved(verdict.approved, :done, task), verdict.reason, nil}
+    {if_approved(verdict.approved, :done, task), verdict.reason, warnings_text(verdict)}
   end
+
+  # A `low` finding does not reject (`Reviewer.judge/2`): it rides in the cycle report as a
+  # warning, so it stays visible without costing a cycle.
+  defp warnings_text(%{approved: true, warnings: [_ | _] = warnings}) do
+    "Warnings (low severity, not a rejection):
+" <>
+      Enum.map_join(warnings, "
+", &("- " <> Reviewer.format(&1)))
+  end
+
+  defp warnings_text(_verdict), do: nil
 
   defp task_text(task), do: (task.goal || "") <> "\n\n" <> (task.context || "")
 

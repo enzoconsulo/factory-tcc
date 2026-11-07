@@ -28,6 +28,10 @@ Write each finding in exactly this line, one per line:
 `severity` is one of `critical`, `high`, `medium`, `low`. Omit `:line` when the defect has no
 specific line — do not invent `:1`.
 
+Severity decides the verdict: `critical`, `high` and `medium` findings send the artifact back;
+`low` is only a warning, recorded in the report without rejecting
+(`Factory.Gates.Reviewer.judge/2`). Nonconformance still rejects on its own, with no finding.
+
 ## The conformance line — also the SAME format, mandatory
 
 Every report of yours carries the conformance verdict in one of these two lines, exactly like
