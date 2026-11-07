@@ -29,3 +29,6 @@ Rules of an entry (checked by format, not by goodwill):
 | `playwright-e2e` | E2E test with Playwright (waits, retries, trace, `webServer`) | `npx playwright test` |
 | `docker-compose` | Dockerfile and Docker Compose: multi-stage build, non-root user, `.dockerignore`, service readiness | `docker compose config` and `docker build` |
 | `a11y-wcag` | WCAG 2.2 AA accessibility of forms, dialogs and pointer targets (`.tsx`, `.css`, `.html`) | `npx @axe-core/cli <url>` with zero violations + keyboard pass |
+| `product-capability` | planner: capability contract before the task list (invariants, trust boundaries, lifecycle, open questions) | each invariant has a criterion that tries to break it and expects refusal |
+| `requirements-stories` | planner: job stories and acceptance criteria that become `verificar:` commands | each criterion names a value and a command that turns red without the feature |
+| `user-personas` | planner: behavioural personas and flows that precede every UI task | persona task is an ancestor of every UI task |

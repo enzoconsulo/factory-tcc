@@ -94,8 +94,8 @@ defmodule Factory.StackTest do
       assert MapSet.subset?(labels, covered_labels())
     end
 
-    # Area entries and the audit are injected by task area or milestone, not by stack label.
-    @not_by_stack ~w(a11y-wcag interface sql-ecto security-audit)
+    # Area entries, the audit and the role-planner entries are injected by area, milestone or phase.
+    @not_by_stack ~w(a11y-wcag interface sql-ecto security-audit product-capability requirements-stories user-personas)
 
     test "every entry that is injected by stack has a label the stack can emit" do
       reachable = Stack.reachable_labels()
