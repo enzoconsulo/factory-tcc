@@ -77,6 +77,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Events
   alias Factory.Gates.Reviewer
   alias Factory.Gates.Verifier
+  alias Factory.Memory.Feed
   alias Factory.Planner
   alias Factory.Provider
   alias Factory.Publishing.Git
@@ -615,6 +616,7 @@ defmodule Factory.Queue.Worker do
   # never undo or delay the completion: a failure to enqueue only warns.
   defp after_done(task) do
     promote_dependents(task)
+    feed_memory(task)
 
     try do
       case Audit.maybe_enqueue(task) do
@@ -628,6 +630,14 @@ defmodule Factory.Queue.Worker do
             Exception.message(exception)
         )
     end
+  end
+
+  # A finished task is new history (its notes, verification and review): ingest the project's
+  # management files so the NEXT dispatch can retrieve it. Incremental by chunk hash, so files
+  # that did not change cost nothing. `Feed.run/1` never raises or stops the completion.
+  defp feed_memory(task) do
+    _ = Feed.run(task.project)
+    :ok
   end
 
   # Called only when the task completes. Promotion failures only warn: the completion is

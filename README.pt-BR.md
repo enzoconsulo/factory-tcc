@@ -98,7 +98,7 @@ o embedder configurados são falsos.
 | E3 | `mix run priv/probes/milestone_e3_agent.exs` — um agente real resolve uma tarefa real; uma linha de consumo por volta (gasta cota) |
 | E4 | `mix test test/factory/milestone_e4_test.exs` — seis estados, reprovada de propósito, refeita num modelo mais forte, concluída |
 | E5 | `mix test test/factory/milestone_e5_test.exs` — três agentes em voo; matar um não afeta os outros |
-| E6 | `mix test test/factory/memory/` — ingestão do histórico, busca híbrida, contexto citado, avaliação (marco de ponta a ponta pendente) |
+| E6 | `mix test test/factory/memory/` — ingestão do histórico, busca híbrida, contexto citado, avaliação |
 | E7 | `mix phx.server` → `/board` e `/console`; `test/factory_web/` e `test/factory/autopilot/` (marco do projeto inteiro pendente) |
 
 ## Outras tarefas

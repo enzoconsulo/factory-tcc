@@ -26,6 +26,7 @@ defmodule Factory.Queue.WorkerTest do
   alias Factory.Events
   alias Factory.Gates.Reviewer
   alias Factory.Memory.Chunk
+  alias Factory.Memory.Feed
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
   alias Factory.Publishing.Git
@@ -300,6 +301,62 @@ defmodule Factory.Queue.WorkerTest do
 
       assert initial_message.content =~ "_management/DECISIONS.md#3"
       assert initial_message.content =~ "we decided to use Postgres for everything."
+    end
+
+    test "completing a task feeds the memory: the NEXT dispatch cites the decision, once",
+         %{project: project} do
+      File.mkdir_p!(Path.join(project.path, "_management/tasks"))
+
+      File.write!(
+        Path.join(project.path, "_management/tasks/T-001-storage.md"),
+        "# T-001 storage\n\n## Decision\n\nDates are stored as ISO-8601 strings, decided in T-001.\n"
+      )
+
+      approve = [
+        Fake.response(
+          blocks: [
+            %{
+              type: :tool_use,
+              id: "1",
+              name: "report_result",
+              arguments: %{"summary" => "[conformance] conforming"}
+            }
+          ],
+          stop_reason: :tool_use
+        ),
+        Fake.response()
+      ]
+
+      {:ok, reviewer_needle} = Fake.start(script: approve)
+      Application.put_env(:factory, :test_needle, reviewer_needle)
+      done = task!(project, %{status: :in_review})
+      assert :ok = Worker.execute(done.id, :reviewer)
+      assert Repo.get!(TaskSchema, done.id).status == :done
+
+      source = "_management/tasks/T-001-storage.md#Decision"
+      chunks = fn -> Repo.all(from(c in Chunk, where: c.project_id == ^project.id)) end
+      assert [%{source: ^source}] = Enum.filter(chunks.(), &(&1.source == source))
+      count = length(chunks.())
+
+      # Re-feeding the unchanged files neither duplicates nor re-embeds anything.
+      assert %{inserted: 0, updated: 0, embedder_calls: 0} = Feed.run(project)
+      assert length(chunks.()) == count
+
+      {:ok, builder_needle} = Fake.start(script: [Fake.response()])
+      Application.put_env(:factory, :test_needle, builder_needle)
+
+      next =
+        task!(project, %{
+          status: :ready,
+          title: "Dates stored as ISO-8601 strings",
+          goal: "Dates are stored as ISO-8601 strings"
+        })
+
+      assert :ok = Worker.execute(next.id, :builder)
+      assert [request] = Fake.seen(builder_needle)
+      [initial_message] = request.messages
+      assert initial_message.content =~ source
+      assert initial_message.content =~ "ISO-8601 strings, decided in T-001"
     end
 
     test "without memory, the message is exactly the built prefix text", %{project: project} do

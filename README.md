@@ -98,7 +98,7 @@ provider and embedder are fakes.
 | E3 | `mix run priv/probes/milestone_e3_agent.exs` — a real agent solves a real task; one usage row per turn (uses quota) |
 | E4 | `mix test test/factory/milestone_e4_test.exs` — six states, rejected on purpose, reworked on a stronger model, done |
 | E5 | `mix test test/factory/milestone_e5_test.exs` — three agents in flight; killing one does not affect the others |
-| E6 | `mix test test/factory/memory/` — history ingestion, hybrid search, cited context, evaluation (end-to-end milestone pending) |
+| E6 | `mix test test/factory/memory/` — history ingestion, hybrid search, cited context, evaluation |
 | E7 | `mix phx.server` → `/board` and `/console`; `test/factory_web/` and `test/factory/autopilot/` (whole-project milestone pending) |
 
 ## Other tasks
