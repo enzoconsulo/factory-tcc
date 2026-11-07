@@ -69,8 +69,10 @@ defmodule Factory.Planner do
 
   alias Ecto.Multi
   alias Factory.Catalog, as: SpecialistCatalog
+  alias Factory.Catalog.Selection
   alias Factory.Cost.Usage, as: CostUsage
   alias Factory.Criteria.Allowlist
+  alias Factory.Dispatch, as: PromptDispatch
   alias Factory.Index.CodeMap
   alias Factory.Profile
   alias Factory.Projects.Milestone
@@ -257,7 +259,7 @@ defmodule Factory.Planner do
     provider_request = %Request{
       model: model,
       role: @role,
-      prefix: prefix(project, model),
+      prefix: prefix(project, model, opts),
       messages: messages,
       tools: role_tools(),
       max_turns: Keyword.get(opts, :max_turns, @default_max_turns)
@@ -284,12 +286,17 @@ defmodule Factory.Planner do
   # The planner works on no existing task, so the doctrine is built here: generic role, no
   # specialist, index of the TARGET project. The request itself goes as a message, not in the
   # prefix, since it changes on every call.
-  defp prefix(project, model) do
+  #
+  # The `role-planner` catalog entries (conception, personas, requirements) go in a
+  # `<knowledge>` block at the end of the doctrine band: same bytes on every call, so the cache
+  # reads it. `opts[:entries]`: `:none` injects nothing, a list of ids injects exactly those.
+  defp prefix(project, model, opts) do
     doctrine =
       :planner
       |> Resolution.resolve(nil, [])
       |> Resolution.doctrine(doctrine_text(Tracks.for_domain(project.domain)))
       |> Kernel.<>("\n\n" <> catalog_block())
+      |> append_knowledge(opts)
 
     index = [root: project.path] |> CodeMap.extract() |> CodeMap.render()
 
@@ -297,6 +304,24 @@ defmodule Factory.Planner do
     |> Prefix.build(tools: role_tools(), doctrine: doctrine, index: index)
     |> Map.fetch!(:blocks)
     |> Enum.map(&provider_block/1)
+  end
+
+  defp append_knowledge(doctrine, opts) do
+    catalog_opts = Keyword.take(opts, [:directory])
+
+    ids =
+      case Keyword.get(opts, :entries, :default) do
+        :none -> []
+        ids when is_list(ids) -> ids
+        :default -> Selection.for_role(:planner, catalog_opts)
+      end
+
+    case PromptDispatch.knowledge_block(ids, catalog_opts) do
+      nil -> doctrine
+      block -> doctrine <> "
+
+" <> block
+    end
   end
 
   defp provider_block(%Factory.Prompt.Block{text: text, cache_breakpoint: cache_breakpoint}) do

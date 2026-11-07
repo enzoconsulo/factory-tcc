@@ -93,6 +93,58 @@ defmodule Factory.PlannerTest do
     Repo.aggregate(from(t in Task, where: t.project_id == ^project.id), :count)
   end
 
+  describe "role-planner catalog entries" do
+    setup do
+      directory =
+        Path.join(System.tmp_dir!(), "planner-cat-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(directory)
+      on_exit(fn -> File.rm_rf(directory) end)
+
+      File.write!(Path.join(directory, "persona-craft.md"), """
+      ---
+      id: persona-craft
+      labels: role-planner
+      ---
+
+      body of persona-craft
+      """)
+
+      {:ok, directory: directory}
+    end
+
+    defp prefix_text(needle) do
+      [request | _] = Fake.seen(needle)
+      Enum.map_join(request.prefix, "
+", & &1.text)
+    end
+
+    test "plan/3 puts the entry in a <knowledge> block of the prefix", %{
+      project: project,
+      directory: directory
+    } do
+      needle = script!(valid_plan(9))
+      assert {:ok, _} = Planner.plan("build X", project, needle: needle, directory: directory)
+
+      text = prefix_text(needle)
+      assert text =~ ~s(<entry id="persona-craft">)
+      assert text =~ "body of persona-craft"
+    end
+
+    test "entries: :none leaves the block out", %{project: project, directory: directory} do
+      needle = script!(valid_plan(9))
+
+      assert {:ok, _} =
+               Planner.plan("build X", project,
+                 needle: needle,
+                 directory: directory,
+                 entries: :none
+               )
+
+      refute prefix_text(needle) =~ "persona-craft"
+    end
+  end
+
   describe "a valid plan" do
     test "writes 8 to 12 tasks in a single transaction", %{project: project} do
       needle = script!(valid_plan(9))

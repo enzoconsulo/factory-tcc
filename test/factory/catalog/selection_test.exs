@@ -1,7 +1,7 @@
 defmodule Factory.Catalog.SelectionTest do
   @moduledoc """
   Selection is pure: it decides which entries go into a dispatch by stack label and by task
-  area, never more than 2+1, never a retired one, retired filtered BEFORE the cut.
+  area, at most 2 per track, never a retired one, retired filtered BEFORE the cut.
   """
 
   use ExUnit.Case, async: true
@@ -73,13 +73,13 @@ defmodule Factory.Catalog.SelectionTest do
     } do
       put(directory, "interface", "interface")
 
-      assert Selection.for_task([%{path: "assets/App.tsx"}], [], opts) == "interface"
-      assert Selection.for_task(["priv/static/app.css"], [], opts) == "interface"
+      assert Selection.for_task([%{path: "assets/App.tsx"}], [], opts) == ["interface"]
+      assert Selection.for_task(["priv/static/app.css"], [], opts) == ["interface"]
     end
 
     test "a migration area selects `sql-ecto`", %{opts: opts, directory: directory} do
       put(directory, "sql-ecto", "ecto")
-      assert Selection.for_task(["priv/repo/migrations/1_x.exs"], [], opts) == "sql-ecto"
+      assert Selection.for_task(["priv/repo/migrations/1_x.exs"], [], opts) == ["sql-ecto"]
     end
 
     test "no matching area, an entry already used, a missing or retired entry: nil", %{
@@ -89,10 +89,58 @@ defmodule Factory.Catalog.SelectionTest do
       put(directory, "interface", "interface")
       put(directory, "sql-ecto", "ecto", "retired: yes")
 
-      assert Selection.for_task(["lib/a.ex"], [], opts) == nil
-      assert Selection.for_task(["a.tsx"], ["interface"], opts) == nil
-      assert Selection.for_task(["priv/repo/migrations/1_x.exs"], [], opts) == nil
-      assert Selection.for_task(["a.tsx"], [], directory: directory <> "-missing") == nil
+      assert Selection.for_task(["lib/a.ex"], [], opts) == []
+      assert Selection.for_task(["a.tsx"], ["interface"], opts) == []
+      assert Selection.for_task(["priv/repo/migrations/1_x.exs"], [], opts) == []
+      assert Selection.for_task(["a.tsx"], [], directory: directory <> "-missing") == []
+    end
+  end
+
+  describe "two slots per area" do
+    test "returns both ids when two rules match, in table order, cut at 2", %{
+      opts: opts,
+      directory: directory
+    } do
+      put(directory, "interface", "interface")
+      put(directory, "sql-ecto", "ecto")
+
+      areas = ["priv/repo/migrations/1_x.exs", "assets/App.tsx"]
+      assert Selection.for_task(areas, [], opts) == ["interface", "sql-ecto"]
+      assert Selection.for_task(areas, ["interface"], opts) == ["sql-ecto"]
+    end
+  end
+
+  describe "for_role/2" do
+    test "returns up to 2 active ids labelled role-<role>, ordered by id", %{
+      opts: opts,
+      directory: directory
+    } do
+      put(directory, "c-plan", "role-planner")
+      put(directory, "a-plan", "role-planner")
+      put(directory, "b-plan", "role-planner")
+      put(directory, "doc", "role-documenter")
+
+      assert Selection.for_role(:planner, opts) == ["a-plan", "b-plan"]
+      assert Selection.for_role(:documenter, opts) == ["doc"]
+      assert Selection.for_role(:builder, opts) == []
+    end
+
+    test "a retired entry is filtered BEFORE the cut to 2", %{opts: opts, directory: directory} do
+      put(directory, "a", "role-planner", "retired: yes")
+      put(directory, "b", "role-planner")
+      put(directory, "c", "role-planner")
+      put(directory, "d", "role-planner")
+
+      assert Selection.for_role(:planner, opts) == ["b", "c"]
+    end
+
+    test "a role-* label never matches as a stack", %{opts: opts, directory: directory} do
+      put(directory, "p", "role-planner")
+      put(directory, "r", "react, role-planner")
+
+      assert Selection.for_project(["role-planner"], opts) == []
+      assert Selection.for_project(["react"], opts) == ["r"]
+      assert Selection.for_path("src/x.js", ["role-planner"], opts) == []
     end
   end
 end

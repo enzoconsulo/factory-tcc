@@ -1,12 +1,15 @@
 defmodule Factory.Catalog.Selection do
   @moduledoc """
   Decides, in code, WHICH catalog entries go into a dispatch: the agent does not choose, and
-  the planner does not either. Two tracks, never more than 2+1:
+  the planner does not either. Three tracks, each with its own ceiling:
 
     * `for_project/2` - up to 2 entries whose label matches the project's stack. Stable per
       project, so the block built from it is cache-friendly.
-    * `for_task/3` - at most +1, by a glob rule over the task's areas, from a small table in
-      code. No rule matching means `nil`.
+    * `for_task/3` - up to 2 more, by glob rules over the task's areas, from a small table in
+      code (every rule that matches, in table order). No rule matching means `[]`.
+    * `for_role/2` - up to 2 entries labelled `role-<role>` (`role-planner`,
+      `role-documenter`), for roles that work on no task of their own. A `role-*` label is
+      never a stack: it does not match in `for_project/2` nor in `for_path/3`.
 
   Pure: it only reads `priv/specialists/` through `Factory.Catalog`.
 
@@ -19,6 +22,9 @@ defmodule Factory.Catalog.Selection do
   alias Factory.Catalog
 
   @project_limit 2
+  @area_limit 2
+  @role_limit 2
+  @role_prefix "role-"
 
   # Glob -> entry id. The first rule whose glob matches some area wins.
   @area_rules [
@@ -41,26 +47,45 @@ defmodule Factory.Catalog.Selection do
     Enum.each(stack, &warn_gap(&1, entries))
 
     entries
-    |> Enum.filter(fn entry -> Enum.any?(Catalog.labels(entry), &(&1 in stack)) end)
+    |> Enum.filter(&stack_match?(&1, stack))
     |> Enum.reject(&Catalog.retired?/1)
     |> Enum.take(@project_limit)
     |> Enum.map(& &1.id)
   end
 
   @doc """
-  At most +1 id: the first rule of the area table whose glob matches an area, whose id is not
-  in `already_used` and whose entry exists and is not retired. `areas` takes `%{path: ...}`
-  (what `task.areas` carries) or loose strings.
+  Up to 2 ids from the area table: every rule whose glob matches an area, whose id is not in
+  `already_used` and whose entry exists and is not retired, in table order, cut after the
+  filters. `areas` takes `%{path: ...}` (what `task.areas` carries) or loose strings.
   """
-  @spec for_task([map() | String.t()], [String.t()], keyword()) :: String.t() | nil
+  @spec for_task([map() | String.t()], [String.t()], keyword()) :: [String.t()]
   def for_task(areas, already_used, opts \\ []) do
     paths = Enum.map(areas, &path/1)
 
-    Enum.find_value(@area_rules, fn {globs, id} ->
-      if id not in already_used and Enum.any?(globs, &any_path_matches?(paths, &1)) and
-           active?(id, opts),
-         do: id
+    @area_rules
+    |> Enum.filter(fn {globs, id} ->
+      id not in already_used and Enum.any?(globs, &any_path_matches?(paths, &1)) and
+        active?(id, opts)
     end)
+    |> Enum.map(fn {_globs, id} -> id end)
+    |> Enum.uniq()
+    |> Enum.take(@area_limit)
+  end
+
+  @doc """
+  Up to 2 ids of active entries labelled `role-<role>` (`:planner`, `:documenter`), ordered by
+  id. Retired entries are filtered BEFORE the cut.
+  """
+  @spec for_role(atom() | String.t(), keyword()) :: [String.t()]
+  def for_role(role, opts \\ []) do
+    label = @role_prefix <> to_string(role)
+
+    opts
+    |> Catalog.list()
+    |> Enum.filter(&(label in Catalog.labels(&1)))
+    |> Enum.reject(&Catalog.retired?/1)
+    |> Enum.take(@role_limit)
+    |> Enum.map(& &1.id)
   end
 
   @doc """
@@ -83,10 +108,18 @@ defmodule Factory.Catalog.Selection do
       opts
       |> Catalog.list()
       |> Enum.reject(&Catalog.retired?/1)
-      |> Enum.filter(fn entry -> Enum.any?(Catalog.labels(entry), &(&1 in stack)) end)
+      |> Enum.filter(&stack_match?(&1, stack))
       |> Enum.map(& &1.id)
 
     Enum.uniq(by_area ++ by_stack)
+  end
+
+  # A `role-*` label never counts as a stack label.
+  defp stack_match?(entry, stack) do
+    entry
+    |> Catalog.labels()
+    |> Enum.reject(&String.starts_with?(&1, @role_prefix))
+    |> Enum.any?(&(&1 in stack))
   end
 
   defp active?(id, opts) do

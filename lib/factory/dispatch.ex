@@ -20,8 +20,8 @@ defmodule Factory.Dispatch do
 
   `Factory.Catalog.Selection` decides WHICH entries go in: `for_project/2` (up to 2, by label
   of the project's `stack`) at the END of the `:doctrine` band, in a `<knowledge>` block -
-  stable text per project, which is what the cache reads; `for_task/3` (at most +1, by area
-  rule) at the START of the `:task` band, so the cached block is not invalidated. An empty
+  stable text per project, which is what the cache reads; `for_task/3` (up to 2, by area
+  rules) at the START of the `:task` band, so the cached block is not invalidated. An empty
   stack and no matching area: no block, and the text is byte-for-byte what it was before.
   `opts[:entries]` overrides: `:none` injects nothing, a list of ids injects exactly those.
   `entries/2` returns only the ids, for the dispatch record.
@@ -86,7 +86,7 @@ defmodule Factory.Dispatch do
         model = Keyword.get(opts, :model, @default_model)
 
         project_ids = project_ids(task, opts)
-        task_id = task_id(task, project_ids, opts)
+        task_ids = task_ids(task, project_ids, opts)
 
         prefix =
           Prefix.build(model,
@@ -97,11 +97,11 @@ defmodule Factory.Dispatch do
                 role,
                 role_text,
                 project_ids,
-                project_ids ++ List.wrap(task_id),
+                project_ids ++ task_ids,
                 opts
               ),
             index: index(task),
-            task: knowledge_before(task_band(task), task_id, opts)
+            task: knowledge_before(task_band(task), task_ids, opts)
           )
 
         {:ok, with_memory(prefix, task, opts)}
@@ -115,7 +115,7 @@ defmodule Factory.Dispatch do
   @spec entries(Task.t(), keyword()) :: [String.t()]
   def entries(%Task{} = task, opts \\ []) do
     project_ids = project_ids(task, opts)
-    project_ids ++ List.wrap(task_id(task, project_ids, opts))
+    project_ids ++ task_ids(task, project_ids, opts)
   end
 
   defp project_ids(task, opts) do
@@ -138,16 +138,21 @@ defmodule Factory.Dispatch do
     error -> Logger.warning("Dispatch: failed to register a catalog gap: #{inspect(error)}")
   end
 
-  defp task_id(task, project_ids, opts) do
+  defp task_ids(task, project_ids, opts) do
     case Keyword.get(opts, :entries, :default) do
       :default -> Selection.for_task(task.areas, project_ids, opts)
-      _other -> nil
+      _other -> []
     end
   end
 
-  defp knowledge_block([], _opts), do: nil
+  @doc """
+  The `<knowledge>` block for `ids` (bodies of the existing entries), or `nil` when there is
+  nothing to inject. Public so the planner, which builds its own prefix, shares the format.
+  """
+  @spec knowledge_block([String.t()], keyword()) :: String.t() | nil
+  def knowledge_block([], _opts), do: nil
 
-  defp knowledge_block(ids, opts) do
+  def knowledge_block(ids, opts) do
     body =
       ids
       |> Enum.map(&Factory.Catalog.get(&1, opts))
@@ -157,8 +162,8 @@ defmodule Factory.Dispatch do
     if body == "", do: nil, else: "<knowledge>\n#{body}\n</knowledge>"
   end
 
-  defp knowledge_before(band, id, opts) do
-    case knowledge_block(List.wrap(id), opts) do
+  defp knowledge_before(band, ids, opts) do
+    case knowledge_block(ids, opts) do
       nil -> band
       block -> block <> "\n\n" <> band
     end
