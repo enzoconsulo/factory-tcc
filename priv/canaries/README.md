@@ -15,6 +15,9 @@ same entry is chosen with `--dir`.
 | `python-fastapi` | `python-fastapi` | members API |
 | `python-fastapi` | `python-fastapi-2` (`--dir`) | tool library API |
 | `python-pytest` | `python-pytest` | test suite for a CSV report CLI |
+| `node-core` | `node-core` | uptime watcher (CommonJS + jest starter to bring to ESM + node:test) |
+| `sql-ecto` | `sql-ecto` | gym member desk (deployed migrations, memberships, monthly report) |
+| `elixir-phoenix` | `elixir-phoenix` | test suite for a pantry stock app (flaky tests, LiveView page) |
 
 Every seed has a neutral client request (`goal`), 1-2 visible checks and 8-10 hidden, static,
 deterministic checks under `hidden/_canary/`. Run a hidden check by hand from a copy of a seed

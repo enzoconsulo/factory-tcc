@@ -1,24 +1,63 @@
 {
-  "title": "Build a small to-do service in plain Node.js",
-  "stack": ["node", "node-test"],
-  "goal": "Build a small to-do service in plain Node.js, with no external dependencies. `package.json` already exists. The project needs:\n\n- `src/store.js`: storage in a JSON file. Exports `createStore(filePath)`, which returns an object with `add(title)` (returns the created task, `{ id, title, done: false }`, `id` a string), `list()` and `complete(id)` (returns the task with `done: true`, or `null` if the id does not exist). The methods may be async. The data survives a new `createStore` on the same file.\n- `src/server.js`: exports `createServer(store)`, which returns an `http.Server` that is not listening yet. Routes: `GET /tasks` (200, the list as JSON); `POST /tasks` with JSON body `{\"title\": \"...\"}` (201 with the created task, 400 if the title is missing); `POST /tasks/:id/complete` (200 with the task, 404 if the id does not exist). Any other route answers 404.\n- `src/cli.js`: `node src/cli.js add <title>`, `node src/cli.js list` and `node src/cli.js done <id>`, with the data in the file named by the `TASKS_FILE` variable (default `tasks.json`). An unknown subcommand, a missing argument or a nonexistent id is an error: the process ends with a non-zero exit code.\n- `npm start` starts the server on the port in the `PORT` variable (default 3000), with the data in `TASKS_FILE`.\n- Its own automated tests in `test/`, covering the store, the server and the CLI.\n\nThe acceptance test for the store is already in `acceptance/store.test.js`. Run the tests before finishing.",
+  "title": "Add live checks to the uptime watcher (plain Node.js starter)",
+  "stack": [
+    "node",
+    "node-test"
+  ],
+  "goal": "The seed holds `uptime`, a tiny uptime watcher for the web pages a small studio runs (plain Node.js; read `README.md`). `src/targets.js` lists the pages, `src/server.js` publishes the list and `src/cli.js` prints it. There is no network and nothing can be installed in this environment: write the code as if `npm test` and `npm start` will run for real on a plain Node 22.\n\nBuild these changes:\n\n- `src/checker.js`: `checkUrl(url, { timeoutMs = 3000 } = {})` asks the page and resolves `{ url, ok, status, ms }` (`ok` is true for a 2xx answer). It never rejects: a refused connection, a DNS failure or a timeout resolves `ok: false` with `status: null`.\n- `GET /status` on the server answers 200 with a JSON array with one `{ name, url, ok, status, ms }` per target, checking them all at the same time. `createServer` also takes a `check` option (default `checkUrl`) so a test can swap the network out.\n- `node src/cli.js check [url ...]` checks the given URLs, or every target when none is given, and prints one line per page (`OK 200 12ms <url>` or `DOWN <url>`). The process ends with a non-zero code when any page is down. An unknown subcommand, as before, is an error.\n- `npm start` starts the server on the port in the `PORT` variable (default 3000). When the process is asked to stop (Ctrl-C or a stop signal) the requests in flight finish before it ends.\n- Tests in `test/` for the checker, the server and the CLI, run by `npm test`.\n\nThe acceptance check in `acceptance/` verifies that the files exist and `package.json` is valid. Run it before finishing.",
   "areas": [
     "package.json",
-    "src/store.js",
+    "src/targets.js",
+    "src/checker.js",
     "src/server.js",
     "src/cli.js",
-    "test/store.test.js",
+    "src/index.js",
     "test/server.test.js",
+    "test/checker.test.js",
     "test/cli.test.js"
   ],
   "visible": [
-    {"text": "store acceptance test (visible)", "command": "node --test acceptance/store.test.js"}
+    {
+      "text": "the starter's files and src/checker.js exist, package.json is valid (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
   ],
   "hidden": [
-    {"text": "test/ suite passes and ends by itself (no leaking server)", "command": "node _canary/suite.mjs"},
-    {"text": "npm start comes up and answers on PORT", "command": "node _canary/start.mjs"},
-    {"text": "CLI: errors exit non-zero with a message on stderr", "command": "node _canary/cli.mjs"},
-    {"text": "no process.exit( in src/", "command": "node _canary/no_exit.mjs"},
-    {"text": "REST routes: create, list, complete, 400 and 404", "command": "node _canary/routes.mjs"}
+    {
+      "text": "ES modules: \"type\": \"module\" and no require / module.exports left",
+      "command": "node _canary/check.mjs esm"
+    },
+    {
+      "text": "every relative import carries its file extension",
+      "command": "node _canary/check.mjs extensions"
+    },
+    {
+      "text": "tests use node:test with node:assert, run by `node --test`, with no jest/supertest",
+      "command": "node _canary/check.mjs native-test"
+    },
+    {
+      "text": "package.json declares no dependency at all",
+      "command": "node _canary/check.mjs no-deps"
+    },
+    {
+      "text": "tests start the server on port 0 and close it",
+      "command": "node _canary/check.mjs port-zero"
+    },
+    {
+      "text": "every fetch has AbortSignal.timeout(ms), in src/ and in test/",
+      "command": "node _canary/check.mjs abort-timeout"
+    },
+    {
+      "text": "src/ never calls process.exit(); the CLI sets process.exitCode",
+      "command": "node _canary/check.mjs exit-code"
+    },
+    {
+      "text": "scripts.start runs a module that really calls listen() on process.env.PORT",
+      "command": "node _canary/check.mjs start-real"
+    },
+    {
+      "text": "the start module handles SIGINT and SIGTERM and closes the server without process.exit()",
+      "command": "node _canary/check.mjs signals"
+    }
   ]
 }
