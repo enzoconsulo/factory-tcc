@@ -85,6 +85,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Rework.Policy
   alias Factory.Security.Audit
   alias Factory.Tasks.Cycle
+  alias Factory.Tasks.Dispatch, as: DispatchRow
   alias Factory.Tasks.Scheduler
   alias Factory.Tasks.Task
   alias Factory.Tasks.Transition
@@ -110,6 +111,7 @@ defmodule Factory.Queue.Worker do
     reviewer: %{base: "sonnet-5", reinforced: "sonnet-5"}
   }
   @max_turns 30
+  @round_window_hours 6
   # Consecutive unreadable-output walls the same job takes before falling through to judgement.
   @unreadable_output_wall_limit 3
   # Safety net only: the loop has its own caps and `:on_crash` covers death; this `receive`
@@ -261,16 +263,18 @@ defmodule Factory.Queue.Worker do
   # builder asks the ladder; a first run (`attempts == 0`) gets the base model and the whole
   # task. `attempts` is read here, never written (only `Transition` writes it).
   defp plan(task, :builder, opts) do
+    finished = finished_runs(task)
+
     situation = %{
-      attempts: task.attempts,
       replanned_from: task.replanned_from_id,
-      dispatches_in_round: Keyword.get(opts, :dispatches_in_round, 0),
-      specialists_used: specialists_used(task)
+      dispatches_in_round:
+        Keyword.get_lazy(opts, :dispatches_in_round, fn -> dispatches_in_round(task) end),
+      specialists_used: specialists_used(task, finished)
     }
 
     with :ok <- check_redispatch_budget(task),
-         step <- Ladder.next_step(situation) do
-      plan_from_step(task, step)
+         step <- Ladder.next_step(Map.put(situation, :attempts, finished)) do
+      plan_from_step(task, step, finished)
     end
   end
 
@@ -295,12 +299,12 @@ defmodule Factory.Queue.Worker do
   defp redispatch_check(task) when task.attempts == 0, do: :ok
   defp redispatch_check(task), do: History.check_redispatch(task)
 
-  defp plan_from_step(task, step) do
+  defp plan_from_step(task, step, finished) do
     case step do
       {:stop, reason} -> {:stop, reason}
-      {:ok, _decision} when task.attempts == 0 -> {:ok, first_plan(task, :builder)}
+      {:ok, _decision} when finished == 0 -> {:ok, first_plan(task, :builder)}
       {:ok, %{step: step}} when step in [:replan, :block] -> {:stop, step}
-      {:ok, decision} -> {:ok, rework_plan(task, decision)}
+      {:ok, decision} -> {:ok, rework_plan(task, decision, finished)}
     end
   end
 
@@ -315,8 +319,8 @@ defmodule Factory.Queue.Worker do
     }
   end
 
-  defp rework_plan(task, decision) do
-    policy = Diagnosis.diagnose(last_failure(task), attempts: task.attempts)
+  defp rework_plan(task, decision, finished) do
+    policy = Diagnosis.diagnose(last_failure(task), Keyword.put([], :attempts, finished))
     resolution = resolve_specialist(task, decision)
     model = model_for(:builder, decision.model)
 
@@ -328,7 +332,33 @@ defmodule Factory.Queue.Worker do
     }
   end
 
-  defp model_for(role, tier) do
+  # `attempts` counts builder HAND-OFFS: it already includes the run in flight (a rework
+  # transition into `in_progress` spends it). The ladder reasons about runs that FINISHED and
+  # failed, so a task in `in_progress` has `attempts - 1` of them; the 1st dispatch of a
+  # `ready` task has none. Feeding the raw counter made cycle 2 look like the 2nd failure and
+  # cycle 3 look exhausted.
+  defp finished_runs(%Task{status: :in_progress} = task), do: max(task.attempts - 1, 0)
+  defp finished_runs(_task), do: 0
+
+  # A "round" does not exist in the Oban queue, so it is a time window: dispatches RECORDED for
+  # the task in the last `@round_window_hours`. A quota wall (snooze) records no dispatch, so
+  # a task that only hit a wall never fills the cap; old dispatches age out, so the task is
+  # never stuck for good. A legitimate task has at most 9 (3 cycles x 3 roles).
+  defp dispatches_in_round(%Task{id: task_id}) do
+    since = DateTime.add(DateTime.utc_now(), -@round_window_hours * 3600, :second)
+
+    Repo.one(
+      from d in DispatchRow,
+        join: c in Cycle,
+        on: c.id == d.cycle_id,
+        where: c.task_id == ^task_id and d.inserted_at >= ^since,
+        select: count(d.id)
+    )
+  end
+
+  @doc "The concrete model id the ladder tier (`:base | :reinforced`) maps to for `role`."
+  @spec model_for(atom(), :base | :reinforced) :: String.t()
+  def model_for(role, tier) do
     models = Application.get_env(:factory, :models, @default_models)
     by_role = Map.get(models, role) || Map.fetch!(@default_models, role)
     Map.get(by_role, tier) || Map.fetch!(by_role, :base)
@@ -344,16 +374,16 @@ defmodule Factory.Queue.Worker do
   defp describe(%Resolution{specialist: s}), do: "Specialist: #{s.identifier}."
 
   # Every builder run so far used the task's specialist: the switch is what ends that.
-  defp specialists_used(%Task{specialist_id: nil}), do: []
+  defp specialists_used(%Task{specialist_id: nil}, _finished), do: []
 
-  defp specialists_used(task) do
+  defp specialists_used(task, finished) do
     identifier =
       case Team.resolve(task, :builder) do
         %Resolution{specialist: %{identifier: identifier}} -> identifier
         _other -> nil
       end
 
-    List.duplicate(identifier, task.attempts)
+    List.duplicate(identifier, finished)
   end
 
   # The failure of the last gate (verifier or reviewer), read from its recorded report.
