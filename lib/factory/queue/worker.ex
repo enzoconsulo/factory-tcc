@@ -439,6 +439,7 @@ defmodule Factory.Queue.Worker do
     function = fn ->
       result =
         Loop.run(
+          task_id: task.id,
           root: task.project.path,
           model: plan.model,
           role: Atom.to_string(role),

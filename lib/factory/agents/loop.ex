@@ -30,6 +30,7 @@ defmodule Factory.Agents.Loop do
 
   alias Factory.Agents.State
   alias Factory.Cost.Pricing
+  alias Factory.Events
   alias Factory.Provider
   alias Factory.Provider.Request
   alias Factory.Provider.Response
@@ -169,10 +170,16 @@ defmodule Factory.Agents.Loop do
     # families.
     calls = Enum.count(blocks, &(&1[:type] == :tool_use))
 
-    record_usage(state, usage, calls)
+    record_usage(state, usage, calls, first_tool(blocks))
   end
 
-  defp record_usage(state, %Usage{} = usage, calls) do
+  defp first_tool(blocks) do
+    Enum.find_value(blocks, fn block -> block[:type] == :tool_use && block[:name] end)
+  end
+
+  defp record_usage(state, %Usage{} = usage, calls), do: record_usage(state, usage, calls, nil)
+
+  defp record_usage(state, %Usage{} = usage, calls, tool) do
     cost =
       case Pricing.estimate(state.model, usage) do
         {:ok, %{total_usd: total}} -> total
@@ -180,7 +187,24 @@ defmodule Factory.Agents.Loop do
         {:error, :unpriced_model} -> 0.0
       end
 
-    State.record_usage(state, usage, cost, calls)
+    recorded = State.record_usage(state, usage, cost, calls)
+    announce_turn(recorded, usage, cost, tool)
+    recorded
+  end
+
+  # After the usage is in the state, so a subscriber never sees a turn the loop has not
+  # counted. One event per turn: money already spent stays visible if the dispatch is cut.
+  defp announce_turn(state, %Usage{} = usage, cost, tool) do
+    Events.dispatch_turn(
+      %{
+        input_tokens: usage.input_tokens,
+        cache_write_tokens: usage.cache_write_tokens,
+        cache_read_tokens: usage.cache_read_tokens,
+        output_tokens: usage.output_tokens,
+        cost_usd: cost
+      },
+      %{task_id: state.task_id, turn: state.turns, tool: tool || "—"}
+    )
   end
 
   # All tool requests of the turn run in parallel and their results come back together.

@@ -29,10 +29,12 @@ defmodule Factory.Agents.State do
           error_reason: term(),
           needle: pid() | nil,
           tools: map(),
-          tool_calls: non_neg_integer()
+          tool_calls: non_neg_integer(),
+          task_id: integer() | String.t() | nil
         }
 
-  defstruct root: ".",
+  defstruct task_id: nil,
+            root: ".",
             model: "haiku-4.5",
             role: "builder",
             vocabulary: nil,

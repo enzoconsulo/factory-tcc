@@ -137,6 +137,36 @@ defmodule Factory.Agents.LoopTest do
     end
   end
 
+  describe "the turn event" do
+    test "emits dispatch_turn once per turn, with the task, the turn and the cost" do
+      :ok = Factory.Events.subscribe()
+
+      script = [
+        with_tool([request("echo", %{text: "one"})]),
+        with_tool([request("add", %{a: 1, b: 2})]),
+        finish()
+      ]
+
+      assert {:ok, %{turns: 3}} = run(script, task_id: 4242)
+
+      for turn <- 1..3 do
+        assert_receive {:factory, [:factory, :dispatch, :turn], measurements,
+                        %{task_id: 4242, turn: ^turn} = metadata}
+
+        assert measurements.cost_usd > 0.0
+        assert is_integer(measurements.input_tokens)
+        assert is_integer(measurements.cache_read_tokens)
+        assert is_integer(measurements.cache_write_tokens)
+        assert is_integer(measurements.output_tokens)
+
+        expected_tool = Enum.at(["echo", "add", "—"], turn - 1)
+        assert metadata.tool == expected_tool
+      end
+
+      refute_receive {:factory, [:factory, :dispatch, :turn], _, %{task_id: 4242}}, 50
+    end
+  end
+
   describe "RULE 1: all results in a single turn" do
     test "three tools in the same turn become ONE user turn" do
       script = [
