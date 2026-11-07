@@ -557,6 +557,13 @@ defmodule Factory.Queue.Worker do
         Logger.warning("queue: task #{task.code} blocked: secret found in the work")
         emit_stop(task, summary.outcome, summary)
 
+      # A criterion whose command cannot run is a defect of the PLAN: not a size problem, so it
+      # does not go through `exhausted/3` (no replan, no cycles spent). The verifier cycle just
+      # recorded carries the motive.
+      {:ok, %Task{status: :blocked}} when gate_reason == :criterion_unrunnable ->
+        Logger.warning("queue: task #{task.code} blocked: #{gate_report}")
+        emit_stop(task, summary.outcome, summary)
+
       {:ok, %Task{status: :blocked} = blocked} ->
         _ = exhausted(blocked, exhaustion_reason())
         emit_stop(task, summary.outcome, summary)
@@ -774,15 +781,27 @@ defmodule Factory.Queue.Worker do
       |> Enum.map(&%{text: &1.text, command: &1.command, checked: false, implicit: false})
       |> Criteria.run(task.project.path)
 
-    case Tracks.for_domain(task.project.domain) do
-      :software ->
-        verdict = Verifier.judge(results)
-        {if_approved(verdict.approved, :in_review, task), verdict.reason, nil}
+    verdict =
+      case Tracks.for_domain(task.project.domain) do
+        :software ->
+          Verifier.judge(results)
 
-      :generic ->
-        verdict = Verifier.judge_generic(results, Map.get(summary, :reports, []), task_text(task))
-        {if_approved(verdict.approved, :in_review, task), verdict.reason, verdict.report}
-    end
+        :generic ->
+          Verifier.judge_generic(results, Map.get(summary, :reports, []), task_text(task))
+      end
+
+    verifier_outcome(verdict, task)
+  end
+
+  # `:criterion_unrunnable` blocks DIRECTLY (reworking cannot fix a criterion), with the motive
+  # as the cycle report. The report also reaches the builder on a rejection: it carries the
+  # failing command's output.
+  defp verifier_outcome(%{reason: :criterion_unrunnable} = verdict, _task) do
+    {:blocked, :criterion_unrunnable, Verifier.unrunnable_motive(verdict.results)}
+  end
+
+  defp verifier_outcome(verdict, task) do
+    {if_approved(verdict.approved, :in_review, task), verdict.reason, verdict.report}
   end
 
   # The same formatted reports feed conformance and findings; `Enum.uniq/1` makes a finding

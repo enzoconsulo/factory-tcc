@@ -276,6 +276,30 @@ defmodule Factory.GatesTest do
       refute Criteria.failed?(verdict.results)
     end
 
+    test "a criterion whose command was REFUSED never approves: :criterion_unrunnable (FAB-404.2)" do
+      verdict =
+        Verifier.judge([
+          result(:passed),
+          result(:not_run, refusal: :binary_not_allowed, command: "curl x")
+        ])
+
+      refute verdict.approved
+      assert verdict.reason == :criterion_unrunnable
+
+      assert Verifier.unrunnable_motive(verdict.results) ==
+               "criterion command could not run: curl x (binary_not_allowed)"
+    end
+
+    test "an unrunnable criterion wins over a delivery failure: reworking cannot fix it" do
+      verdict =
+        Verifier.judge([
+          result(:failed, class: :delivery),
+          result(:not_run, refusal: :git_not_read_only, command: "git push")
+        ])
+
+      assert verdict.reason == :criterion_unrunnable
+    end
+
     test "a criterion WITHOUT a command does not block approval" do
       verdict = Verifier.judge([result(:not_run, refusal: :no_command)])
 

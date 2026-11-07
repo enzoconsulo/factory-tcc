@@ -418,7 +418,11 @@ defmodule Factory.Criteria do
   @spec failed?([result()]) :: boolean()
   def failed?(results), do: Enum.any?(results, &(&1.state == :failed))
 
-  @doc "Criteria whose command was refused — a PLANNING defect, not a delivery one."
+  @doc """
+  Criteria whose command was refused — a PLANNING defect, not a delivery one. A refused command
+  never runs, so the verifier gate NEVER approves while one exists (it blocks the task: no
+  rework can fix a criterion).
+  """
   @spec refused([result()]) :: [result()]
   def refused(results) do
     Enum.filter(results, &(&1.refusal != nil and &1.refusal != :no_command))

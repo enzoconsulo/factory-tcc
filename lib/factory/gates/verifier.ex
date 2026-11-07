@@ -10,7 +10,10 @@ defmodule Factory.Gates.Verifier do
   reviewer reads the diff afterwards on the base model.
 
   Approval requires that NO criterion failed, and an `:inconclusive` criterion blocks approval:
-  "I don't know" must never become "yes".
+  "I don't know" must never become "yes". A criterion whose COMMAND could not run (refused by
+  the allowlist) is worse than inconclusive: no rerun and no rework can fix it, because the
+  criterion belongs to the plan. It yields `:criterion_unrunnable`, which the worker turns into
+  a direct block with a readable motive (see `unrunnable_motive/1`).
 
   On the generic track most criteria are inspected or judged and carry no command, so they
   would pass by omission. `judge_generic/3` requires the checker to label EVERY command-less
@@ -26,7 +29,13 @@ defmodule Factory.Gates.Verifier do
   @typedoc "The gate's verdict."
   @type verdict :: %{
           approved: boolean(),
-          reason: :approved | :criterion_failed | :no_proof | :missing_label | :missing_rubric,
+          reason:
+            :approved
+            | :criterion_failed
+            | :criterion_unrunnable
+            | :no_proof
+            | :missing_label
+            | :missing_rubric,
           results: [Criteria.result()],
           report: String.t()
         }
@@ -42,14 +51,17 @@ defmodule Factory.Gates.Verifier do
   @doc """
   Judges the task from the mechanical-pass results.
 
-  Fails when some criterion failed by DELIVERY; does not approve while an `:inconclusive`
-  criterion is pending. Criteria without a command (`:not_run`) do not block approval here —
-  the verifier judges them itself and reports them as `:inspected`.
+  Never approves while a criterion WITH a command could not run (`:criterion_unrunnable`, checked
+  first: reworking the delivery cannot fix it); fails when some criterion failed by DELIVERY;
+  does not approve while an `:inconclusive` criterion is pending. Criteria without a command
+  (`:not_run`, refusal `:no_command`) do not block approval here — the verifier judges them
+  itself and reports them as `:inspected`.
   """
   @spec judge([Criteria.result()]) :: verdict()
   def judge(results) do
     reason =
       cond do
+        Criteria.refused(results) != [] -> :criterion_unrunnable
         Criteria.failed?(results) -> :criterion_failed
         Criteria.inconclusive(results) != [] -> :no_proof
         true -> :approved
@@ -61,6 +73,19 @@ defmodule Factory.Gates.Verifier do
       results: results,
       report: Criteria.report(results)
     }
+  end
+
+  @doc """
+  The readable motive for blocking on `:criterion_unrunnable`, joined by `; `:
+  `criterion command could not run: <cmd> (<reason>)`.
+  """
+  @spec unrunnable_motive([Criteria.result()]) :: String.t()
+  def unrunnable_motive(results) do
+    results
+    |> Criteria.refused()
+    |> Enum.map_join("; ", fn r ->
+      "criterion command could not run: #{r.command} (#{r.refusal})"
+    end)
   end
 
   @doc """
@@ -81,10 +106,15 @@ defmodule Factory.Gates.Verifier do
   def judge_generic(mechanical_results, reports, task_text) do
     labels = labels_from_agent(reports)
 
-    if no_mechanical_proof?(mechanical_results) do
-      generic_verdict(:no_proof, mechanical_results, labels)
-    else
-      close_by_level(mechanical_results, labels, task_text)
+    cond do
+      Criteria.refused(mechanical_results) != [] ->
+        generic_verdict(:criterion_unrunnable, mechanical_results, labels)
+
+      no_mechanical_proof?(mechanical_results) ->
+        generic_verdict(:no_proof, mechanical_results, labels)
+
+      true ->
+        close_by_level(mechanical_results, labels, task_text)
     end
   end
 

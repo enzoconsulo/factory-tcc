@@ -173,7 +173,7 @@ defmodule Factory.Gates.VerifierTest do
       verdict = Verifier.judge_generic(results, reports, "")
 
       refute verdict.approved
-      assert verdict.reason == :no_proof
+      assert verdict.reason == :criterion_unrunnable
     end
   end
 

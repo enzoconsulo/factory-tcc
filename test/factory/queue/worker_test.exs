@@ -148,6 +148,12 @@ defmodule Factory.Queue.WorkerTest do
     root
   end
 
+  defp criterion_with_command!(task, text, command) do
+    %Criterion{}
+    |> Criterion.changeset(%{task_id: task.id, text: text, command: command, level: :executed})
+    |> Repo.insert!()
+  end
+
   defp criterion_without_command!(task, text) do
     %Criterion{}
     |> Criterion.changeset(%{task_id: task.id, text: text})
@@ -931,6 +937,33 @@ defmodule Factory.Queue.WorkerTest do
                review!(project, [text(@finding), report("[conformance] conforming")])
 
       assert in_both == review!(project, [report("[conformance] conforming\n" <> @finding)])
+    end
+
+    # FAB-404.2: a command criterion that cannot run proves nothing and no rework fixes it.
+    for {track, domain} <- [software: "software", generic: "presentation"] do
+      @unrunnable_domain domain
+
+      test "VERIFIER (#{track}): a criterion command that cannot run BLOCKS the task directly, with a motive" do
+        project = generic_project!(@unrunnable_domain)
+        task = task!(project, %{status: :in_testing, attempts: 0})
+        criterion_with_command!(task, "it downloads", "curl http://example.invalid")
+
+        {:ok, needle} = Fake.start(script: [Fake.response()])
+        Application.put_env(:factory, :test_needle, needle)
+
+        assert :ok = Worker.execute(task.id, :verifier)
+
+        assert Repo.get!(TaskSchema, task.id).status == :blocked
+        refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+
+        # No replan: the only cycle is the gate's own, and it carries the motive.
+        assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+        assert cycle.role == "verifier"
+        assert cycle.outcome == "criterion_unrunnable"
+
+        assert cycle.report =~
+                 "criterion command could not run: curl http://example.invalid (binary_not_allowed)"
+      end
     end
 
     test "a failed VERIFIER with attempts: 3 -> blocked, no new builder enqueued" do
