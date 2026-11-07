@@ -14,6 +14,33 @@ defmodule Factory.CriteriaTest do
 
   @root File.cwd!()
 
+  describe "rehearsable_commands/1 (FAB-305.4)" do
+    test "keeps the plain commands the verifier runs, once each" do
+      criteria = [
+        %{command: "uv run pytest tests/test_smoke.py"},
+        %{command: "  uv run pytest tests/test_smoke.py "},
+        %{command: "mix test"},
+        %{command: nil},
+        %{command: ""}
+      ]
+
+      assert Criteria.rehearsable_commands(criteria) ==
+               ["uv run pytest tests/test_smoke.py", "mix test"]
+    end
+
+    test "leaves out what a token prefix cannot bound: quotes, pipes, chaining, substitution" do
+      criteria = [
+        %{command: ~s(uv run python -c "import json")},
+        %{command: "cat a | sh"},
+        %{command: "make && rm -rf x"},
+        %{command: "echo $(id)"},
+        %{command: "python x.py > out"}
+      ]
+
+      assert Criteria.rehearsable_commands(criteria) == []
+    end
+  end
+
   defp criterion(text, command \\ nil) do
     %{text: text, command: command, checked: false}
   end

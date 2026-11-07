@@ -442,6 +442,23 @@ defmodule Factory.Criteria do
   def reruns(results), do: Enum.count(results, & &1.rerun)
 
   @doc """
+  The criteria commands a builder may rehearse with the `run` tool: exactly what the verifier
+  will run, as long as it is one plain command (no quotes, pipes, `;`, `&`, redirection or
+  substitution, which a token-prefix approval could not bound). The rest is left to the verifier.
+  """
+  @spec rehearsable_commands([%{command: String.t() | nil}]) :: [String.t()]
+  def rehearsable_commands(criteria) do
+    criteria
+    |> Enum.map(& &1.command)
+    |> Enum.filter(&(is_binary(&1) and String.trim(&1) != "" and plain_command?(&1)))
+    |> Enum.map(&String.trim/1)
+    |> Enum.uniq()
+  end
+
+  @shell_syntax ["\"", "'", "`", "$", ";", "&", "|", "<", ">", "(", ")", "\\"]
+  defp plain_command?(command), do: not String.contains?(command, @shell_syntax)
+
+  @doc """
   How many of the task's cycles this pass spent: 1 only if some criterion failed by DELIVERY,
   otherwise 0.
   """

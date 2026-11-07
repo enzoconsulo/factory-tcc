@@ -29,6 +29,7 @@ defmodule Factory.Agents.State do
           error_reason: term(),
           needle: pid() | nil,
           tools: map(),
+          run_prefixes: [String.t()],
           tool_calls: non_neg_integer(),
           task_id: integer() | String.t() | nil
         }
@@ -49,6 +50,7 @@ defmodule Factory.Agents.State do
             error_reason: nil,
             needle: nil,
             tools: %{},
+            run_prefixes: [],
             tool_calls: 0
 
   @doc "Builds the initial state from the dispatch options."

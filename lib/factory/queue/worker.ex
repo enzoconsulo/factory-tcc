@@ -447,7 +447,8 @@ defmodule Factory.Queue.Worker do
           role: Atom.to_string(role),
           messages: messages,
           max_turns: plan.max_turns,
-          tools: tools_for(task, role, collector)
+          tools: tools_for(task, role, collector),
+          run_prefixes: Criteria.rehearsable_commands(task.criteria)
         )
 
       send(owner, {ref, :finished, result})
@@ -854,7 +855,7 @@ defmodule Factory.Queue.Worker do
       result = replan(task, reason, Keyword.get(opts, :planner, []))
       # The substitutes with nothing to wait for are `ready` BEFORE the autopilot is told the
       # planner is done: that event lifts its brake, and it must find them dispatchable.
-      with {:ok, _written} <- result, do: promote_dependents(task)
+      promote_substitutes(result, task)
       announce_replan(task, :done)
       # The planner run is a dispatch like any other: its spend reaches the autopilot cap.
       Events.dispatch_stop(%{
@@ -876,6 +877,9 @@ defmodule Factory.Queue.Worker do
       block(task, "#{reason}; it is already the result of a replan: once per lineage")
     end
   end
+
+  defp promote_substitutes({:ok, _written}, task), do: promote_dependents(task)
+  defp promote_substitutes({:error, _reason}, _task), do: :ok
 
   # The autopilot listens: while a task is being split it must not keep launching rounds.
   defp announce_replan(task, phase) do

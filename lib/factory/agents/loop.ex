@@ -77,7 +77,8 @@ defmodule Factory.Agents.Loop do
     case module.chat(request(state, family),
            needle: state.needle,
            root: state.root,
-           tools: state.tools
+           tools: state.tools,
+           run_prefixes: state.run_prefixes
          ) do
       {:ok, response} ->
         handle_response(family, state, response, quota)

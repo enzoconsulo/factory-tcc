@@ -297,7 +297,7 @@ defmodule Factory.Provider.ClaudeCLI do
   defp open_tool_server(request, root, platform, opts) do
     {names, shell} =
       if native_windows?(platform),
-        do: {catalogue_names(request), [run_prefixes: windows_bash_prefixes(root)]},
+        do: {catalogue_names(request), [run_prefixes: run_prefixes(root, opts)]},
         else: {catalogue_names(request) -- ["run"], []}
 
     tools = opts |> Keyword.get(:tools, %{}) |> Map.take(names)
@@ -546,6 +546,14 @@ defmodule Factory.Provider.ClaudeCLI do
   defp rules_by_prefix(root) do
     root |> windows_bash_prefixes() |> Enum.map(&~s|"#{@cli_shell}(#{&1}:*)"|)
   end
+
+  # The project's declared commands plus the ones the caller vouches for (`opts[:run_prefixes]`:
+  # the task's own plain criteria commands). A foundation task has no `ci.json` yet, so without
+  # these it could rehearse nothing but git reads.
+  @doc false
+  @spec run_prefixes(Path.t(), keyword()) :: [String.t()]
+  def run_prefixes(root, opts),
+    do: Enum.uniq(windows_bash_prefixes(root) ++ Keyword.get(opts, :run_prefixes, []))
 
   defp native_windows?({:win32, _}), do: true
   defp native_windows?(_other), do: false

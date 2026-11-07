@@ -59,6 +59,7 @@ defmodule Factory.Queue.WorkerTest do
       if owner = Application.get_env(:factory, :test_controller) do
         send(owner, {:in_flight, AgentSupervisor.list()})
         send(owner, {:requested, request})
+        send(owner, {:chat_opts, opts})
       end
 
       case Application.get_env(:factory, :test_needle) do
@@ -1504,6 +1505,27 @@ defmodule Factory.Queue.WorkerTest do
       assert :ok = Worker.execute(second.id, :builder)
       assert_receive {:requested, %{model: "opus-5"}}, 2_000
       assert builder_models(second.id) == ["opus-5"]
+    end
+
+    test "the builder is told which criteria commands it may rehearse (FAB-305.4)", %{
+      project: project
+    } do
+      task = task!(project, %{status: :ready})
+
+      for command <- ["uv run pytest tests/test_smoke.py", ~s(uv run python -c "x=1")] do
+        Repo.insert!(
+          Criterion.changeset(%Criterion{}, %{
+            task_id: task.id,
+            text: "c",
+            command: command,
+            level: :executed
+          })
+        )
+      end
+
+      assert :ok = Worker.execute(task.id, :builder)
+      assert_receive {:chat_opts, opts}, 2_000
+      assert opts[:run_prefixes] == ["uv run pytest tests/test_smoke.py"]
     end
 
     test "the verifier and the reviewer keep their own model in a rework", %{project: project} do

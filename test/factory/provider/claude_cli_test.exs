@@ -1517,6 +1517,20 @@ defmodule Factory.Provider.ClaudeCLITest do
       refute line =~ "--settings"
     end
 
+    test "run_prefixes/2: a foundation task (no ci.json yet) may rehearse its own criteria (FAB-305.4)" do
+      empty = tmp_root("cli-prefixes-foundation")
+      File.mkdir_p!(empty)
+      on_exit(fn -> File.rm_rf(empty) end)
+
+      prefixes =
+        ClaudeCLI.run_prefixes(empty, run_prefixes: ["uv run pytest tests/test_smoke.py"])
+
+      assert "uv run pytest tests/test_smoke.py" in prefixes
+      assert "git status" in prefixes
+      refute "git commit" in prefixes
+      assert ClaudeCLI.run_prefixes(empty, []) == ClaudeCLI.windows_bash_prefixes(empty)
+    end
+
     test "windows_bash_prefixes/1: a MISSING ci.json is not an error, only the fixed git set" do
       empty = tmp_root("cli-prefixes-empty")
       File.mkdir_p!(empty)

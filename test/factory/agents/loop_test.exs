@@ -49,6 +49,21 @@ defmodule Factory.Agents.LoopTest do
     def chat(request, opts), do: Fake.chat(request, opts)
   end
 
+  # Reports the options it received, to prove what the loop hands to the provider.
+  defmodule OptsEchoProviderTest do
+    @moduledoc false
+    @behaviour Factory.Provider
+
+    @impl Factory.Provider
+    def family, do: :full_agent
+
+    @impl Factory.Provider
+    def chat(request, opts) do
+      send(Application.fetch_env!(:factory, :loop_test_pid), {:chat_opts, opts})
+      Fake.chat(request, opts)
+    end
+  end
+
   # The REAL provider fed with the raw output of one recorded `claude` process: the needle
   # carries the output and `ClaudeCLI.build_response/2` does what `chat/2` does, with no
   # process, network or quota.
@@ -100,6 +115,22 @@ defmodule Factory.Agents.LoopTest do
         opts
       )
     )
+  end
+
+  describe "the commands the caller vouches for (FAB-305.4)" do
+    test "run_prefixes reach the provider untouched" do
+      Application.put_env(:factory, :loop_test_pid, self())
+      on_exit(fn -> Application.delete_env(:factory, :loop_test_pid) end)
+
+      run([finish()],
+        provider: OptsEchoProviderTest,
+        run_prefixes: ["uv run pytest tests/test_smoke.py"]
+      )
+      |> then(&assert({:ok, _} = &1))
+
+      assert_received {:chat_opts, opts}
+      assert opts[:run_prefixes] == ["uv run pytest tests/test_smoke.py"]
+    end
   end
 
   describe "the full cycle" do
