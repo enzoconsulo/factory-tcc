@@ -71,6 +71,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Agents.Supervisor, as: AgentSupervisor
   alias Factory.Agents.Tools, as: AgentTools
   alias Factory.Autopilot.History
+  alias Factory.Catalog.Levers
   alias Factory.Cost.Usage, as: CostUsage
   alias Factory.Criteria
   alias Factory.Criteria.Suite
@@ -99,6 +100,8 @@ defmodule Factory.Queue.Worker do
   alias Factory.Tracks
 
   @roles [:builder, :verifier, :reviewer]
+
+  @catalog_line_roles [:builder, :verifier, :reviewer]
 
   @doctrine_by_role %{
     builder: "builder.md",
@@ -516,12 +519,27 @@ defmodule Factory.Queue.Worker do
   The doctrine (role text) `task` receives for `role`, chosen by the project's track
   (`Factory.Tracks.for_domain/1`). Public so tests can inspect what reaches the agent.
   """
-  @spec doctrine_for(Task.t(), atom()) :: String.t()
-  def doctrine_for(task, role) do
-    task.project.domain
-    |> Tracks.for_domain()
-    |> doctrine_file(role)
-    |> read_doctrine()
+  @spec doctrine_for(Task.t(), atom(), keyword()) :: String.t()
+  def doctrine_for(task, role, opts \\ []) do
+    text =
+      task.project.domain
+      |> Tracks.for_domain()
+      |> doctrine_file(role)
+      |> read_doctrine()
+
+    if Levers.on?(:l2, opts) and role in @catalog_line_roles,
+      do: text <> "\n" <> catalog_line() <> "\n",
+      else: text
+  end
+
+  # Lever L2 (FAB-707.23): one line, in the builder, verifier and reviewer doctrines of both
+  # tracks, telling the role to call `catalog(id)` for index entries that match its work.
+  defp catalog_line do
+    :factory
+    |> Application.app_dir("priv")
+    |> Path.join("doctrine/catalog-line.md")
+    |> File.read!()
+    |> String.trim()
   end
 
   defp doctrine_file(:software, role), do: Map.fetch!(@doctrine_by_role, role)
