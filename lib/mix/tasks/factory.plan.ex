@@ -33,9 +33,12 @@ defmodule Mix.Tasks.Factory.Plan do
 
   use Mix.Task
 
+  import Ecto.Query, only: [from: 2]
+
   require Logger
 
   alias Factory.Planner
+  alias Factory.Projects.Phase
   alias Factory.Projects.Project
   alias Factory.Repo
   alias Factory.Tasks.Scheduler
@@ -58,8 +61,17 @@ defmodule Mix.Tasks.Factory.Plan do
     domain = Keyword.get(opts, :domain)
 
     case plan(request, name, domain: domain) do
-      {:ok, report} -> print(report)
-      {:error, reason} -> Mix.raise("planning failed: #{inspect(reason)}")
+      {:ok, report} ->
+        print(report)
+
+      {:error, {:project_already_exists, name}} ->
+        Mix.raise(
+          "project already exists: #{name} already has a plan (its phases are imported); " <>
+            "choose another --project name"
+        )
+
+      {:error, reason} ->
+        Mix.raise("planning failed: #{inspect(reason)}")
     end
   end
 
@@ -76,7 +88,10 @@ defmodule Mix.Tasks.Factory.Plan do
 
   Returns `{:ok, %{project: project, tasks: task_count, ready: ready_count}}`,
   `{:error, {:domain_mismatch, stored, requested}}` when `:domain` differs from the one of an
-  existing project, or `{:error, reason}` from planning. Nothing is promoted when planning fails.
+  existing project, `{:error, {:project_already_exists, name}}` when the existing project ALREADY
+  has a plan (phases imported: a second plan would collide on the phase version, and it is
+  refused BEFORE the planner runs, so nothing is spent), or `{:error, reason}` from planning.
+  Nothing is promoted when planning fails.
   """
   @spec plan(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def plan(request, name, opts \\ []) do
@@ -84,9 +99,20 @@ defmodule Mix.Tasks.Factory.Plan do
     {domain, planner_opts} = Keyword.pop(opts, :domain)
 
     with {:ok, project} <- get_or_create_project(name, path, domain),
+         :ok <- ensure_not_planned(project),
          {:ok, %{tasks: tasks}} <- Planner.plan(request, project, planner_opts) do
       ready = promote(tasks)
       {:ok, %{project: project, tasks: length(tasks), ready: ready}}
+    end
+  end
+
+  # Phases are unique per `{project, version}`: planning again over a project that already has
+  # them would only fail at the write, after the planner's cost was spent.
+  defp ensure_not_planned(project) do
+    if Repo.exists?(from(p in Phase, where: p.project_id == ^project.id)) do
+      {:error, {:project_already_exists, project.name}}
+    else
+      :ok
     end
   end
 
