@@ -1,6 +1,6 @@
 ---
 id: react-typescript
-version: 1
+version: 2
 origin: "distilled from affaan-m/everything-claude-code agents/react-reviewer.md (consulted 2026-10-26), plus pitfalls from this factory's own web dashboards"
 license: "MIT (everything-claude-code)"
 reviewed: 2026-10-26
@@ -47,8 +47,12 @@ labels: react, typescript
 
 ## TypeScript
 
-- No `any` and no `as` to silence the compiler; data coming from the network is validated
-  (e.g. `zod`) before becoming a type.
+- Anything of unknown shape (a response body, `JSON.parse`, a caught error, an event target,
+  a DOM lookup, storage) is `unknown` until a real check narrows it: a schema parse (e.g.
+  `zod`), a type guard, `typeof`/`in`/`instanceof`. A type assertion only tells the compiler
+  to stop looking, so the failure moves to runtime. When the compiler complains, fix the
+  model of the data (a generic argument, a guard), never silence it: no `any`, no
+  assertion to a concrete type, no `@ts-ignore`.
 - A Promise without `await` or `.catch` is a defect: the error vanishes silently.
 
 ## Tests
