@@ -558,15 +558,12 @@ defmodule Factory.Queue.Worker do
         Logger.warning("queue: task #{task.code} blocked: secret found in the work")
         emit_stop(task, summary.outcome, summary)
 
-      # A criterion whose command cannot run is a defect of the PLAN: not a size problem, so it
-      # does not go through `exhausted/3` (no replan, no cycles spent). The verifier cycle just
-      # recorded carries the motive.
-      {:ok, %Task{status: :blocked}} when gate_reason == :criterion_unrunnable ->
-        Logger.warning("queue: task #{task.code} blocked: #{gate_report}")
-        emit_stop(task, summary.outcome, summary)
-
+      # A criterion whose command cannot run is a defect of the PLAN, which only the planner can
+      # fix: it goes through the single exit `exhausted/3` like any task that cannot go on, with
+      # the gate's motive as the reason (first in its lineage: replanned, so the planner rewrites
+      # the criterion; already replanned: `blocked`).
       {:ok, %Task{status: :blocked} = blocked} ->
-        _ = exhausted(blocked, exhaustion_reason())
+        _ = exhausted(blocked, stop_reason(gate_reason, gate_report))
         emit_stop(task, summary.outcome, summary)
 
       {:ok, _} ->
@@ -810,9 +807,8 @@ defmodule Factory.Queue.Worker do
     {if_approved(verdict.approved, :done, task), verdict.reason, warnings_text(verdict)}
   end
 
-  # `:criterion_unrunnable` blocks DIRECTLY (reworking cannot fix a criterion), with the motive
-  # as the cycle report. The report also reaches the builder on a rejection: it carries the
-  # failing command's output.
+  # `:criterion_unrunnable` stops the task at once (reworking cannot fix a criterion; the worker
+  # then asks `exhausted/3` what to do), with the motive as the cycle report.
   defp verifier_outcome(%{reason: :criterion_unrunnable} = verdict, _task) do
     {:blocked, :criterion_unrunnable, Verifier.unrunnable_motive(verdict.results)}
   end
@@ -849,6 +845,9 @@ defmodule Factory.Queue.Worker do
 
   defp money(nil), do: "?"
   defp money(number), do: :erlang.float_to_binary(number / 1, decimals: 2)
+
+  defp stop_reason(:criterion_unrunnable, gate_report), do: gate_report
+  defp stop_reason(_gate_reason, _gate_report), do: exhaustion_reason()
 
   defp exhaustion_reason, do: "exhausted the #{Ladder.max_attempts()} cycles"
 

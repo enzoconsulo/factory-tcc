@@ -939,13 +939,18 @@ defmodule Factory.Queue.WorkerTest do
       assert in_both == review!(project, [report("[conformance] conforming\n" <> @finding)])
     end
 
-    # FAB-404.2: a command criterion that cannot run proves nothing and no rework fixes it.
+    # FAB-404.2 + Q08(g) lote 4: a command criterion that cannot run proves nothing and no rework
+    # fixes it; the exit is the single `exhausted/3` - a task already replanned is blocked.
     for {track, domain} <- [software: "software", generic: "presentation"] do
       @unrunnable_domain domain
 
-      test "VERIFIER (#{track}): a criterion command that cannot run BLOCKS the task directly, with a motive" do
+      test "VERIFIER (#{track}): a criterion command that cannot run BLOCKS a task already replanned, with a motive" do
         project = generic_project!(@unrunnable_domain)
-        task = task!(project, %{status: :in_testing, attempts: 0})
+        origin = task!(project, %{status: :cancelled})
+
+        task =
+          task!(project, %{status: :in_testing, attempts: 0, replanned_from_id: origin.id})
+
         criterion_with_command!(task, "it downloads", "curl http://example.invalid")
 
         {:ok, needle} = Fake.start(script: [Fake.response()])
@@ -956,10 +961,15 @@ defmodule Factory.Queue.WorkerTest do
         assert Repo.get!(TaskSchema, task.id).status == :blocked
         refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
 
-        # No replan: the only cycle is the gate's own, and it carries the motive.
-        assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+        # No second replan: the gate's own cycle carries the motive, then the ladder blocks.
+        assert [cycle, ladder] =
+                 Repo.all(from(c in Cycle, where: c.task_id == ^task.id, order_by: c.id))
+
         assert cycle.role == "verifier"
         assert cycle.outcome == "criterion_unrunnable"
+        assert ladder.role == "ladder"
+        assert ladder.report =~ "already the result of a replan"
+        assert ladder.report =~ "criterion command could not run: curl http://example.invalid"
 
         assert cycle.report =~
                  "criterion command could not run: curl http://example.invalid (binary_not_allowed)"
@@ -1874,6 +1884,33 @@ defmodule Factory.Queue.WorkerTest do
         )
 
       assert planner_usages == 1
+    end
+
+    test "an unrunnable criterion in a task without origin is REPLANNED once, with the motive", %{
+      project: project
+    } do
+      task = task!(project, %{code: "T-060", status: :in_testing, attempts: 0})
+      criterion_with_command!(task, "it checks", "python -c \"a; b\"")
+
+      {:ok, needle} = Fake.start(script: [Fake.response(), plan_response(2)])
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert Repo.get!(TaskSchema, task.id).status == :cancelled
+
+      assert ["T-060a", "T-060b"] =
+               Repo.all(
+                 from(t in TaskSchema,
+                   where: t.replanned_from_id == ^task.id,
+                   order_by: t.code,
+                   select: t.code
+                 )
+               )
+
+      # the planner received the motive of the refused command
+      [_verifier, planner_request] = Fake.seen(needle)
+      assert inspect(planner_request.messages) =~ "criterion command could not run"
     end
 
     test "a task that is already the result of a replan is blocked, planner not called", %{
