@@ -50,6 +50,11 @@ config :factory, Oban,
 # refuter pass over the code of a finished phase. Set `enabled: false` to turn it off.
 config :factory, :security_audit, enabled: true
 
+# Catalog levers (FAB-707.23), on by default after the n=8 canary: with the index as a trigger
+# (:l1), the doctrine line (:l2) and the contextual hint (:l3) the agent called catalog(id) in
+# every run of those arms, against 0 of 11 with the plain index. See `Factory.Catalog.Levers`.
+config :factory, :catalog_levers, [:l1, :l2, :l3]
+
 # Concrete model per role and ladder tier (`Factory.Rework.Ladder` says only base/reinforced).
 # Only the builder escalates; verifier and reviewer keep their own model.
 config :factory, :models, %{

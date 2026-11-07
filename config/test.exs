@@ -48,3 +48,7 @@ config :phoenix,
 # `Req.Test.stub/2` because stubs are per process and the suite runs `async: true`.
 # The E2 milestone test relies on this guarantee.
 config :req, default_options: [plug: Factory.NoNetwork]
+
+# The catalog levers (FAB-707.23) are off in the suite: the tests that cover them pass
+# `levers:` explicitly, and the rest keeps asserting the index as it was.
+config :factory, :catalog_levers, []

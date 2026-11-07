@@ -53,6 +53,7 @@ defmodule Mix.Tasks.Factory.Canary do
       {:index_only, :none, true},
       # FAB-707.23: the three levers, measured apart and together
       {:l12, :none, true, [:l1, :l2]},
+      {:l3, :none, true, [:l3]},
       {:l123, :none, true, [:l1, :l2, :l3]},
       {:injected_l123, [entry], true, [:l1, :l2, :l3]}
     ]
