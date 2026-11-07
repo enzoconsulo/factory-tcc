@@ -5,7 +5,9 @@ defmodule Factory.Criteria.Allowlist do
   A denylist fails open when it is incomplete; an allowlist fails closed. A binary is allowed
   when it **verifies** (runs tests, compiles, checks files) and does not publish, install or
   delete. `git` is allowed only in read-only mode (`status`, `log`, `diff`, ...); `push`,
-  `reset` and `clean` are refused by subcommand.
+  `reset` and `clean` are refused by subcommand. `uv` (the Python project runner) is allowed
+  only to `run` the project's own commands and to `sync`/`lock` its environment; `uv tool`,
+  `uv pip` and the like can install outside the project and are refused.
 
   `npx` is deliberately excluded: it downloads and runs code that is not in the project, which
   would turn any allowed binary into a door to any other. A criterion that needs an external
@@ -22,11 +24,12 @@ defmodule Factory.Criteria.Allowlist do
           | :binary_not_allowed
           | :chaining_forbidden
           | :git_not_read_only
+          | :uv_subcommand_not_allowed
 
   @binaries ~w[
     mix elixir iex
     npm pnpm yarn node
-    python python3 pytest ruff mypy
+    python python3 pytest ruff mypy uv
     go cargo dotnet mvn gradle
     tsc eslint prettier vitest jest
     ls cat grep rg find test
@@ -37,6 +40,8 @@ defmodule Factory.Criteria.Allowlist do
 
   # Chaining, redirection and substitution. A criterion needs ONE command, not a script: a
   # script belongs in a versioned project alias that the criterion calls.
+  @uv_allowed ~w[run sync lock tree]
+
   @dangerous ~r/[;&|`$><\n\r]|\$\(/
 
   @doc "The allowed binaries, sorted."
@@ -81,9 +86,13 @@ defmodule Factory.Criteria.Allowlist do
     cond do
       binary not in @binaries -> {:refused, :binary_not_allowed}
       binary == "git" and not git_read_only?(args) -> {:refused, :git_not_read_only}
+      binary == "uv" and not uv_allowed?(args) -> {:refused, :uv_subcommand_not_allowed}
       true -> {:ok, argv}
     end
   end
+
+  defp uv_allowed?([subcommand | _]), do: String.downcase(subcommand) in @uv_allowed
+  defp uv_allowed?([]), do: false
 
   defp git_read_only?([subcommand | _]), do: String.downcase(subcommand) in @git_read_only
   defp git_read_only?([]), do: false

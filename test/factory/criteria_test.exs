@@ -74,6 +74,33 @@ defmodule Factory.CriteriaTest do
       assert {:refused, :binary_not_allowed} = Allowlist.check("npx cowsay hi")
       refute "npx" in Allowlist.binaries()
     end
+
+    test "the binaries the doctrines use as proof commands are allowed (FAB-403.4)" do
+      for command <- [
+            "uv run pytest",
+            "python -m pytest",
+            "pytest -q",
+            "node --test",
+            "npm test",
+            "pnpm test",
+            "cargo test",
+            "go test ./...",
+            "mix test"
+          ] do
+        assert {:ok, _} = Allowlist.check(command), "#{command} should be allowed"
+      end
+    end
+
+    test "uv runs and syncs the project, but never installs outside it" do
+      for subcommand <- ~w[run sync lock tree] do
+        assert {:ok, _} = Allowlist.check("uv #{subcommand}")
+      end
+
+      for command <- ["uv tool install ruff", "uv pip install x", "uv", "uv python install"] do
+        assert {:refused, :uv_subcommand_not_allowed} = Allowlist.check(command),
+               "#{command} should be refused"
+      end
+    end
   end
 
   describe "allowlist — git only in read-only mode" do
