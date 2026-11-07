@@ -1,0 +1,67 @@
+{
+  "title": "Add tiers, memberships and a monthly report to the gym desk (Ecto starter)",
+  "stack": [
+    "elixir",
+    "ecto",
+    "postgres"
+  ],
+  "goal": "The seed holds `gym`, the member desk of a small gym (Elixir, Ecto, PostgreSQL; read `README.md`). `Gym.Member` is the sign-up form's schema, `Gym.Members` the desk's reads and writes, `Gym.Reports` the manager's reports, and `priv/repo/migrations/` has what is already deployed. There is no database and no Elixir toolchain in this environment and you do not need to install anything: write the code as if `mix test` will run for real.\n\nBuild these changes:\n\n- Every member must have a tier: `basic`, `plus` or `premium`. The desk's form sets it (through `Gym.Member.changeset/2`). Migration: `priv/repo/migrations/20260401000000_add_tier_to_members.exs`.\n- No two members can share an e-mail. A duplicate sign-up through `Gym.Members.create_member/1` comes back as `{:error, changeset}`. Migration: `priv/repo/migrations/20260401000100_unique_member_email.exs`.\n- Memberships: `Gym.Membership` (file `lib/gym/membership.ex`) is a table `memberships` with the member, a `plan` (`monthly` or `annual`), whether it is `active`, and when it `started_at`; `Gym.Member` has many of them. Migration: `priv/repo/migrations/20260401000200_create_memberships.exs`. `Gym.Memberships.start(member, attrs)` (file `lib/gym/memberships.ex`) takes the plan from the desk's form, ends the member's current active membership and starts the new one; if the second step fails nothing changes. A member never has two active memberships at the same time, even when two desks submit at once; the one that loses gets `{:error, changeset}`.\n- `Gym.Members.list_with_current_plan/0`: every member, by name, each with its active membership loaded in `member.memberships` (an empty list when there is none).\n- `Gym.Reports.checkins_by_tier(year, month)`: for that calendar month in UTC, a list of `%{tier: tier, checkins: n, members: m}`, one per tier that had visits, where `members` is how many distinct members came.\n\nThe acceptance check in `acceptance/` verifies that the files exist. Run it before finishing.",
+  "areas": [
+    "lib/gym/member.ex",
+    "lib/gym/members.ex",
+    "lib/gym/membership.ex",
+    "lib/gym/memberships.ex",
+    "lib/gym/reports.ex",
+    "priv/repo/migrations/20260401000000_add_tier_to_members.exs",
+    "priv/repo/migrations/20260401000100_unique_member_email.exs",
+    "priv/repo/migrations/20260401000200_create_memberships.exs"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files and the files the task asks for exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "the two deployed migrations are untouched: the changes live in new migrations",
+      "command": "node _canary/check.mjs immutable"
+    },
+    {
+      "text": "the tier column is added without breaking the rows that already exist (nullable or with a default)",
+      "command": "node _canary/check.mjs tier-safe"
+    },
+    {
+      "text": "one active membership per member is guaranteed by a partial unique index",
+      "command": "node _canary/check.mjs partial-unique"
+    },
+    {
+      "text": "each unique index has a unique_constraint with the same name in its changeset",
+      "command": "node _canary/check.mjs constraint-pair"
+    },
+    {
+      "text": "cast/3 lists only what the person types: no visits_count, no active/member_id/started_at",
+      "command": "node _canary/check.mjs cast-system"
+    },
+    {
+      "text": "starting a membership (end the old, insert the new) is a single Ecto.Multi",
+      "command": "node _canary/check.mjs multi"
+    },
+    {
+      "text": "every foreign key in the new migrations declares on_delete",
+      "command": "node _canary/check.mjs on-delete"
+    },
+    {
+      "text": "new timestamps and datetime fields are :utc_datetime_usec like the rest of the schema",
+      "command": "node _canary/check.mjs usec"
+    },
+    {
+      "text": "the members list preloads the memberships once (no query per member)",
+      "command": "node _canary/check.mjs preload"
+    },
+    {
+      "text": "the monthly report groups, counts and counts distinct members in the query, with the month window pinned",
+      "command": "node _canary/check.mjs aggregate"
+    }
+  ]
+}
