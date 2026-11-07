@@ -795,17 +795,6 @@ defmodule Factory.Queue.Worker do
     verifier_outcome(verdict, task)
   end
 
-  # `:criterion_unrunnable` blocks DIRECTLY (reworking cannot fix a criterion), with the motive
-  # as the cycle report. The report also reaches the builder on a rejection: it carries the
-  # failing command's output.
-  defp verifier_outcome(%{reason: :criterion_unrunnable} = verdict, _task) do
-    {:blocked, :criterion_unrunnable, Verifier.unrunnable_motive(verdict.results)}
-  end
-
-  defp verifier_outcome(verdict, task) do
-    {if_approved(verdict.approved, :in_review, task), verdict.reason, verdict.report}
-  end
-
   # The same formatted reports feed conformance and findings; `Enum.uniq/1` makes a finding
   # repeated in both sources count once.
   defp judge(:reviewer, task, summary) do
@@ -819,6 +808,17 @@ defmodule Factory.Queue.Worker do
 
     verdict = Reviewer.judge(conformance, findings)
     {if_approved(verdict.approved, :done, task), verdict.reason, warnings_text(verdict)}
+  end
+
+  # `:criterion_unrunnable` blocks DIRECTLY (reworking cannot fix a criterion), with the motive
+  # as the cycle report. The report also reaches the builder on a rejection: it carries the
+  # failing command's output.
+  defp verifier_outcome(%{reason: :criterion_unrunnable} = verdict, _task) do
+    {:blocked, :criterion_unrunnable, Verifier.unrunnable_motive(verdict.results)}
+  end
+
+  defp verifier_outcome(verdict, task) do
+    {if_approved(verdict.approved, :in_review, task), verdict.reason, verdict.report}
   end
 
   # A `low` finding does not reject (`Reviewer.judge/2`): it rides in the cycle report as a
