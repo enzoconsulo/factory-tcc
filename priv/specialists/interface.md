@@ -1,6 +1,6 @@
 ---
 id: interface
-version: 3
+version: 4
 origin: "distilled from anthropics/skills frontend-design (2026-10-26), pbakaus/impeccable and Nutlope/hallmark gates.md (2026-10-27)"
 license: "frontend-design: see the skill's LICENSE.txt; impeccable: Apache-2.0; hallmark: MIT"
 reviewed: 2026-10-27
@@ -26,18 +26,22 @@ labels: interface
 ## Hierarchy
 
 - One primary action per screen, visibly the strongest. The others at lesser weight.
-- Border, divider, numbering and label only when they carry information.
-- Avoid the generic kit: identical cards with the same radius and grey shadow, background
-  gradients, big number + small label by default, "->" on every button.
+- Avoid the generic kit: identical cards, grey shadows, background gradients, big number +
+  small label, "->" on every button.
 - Motion only when it answers a user action; respect `prefers-reduced-motion`.
 
 ## States (every screen and every list)
 
 - Empty: says what it is and invites action ("No tasks yet - create a project").
 - Loading: shows progress without shifting the layout.
-- Error: a plain sentence naming what did not happen, then the step the user can take, next
-  to a control that performs it. Written in your own words, never from the thrown exception,
-  a status code, a vague "something went wrong" or an apology.
+- Error: a failed load is its own state, never the empty one, and it replaces the content
+  that did not arrive. Same place, two parts: (1) a sentence stating the failure outright,
+  as the user's request that did not complete (a state description such as "unavailable"
+  or "no data" does not say that anything went wrong); (2) the step to take now, with the
+  control that performs it inside the message (a button that runs the load again, and the
+  cause they can check). Own words, never built from the thrown exception, a status
+  code, a vague "something went wrong" or an apology. Always handle the rejection of the
+  data call in code.
 
 ## Accessibility (a floor, not decoration)
 

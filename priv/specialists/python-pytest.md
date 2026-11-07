@@ -1,6 +1,6 @@
 ---
 id: python-pytest
-version: 1
+version: 2
 origin: "official pytest/pandas documentation (consulted 2026-10-29), plus cross-cutting themes from affaan-m/everything-claude-code skills/python-testing/ (MIT, reviewed — the same repository's python-patterns has an error, do not copy it) and PatrickJS/awesome-cursorrules (CC0)"
 license: "public pytest/pandas documentation; cross-cutting themes MIT (everything-claude-code python-testing) and CC0 (awesome-cursorrules)"
 reviewed: 2026-10-29
@@ -13,6 +13,13 @@ labels: pytest
 
 - `uv` for the environment and dependencies (`uv venv`, `uv add`, `uv run pytest`); do not
   mix with manual `pip`/`virtualenv` in the same project — the two lockfiles diverge.
+- Adopting the project manager makes the dependency source single: `pyproject.toml` (a
+  `dev` dependency group for test tools). A legacy artefact that states the same thing a
+  second way (a requirements file, a README setup line that tells the reader to install by
+  hand and activate an environment) is migrated into `pyproject.toml` and then DELETED or
+  rewritten in the same change, not left beside it; the docs end up with one setup path
+  (`uv sync`, `uv run pytest`). Before finishing, search the repository for the old setup
+  instructions: leaving the starter's version in place is the usual miss.
 - A test never depends on the network: an external HTTP call is a double (`monkeypatch` on
   the function that makes it, or a fixture that swaps the client); CI without network must
   not fail because of it.
