@@ -126,6 +126,31 @@ defmodule Factory.Publishing.GitTest do
     end
   end
 
+  describe "commit/3 — secret scan" do
+    # Built at runtime so this test file itself never carries a key-shaped literal.
+    defp fake_key, do: "AKIA" <> "ABCDEFGHIJKLMNOP"
+
+    test "refuses a changed file holding a key: file:line and type, never the value", %{
+      root: root
+    } do
+      write(root, "lib/a.ex", "ok\nkey = \"#{fake_key()}\"\n")
+
+      assert {:error, {:secrets, [finding]}} = Git.commit(root, ["lib/a.ex"], "T-060: leak")
+      assert finding == %{file: "lib/a.ex", line: 2, pattern: :aws_key}
+      refute inspect(finding) =~ fake_key()
+
+      assert {:ok, %{code: 128}} = git(root, ["rev-parse", "HEAD"])
+      assert {:ok, %{stdout: staged}} = git(root, ["diff", "--cached", "--name-only"])
+      assert String.trim(staged) == ""
+    end
+
+    test "commits when no file holds a secret", %{root: root} do
+      write(root, "lib/a.ex", "def a, do: 1")
+      assert {:ok, _} = Git.commit(root, ["lib/a.ex"], "T-061: clean")
+      assert log(root) == "T-061: clean"
+    end
+  end
+
   describe "hash/1" do
     test "returns the short hash of the latest commit", %{root: root} do
       write(root, "lib/a.ex", "code")

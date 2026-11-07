@@ -523,10 +523,14 @@ defmodule Factory.Queue.Worker do
 
   defp finish(task, role, summary, plan, started_at) do
     {to, gate_reason, gate_report} = judge(role, task, summary)
-    outcome = to_string(gate_reason)
 
     # Only the builder commits, BEFORE `dispatch/3` applies the transition below.
-    commit_report = if role == :builder, do: commit_areas(task), else: nil
+    {commit_report, leaked?} = commit_for(role, task)
+
+    # A secret in the work BLOCKS the task (never the testing queue): a human must remove it,
+    # and a replan would only re-split work that is not too big.
+    {to, gate_reason} = if leaked?, do: {:blocked, :secrets_found}, else: {to, gate_reason}
+    outcome = to_string(gate_reason)
 
     opts = [
       role: Atom.to_string(role),
@@ -545,6 +549,10 @@ defmodule Factory.Queue.Worker do
     ]
 
     case dispatch(task.id, to, opts) do
+      {:ok, %Task{status: :blocked}} when leaked? ->
+        Logger.warning("queue: task #{task.code} blocked: secret found in the work")
+        emit_stop(task, summary.outcome, summary)
+
       {:ok, %Task{status: :blocked} = blocked} ->
         _ = exhausted(blocked, exhaustion_reason())
         emit_stop(task, summary.outcome, summary)
@@ -948,6 +956,9 @@ defmodule Factory.Queue.Worker do
 
         "Commit refused: changes outside the task's `areas`: " <> Enum.join(outside, ", ")
 
+      {:error, {:secrets, findings}} ->
+        {:secrets, secrets_text(task, findings)}
+
       {:error, {:git_failed, %{stdout: output}}} ->
         warn_commit_failure(task, output)
 
@@ -966,6 +977,22 @@ defmodule Factory.Queue.Worker do
       )
 
       nil
+  end
+
+  defp commit_for(:builder, task) do
+    case commit_areas(task) do
+      {:secrets, text} -> {text, true}
+      text -> {text, false}
+    end
+  end
+
+  defp commit_for(_role, _task), do: {nil, false}
+
+  # Where and which kind — never the value, which must not reach the database or the logs.
+  defp secrets_text(task, findings) do
+    where = Enum.map_join(findings, ", ", &"#{&1.file}:#{&1.line} (#{&1.pattern})")
+    Logger.warning("queue: task #{task.id} - commit refused, secret found: #{where}")
+    "Commit refused: secret found in the work (remove it and rerun): " <> where
   end
 
   defp commit_text(task) do

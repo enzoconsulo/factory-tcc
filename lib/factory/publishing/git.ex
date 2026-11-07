@@ -55,18 +55,89 @@ defmodule Factory.Publishing.Git do
 
   **Refuses** when anything changed outside `paths`, returning
   `{:error, {:changes_outside_areas, list}}` without adding or committing anything.
+
+  Also **refuses** when the content about to be committed holds a secret
+  (`Factory.Security.scan/1`), returning `{:error, {:secrets, findings}}` — each finding is
+  `%{file, line, pattern}`, NEVER the secret's value — without adding or committing anything.
   """
   @spec commit(Path.t(), [path()], String.t()) ::
           {:ok, %{output: String.t()}}
           | {:error, {:changes_outside_areas, [path()]}}
+          | {:error, {:secrets, [%{file: path(), line: pos_integer(), pattern: atom()}]}}
           | {:error, term()}
   def commit(root, paths, message) do
-    with {:ok, outside} <- changes_outside(root, paths) do
-      if outside == [] do
-        add_and_commit(root, paths, message)
-      else
-        {:error, {:changes_outside_areas, outside}}
-      end
+    with {:ok, outside} <- changes_outside(root, paths),
+         :ok <- no_outside(outside),
+         :ok <- scan_secrets(root, paths) do
+      add_and_commit(root, paths, message)
+    end
+  end
+
+  defp no_outside([]), do: :ok
+  defp no_outside(outside), do: {:error, {:changes_outside_areas, outside}}
+
+  # Scans only the files that CHANGED inside `paths` (directories expand through git status).
+  # Deleted files have no content to leak.
+  defp scan_secrets(root, paths) do
+    case Command.run(
+           root,
+           "git",
+           ["status", "--porcelain", "--untracked-files=all", "--"] ++ paths
+         ) do
+      {:ok, %{code: 0, stdout: output}} ->
+        verdict(root, output)
+
+      {:ok, result} ->
+        {:error, {:git_failed, result}}
+
+      error ->
+        error
+    end
+  end
+
+  defp verdict(root, status_output) do
+    files =
+      status_output
+      |> String.split(~r/?
+/,
+        trim: true
+      )
+      |> Enum.flat_map(&line_paths/1)
+      |> Enum.map(&normalize/1)
+      |> Enum.uniq()
+      |> Enum.flat_map(&read_file(root, &1))
+
+    case Factory.Security.scan(files) do
+      :ok -> :ok
+      {:refused, findings} -> {:error, {:secrets, locate(findings, files)}}
+    end
+  end
+
+  defp read_file(root, path) do
+    case File.read(Path.join(root, path)) do
+      {:ok, content} -> [{path, content}]
+      _ -> []
+    end
+  end
+
+  # Turns each finding into file:line + pattern, dropping the excerpt (the secret itself).
+  defp locate(findings, files) do
+    contents = Map.new(files)
+
+    findings
+    |> Enum.map(fn %{file: file, pattern: pattern, excerpt: excerpt} ->
+      %{file: file, line: line_of(Map.get(contents, file, ""), excerpt), pattern: pattern}
+    end)
+    |> Enum.uniq()
+  end
+
+  defp line_of(content, excerpt) do
+    case :binary.match(content, excerpt) do
+      {position, _} ->
+        content |> binary_part(0, position) |> String.split("\n") |> length()
+
+      :nomatch ->
+        1
     end
   end
 

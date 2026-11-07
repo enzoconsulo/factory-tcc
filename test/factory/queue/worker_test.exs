@@ -621,6 +621,28 @@ defmodule Factory.Queue.WorkerTest do
     end
 
     @tag :capture_log
+    test "a secret written by the builder blocks the task, commits nothing and records where, not the value" do
+      root = git_root!()
+      key = "AKIA" <> "ABCDEFGHIJKLMNOP"
+      write(root, "lib/a.ex", "ok\nkey = \"#{key}\"\n")
+
+      project = project_at!(root)
+      task = task!(project, %{status: :ready, code: "T-204", title: "leaky task"})
+      area!(task, "lib/a.ex")
+
+      Application.put_env(:factory, :test_mode, :respond)
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert Repo.get!(TaskSchema, task.id).status == :blocked
+      assert {:ok, %{code: 128}} = git(root, ["rev-parse", "HEAD"])
+
+      cycles = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert Enum.any?(cycles, &(&1.report =~ "lib/a.ex:2 (aws_key)"))
+      refute Enum.any?(cycles, &(&1.report =~ key))
+    end
+
+    @tag :capture_log
     test "without a git repository the commit failure only warns and the task goes on" do
       root =
         Path.join(System.tmp_dir!(), "worker-no-git-#{System.unique_integer([:positive])}")

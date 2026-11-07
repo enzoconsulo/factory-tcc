@@ -161,6 +161,16 @@ defmodule Factory.Recovery do
           _ -> nil
         end
 
+      {:error, {:secrets, findings}} ->
+        where = Enum.map_join(findings, ", ", &"#{&1.file}:#{&1.line} (#{&1.pattern})")
+
+        Logger.warning(
+          "recovery: #{task.code} had partial work but the commit was refused, " <>
+            "secret found: #{where}"
+        )
+
+        nil
+
       {:error, reason} ->
         Logger.warning(
           "recovery: #{task.code} had partial work but the commit failed: " <>
