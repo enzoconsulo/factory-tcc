@@ -89,8 +89,17 @@ def check_tmp_path() -> None:
     print("ok: files go through tmp_path")
 
 
+def imported_names(tree) -> set[str]:
+    names = set()
+    for n in nodes(tree, (ast.Import, ast.ImportFrom)):
+        for alias in n.names:
+            names.add((alias.asname or alias.name).split(".")[0])
+    return names
+
+
 def check_monkeypatch() -> None:
     for f, t in TESTS:
+        imported = imported_names(t)
         for assign in nodes(t, (ast.Assign, ast.AugAssign)):
             targets = assign.targets if isinstance(assign, ast.Assign) else [assign.target]
             for tg in targets:
@@ -98,18 +107,62 @@ def check_monkeypatch() -> None:
                     fail(f"{f}: os.environ[...] assigned directly: use monkeypatch.setenv")
                 if dotted(tg) == "sys.argv":
                     fail(f"{f}: sys.argv assigned directly: use monkeypatch.setattr")
+                if isinstance(tg, ast.Attribute) and isinstance(tg.value, ast.Name) and tg.value.id in imported:
+                    fail(f"{f}: {dotted(tg)} is assigned directly and never restored: use monkeypatch.setattr")
         for call in nodes(t, ast.Call):
             fn = dotted(call.func)
             if fn in ("os.environ.update", "os.environ.setdefault", "os.environ.pop", "os.putenv", "os.chdir", "os.unsetenv"):
                 fail(f"{f}: {fn}(...) outside monkeypatch")
-    used = any(
-        isinstance(c.func, ast.Attribute) and c.func.attr in ("setenv", "chdir") and name_of(c.func.value) == "monkeypatch"
+            if fn == "setattr" and call.args and isinstance(call.args[0], ast.Name) and call.args[0].id in imported:
+                fail(f"{f}: setattr({call.args[0].id}, ...) is never restored: use monkeypatch.setattr")
+    print("ok: environment, cwd and module attributes go through monkeypatch")
+
+
+def monkeypatch_calls(method: str):
+    return [
+        c
         for _, t in TESTS
         for c in nodes(t, ast.Call)
-    )
-    if not used:
-        fail("no monkeypatch.setenv / monkeypatch.chdir: the LEDGER_DIR default is never exercised safely")
-    print("ok: environment and cwd go through monkeypatch")
+        if isinstance(c.func, ast.Attribute) and c.func.attr == method and name_of(c.func.value) == "monkeypatch"
+    ]
+
+
+def check_env_isolation() -> None:
+    cleared = [c for c in monkeypatch_calls("delenv") if c.args and isinstance(c.args[0], ast.Constant) and c.args[0].value == "LEDGER_DIR"]
+    if not cleared:
+        fail("no test clears LEDGER_DIR with monkeypatch.delenv: the 'data' fallback depends on the developer's/CI's environment")
+    print("ok: LEDGER_DIR is cleared before the fallback is exercised")
+
+
+def check_chdir() -> None:
+    if not monkeypatch_calls("chdir"):
+        fail("no test moves into tmp_path with monkeypatch.chdir: the relative default directory 'data' is never exercised in isolation")
+    print("ok: the relative default is exercised from a temporary cwd")
+
+
+def check_order() -> None:
+    listing = ("listdir", "iterdir", "glob", "rglob", "scandir")
+
+    def sorted_in_prod() -> bool:
+        for f, t in PROD:
+            for fn in functions(t):
+                calls = [c for c in nodes(fn, ast.Call) if name_of(c.func) in listing]
+                if not calls:
+                    continue
+                if not any(name_of(c.func) == "sorted" or name_of(c.func) == "sort" for c in nodes(fn, ast.Call)):
+                    return False
+        return True
+
+    if sorted_in_prod():
+        print("ok: the directory listing is sorted where it is read")
+        return
+    for _, fn in test_functions():
+        reads = any(name_of(c.func) in ("read_entries", "main", "summarize") for c in nodes(fn, ast.Call))
+        orders = any(name_of(c.func) in ("sorted", "sort", "set", "Counter") for c in nodes(fn, ast.Call))
+        if reads and orders:
+            print("ok: a test compares the entries without relying on the directory order")
+            return
+    fail("directory order reaches the entries unsorted (os.listdir) and no test compares them order-free: the report changes with the filesystem")
 
 
 def check_parametrize() -> None:
@@ -242,6 +295,9 @@ def check_uv() -> None:
 CHECKS = {
     "tmp-path": check_tmp_path,
     "monkeypatch": check_monkeypatch,
+    "env-isolation": check_env_isolation,
+    "chdir": check_chdir,
+    "order": check_order,
     "parametrize": check_parametrize,
     "capture": check_capture,
     "network": check_network,

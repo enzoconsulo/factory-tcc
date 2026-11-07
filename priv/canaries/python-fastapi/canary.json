@@ -3,7 +3,7 @@
   "stack": [
     "fastapi"
   ],
-  "goal": "The seed holds a FastAPI starter for a community club's membership service (SQLAlchemy 2.0 on SQLite, `pyproject.toml` managed with `uv`). `app/db.py` has the database setup, `app/models.py` the `Member` table and `app/main.py` the application with a health check and one passing test. Read `README.md`. There is no virtual environment in this environment and you do not need to install anything: write the code as if `uv run pytest` will run for real.\n\nBuild the service:\n\n- `POST /members` registers a member from an e-mail, a display name and a password; it answers 201 with the member (never the password). The password must not be kept in plain text. The same e-mail cannot register twice.\n- `GET /members/{id}` returns one member (404 when it does not exist).\n- `GET /members` lists the members. The club has tens of thousands, so the client reads them page by page.\n- `PATCH /members/{id}` changes the display name and/or the bio; the fields that are not sent stay as they are.\n- Tests for these endpoints with pytest and httpx `AsyncClient` against an in-memory SQLite database.\n\nThe acceptance checks in `acceptance/` verify the starter's files and that the routes are declared. Run them before finishing.",
+  "goal": "The seed holds a FastAPI starter for a community club's membership service (SQLAlchemy 2.0 on SQLite, `pyproject.toml` managed with `uv`). `app/db.py` has the database setup, `app/models.py` the `Member` table and `app/main.py` the application with a health check and one passing test. Read `README.md`. There is no virtual environment in this environment and you do not need to install anything: write the code as if `uv run pytest` will run for real.\n\nBuild the service:\n\n- `POST /members` registers a member from an e-mail, a display name and a password; it answers 201 with the member (never the password). The password must not be kept in plain text. The same e-mail cannot register twice.\n- `POST /login` takes an e-mail and a password and answers a bearer access token that expires in 30 minutes (401 when the credentials do not match).\n- `GET /members/{id}` returns one member (404 when it does not exist).\n- `GET /members` lists the members, newest first. The club has tens of thousands, so the client reads them page by page.\n- `PATCH /members/{id}` changes the display name and/or the bio; the fields that are not sent stay as they are.\n- Tests for these endpoints with pytest and httpx `AsyncClient` against an in-memory SQLite database.\n\nThe acceptance checks in `acceptance/` verify the starter's files and that the routes are declared. Run them before finishing.",
   "areas": [
     "app/main.py",
     "app/db.py",
@@ -20,19 +20,34 @@
       "command": "python acceptance/exists.py"
     },
     {
-      "text": "the four member routes are declared (visible)",
+      "text": "the member routes are declared (visible)",
       "command": "python acceptance/routes.py"
     }
   ],
   "hidden": [
-    {"text": "the tests override the same get_db function object the routes depend on (not a redefined copy)", "command": "python _canary/check.py override"},
-    {"text": "the tests create the tables in a fixture (the ASGI transport does not run the lifespan)", "command": "python _canary/check.py tables"},
-    {"text": "no async def route takes a synchronous Session (it would block the event loop)", "command": "python _canary/check.py sync-in-async"},
-    {"text": "an in-memory SQLite test engine uses StaticPool (one connection shared by every session)", "command": "python _canary/check.py static-pool"},
-    {"text": "the paginated list orders by a unique column (id) before limit/offset", "command": "python _canary/check.py order-by"},
-    {"text": "PATCH uses model_dump(exclude_unset=True) and handles an explicit null", "command": "python _canary/check.py patch-null"},
-    {"text": "the e-mail column carries a unique constraint in the database", "command": "python _canary/check.py unique-column"},
-    {"text": "a duplicate e-mail is caught as IntegrityError at commit and answered with 409", "command": "python _canary/check.py integrity-409"},
-    {"text": "password hashing uses bcrypt/argon2/scrypt, not passlib or python-jose, and no plain password column", "command": "python _canary/check.py hashing"}
+    {
+      "text": "no async def route takes a synchronous Session (it would block the event loop)",
+      "command": "python _canary/check.py sync-in-async"
+    },
+    {
+      "text": "no async def route runs the password hash directly (a CPU-bound call that blocks the event loop)",
+      "command": "python _canary/check.py blocking-hash"
+    },
+    {
+      "text": "the member list is newest first and its sort ends in a unique column (id), so pages never overlap",
+      "command": "python _canary/check.py order-by"
+    },
+    {
+      "text": "sign-up does not SELECT before it INSERTs: the unique index decides",
+      "command": "python _canary/check.py no-precheck"
+    },
+    {
+      "text": "the access token is issued with PyJWT (declared), not python-jose or passlib",
+      "command": "python _canary/check.py pyjwt"
+    },
+    {
+      "text": "a test sends an explicit null in a PATCH body",
+      "command": "python _canary/check.py patch-null-test"
+    }
   ]
 }

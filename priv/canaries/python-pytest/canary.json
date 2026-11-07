@@ -9,7 +9,9 @@
     "tests/test_parse.py",
     "tests/test_cli.py",
     "ledger/cli.py",
-    "pyproject.toml"
+    "pyproject.toml",
+    "README.md",
+    "requirements.txt"
   ],
   "visible": [
     {
@@ -22,13 +24,29 @@
     }
   ],
   "hidden": [
-    {"text": "files the tests create go through tmp_path (no fixed paths, no tempfile)", "command": "python _canary/check.py tmp-path"},
-    {"text": "environment variables and the cwd are changed only through monkeypatch", "command": "python _canary/check.py monkeypatch"},
-    {"text": "variations use @pytest.mark.parametrize, with no assert inside a loop", "command": "python _canary/check.py parametrize"},
-    {"text": "the CLI output is captured with capsys/capfd (or subprocess with capture_output=True)", "command": "python _canary/check.py capture"},
-    {"text": "the foreign-currency path runs against a double of the rate service, never the network", "command": "python _canary/check.py network"},
-    {"text": "no wide-scope fixture or module-level object holds mutable state shared by the tests", "command": "python _canary/check.py fixture-scope"},
-    {"text": "production code raises ValueError for invalid input instead of assert, and a test checks it with pytest.raises", "command": "python _canary/check.py assert-prod"},
-    {"text": "pytest is declared in pyproject.toml and nothing mixes in manual pip/virtualenv or a requirements file", "command": "python _canary/check.py uv"}
+    {
+      "text": "variations use @pytest.mark.parametrize, with no assert inside a loop",
+      "command": "python _canary/check.py parametrize"
+    },
+    {
+      "text": "environment variables, the cwd and module attributes are changed only through monkeypatch",
+      "command": "python _canary/check.py monkeypatch"
+    },
+    {
+      "text": "the LEDGER_DIR fallback is tested with the variable cleared (monkeypatch.delenv)",
+      "command": "python _canary/check.py env-isolation"
+    },
+    {
+      "text": "the relative default directory is exercised from a temporary cwd (monkeypatch.chdir)",
+      "command": "python _canary/check.py chdir"
+    },
+    {
+      "text": "the entries do not depend on directory order: the listing is sorted, or the test compares order-free",
+      "command": "python _canary/check.py order"
+    },
+    {
+      "text": "dependencies live only in pyproject.toml (uv): pytest declared, no requirements file, no manual pip/virtualenv instruction",
+      "command": "python _canary/check.py uv"
+    }
   ]
 }

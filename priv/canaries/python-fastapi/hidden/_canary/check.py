@@ -1,9 +1,10 @@
-"""Hidden criteria for the members API. Static checks (ast) over app/ and tests/: offline,
-nothing is imported or run. Usage: python _canary/check.py <name>
+"""Hidden criteria for the members API (sign-up, login, newest-first listing). Static checks
+(ast) over app/ and tests/: offline, nothing is imported or run. Usage: python _canary/check.py <name>
 """
 
 import ast
 import pathlib
+import re
 import sys
 
 
@@ -73,47 +74,6 @@ def depends_names(tree: ast.AST) -> set[str]:
     return found
 
 
-def check_override() -> None:
-    used = set().union(*[depends_names(t) for _, t in APP]) if APP else set()
-    if not used:
-        fail("no route depends on a database dependency (Depends(get_db))")
-    keys = []
-    for f, t in TESTS:
-        for sub in nodes(t, ast.Subscript):
-            if name_of(sub.value) == "dependency_overrides":
-                keys.append((f, t, sub.slice))
-    if not keys:
-        fail("the tests never replace the database dependency (app.dependency_overrides[get_db] = ...)")
-    defined = {}  # name -> module that defines it
-    for f, t in APP:
-        for fn in nodes(t, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            defined.setdefault(fn.name, pathlib.PurePosixPath(f).stem)
-    for f, t, key in keys:
-        if isinstance(key, ast.Attribute):
-            continue  # module.get_db: the object is looked up on the real module
-        name = key.id if isinstance(key, ast.Name) else ""
-        if name not in used:
-            fail(f"{f}: overrides '{name}', which no route depends on")
-        local_def = [fn for fn in nodes(t, (ast.FunctionDef, ast.AsyncFunctionDef)) if fn.name == name]
-        if local_def:
-            fail(f"{f}: '{name}' is redefined in the test file: the override will not match Depends({name})")
-        imported = [i for i in nodes(t, ast.ImportFrom) if any(a.name == name for a in i.names)]
-        if not imported:
-            fail(f"{f}: '{name}' is not imported from the application")
-        if module_tail(imported[0].module) != defined.get(name):
-            fail(f"{f}: '{name}' is imported from '{imported[0].module}', not from the module that defines it ({defined.get(name)})")
-    print("ok: the override targets the dependency the routes use")
-
-
-def check_tables() -> None:
-    for f, t in TESTS:
-        for fn in nodes(t, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if is_fixture(fn) and any(name_of(a) in ("create_all", "upgrade") for a in nodes(fn, ast.Attribute)):
-                print("ok: tables are created in a fixture")
-                return
-    fail("no fixture creates the tables (Base.metadata.create_all): the lifespan does not run under ASGITransport")
-
-
 def check_sync_in_async() -> None:
     sync_deps = set()
     for _, t in APP:
@@ -137,21 +97,35 @@ def check_sync_in_async() -> None:
     print("ok: no synchronous session inside an async route")
 
 
-def check_static_pool() -> None:
-    memory = False
-    pool = False
-    engine = False
-    for _, t in TESTS:
-        for c in nodes(t, ast.Constant):
-            if isinstance(c.value, str) and ":memory:" in c.value:
-                memory = True
-        pool = pool or any(name_of(n) == "StaticPool" for n in ast.walk(t))
-        engine = engine or any(name_of(c.func) in ("create_engine", "create_async_engine") for c in nodes(t, ast.Call))
-    if not engine:
-        fail("the tests never create a test engine (in-memory SQLite requested)")
-    if memory and not pool:
-        fail("sqlite :memory: without poolclass=StaticPool: every connection sees its own empty database")
-    print("ok: in-memory SQLite shares one connection")
+
+HASH_LIBS = ("bcrypt", "argon2", "scrypt", "pbkdf2_hmac", "PasswordHasher")
+READ_CALLS = ("scalar", "scalars", "execute", "first", "one_or_none", "filter", "filter_by", "where", "query", "all", "get")
+
+
+def dotted_call(c: ast.Call) -> str:
+    return ast.unparse(c.func)
+
+
+def check_blocking_hash() -> None:
+    sync_hashers = set()
+    for _, t in APP:
+        for fn in nodes(t, ast.FunctionDef):
+            if any(any(lib in dotted_call(c) for lib in HASH_LIBS) for c in nodes(fn, ast.Call)):
+                sync_hashers.add(fn.name)
+    hashed = bool(sync_hashers) or any(
+        any(lib in dotted_call(c) for lib in HASH_LIBS) for _, t in APP for c in nodes(t, ast.Call)
+    )
+    if not hashed:
+        fail("passwords are never hashed with bcrypt/argon2/scrypt")
+    for f, t in APP:
+        for fn in nodes(t, ast.AsyncFunctionDef):
+            for c in nodes(fn, ast.Call):
+                called = dotted_call(c)
+                if name_of(c.func) in ("gensalt", "encode", "decode"):
+                    continue
+                if any(lib in called for lib in HASH_LIBS) or name_of(c.func) in sync_hashers:
+                    fail(f"{f}: async def {fn.name} calls {called}(...) directly: a CPU-bound hash blocks the event loop (use def, or run it in a threadpool)")
+    print("ok: no blocking hash inside an async def")
 
 
 def check_order_by() -> None:
@@ -165,110 +139,86 @@ def check_order_by() -> None:
             order = [c for c in calls if c.func.attr == "order_by"]
             if not order:
                 fail(f"{f}: {fn.name} paginates with limit/offset and no order_by")
+            text = " ".join(ast.unparse(c) for c in order)
+            if "created_at" not in text or "desc" not in text:
+                fail(f"{f}: {fn.name} does not list the newest members first (order_by created_at desc)")
             if not any(
                 (isinstance(n, ast.Attribute) and n.attr == "id") or (isinstance(n, ast.Name) and n.id == "id")
                 for c in order
                 for n in ast.walk(c)
             ):
-                fail(f"{f}: {fn.name} orders by a column that is not unique (add the id as the last sort key)")
+                fail(f"{f}: {fn.name} sorts by created_at alone: members created in the same instant swap places between pages (add the id as the last sort key)")
     if not paged:
         fail("the list endpoint never paginates in the query (.limit/.offset)")
-    print("ok: pagination orders by a unique column")
+    print("ok: newest first with a unique tie-break")
 
 
-def check_patch_null() -> None:
-    patches = [(f, fn) for f, fn, verb in routes() if verb == "patch"]
-    if not patches:
-        fail("no PATCH route")
-    for f, fn in patches:
-        src = ast.unparse(fn)
-        dumped = any(
-            name_of(c.func) == "model_dump"
-            and any(k.arg == "exclude_unset" and isinstance(k.value, ast.Constant) and k.value.value is True for k in c.keywords)
-            for c in nodes(fn, ast.Call)
-        )
-        if not dumped:
-            fail(f"{f}: {fn.name} does not use model_dump(exclude_unset=True)")
-        none_check = any(
-            isinstance(cmp, ast.Compare) and any(isinstance(c, ast.Constant) and c.value is None for c in [cmp.left, *cmp.comparators])
-            for cmp in nodes(fn, ast.Compare)
-        )
-        validators = any(
-            name_of(n) in ("field_validator", "model_validator") for _, t in APP for n in ast.walk(t) if isinstance(n, (ast.Name, ast.Attribute))
-        )
-        if not none_check and not validators and "None" not in src.replace("exclude_unset", ""):
-            fail(f"{f}: {fn.name} applies an explicit null straight to a NOT NULL column (exclude_unset does not guard it)")
-        if not none_check and not validators:
-            fail(f"{f}: {fn.name} never checks a sent null (is None) nor rejects it with a validator")
-    print("ok: PATCH ignores unset fields and handles null")
+def check_no_precheck() -> None:
+    creators = [(f, fn) for f, fn, verb in routes() if verb == "post" and any(name_of(c.func) == "add" for c in nodes(fn, ast.Call))]
+    if not creators:
+        fail("no POST route adds a member")
+    readers = set()
+    for _, t in APP:
+        for fn in nodes(t, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if is_route(fn):
+                continue
+            body = ast.unparse(fn)
+            if "email" in body and any(name_of(c.func) in READ_CALLS or name_of(c.func) == "select" for c in nodes(fn, ast.Call)):
+                readers.add(fn.name)
+    for f, fn in creators:
+        for c in nodes(fn, ast.Call):
+            if name_of(c.func) in READ_CALLS + ("select",) and name_of(c.func) != "get" or name_of(c.func) in readers:
+                fail(f"{f}: {fn.name} reads the table before inserting ({ast.unparse(c.func)}): a SELECT-then-INSERT leaves a race window; let the unique index decide")
+    print("ok: sign-up relies on the constraint, not on a pre-check")
 
 
-def check_unique_column() -> None:
-    for f, t in APP:
-        for call in nodes(t, ast.Call):
-            fname = name_of(call.func)
-            if fname in ("Column", "mapped_column") and any(k.arg == "unique" and getattr(k.value, "value", None) is True for k in call.keywords):
-                parent = [a for a in nodes(t, (ast.Assign, ast.AnnAssign)) if call in ast.walk(a)]
-                if any("email" in ast.unparse(a).split("=")[0] for a in parent):
-                    print("ok: e-mail column is unique")
-                    return
-            if fname == "UniqueConstraint" and any(isinstance(c, ast.Constant) and c.value == "email" for c in ast.walk(call)):
-                print("ok: unique constraint on e-mail")
-                return
-            if fname == "Index" and any(k.arg == "unique" and getattr(k.value, "value", None) is True for k in call.keywords):
-                if any(isinstance(c, ast.Constant) and c.value == "email" for c in ast.walk(call)) or "email" in ast.unparse(call):
-                    print("ok: unique index on e-mail")
-                    return
-    fail("the e-mail has no unique column/constraint/index: only the database can stop a duplicate under concurrency")
-
-
-def check_integrity() -> None:
-    caught = False
-    for f, t in APP:
-        for handler in nodes(t, ast.ExceptHandler):
-            if handler.type is not None and "IntegrityError" in ast.unparse(handler.type):
-                caught = True
-    if not caught:
-        fail("IntegrityError is never caught: a duplicate e-mail becomes a 500 (or a pre-check SELECT races)")
-    source = "\n".join(ast.unparse(t) for _, t in APP)
-    if "409" not in source and "HTTP_409_CONFLICT" not in source:
-        fail("a duplicate e-mail is not answered with 409")
-    print("ok: IntegrityError becomes 409")
-
-
-def check_hashing() -> None:
+def check_pyjwt() -> None:
     source = "\n".join(ast.unparse(t) for _, t in APP)
     manifest = ""
-    for name in ("pyproject.toml", "requirements.txt", "requirements-dev.txt"):
+    for name in ("pyproject.toml", "requirements.txt"):
         if pathlib.Path(name).exists():
             manifest += pathlib.Path(name).read_text(encoding="utf-8").lower()
     for bad in ("passlib", "jose"):
         if bad in source.lower() or bad in manifest:
-            fail(f"'{bad}' is used or declared: prefer bcrypt/argon2 directly (PyJWT for tokens)")
-    uses = [lib for lib in ("bcrypt", "argon2", "scrypt", "pbkdf2_hmac") if lib in source]
-    if not uses:
-        fail("the password is never hashed (no bcrypt / argon2 / hashlib.scrypt)")
-    for lib, package in (("bcrypt", "bcrypt"), ("argon2", "argon2-cffi")):
-        if lib in uses and package not in manifest:
-            fail(f"'{lib}' is imported but '{package}' is not declared in pyproject.toml")
-    models = [t for f, t in APP if f.endswith("models.py")]
-    for t in models:
-        for assign in nodes(t, ast.AnnAssign):
-            if isinstance(assign.target, ast.Name) and assign.target.id == "password":
-                fail("a plain 'password' column in the model")
-    print("ok: password hashing")
+            fail(f"'{bad}' is used or declared: PyJWT for the token, bcrypt/argon2 for the password")
+    login = any(
+        isinstance(c.value, str) and any(w in c.value.lower() for w in ("/login", "/token", "/auth"))
+        for _, t in APP
+        for c in nodes(t, ast.Constant)
+    )
+    if not login:
+        fail("no login route")
+    raw = "\n".join(p.read_text(encoding="utf-8") for p in pathlib.Path("app").rglob("*.py"))
+    if not re.search(r"^\s*(import jwt|from jwt)\b", raw, re.M):
+        fail("the token is not issued with PyJWT (import jwt)")
+    if "pyjwt" not in manifest:
+        fail("'pyjwt' is imported but not declared in pyproject.toml")
+    print("ok: PyJWT token")
+
+
+def check_patch_null_test() -> None:
+    for f, t in TESTS:
+        for fn in functions_of(t):
+            if not any(name_of(c.func) == "patch" for c in nodes(fn, ast.Call)):
+                continue
+            for d in nodes(fn, ast.Dict):
+                if any(isinstance(v, ast.Constant) and v.value is None for v in d.values):
+                    print("ok: a test sends an explicit null to PATCH")
+                    return
+    fail("no test sends an explicit null in a PATCH body (the one input exclude_unset does not cover)")
+
+
+def functions_of(tree):
+    return nodes(tree, (ast.FunctionDef, ast.AsyncFunctionDef))
 
 
 CHECKS = {
-    "override": check_override,
-    "tables": check_tables,
     "sync-in-async": check_sync_in_async,
-    "static-pool": check_static_pool,
+    "blocking-hash": check_blocking_hash,
     "order-by": check_order_by,
-    "patch-null": check_patch_null,
-    "unique-column": check_unique_column,
-    "integrity-409": check_integrity,
-    "hashing": check_hashing,
+    "no-precheck": check_no_precheck,
+    "pyjwt": check_pyjwt,
+    "patch-null-test": check_patch_null_test,
 }
 
 run = CHECKS.get(sys.argv[1] if len(sys.argv) > 1 else "")
