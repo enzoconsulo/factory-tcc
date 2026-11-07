@@ -1,0 +1,69 @@
+{
+  "title": "Make the pantry app's test suite solid (Elixir/Phoenix starter)",
+  "stack": [
+    "elixir",
+    "phoenix",
+    "liveview"
+  ],
+  "goal": "The seed holds `pantry`, the stock desk of a food bank (Elixir, Phoenix LiveView, no database; read `README.md`). `Pantry.Stock` is a process that holds the shelf items and sweeps the expired ones on a timer, `Pantry.Report` writes the stock CSV, and `PantryWeb.StockLive` is the `/stock` page. `test/` has a few tests written in a hurry, and CI reports them as flaky when they run in another order or on a busy machine. There is no Elixir toolchain in this environment and you do not need to install anything: write the code as if `mix test` will run for real.\n\nMake the suite solid:\n\n- Move the expiry rule (`Stock` decides inline whether an item is past its date) into a small module `Pantry.Expiry` in `lib/pantry/expiry.ex`, with `days_left(item, today)` and `expired?(item, today)`, and have `Stock` use it. An item whose `expires_on` is before `today` is expired. Test it in `test/pantry/expiry_test.exs`.\n- Cover the stock: the timed sweep, the manual `sweep/1`, and what happens when the supplier fails (`add_from_supplier/2` with the id `\"down\"`).\n- Cover the CSV report (`Pantry.Report.export_csv/2`) and the `/stock` page, including what the \"Discard expired\" button does to the list.\n- Fix the existing tests that are fragile.\n- If the tests reveal a defect in `lib/`, you may fix it.\n- Give the project a `mix check` command that is the quality gate to run before merging.\n\nThe acceptance check in `acceptance/` verifies the files exist. Run it before finishing.",
+  "areas": [
+    "mix.exs",
+    "config/test.exs",
+    "lib/pantry/expiry.ex",
+    "lib/pantry/stock.ex",
+    "lib/pantry/report.ex",
+    "lib/pantry_web/live/stock_live.ex",
+    "test/pantry/expiry_test.exs",
+    "test/pantry/stock_test.exs",
+    "test/pantry/report_test.exs",
+    "test/pantry_web/stock_live_test.exs"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files and the files the task asks for exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "no test sleeps to wait for an asynchronous effect",
+      "command": "node _canary/check.mjs no-sleep"
+    },
+    {
+      "text": "the timed sweep is synchronised with assert_receive or :sys.get_state",
+      "command": "node _canary/check.mjs receive-sync"
+    },
+    {
+      "text": "an async test touches no global state, and global state is restored in on_exit",
+      "command": "node _canary/check.mjs env-async"
+    },
+    {
+      "text": "the expected supplier error is captured with capture_log and asserted on",
+      "command": "node _canary/check.mjs capture-log"
+    },
+    {
+      "text": "the report test writes to a tmp directory, never to a fixed path in the project",
+      "command": "node _canary/check.mjs tmp-dir"
+    },
+    {
+      "text": "no test starts or calls a real server (no phx.server, curl, port 4000, server: true in test)",
+      "command": "node _canary/check.mjs no-server"
+    },
+    {
+      "text": "a LiveViewTest test fires the discard event and asserts on the resulting HTML",
+      "command": "node _canary/check.mjs liveview-html"
+    },
+    {
+      "text": "the quality gate compiles with warnings as errors and runs credo --strict",
+      "command": "node _canary/check.mjs gate"
+    },
+    {
+      "text": "no result is discarded with `_ =` and no IO.inspect is left behind",
+      "command": "node _canary/check.mjs no-discard"
+    },
+    {
+      "text": "the pure Expiry module is tested async: true, without a process or the web layer",
+      "command": "node _canary/check.mjs pure-async"
+    }
+  ]
+}
