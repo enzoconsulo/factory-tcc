@@ -28,6 +28,7 @@ Cada tarefa corresponde a um pacote do plano de desenvolvimento. Abaixo, o resum
 | [FAB-103](E1-planejamento-e-arquitetura/FAB-103-desenhar-a-arquitetura.md) | **Desenhar a arquitetura** | Quatro camadas, os seis estados da tarefa, os dois portões e a escada de resposta à falha; escolher a pilha (Elixir/OTP). | ✅ Concluída |
 | [FAB-104](E1-planejamento-e-arquitetura/FAB-104-dividir-o-trabalho-e-definir-os-criterios-de-desem.md) | **Dividir o trabalho e definir os critérios de desempenho** | Quebrar E2–E7 em tarefas com critérios de aceite executáveis e fixar os 8 critérios de desempenho da validação. | ✅ Concluída |
 | [FAB-105](E1-planejamento-e-arquitetura/FAB-105-definir-os-cinco-projetos-de-teste.md) | **Definir os cinco projetos de teste** | Escolher cinco pedidos reais, de tamanhos e domínios diferentes, que a validação (E8–E10) vai executar sem intervenção. | 🔄 Em andamento |
+| [FAB-105.1](E1-planejamento-e-arquitetura/FAB-105.1-app-realista-como-sexto-projeto-de-teste.md) | **↳ App realista de agendamento como sexto projeto de teste** | Plus de FAB-105: Plus: além dos cinco projetos de teste, um app de agendamento (web + celular) de porte profissional, com login, dados e pagamento simulado, roda na validação. | ✅ Concluída |
 
 ## E2 — Fundação do sistema
 

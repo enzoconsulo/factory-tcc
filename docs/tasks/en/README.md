@@ -28,6 +28,7 @@ Each task is one package of the development plan. Below is a summary of every ta
 | [FAB-103](E1-planning-and-architecture/FAB-103-design-the-architecture.md) | **Design the architecture** | Four layers, the six task states, the two gates and the failure-response ladder; pick the stack (Elixir/OTP). | ✅ Done |
 | [FAB-104](E1-planning-and-architecture/FAB-104-break-down-the-work-and-define-performance-criteri.md) | **Break down the work and define performance criteria** | Split E2–E7 into tasks with executable acceptance criteria and fix the 8 performance criteria used in validation. | ✅ Done |
 | [FAB-105](E1-planning-and-architecture/FAB-105-define-the-five-test-projects.md) | **Define the five test projects** | Choose five real requests, of different sizes and domains, that validation (E8–E10) will run with no intervention. | 🔄 In progress |
+| [FAB-105.1](E1-planning-and-architecture/FAB-105.1-realistic-app-as-a-sixth-test-project.md) | **↳ Realistic scheduling app as a sixth test project** | Plus of FAB-105: Plus: besides the five test projects, a professional-size scheduling app (web + mobile), with sign-in, data and simulated payment, runs in validation. | ✅ Done |
 
 ## E2 — System foundation
 
