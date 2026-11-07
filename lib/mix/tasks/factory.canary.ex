@@ -19,7 +19,9 @@ defmodule Mix.Tasks.Factory.Canary do
 
   @impl Mix.Task
   def run(args) do
-    {opts, rest} = OptionParser.parse!(args, strict: [n: :integer, index: :boolean])
+    {opts, rest} =
+      OptionParser.parse!(args, strict: [n: :integer, index: :boolean, arms: :string])
+
     n = Keyword.get(opts, :n, 1)
 
     entry =
@@ -34,7 +36,7 @@ defmodule Mix.Tasks.Factory.Canary do
     Mix.Task.run("app.start")
 
     if Keyword.get(opts, :index, false) do
-      Mix.shell().info(render_index(entry, n))
+      Mix.shell().info(render_index(entry, n, Keyword.get(opts, :arms)))
     else
       Mix.shell().info(Canary.render(Canary.run(entry, n)))
     end
@@ -44,10 +46,14 @@ defmodule Mix.Tasks.Factory.Canary do
   #   index          the entry is injected AND the index + `catalog` tool are on (new design)
   #   no_index       the entry is injected, no index, no tool (what ran before)
   #   index_only     nothing injected; the index and the tool are all the agent has
-  defp render_index(entry, n) do
+  defp render_index(entry, n, only) do
     arms = [{:index, [entry], true}, {:no_index, [entry], false}, {:index_only, :none, true}]
 
+    wanted =
+      if only, do: String.split(only, ","), else: Enum.map(arms, &Atom.to_string(elem(&1, 0)))
+
     arms
+    |> Enum.filter(fn {name, _, _} -> Atom.to_string(name) in wanted end)
     |> Canary.run_index(n)
     |> Enum.sort_by(fn {name, _} -> name end)
     |> Enum.map_join("\n", fn {name, runs} ->
