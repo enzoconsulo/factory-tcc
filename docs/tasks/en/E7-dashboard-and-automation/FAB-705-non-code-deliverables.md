@@ -32,7 +32,7 @@ Outside software there is no free mechanical proof; the mandatory label stops th
 - Roles (builder, verifier, reviewer) are the same; only the agent serving each changes (`agent/2`)
 - `Factory.Criteria.ProofLevel.close/2` refuses to close without a label on every criterion
 - `:judged` requires a rubric of binary items in the task; `judged_ratio/1` measures how much of a project rests on judgement
-- Rules ready and tested; the queue does not consult them yet (today every project follows the software track)
+- Rules ready and tested; the queue consults them (`Factory.Queue.Worker` picks the track from the project domain, in `execute/3` and when judging the verifier), so a project with another domain follows the generic track
 
 **Example:** in a project with domain `presentation`, a 'readable slides' criterion with no command only closes as `[judged]` if the task has a rubric.
 

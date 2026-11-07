@@ -19,7 +19,7 @@ flowchart LR
 
 ## What was done
 
-Creates the UI component with a task's Stop and Resume buttons. Stop kills only that task's supervised process; Resume returns it to the queue, first committing the partial work done in its areas. The component is tested but not yet placed on any page.
+Creates the UI component with a task's Stop and Resume buttons. Stop kills only that task's supervised process; Resume returns it to the queue, first committing the partial work done in its areas. The component is mounted on the board (`FactoryWeb.BoardLive`).
 
 ## Why it exists
 
@@ -31,7 +31,7 @@ Gives human control without losing work and without penalising the task: an oper
 - Stop = `Factory.Agents.Supervisor.stop_agent/1` + an event with reason `:stopped_by_operator`, without going through `Transition`
 - Resume = `Factory.Recovery.reconcile/1` scoped to ONE task
 - Stop asks for confirmation (`request_stop` → `confirm_stop`)
-- It still has to be mounted on the board or the console: today only the test renders it
+- It is mounted on the project board (`board_live.ex`), so the buttons appear on the cards of tasks in flight
 
 **Example:** stopping task 7 leaves tasks 5 and 6 untouched, and task 7's attempts counter stays the same.
 

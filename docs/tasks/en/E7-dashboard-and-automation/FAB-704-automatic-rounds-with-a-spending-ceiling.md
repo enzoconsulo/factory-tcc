@@ -33,7 +33,7 @@ Allows unattended operation with bounded spend. Disabling never cuts work in fli
 - `decide/1` in fixed order: disabled → quota (sleep) → no task → replanning → 2 rounds finishing nothing → failure → spend cap → max rounds
 - `Factory.Autopilot.Server.build_round/1` has no algorithm of its own: it composes `Exclusion.batch/2` (E5) with `Worker.dispatch/3`
 - A round ends with the dispatch-stop event of the task the autopilot dispatched
-- State persisted as JSON per project, survives restarts; `FactoryWeb.Components.Autopilot` is only the view, not yet placed on any page
+- State persisted as JSON per project, survives restarts; `FactoryWeb.Components.Autopilot` is only the view, mounted on the project page (`board_live.ex`)
 
 **Example:** on a quota hit the autopilot sleeps until the reopening time and rearms, instead of counting the round as 'no progress'.
 

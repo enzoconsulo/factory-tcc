@@ -29,7 +29,7 @@ Guarantees R1 (from request to tasks without intervention): an invalid plan is r
 - Refuses missing JSON, a count outside 8..12, an area ending in `/` or a dependency cycle
 - The `T-NNN` code is assigned by the system, like status and attempts
 - `Factory.Publishing.Markdown.generate/1` is byte-for-byte deterministic (sorted lists, no generation date)
-- `Factory.Publishing.Git.commit/3` commits only the areas + the task file and refuses if anything changed outside them (module ready and tested; `mix factory.plan` writes to the database and does not publish)
+- `Factory.Publishing.Git.commit/3` commits only the areas + the task file and refuses if anything changed outside them (used by the queue and by recovery; `mix factory.plan` writes to the database, initialises the project repository and does not publish the task files)
 
 **Example:** a request producing a plan with a circular dependency is refused and no row is written.
 

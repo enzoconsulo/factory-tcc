@@ -29,8 +29,8 @@ Provaria R8 e a tese como um todo: o sistema conduz um projeto real sozinho, sob
 
 - Caminho previsto: `mix factory.plan` gera as tarefas → piloto automático (`Factory.Autopilot.Server`) encadeia rodadas
 - Acompanhamento em `FactoryWeb.BoardLive` e `FactoryWeb.ConsoleLive`, com teto em `Factory.Autopilot.Decision`
-- Pendente: ligar os eventos de mudança de estado e de volta, para a tela acompanhar ao vivo
-- Pendente: montar os componentes do piloto e de Parar/Retomar numa página
+- Feito: os eventos de mudança de estado e de volta estão ligados, para a tela acompanhar ao vivo
+- Feito: os componentes do piloto e de Parar/Retomar estão montados na página do projeto
 - Pendente: autorização do teto de gasto da execução real, que consome cota
 - Nenhum arquivo foi entregue para este marco
 

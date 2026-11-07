@@ -29,8 +29,8 @@ It would prove R8 and the thesis as a whole: the system drives a real project on
 
 - Planned path: `mix factory.plan` creates the tasks → autopilot (`Factory.Autopilot.Server`) chains rounds
 - Followed on `FactoryWeb.BoardLive` and `FactoryWeb.ConsoleLive`, with the cap in `Factory.Autopilot.Decision`
-- Pending: wire the state-change and turn events, so the screen follows live
-- Pending: mount the autopilot and Stop/Resume components on a page
+- Done: the state-change and turn events are wired, so the screen follows live
+- Done: the autopilot and Stop/Resume components are mounted on the project page
 - Pending: authorisation of the spending cap for the real run, which spends quota
 - No files have been delivered for this milestone
 

@@ -32,7 +32,7 @@ Fora do software não há prova mecânica de graça; o rótulo obrigatório impe
 - Os papéis (construtor, verificador, revisor) são os mesmos; só muda o agente que serve cada um (`agent/2`)
 - `Factory.Criteria.ProofLevel.close/2` recusa fechar sem rótulo em todos os critérios
 - `:judged` exige rubrica de itens binários na tarefa; `judged_ratio/1` mede quanto do projeto depende de julgamento
-- Regras prontas e testadas; a fila ainda não as consulta (hoje todo projeto segue a trilha de software)
+- Regras prontas e testadas; a fila as consulta (`Factory.Queue.Worker` escolhe a trilha pelo domínio do projeto, em `execute/3` e ao julgar o verificador), então um projeto de outro domínio segue a trilha genérica
 
 **Exemplo:** num projeto com domínio `apresentacao`, um critério 'slides legíveis' sem comando só fecha como `[judged]` se a tarefa tiver rubrica.
 
