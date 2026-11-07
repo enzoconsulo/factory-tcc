@@ -35,26 +35,29 @@ defmodule Factory.Canary.Planner do
 
     try do
       {:error, {:scored, outcome, tasks}} =
-        Repo.transaction(fn ->
-          project =
-            %Project{}
-            |> Project.changeset(%{
-              name: "canary-plan-#{System.unique_integer([:positive])}",
-              path: root
-            })
-            |> Repo.insert!()
+        Repo.transaction(
+          fn ->
+            project =
+              %Project{}
+              |> Project.changeset(%{
+                name: "canary-plan-#{System.unique_integer([:positive])}",
+                path: root
+              })
+              |> Repo.insert!()
 
-          {outcome, tasks} =
-            case Planner.plan(spec["goal"], project, plan_opts) do
-              {:ok, %{tasks: tasks}} ->
-                {:planned, Repo.preload(tasks, [:areas, :criteria, :dependencies])}
+            {outcome, tasks} =
+              case Planner.plan(spec["goal"], project, plan_opts) do
+                {:ok, %{tasks: tasks}} ->
+                  {:planned, Repo.preload(tasks, [:areas, :criteria, :dependencies])}
 
-              {:error, _reason} ->
-                {:refused, []}
-            end
+                {:error, _reason} ->
+                  {:refused, []}
+              end
 
-          Repo.rollback({:scored, outcome, tasks})
-        end)
+            Repo.rollback({:scored, outcome, tasks})
+          end,
+          timeout: :infinity
+        )
 
       %{
         outcome: outcome,
