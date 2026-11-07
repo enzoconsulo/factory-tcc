@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const files = ['playwright.config.js', 'tests/filter.spec.js', 'tests/subscribe.spec.js', 'tests/rate.spec.js'];
+const files = ['playwright.config.js', 'tests/filter.spec.js', 'tests/subscribe.spec.js', 'tests/rate.spec.js', 'tests/a11y.spec.js'];
 const dir = mkdtempSync(join(tmpdir(), 'pw-check-'));
 let bad = 0;
 for (const f of files) {

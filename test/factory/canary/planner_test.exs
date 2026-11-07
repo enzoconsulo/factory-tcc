@@ -33,8 +33,16 @@ defmodule Factory.Canary.PlannerTest do
   end
 
   defp full_plan do
-    # 8 tasks (new project minimum); covers every word of the canary except "cancel".
-    words = ["service", "time slot", "confirm", "agenda", "double booking", "owner", "acceptance"]
+    # 8 tasks (new project minimum); covers every check of the canary except "cancel".
+    words = [
+      "acceptance",
+      "persona journey",
+      "service",
+      "booking screen",
+      "double booking",
+      "agenda risk",
+      "owner"
+    ]
 
     Enum.map(1..8, fn id ->
       task_json(id,
@@ -59,7 +67,14 @@ defmodule Factory.Canary.PlannerTest do
     assert passed["every task has areas"]
     assert passed["tasks carry an executable (allowlisted) command criterion"]
     assert passed["dependencies exist and have no cycle"]
-    assert passed["plan covers: service"]
+    assert passed["plan covers: double|conflict|overlap"]
+    assert passed["plan covers: risk|assumption|unknown"]
+    assert passed["a persona/journey task exists and every UI task depends on it"]
+
+    assert passed[
+             "most tasks have a criterion with concrete data (a number or a quoted value) and a command"
+           ]
+
     refute passed["plan covers: cancel"]
     assert report.arms.with.mean_score > 0.8
     assert report.arms.with.mean_score == report.arms.without.mean_score
@@ -100,6 +115,48 @@ defmodule Factory.Canary.PlannerTest do
     before = Repo.aggregate(Factory.Tasks.Task, :count)
     run([plan_response(full_plan()), plan_response(full_plan())], 1)
     assert Repo.aggregate(Factory.Tasks.Task, :count) == before
+  end
+
+  describe "plan_requires checks" do
+    defp t(id, title, deps, text \\ "returns 409 on a double booking") do
+      %{
+        id: id,
+        title: title,
+        goal: "",
+        context: "",
+        areas: [%{path: "lib/a.ex"}],
+        criteria: [%{text: text, command: "mix test"}],
+        dependencies: Enum.map(deps, &%{depends_on_id: &1})
+      }
+    end
+
+    defp verdict(tasks, requires, text),
+      do: tasks |> Canary.Planner.checks([], requires) |> Map.new() |> Map.fetch!(text)
+
+    @persona "a persona/journey task exists and every UI task depends on it"
+
+    test "persona_before_ui passes only when every UI task depends on a persona task" do
+      good = [
+        t(1, "Customer persona and journey", []),
+        t(2, "Booking page", [1]),
+        t(3, "Agenda screen", [2])
+      ]
+
+      late = [t(1, "Booking page", []), t(2, "Customer persona", [1])]
+      none = [t(1, "Schema", []), t(2, "Booking page", [1])]
+
+      assert verdict(good, ["persona_before_ui"], @persona)
+      refute verdict(late, ["persona_before_ui"], @persona)
+      refute verdict(none, ["persona_before_ui"], @persona)
+    end
+
+    test "concrete_criteria needs a number or quoted value plus an allowlisted command" do
+      text =
+        "most tasks have a criterion with concrete data (a number or a quoted value) and a command"
+
+      assert verdict([t(1, "a", [])], ["concrete_criteria"], text)
+      refute verdict([t(1, "a", [], "it works")], ["concrete_criteria"], text)
+    end
   end
 
   # Plain maps shaped like the preloaded tasks (a nil command cannot go through the planner).

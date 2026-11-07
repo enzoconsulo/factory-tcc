@@ -73,6 +73,41 @@ defmodule Factory.Canary do
   end
 
   @doc """
+  Calibration mode: runs ONLY the WITHOUT arm (`entries: :none`) `n` times and reports, per
+  criterion, how many runs passed it. A criterion every run passes (`passed == runs`) cannot tell
+  the arms apart: `render_calibration/1` marks it `swap`. Same options as `run/3`; SPENDS
+  quota (N builder runs).
+  """
+  @spec calibrate(String.t(), pos_integer(), keyword()) :: map()
+  def calibrate(entry, n, opts \\ []) do
+    spec = load(dir(opts))
+    runs = Enum.map(1..n, fn _ -> execute(spec, :none, opts) end)
+    summary = summarize(runs)
+    %{entry: entry, n: n, runs: runs, criteria: summary.criteria, mean_score: summary.mean_score}
+  end
+
+  @doc "One line per criterion (`crit <text>: x/n -> swap|keep`), the mean score and the swap count."
+  @spec render_calibration(map()) :: String.t()
+  def render_calibration(%{entry: entry, n: n, criteria: criteria, mean_score: mean}) do
+    rows =
+      Enum.map(criteria, fn %{text: text, passed: passed, runs: runs} ->
+        "crit #{text}: #{passed}/#{runs} -> #{if passed == runs, do: "swap", else: "keep"}"
+      end)
+
+    swaps = Enum.count(criteria, &(&1.passed == &1.runs))
+
+    Enum.join(
+      ["calibration: #{entry} (WITHOUT arm only, n=#{n})" | rows] ++
+        [
+          "mean score WITHOUT #{fmt(mean)}",
+          "swap #{swaps} of #{length(criteria)} criteria (the arm without the entry already passes them all n times)"
+        ],
+      "
+"
+    )
+  end
+
+  @doc """
   The index canary (FAB-707.18): `n` runs of each arm of `arms`, a list of
   `{name, entries, index?}` or `{name, entries, index?, levers}` (entries injected, whether the
   `<catalog-index>` and the `catalog` tool are on, and the `Factory.Catalog.Levers` of the arm,

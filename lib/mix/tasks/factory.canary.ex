@@ -9,7 +9,9 @@ defmodule Mix.Tasks.Factory.Canary do
 
   `--dir <mini-project>` picks another canary (`priv/canaries/planner-scheduling` measures a
   `role-planner` entry on the generated plan; needs the database). The first argument is the
-  catalog entry id. Prints the table per criterion, the mean score of
+  catalog entry id. `--calibrate` runs only the arm WITHOUT the entry and prints, per criterion,
+  how many of the n runs passed it (`crit X: 3/3 -> swap`): a criterion the model already passes
+  every time measures nothing and must be replaced (FAB-707.17). Prints the table per criterion, the mean score of
   each arm and the verdict. The measured result for the 7 catalog entries (n=10 per arm) is in
   the E7 report. The rules live in `Factory.Canary`; this task is only the shell.
   """
@@ -23,7 +25,7 @@ defmodule Mix.Tasks.Factory.Canary do
   def run(args) do
     {opts, rest} =
       OptionParser.parse!(args,
-        strict: [n: :integer, index: :boolean, arms: :string, dir: :string]
+        strict: [n: :integer, index: :boolean, arms: :string, dir: :string, calibrate: :boolean]
       )
 
     n = Keyword.get(opts, :n, 1)
@@ -39,10 +41,17 @@ defmodule Mix.Tasks.Factory.Canary do
 
     Mix.Task.run("app.start")
 
-    if Keyword.get(opts, :index, false) do
-      Mix.shell().info(render_index(entry, n, Keyword.get(opts, :arms)))
-    else
-      Mix.shell().info(Canary.render(Canary.run(entry, n, Keyword.take(opts, [:dir]))))
+    cond do
+      Keyword.get(opts, :calibrate, false) ->
+        Mix.shell().info(
+          Canary.render_calibration(Canary.calibrate(entry, n, Keyword.take(opts, [:dir])))
+        )
+
+      Keyword.get(opts, :index, false) ->
+        Mix.shell().info(render_index(entry, n, Keyword.get(opts, :arms)))
+
+      true ->
+        Mix.shell().info(Canary.render(Canary.run(entry, n, Keyword.take(opts, [:dir]))))
     end
   end
 

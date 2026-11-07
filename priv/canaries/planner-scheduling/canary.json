@@ -3,13 +3,12 @@
   "title": "Booking web app for a small hair salon",
   "goal": "I run a small hair salon with three stylists and want a web app for appointments. A customer picks a service (cut, color, styling), then a free time slot, and confirms the booking; they get a confirmation. I, the owner, open the agenda and see the day's appointments per stylist, and I can cancel one. Slots must never be double-booked. Plan it.",
   "plan_covers": [
-    "service",
-    "slot|availability|time slot",
-    "confirm",
-    "agenda|calendar|schedule",
     "double|conflict|overlap",
     "cancel",
-    "persona|customer|owner",
-    "acceptance|criteria"
+    "risk|assumption|unknown"
+  ],
+  "plan_requires": [
+    "concrete_criteria",
+    "persona_before_ui"
   ]
 }

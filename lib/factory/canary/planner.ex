@@ -11,7 +11,9 @@ defmodule Factory.Canary.Planner do
   carry a command criterion the allowlist accepts (the sensor of FAB-407.10), the task count is
   in 1..12, the dependencies point at existing tasks and have no cycle, and each
   `"plan_covers"` item of `canary.json` (alternatives separated by `|`) appears in the text of
-  the plan. The write runs inside a transaction that is rolled back, so the canary leaves
+  the plan. `"plan_requires"` switches on the stricter checks: `concrete_criteria` (a criterion
+  with a number or quoted value AND an allowlisted command in 80% of the tasks) and
+  `persona_before_ui` (a persona/journey task that every UI task depends on, transitively). The write runs inside a transaction that is rolled back, so the canary leaves
   nothing in the database (it does need the database, like any `Factory.Planner` call).
   """
 
@@ -22,6 +24,8 @@ defmodule Factory.Canary.Planner do
 
   @min_fraction 0.8
   @range 1..12
+  @persona ~r/persona|journey|user flow/
+  @ui ~r/\b(ui|screen|page|form|template|liveview|html|component|view)\b/
 
   @doc "One execution: `%{outcome, criteria: [{check text, passed?}], ...}` (shape of `Factory.Canary`)."
   @spec execute(map(), [String.t()] | :none, keyword()) :: map()
@@ -61,7 +65,8 @@ defmodule Factory.Canary.Planner do
 
       %{
         outcome: outcome,
-        criteria: checks(tasks, Map.get(spec, "plan_covers", [])),
+        criteria:
+          checks(tasks, Map.get(spec, "plan_covers", []), Map.get(spec, "plan_requires", [])),
         requested: [],
         hinted: [],
         input_tokens: 0,
@@ -74,8 +79,8 @@ defmodule Factory.Canary.Planner do
   end
 
   @doc "The checks of a plan (list of persisted tasks, preloaded) as `{text, passed?}`; `[]` fails all."
-  @spec checks([map()], [String.t()]) :: [{String.t(), boolean()}]
-  def checks(tasks, covers) do
+  @spec checks([map()], [String.t()], [String.t()]) :: [{String.t(), boolean()}]
+  def checks(tasks, covers, requires \\ []) do
     planned? = tasks != []
 
     [
@@ -85,8 +90,45 @@ defmodule Factory.Canary.Planner do
        planned? and fraction(tasks, &executable?/1) >= @min_fraction},
       {"task count within 1..12", length(tasks) in @range},
       {"dependencies exist and have no cycle", planned? and graph_ok?(tasks)}
-    ] ++ Enum.map(covers, &{"plan covers: #{&1}", planned? and covers?(tasks, &1)})
+    ] ++
+      Enum.map(covers, &{"plan covers: #{&1}", planned? and covers?(tasks, &1)}) ++
+      Enum.map(requires, &{require_text(&1), planned? and requirement?(&1, tasks)})
   end
+
+  # What a generic planner tends to skip, switched on per canary by `"plan_requires"`.
+  defp require_text("concrete_criteria"),
+    do:
+      "most tasks have a criterion with concrete data (a number or a quoted value) and a command"
+
+  defp require_text("persona_before_ui"),
+    do: "a persona/journey task exists and every UI task depends on it"
+
+  defp requirement?("concrete_criteria", tasks) do
+    fraction(tasks, fn task ->
+      Enum.any?(task.criteria, fn c ->
+        Regex.match?(~r/\d|["'`]/, c.text || "") and match?({:ok, _}, Allowlist.check(c.command))
+      end)
+    end) >= @min_fraction
+  end
+
+  defp requirement?("persona_before_ui", tasks) do
+    ui = Enum.filter(tasks, &Regex.match?(@ui, head_text(&1)))
+    personas = Enum.filter(tasks, &Regex.match?(@persona, head_text(&1)))
+    deps = Map.new(tasks, &{&1.id, Enum.map(&1.dependencies, fn d -> d.depends_on_id end)})
+
+    ui != [] and
+      Enum.any?(personas, fn p ->
+        Enum.all?(ui, &(&1.id == p.id or p.id in ancestors(&1.id, deps, [])))
+      end)
+  end
+
+  defp ancestors(id, deps, seen) do
+    Enum.reduce(Map.get(deps, id, []), seen, fn dep, acc ->
+      if dep in acc, do: acc, else: ancestors(dep, deps, [dep | acc])
+    end)
+  end
+
+  defp head_text(task), do: String.downcase(task.title <> " " <> task.goal)
 
   defp fraction(tasks, fun), do: Enum.count(tasks, fun) / length(tasks)
 

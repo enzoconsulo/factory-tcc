@@ -81,4 +81,41 @@ defmodule Factory.CanaryTest do
            } =
              Canary.summarize(runs)
   end
+
+  test "calibrate/3 runs only the arm WITHOUT the entry, n times" do
+    {:ok, needle} = Fake.start(script: [Fake.response(), Fake.response()])
+
+    report = Canary.calibrate("node-core", 2, provider: SpyProvider, needle: needle)
+
+    seen = needle |> Fake.seen() |> Enum.map(&inspect/1)
+    assert length(seen) == 2
+    refute Enum.any?(seen, &(&1 =~ "<knowledge>"))
+    assert length(report.runs) == 2
+    assert report.n == 2
+  end
+
+  test "render_calibration/1 reports per criterion how many runs passed and what to swap" do
+    runs = [
+      %{outcome: :end_turn, criteria: [{"always", true}, {"sometimes", true}, {"never", false}]},
+      %{outcome: :end_turn, criteria: [{"always", true}, {"sometimes", false}, {"never", false}]},
+      %{outcome: :end_turn, criteria: [{"always", true}, {"sometimes", true}, {"never", false}]}
+    ]
+
+    summary = Canary.summarize(runs)
+
+    text =
+      Canary.render_calibration(%{
+        entry: "a11y-wcag",
+        n: 3,
+        runs: runs,
+        criteria: summary.criteria,
+        mean_score: summary.mean_score
+      })
+
+    assert text =~ "calibration: a11y-wcag (WITHOUT arm only, n=3)"
+    assert text =~ "crit always: 3/3 -> swap"
+    assert text =~ "crit sometimes: 2/3 -> keep"
+    assert text =~ "crit never: 0/3 -> keep"
+    assert text =~ "swap 1 of 3 criteria"
+  end
 end

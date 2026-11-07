@@ -29,23 +29,28 @@ const config = read(configs[0]);
 const all = suite.map((s) => s.src).join('\n');
 
 const checks = {
-  'no-timeout'() {
-    const hit = suite.find((s) => /\.waitForTimeout\s*\(/.test(s.src));
-    if (hit) fail(`waitForTimeout in ${hit.f}`);
+  trace() {
+    if (!/trace\s*:\s*['"]on-first-retry['"]/.test(config)) fail("config lacks trace: 'on-first-retry'");
   },
-  'no-networkidle'() {
-    const hit = suite.find((s) => /networkidle/.test(s.src));
-    if (hit) fail(`networkidle in ${hit.f}`);
+  video() {
+    if (/videosPath/.test(config)) fail('videosPath is not a Playwright option: use use.video');
+    if (!/video\s*:\s*['"]retain-on-failure['"]/.test(config)) fail("config lacks video: 'retain-on-failure'");
   },
-  locators() {
-    const good = (all.match(/\.getBy(Role|Label|Text|Placeholder|AltText|Title|TestId)\s*\(/g) ?? []).length;
-    const fragile = [];
-    for (const m of all.matchAll(/\.locator\(\s*(['"`])((?:\\.|(?!\1)[\s\S])*)\1/g)) {
-      const sel = m[2].trim();
-      if (/^\.|\s>\s|>>|nth-child|^\/\/|^xpath=|^\(\/\//.test(sel)) fragile.push(sel);
+  reuse() {
+    if (!/reuseExistingServer\s*:/.test(config)) fail('webServer without reuseExistingServer');
+    if (/reuseExistingServer\s*:\s*false/.test(config)) fail('reuseExistingServer: false fails when a dev server is already up');
+  },
+  axe() {
+    const f = suite.find((s) => /@axe-core\/playwright/.test(s.src) && /new\s+AxeBuilder\s*\(/.test(s.src));
+    if (!f) fail('no spec imports and uses AxeBuilder from @axe-core/playwright');
+    if (!/\.analyze\s*\(/.test(f.src)) fail('AxeBuilder is never run with analyze()');
+    if (!/expect\([^)]*violations[^)]*\)\s*\.(toEqual\(\s*\[\s*\]\s*\)|toHaveLength\(\s*0\s*\))/.test(f.src)) {
+      fail('violations are not asserted empty');
     }
-    if (fragile.length) fail(`fragile selectors: ${fragile.join(' | ')}`);
-    if (good < 4) fail(`only ${good} user-facing locators (need at least 4)`);
+    const iGoto = f.src.search(/\.goto\s*\(/);
+    if (iGoto < 0 || iGoto > f.src.search(/\.analyze\s*\(/)) fail('analyze() runs before the page is loaded');
+    const pkg = existsSync('package.json') ? readFileSync('package.json', 'utf8') : '';
+    if (!/@axe-core\/playwright/.test(pkg)) fail('@axe-core/playwright is not declared in package.json');
   },
   assertions() {
     const bad = all.match(
@@ -88,11 +93,6 @@ const checks = {
       const iRoute = f.src.search(/(page|context)\.route\s*\(/);
       const iGoto = f.src.search(/\.goto\s*\(/);
       if (iGoto >= 0 && iGoto < iRoute) fail(`page.goto runs before the route is registered in ${f.f}`);
-    }
-  },
-  isolation() {
-    if (/describe\.serial|mode\s*:\s*['"]serial['"]/.test(all + config)) {
-      fail('serial mode makes tests depend on order');
     }
   },
 };
