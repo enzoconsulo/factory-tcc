@@ -82,14 +82,24 @@ defmodule Factory.Canary.PlannerTest do
   end
 
   test "a refused plan scores zero" do
-    {report, _} =
-      run(
-        [
+    dir = Path.expand("canary-dump-#{System.unique_integer([:positive])}", System.tmp_dir!())
+    on_exit(fn -> File.rm_rf(dir) end)
+
+    {:ok, needle} =
+      Fake.start(
+        script: [
           Fake.response(blocks: [%{type: :text, text: "no json"}]),
           Fake.response(blocks: [%{type: :text, text: "no json"}])
-        ],
-        1
+        ]
       )
+
+    {report, _} =
+      {Canary.run("node-core", 1,
+         dir: @dir,
+         needle: needle,
+         catalog: "priv/specialists",
+         invalid_dir: dir
+       ), needle}
 
     assert report.arms.with.mean_score == 0.0
   end
@@ -120,6 +130,29 @@ defmodule Factory.Canary.PlannerTest do
     body = File.read!(file)
     assert body =~ "invalid_json"
     assert body =~ "{not json"
+  end
+
+  test "a provider error (no answer at all) is dumped too, with the full reason" do
+    dir = Path.expand("canary-dump-#{System.unique_integer([:positive])}", System.tmp_dir!())
+    on_exit(fn -> File.rm_rf(dir) end)
+    {:ok, needle} = Fake.start(script: [])
+
+    err =
+      ExUnit.CaptureIO.capture_io(:stderr, fn ->
+        Canary.run("node-core", 1,
+          dir: @dir,
+          needle: needle,
+          catalog: "priv/specialists",
+          invalid_dir: dir
+        )
+      end)
+
+    files = Path.wildcard(Path.join(dir, "canary-invalid-planner-scheduling-*.txt"))
+    assert length(files) == 2
+    assert err =~ Path.basename(hd(files))
+    body = File.read!(hd(files))
+    assert body =~ "{:provider, :script_exhausted}"
+    assert body =~ "(no raw response)"
   end
 
   test "commands the allowlist refuses lower the executable-criteria check" do

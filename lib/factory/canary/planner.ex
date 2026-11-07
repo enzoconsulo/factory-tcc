@@ -27,6 +27,7 @@ defmodule Factory.Canary.Planner do
   alias Factory.Projects.Project
   alias Factory.Repo
 
+  @raw_key {__MODULE__, :raw}
   @min_fraction 0.8
   @concrete_fraction 0.6
   @range 1..12
@@ -63,12 +64,13 @@ defmodule Factory.Canary.Planner do
               case Planner.plan(
                      spec["goal"],
                      project,
-                     plan_opts ++ [on_invalid: dump_fun(spec, opts)]
+                     plan_opts ++ [on_invalid: fn raw, _reason -> Process.put(@raw_key, raw) end]
                    ) do
                 {:ok, %{tasks: tasks}} ->
                   {:planned, Repo.preload(tasks, [:areas, :criteria, :dependencies])}
 
-                {:error, _reason} ->
+                {:error, reason} ->
+                  dump_refusal(spec, opts, reason, Process.delete(@raw_key))
                   {:refused, []}
               end
 
@@ -92,28 +94,24 @@ defmodule Factory.Canary.Planner do
     end
   end
 
-  # When the plan is refused, the RAW answer and the reason go to
-  # `<dir>/canary-invalid-<id>-<timestamp>.txt` (`:invalid_dir`, default the tmp dir) and the path
-  # is printed to stderr: an invalid plan zeroes every criterion, so it must be diagnosable.
-  defp dump_fun(spec, opts) do
+  # EVERY refusal (parse, provider error, write failure) goes to
+  # `<dir>/canary-invalid-<id>-<timestamp>.txt` (`:invalid_dir`, default the tmp dir) with the
+  # full reason and, when the model answered, its RAW answer (captured by `on_invalid` in the
+  # process dictionary, since `Planner.plan/3` returns only the reason). The path is printed to
+  # stderr: a refused plan zeroes every criterion, so it must be diagnosable.
+  defp dump_refusal(spec, opts, reason, raw) do
     dir = Keyword.get(opts, :invalid_dir, System.tmp_dir!())
     id = spec["dir"] |> to_string() |> Path.basename()
+    stamp = System.os_time(:millisecond)
 
-    fn raw, reason ->
-      stamp = System.os_time(:millisecond)
+    path =
+      Path.join(dir, "canary-invalid-#{id}-#{stamp}-#{System.unique_integer([:positive])}.txt")
 
-      path =
-        Path.join(dir, "canary-invalid-#{id}-#{stamp}-#{System.unique_integer([:positive])}.txt")
-
-      reason_text = inspect(reason, limit: :infinity, printable_limit: :infinity)
-      _ = File.mkdir_p(dir)
-      _ = File.write(path, "reason: #{reason_text}
-
---- raw response ---
-#{raw}
-")
-      IO.puts(:stderr, "canary: invalid plan dumped to #{path}")
-    end
+    reason_text = inspect(reason, limit: :infinity, printable_limit: :infinity)
+    raw_text = if raw, do: "\n\n--- raw response ---\n#{raw}\n", else: "\n\n(no raw response)\n"
+    _ = File.mkdir_p(dir)
+    _ = File.write(path, "reason: #{reason_text}#{raw_text}")
+    IO.puts(:stderr, "canary: refused plan dumped to #{path}")
   end
 
   @doc "The checks of a plan (list of persisted tasks, preloaded) as `{text, passed?}`; `[]` fails all."
