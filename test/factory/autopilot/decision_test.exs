@@ -78,10 +78,16 @@ defmodule Factory.Autopilot.DecisionTest do
     end
 
     test "no round and no history: falls back to the declared default" do
-      situation = base(%{spend_cap: 20.0, total_spent: 10.0})
+      situation = base(%{spend_cap: 20.0, total_spent: 19.9})
 
       assert Decision.decide(situation) == {:stop, :budget}
-      assert Decision.budget_message(situation) =~ "estimated at US$ 11.04"
+      assert Decision.budget_message(situation) =~ "estimated at US$ 0.36"
+    end
+
+    test "a project with no history launches its first round under a 5 dollar cap" do
+      situation = base(%{spend_cap: 5.0, total_spent: 0.0, rounds_done: 0})
+
+      assert Decision.decide(situation) == :continue
     end
 
     test "money already over the cap is still the spend_cap safety net" do

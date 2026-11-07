@@ -84,7 +84,7 @@ defmodule FactoryWeb.Components.AutopilotTest do
 
       view
       |> form("#autopilot-form-#{project.id}",
-        autopilot: %{"spend_cap" => "50.0", "max_rounds" => "3"}
+        autopilot: %{"spend_cap" => "5.0", "max_rounds" => "3"}
       )
       |> render_submit()
 

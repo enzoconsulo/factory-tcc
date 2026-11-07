@@ -3,8 +3,8 @@ defmodule Factory.Autopilot.History do
   What a project has already cost, read from the recorded `usages` — the numbers
   `Factory.Budget` needs and, being pure, cannot fetch.
 
-  A generated project costs cents per task; the declared default (US$ 11.04) comes from the
-  factory's own much larger tasks. So the estimate for the next task is taken from the project's
+  A generated project costs cents per task (the declared default is US$ 0.36, the top of what was
+  measured). So the estimate for the next task is taken from the project's
   own `done` tasks whenever there are any.
   """
 
