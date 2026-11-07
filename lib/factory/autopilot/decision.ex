@@ -14,8 +14,10 @@ defmodule Factory.Autopilot.Decision do
   2. **quota hit** — the ONLY non-stop: sleep until the announced time (`nil` when unknown;
      whoever rearms picks the backoff). Checked before every stop reason below, because a
      quota hit makes the round finish nothing and would otherwise look like a stall or failure.
-  3. **no ready task** — nothing left to do; end of work, not a failure.
-  4. **replanning requested** — the planner, not the autopilot, decides the new size.
+  3. **replanning requested** — the planner, not the autopilot, decides the new size. It
+     comes BEFORE "no ready task": the task being split is already out of the queue, and
+     "nothing left to do" would hide that substitutes are about to exist.
+  4. **no ready task** — nothing left to do; end of work, not a failure.
   5. **two consecutive rounds without finishing anything** — spinning without output.
   6. **failure** — an error the round cannot absorb.
   7. **spend cap reached** (the safety net: money already spent).
@@ -123,11 +125,11 @@ defmodule Factory.Autopilot.Decision do
   # Rules 3 to 6, in order. Split from `decide/1` only to satisfy Credo's complexity limit.
   defp check_stops(situation) do
     cond do
-      not situation.ready_task? ->
-        {:stop, :no_ready_task}
-
       situation.replan_requested? ->
         {:stop, :replanning}
+
+      not situation.ready_task? ->
+        {:stop, :no_ready_task}
 
       situation.rounds_without_progress >= @stall_threshold ->
         {:stop, :stalled}

@@ -1693,6 +1693,108 @@ defmodule Factory.Queue.WorkerTest do
     end
   end
 
+  describe "the redispatch cap goes through the same decision as the exhausted cycles" do
+    alias Factory.Autopilot.Server
+
+    setup %{project: project} do
+      provider_before = Application.get_env(:factory, :provider)
+      Application.put_env(:factory, :provider, TestProvider)
+      Application.put_env(:factory, :test_mode, :respond)
+
+      dir = Path.join(System.tmp_dir!(), "worker-pilot-#{System.unique_integer([:positive])}")
+
+      {:ok, pid} =
+        Server.start_link(project_id: project.id, dir: dir, name: Server.name(project.id))
+
+      # A declared cap of 100 makes the per-task cap 30 (no `done` task yet: fraction only).
+      :sys.replace_state(pid, fn st -> %{st | enabled?: true, spend_cap: 100.0, max_rounds: 5} end)
+
+      on_exit(fn ->
+        case provider_before do
+          nil -> Application.delete_env(:factory, :provider)
+          module -> Application.put_env(:factory, :provider, module)
+        end
+
+        Application.delete_env(:factory, :test_mode)
+        Application.delete_env(:factory, :test_needle)
+        File.rm_rf(dir)
+      end)
+
+      %{pilot: pid}
+    end
+
+    defp spent!(task, cost) do
+      cycle =
+        Repo.insert!(%Cycle{task_id: task.id, number: 1, role: "builder", outcome: "end_turn"})
+
+      dispatch = Repo.insert!(%Dispatch{cycle_id: cycle.id, provider: "p", model: "m"})
+      Repo.insert!(%Usage{dispatch_id: dispatch.id, turn: 1, cost_usd: Decimal.from_float(cost)})
+    end
+
+    test "above the cap and never replanned: split into substitutes, original cancelled", %{
+      project: project
+    } do
+      {:ok, needle} = Fake.start(script: [plan_response(2)])
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{code: "T-080", status: :in_progress, attempts: 2})
+      spent!(task, 31.0)
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert Repo.get!(TaskSchema, task.id).status == :cancelled
+
+      assert ["T-080a", "T-080b"] ==
+               Repo.all(
+                 from(t in TaskSchema,
+                   where: t.replanned_from_id == ^task.id,
+                   order_by: t.code,
+                   select: t.code
+                 )
+               )
+
+      [request] = Fake.seen(needle)
+      assert inspect(request.messages) =~ "spent US$ 31.00, above the redispatch cap 30.00"
+    end
+
+    test "above the cap and already a replan: blocked with the motive, planner not asked", %{
+      project: project
+    } do
+      origin = task!(project, %{status: :cancelled})
+      {:ok, needle} = Fake.start(script: [plan_response(2)])
+      Application.put_env(:factory, :test_needle, needle)
+
+      task =
+        task!(project, %{status: :in_progress, attempts: 2, replanned_from_id: origin.id})
+
+      spent!(task, 31.0)
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert Repo.get!(TaskSchema, task.id).status == :blocked
+      assert ladder_report(task.id) =~ "spent US$ 31.00, above the redispatch cap 30.00"
+      assert Fake.seen(needle) == []
+    end
+
+    test "the pilot stops with :replanning when a task is split by spend", %{
+      project: project,
+      pilot: pilot
+    } do
+      {:ok, needle} = Fake.start(script: [plan_response(2)])
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{status: :in_progress, attempts: 2})
+      spent!(task, 31.0)
+
+      Worker.execute(task.id, :builder)
+
+      Enum.find(1..40, fn _ ->
+        Process.sleep(25)
+        Server.state(pilot).stop_reason == :replanning
+      end)
+
+      assert Server.state(pilot).stop_reason == :replanning
+    end
+  end
+
   describe "dispatch/3 — enqueue and transition in the same transaction" do
     test "a transition to a state with a role writes the task AND the job together", %{
       project: project

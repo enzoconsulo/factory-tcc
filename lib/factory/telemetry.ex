@@ -16,6 +16,7 @@ defmodule Factory.Telemetry do
     [:factory, :dispatch, :turn],
     [:factory, :dispatch, :stop],
     [:factory, :task, :transition],
+    [:factory, :task, :replan],
     [:factory, :quota, :hit],
     [:factory, :quota, :rearm]
   ]

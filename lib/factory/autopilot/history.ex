@@ -65,6 +65,18 @@ defmodule Factory.Autopilot.History do
   """
   @spec check_redispatch(Task.t()) :: Budget.decision()
   def check_redispatch(%Task{} = task) do
+    case redispatch_cap(task) do
+      nil -> :ok
+      cap -> Budget.check_task(task_spent(task.id), cap)
+    end
+  end
+
+  @doc """
+  The cap `check_redispatch/1` compares the task's spend with, or `nil` when no autopilot is
+  enabled (no declared cap, nothing to check). Public so the motive of a stop can quote it.
+  """
+  @spec redispatch_cap(Task.t()) :: float() | nil
+  def redispatch_cap(%Task{} = task) do
     case autopilot_state(task.project_id) do
       %{enabled?: true, spend_cap: cap} ->
         mean =
@@ -73,10 +85,10 @@ defmodule Factory.Autopilot.History do
             costs -> Budget.estimate_next_task(costs)
           end
 
-        Budget.check_task(task_spent(task.id), Budget.redispatch_cap(cap, mean))
+        Budget.redispatch_cap(cap, mean)
 
       _no_cap ->
-        :ok
+        nil
     end
   end
 

@@ -116,6 +116,12 @@ defmodule Factory.Autopilot.DecisionTest do
       assert Decision.decide(base(%{replan_requested?: true})) == {:stop, :replanning}
     end
 
+    test "replanning wins over an empty queue: the substitutes are about to exist" do
+      situation = base(%{ready_task?: false, replan_requested?: true})
+
+      assert Decision.decide(situation) == {:stop, :replanning}
+    end
+
     test "two consecutive rounds without finishing anything" do
       assert Decision.decide(base(%{rounds_without_progress: 2})) == {:stop, :stalled}
     end

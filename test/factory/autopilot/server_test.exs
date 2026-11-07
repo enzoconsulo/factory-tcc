@@ -594,6 +594,71 @@ defmodule Factory.Autopilot.ServerTest do
     end
   end
 
+  describe "replanning stops the autopilot until the substitutes exist (FAB-405.3)" do
+    defp announce(project, task, phase) do
+      Factory.Events.task_replan(%{task_id: task.id, project_id: project.id, phase: phase})
+    end
+
+    defp eventually(fun, tries \\ 40) do
+      cond do
+        fun.() -> :ok
+        tries == 0 -> flunk("condition never held")
+        true -> Process.sleep(25) && eventually(fun, tries - 1)
+      end
+    end
+
+    test "a replan event with the autopilot on and no round in flight stops it", %{
+      project: project,
+      directory: directory
+    } do
+      stuck = task!(project, %{status: :in_progress, code: "T-600"})
+      pid = autopilot!(project, directory)
+      {:ok, public} = Server.enable(pid, 50.0, 10)
+      assert public.enabled?
+
+      announce(project, stuck, :requested)
+
+      eventually(fn -> Server.state(pid).stop_reason == :replanning end)
+      refute Server.state(pid).enabled?
+    end
+
+    test "the stop holds while the planner is still working, and lifts when it is done", %{
+      project: project,
+      directory: directory
+    } do
+      stuck = task!(project, %{status: :in_progress, code: "T-601"})
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      announce(project, stuck, :requested)
+      eventually(fn -> Server.state(pid).stop_reason == :replanning end)
+
+      # Enabled again while the planner has not answered: stops again, for the same reason.
+      {:ok, again} = Server.enable(pid, 50.0, 10)
+      refute again.enabled?
+      assert again.stop_reason == :replanning
+
+      announce(project, stuck, :done)
+      eventually(fn -> :sys.get_state(pid).replanning == [] end)
+
+      {:ok, resumed} = Server.enable(pid, 50.0, 10)
+      assert resumed.enabled?
+    end
+
+    test "a replan of ANOTHER project does not stop this autopilot", %{
+      project: project,
+      directory: directory
+    } do
+      stuck = task!(project, %{status: :in_progress, code: "T-602"})
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+
+      Factory.Events.task_replan(%{task_id: stuck.id, project_id: -1, phase: :requested})
+      Process.sleep(100)
+
+      assert Server.state(pid).enabled?
+    end
+  end
+
   describe "wake_delay/2 — never schedules a delay <= 0" do
     test "time in the future: the delay is the real difference" do
       time = DateTime.add(DateTime.utc_now(), 10, :second)

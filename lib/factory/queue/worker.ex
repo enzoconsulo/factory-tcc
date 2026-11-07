@@ -290,7 +290,13 @@ defmodule Factory.Queue.Worker do
         :ok
 
       {:stop, reason} ->
-        _ = Transition.apply(task, :blocked)
+        # Spend is a sign of SIZE like exhausted cycles: same decision (`exhausted/3`), so a
+        # task never replanned is split instead of left to a human.
+        _ =
+          with {:ok, blocked} <- Transition.apply(task, :blocked) do
+            exhausted(blocked, budget_motive(task))
+          end
+
         Events.dispatch_stop(%{task_id: task.id, outcome: reason, turns: 0, spent_usd: 0})
         {:stop, reason}
     end
@@ -783,6 +789,14 @@ defmodule Factory.Queue.Worker do
     if task.attempts >= Ladder.max_attempts(), do: :blocked, else: :in_progress
   end
 
+  defp budget_motive(task) do
+    "spent US$ #{money(History.task_spent(task.id))}, above the redispatch cap " <>
+      money(History.redispatch_cap(task))
+  end
+
+  defp money(nil), do: "?"
+  defp money(number), do: :erlang.float_to_binary(number / 1, decimals: 2)
+
   defp exhaustion_reason, do: "exhausted the #{Ladder.max_attempts()} cycles"
 
   @doc """
@@ -804,7 +818,19 @@ defmodule Factory.Queue.Worker do
           {:replanned, [Task.t()]} | {:blocked, String.t()}
   def exhausted(%Task{} = task, reason, opts \\ []) do
     if task.replanned_from_id in [nil, ""] do
-      case replan(task, reason, Keyword.get(opts, :planner, [])) do
+      announce_replan(task, :requested)
+      before = History.task_spent(task.id)
+      result = replan(task, reason, Keyword.get(opts, :planner, []))
+      announce_replan(task, :done)
+      # The planner run is a dispatch like any other: its spend reaches the autopilot cap.
+      Events.dispatch_stop(%{
+        task_id: task.id,
+        outcome: :replanned,
+        turns: 1,
+        spent_usd: max(History.task_spent(task.id) - before, 0.0)
+      })
+
+      case result do
         {:ok, %{tasks: substitutes}} ->
           Logger.warning("queue: task #{task.code} replanned into #{length(substitutes)} tasks")
           {:replanned, substitutes}
@@ -815,6 +841,11 @@ defmodule Factory.Queue.Worker do
     else
       block(task, "#{reason}; it is already the result of a replan: once per lineage")
     end
+  end
+
+  # The autopilot listens: while a task is being split it must not keep launching rounds.
+  defp announce_replan(task, phase) do
+    Events.task_replan(%{task_id: task.id, project_id: task.project_id, phase: phase})
   end
 
   # Never raises: a crash in the planner must end as a block with a motive, not as a task

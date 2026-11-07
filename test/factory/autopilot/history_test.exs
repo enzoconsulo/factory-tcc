@@ -96,6 +96,14 @@ defmodule Factory.Autopilot.HistoryTest do
       assert History.check_redispatch(heavy) == {:stop, :task_budget}
     end
 
+    test "redispatch_cap/1 is the cap the check uses: min(fraction, 10x mean)", %{project: p} do
+      task = task!(p, :in_progress, [1.0])
+      assert History.redispatch_cap(task) == 30.0
+
+      task!(p, :done, [0.33])
+      assert_in_delta History.redispatch_cap(task), 3.3, 0.0001
+    end
+
     test "a task below 10x the mean may go again", %{project: p} do
       task!(p, :done, [0.33])
       light = task!(p, :in_progress, [1.0])

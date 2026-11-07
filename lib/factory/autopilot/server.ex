@@ -19,9 +19,17 @@ defmodule Factory.Autopilot.Server do
   `rounds_without_progress`, `in_flight_task_id`, the next decision) on the stop event of the
   task IT dispatched (`in_flight_task_id`). Outcome `:end_turn` counts as finished; a `{:wall, _}`
   outcome (quota hit before any work) does not count as a round without progress; anything
-  else does. No event carries a replanning signal yet, so `replan_requested?` is always `false`
-  from events. `round_finished/2` is the same entry point for callers that report the result
+  else does. `round_finished/2` is the same entry point for callers that report the result
   directly.
+
+  ## Replanning stops the autopilot (FAB-405.3)
+
+  A task that cannot continue is split by the planner (`Factory.Queue.Worker.exhausted/3`),
+  which announces it with `[:factory, :task, :replan]` (`phase: :requested`, then `:done`). The
+  server keeps the ids of this project tasks being split; while the list is not empty the
+  decision `replan_requested?` is true and it answers `{:stop, :replanning}` - the planner
+  decides the size, not the autopilot. With no round in flight the stop is immediate; with one,
+  it comes at the end of that round (the decision is only valid between rounds).
 
   ## Every dispatch of the project counts toward the spend cap
 
@@ -99,6 +107,7 @@ defmodule Factory.Autopilot.Server do
             stop_detail: nil,
             task_spend: %{},
             in_flight_task_id: nil,
+            replanning: [],
             wall_attempts: 0
 
   ## Public API
@@ -311,6 +320,15 @@ defmodule Factory.Autopilot.Server do
     {:noreply, evaluate_and_act(%{state | sleeping_until: nil})}
   end
 
+  # A task of this project is being split (or finished being split): see the moduledoc.
+  def handle_info(
+        {:factory, [:factory, :task, :replan], _measurements,
+         %{project_id: project_id, task_id: task_id, phase: phase}},
+        %{project_id: project_id} = state
+      ) do
+    {:noreply, track_replanning(state, task_id, phase)}
+  end
+
   def handle_info({:factory, _name, _measurements, _metadata}, state), do: {:noreply, state}
 
   def handle_info(:wake_up, state),
@@ -326,6 +344,20 @@ defmodule Factory.Autopilot.Server do
   end
 
   defp record_task_spend(state, _task_id, _metadata), do: state
+
+  defp track_replanning(state, task_id, :requested) do
+    state = %{state | replanning: Enum.uniq([task_id | state.replanning])}
+
+    if state.enabled? and is_nil(state.in_flight_task_id) and is_nil(state.sleeping_until) do
+      evaluate_and_act(state)
+    else
+      state
+    end
+  end
+
+  defp track_replanning(state, task_id, _done) do
+    %{state | replanning: List.delete(state.replanning, task_id)}
+  end
 
   defp result_from_event(metadata) do
     outcome = Map.get(metadata, :outcome)
@@ -403,7 +435,7 @@ defmodule Factory.Autopilot.Server do
       rounds_done: state.rounds_done,
       rounds_without_progress: state.rounds_without_progress,
       ready_task?: work_pending?(state.project_id),
-      replan_requested?: Map.get(result, :replan_requested?, false),
+      replan_requested?: Map.get(result, :replan_requested?, false) or state.replanning != [],
       failed?: Map.get(result, :failed?, false),
       quota: quota_now(),
       round_costs: History.done_costs_of(Map.to_list(state.task_spend)),

@@ -14,6 +14,7 @@ defmodule Factory.Events do
   | `[:factory, :dispatch, :turn]` | each loop turn | metadata `:task_id`, `:turn`; measurements `:input_tokens`, `:cache_write_tokens`, `:cache_read_tokens`, `:output_tokens`, `:cost_usd` |
   | `[:factory, :dispatch, :stop]` | the loop ends | `:task_id`, `:outcome`, `:turns`, `:spent_usd` |
   | `[:factory, :task, :transition]` | a task changes state | `:task_id`, `:from`, `:to` |
+  | `[:factory, :task, :replan]` | a task is being split by the planner (`phase: :requested`), and the attempt ended (`phase: :done`) | `:task_id`, `:project_id`, `:phase` |
   | `[:factory, :quota, :hit]` | the subscription quota is hit | `:reopens_at` |
   | `[:factory, :quota, :rearm]` | dispatching resumes after a hit | — |
 
@@ -68,6 +69,14 @@ defmodule Factory.Events do
   @doc "A task changed state. `metadata` at least: `:task_id`, `:from`, `:to`."
   @spec task_transition(map()) :: :ok
   def task_transition(metadata), do: emit([:factory, :task, :transition], %{}, metadata)
+
+  @doc """
+  Replanning of a task: `phase: :requested` right before the planner is asked, `phase: :done`
+  once it ended (substitutes written, or the task blocked). `metadata` at least: `:task_id`,
+  `:project_id`, `:phase`.
+  """
+  @spec task_replan(map()) :: :ok
+  def task_replan(metadata), do: emit([:factory, :task, :replan], %{}, metadata)
 
   @doc "The subscription quota was hit. `metadata` at least: `:reopens_at`."
   @spec quota_hit(map()) :: :ok
