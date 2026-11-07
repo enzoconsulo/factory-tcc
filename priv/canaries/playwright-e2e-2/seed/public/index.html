@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Storefront</title></head>
+<body>
+  <main>
+    <h1>Storefront</h1>
+
+    <section aria-labelledby="cat-h">
+      <h2 id="cat-h">Catalogue</h2>
+      <label>Search <input type="text" id="search"></label>
+      <ul aria-label="Catalogue" id="catalogue"></ul>
+      <p id="cart-count">Cart: 0 items</p>
+    </section>
+
+    <section aria-labelledby="co-h">
+      <h2 id="co-h">Checkout</h2>
+      <form id="checkout">
+        <label>ZIP code <input type="text" id="zip"></label>
+        <button type="submit">Place order</button>
+      </form>
+      <p role="status" id="order-msg"></p>
+    </section>
+
+    <section aria-labelledby="ship-h">
+      <h2 id="ship-h">Delivery estimate</h2>
+      <p id="ship">Loading...</p>
+    </section>
+  </main>
+  <script>
+    const items = ['Lamp', 'Lantern', 'Mug', 'Mirror', 'Notebook'];
+    let count = 0;
+    const cat = document.getElementById('catalogue');
+    function render(term) {
+      cat.innerHTML = '';
+      items.filter((p) => p.toLowerCase().includes(term.toLowerCase())).forEach((p) => {
+        const li = document.createElement('li');
+        li.append(p + ' ');
+        const b = document.createElement('button');
+        b.textContent = 'Add to cart';
+        b.setAttribute('aria-label', 'Add ' + p + ' to cart');
+        b.addEventListener('click', () => { count += 1; document.getElementById('cart-count').textContent = 'Cart: ' + count + ' items'; });
+        li.append(b);
+        cat.append(li);
+      });
+    }
+    render('');
+    document.getElementById('search').addEventListener('input', (e) => render(e.target.value));
+
+    document.getElementById('checkout').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const msg = document.getElementById('order-msg');
+      const r = await fetch('/api/order', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ zip: document.getElementById('zip').value }),
+      });
+      msg.textContent = r.ok ? 'Order placed!' : 'Please enter a valid ZIP code.';
+    });
+
+    fetch('https://shipping.example.net/api/estimate')
+      .then((r) => r.json())
+      .then((q) => { document.getElementById('ship').textContent = 'Arrives in ' + q.days + ' days'; })
+      .catch(() => { document.getElementById('ship').textContent = 'Estimate unavailable'; });
+  </script>
+</body>
+</html>
