@@ -73,6 +73,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Autopilot.History
   alias Factory.Cost.Usage, as: CostUsage
   alias Factory.Criteria
+  alias Factory.Criteria.Suite
   alias Factory.Dispatch
   alias Factory.Events
   alias Factory.Gates.Reviewer
@@ -779,6 +780,7 @@ defmodule Factory.Queue.Worker do
     results =
       task.criteria
       |> Enum.map(&%{text: &1.text, command: &1.command, checked: false, implicit: false})
+      |> Suite.append(task.project.path, detect: false)
       |> Criteria.run(task.project.path)
 
     verdict =

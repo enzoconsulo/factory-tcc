@@ -174,6 +174,19 @@ defmodule Factory.Criteria.SuiteTest do
       assert Suite.append(written, root) == written
     end
 
+    test "detect: false uses only the ci.json declaration (FAB-403.5)" do
+      guessed = project([{"pyproject.toml", ""}])
+
+      declared =
+        project([{"pyproject.toml", ""}, {"_management/ci.json", ci_json("uv run pytest")}])
+
+      assert {:error, :no_ecosystem} = Suite.command(guessed, detect: false)
+      assert Suite.append([], guessed, detect: false) == []
+
+      assert [%{command: "uv run pytest", implicit: true}] =
+               Suite.append([], declared, detect: false)
+    end
+
     test "an empty directory is not an ecosystem" do
       assert Ecosystems.detect(project([])) == nil
     end

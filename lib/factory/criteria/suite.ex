@@ -12,6 +12,9 @@ defmodule Factory.Criteria.Suite do
   2. marker-file detection (`Factory.Ecosystems`) — a guess, useful when nothing is declared;
   3. nothing — the project runs without an implicit criterion, which is not an error.
 
+  Step 2 is skippable (`detect: false`): the verifier gate uses only the declaration, because a
+  guessed command that fails would reject a delivery for a reason nobody wrote down.
+
   The criterion is appended with `implicit: true` so reports distinguish "the factory ran this"
   from "someone asked for this". If the task already declares the same command, the command key
   in `Factory.Criteria` turns the second into a mirror, so it never costs an extra run.
@@ -43,13 +46,15 @@ defmodule Factory.Criteria.Suite do
       iex> Factory.Criteria.Suite.command("path/that/does/not/exist")
       {:error, :no_ecosystem}
   """
-  @spec command(Path.t()) :: {:ok, String.t(), origin()} | {:error, :no_ecosystem}
-  def command(root) do
+  @spec command(Path.t(), keyword()) :: {:ok, String.t(), origin()} | {:error, :no_ecosystem}
+  def command(root, opts \\ []) do
     case declared(root) do
-      nil -> detected(root)
+      nil -> if Keyword.get(opts, :detect, true), do: detected(root), else: none()
       command -> {:ok, command, :declared}
     end
   end
+
+  defp none, do: {:error, :no_ecosystem}
 
   defp detected(root) do
     case Ecosystems.detect(root) do
@@ -84,9 +89,9 @@ defmodule Factory.Criteria.Suite do
   The implicit suite criterion, or `nil` when the project has no recognised ecosystem. Its text
   says where the command came from (declared file or guess).
   """
-  @spec criterion(Path.t()) :: map() | nil
-  def criterion(root) do
-    case command(root) do
+  @spec criterion(Path.t(), keyword()) :: map() | nil
+  def criterion(root, opts \\ []) do
+    case command(root, opts) do
       {:error, :no_ecosystem} ->
         nil
 
@@ -112,13 +117,15 @@ defmodule Factory.Criteria.Suite do
   come first in the report. Without a recognised ecosystem the list is returned unchanged, and
   the same holds when a criterion already declares a command listed in `includes_suite`: the
   suite will run inside it, so the implicit one would only run it twice.
+
+  Accepts `detect: false` to use only the `ci.json` declaration (see `command/2`).
   """
-  @spec append([map()], Path.t()) :: [map()]
-  def append(criteria, root) do
+  @spec append([map()], Path.t(), keyword()) :: [map()]
+  def append(criteria, root, opts \\ []) do
     if already_includes_suite?(criteria, root) do
       criteria
     else
-      case criterion(root) do
+      case criterion(root, opts) do
         nil -> criteria
         implicit -> criteria ++ [implicit]
       end

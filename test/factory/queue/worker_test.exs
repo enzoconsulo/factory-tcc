@@ -966,6 +966,72 @@ defmodule Factory.Queue.WorkerTest do
       end
     end
 
+    # FAB-403.5: the project's suite (ci.json, stage `tests`) runs in the verifier gate even
+    # though no criterion of the task asks for it.
+    defp python_like_root!(tests_command) do
+      root = git_root!()
+      write(root, "pyproject.toml", "[project]")
+
+      write(
+        root,
+        "_management/ci.json",
+        Jason.encode!(%{"stages" => [%{"name" => "tests", "command" => tests_command}]})
+      )
+
+      root
+    end
+
+    test "VERIFIER: a failing project suite REJECTS the task and hands the output to the builder" do
+      root = python_like_root!("git cat-file -t 0000000000")
+      task = task!(project_at!(root), %{status: :in_testing, attempts: 0})
+      criterion_with_command!(task, "the repo exists", "git rev-parse --git-dir")
+
+      {:ok, needle} = Fake.start(script: [Fake.response()])
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.outcome == "criterion_failed"
+      assert cycle.report =~ "[implicit]"
+      assert cycle.report =~ "git cat-file -t 0000000000"
+      assert cycle.report =~ "FAILED"
+      assert_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    test "VERIFIER: a passing project suite approves, and a suite identical to the criterion runs once" do
+      root = python_like_root!("git rev-parse --git-dir")
+      task = task!(project_at!(root), %{status: :in_testing, attempts: 0})
+      criterion_with_command!(task, "the repo exists", "git rev-parse --git-dir")
+
+      {:ok, needle} = Fake.start(script: [Fake.response()])
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_review
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.outcome == "approved"
+      assert cycle.report =~ "same command already run above"
+    end
+
+    test "VERIFIER: no `tests` stage declared means no implicit suite (no guessing from markers)" do
+      root = git_root!()
+      write(root, "pyproject.toml", "[project]")
+      task = task!(project_at!(root), %{status: :in_testing, attempts: 0})
+      criterion_with_command!(task, "the repo exists", "git rev-parse --git-dir")
+
+      {:ok, needle} = Fake.start(script: [Fake.response()])
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_review
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      refute cycle.report =~ "[implicit]"
+    end
+
     test "a failed VERIFIER with attempts: 3 -> blocked, no new builder enqueued" do
       project = generic_project!()
       task = task!(project, %{status: :in_testing, attempts: 3})

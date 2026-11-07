@@ -16,8 +16,9 @@ defmodule Factory.Criteria do
   halves add up on the same ladder. Inconclusive results get their own line below `Proof
   levels:`, because what they add is the action (who fixes what), not a level.
 
-  The implicit suite criterion (`Factory.Criteria.Suite.append/2`) is marked `[implicit]` so a
-  reader can tell "the factory ran this" from "someone asked for this".
+  The implicit suite criterion (`Factory.Criteria.Suite.append/3`, added by the worker right
+  before the verifier gate judges) is marked `[implicit]` so a reader can tell "the factory ran
+  this" from "someone asked for this".
   """
 
   alias Factory.Criteria.Allowlist
