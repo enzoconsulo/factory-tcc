@@ -31,6 +31,7 @@ defmodule Factory.Canary do
   alias Factory.Tasks.Area
   alias Factory.Tasks.Criterion
   alias Factory.Tasks.Task
+  alias Factory.Tools.CatalogEntry
   alias Factory.Tools.Command
   alias Factory.Tools.ReportResult
 
@@ -61,6 +62,38 @@ defmodule Factory.Canary do
       runs: arms,
       arms: summary,
       verdict: Verdict.decide(summary.with, summary.without)
+    }
+  end
+
+  @doc """
+  The index canary (FAB-707.18): `n` runs of each arm of `arms`, a list of
+  `{name, entries, index?}` (entries injected, and whether the `<catalog-index>` and the
+  `catalog` tool are on). Measures per run what the injection tradeoff turns on: did the agent
+  call `catalog(id)`, the input tokens (input + cache write + cache read), the cache read, the
+  estimated cost and the hidden-criteria score. Returns `%{arm_name => [run]}`; `index_summary/1`
+  averages it. SPENDS quota like `run/3`.
+  """
+  @spec run_index([{atom(), [String.t()] | :none, boolean()}], pos_integer(), keyword()) :: map()
+  def run_index(arms, n, opts \\ []) do
+    spec = load(dir(opts))
+
+    Map.new(arms, fn {name, entries, index?} ->
+      arm_opts = Keyword.put(opts, :index, if(index?, do: :default, else: :none))
+      {name, Enum.map(1..n, fn _ -> execute(spec, entries, arm_opts) end)}
+    end)
+  end
+
+  @doc "Averages the runs of one `run_index/3` arm."
+  @spec index_summary([execution()]) :: map()
+  def index_summary(runs) do
+    %{
+      runs: length(runs),
+      catalog_calls: runs |> Enum.map(&length(&1.requested)) |> Enum.sum(),
+      runs_that_asked: Enum.count(runs, &(&1.requested != [])),
+      mean_input_tokens: mean(Enum.map(runs, & &1.input_tokens)),
+      mean_cache_read: mean(Enum.map(runs, & &1.cache_read)),
+      mean_cost_usd: mean(Enum.map(runs, & &1.cost_usd)),
+      mean_score: mean(Enum.map(runs, &score/1))
     }
   end
 
@@ -126,11 +159,25 @@ defmodule Factory.Canary do
 
     try do
       _ = File.cp_r!(Path.join(spec["dir"], "seed"), root)
-      outcome = build(spec, root, entries, opts)
+      {summary, requested} = build(spec, root, entries, opts)
       _ = File.cp_r!(Path.join(spec["dir"], "hidden"), root)
 
       criteria = for c <- spec["visible"] ++ spec["hidden"], do: {c["text"], passes?(root, c)}
-      %{outcome: outcome, criteria: criteria}
+
+      %{
+        outcome: summary.outcome,
+        criteria: criteria,
+        requested: requested,
+        input_tokens:
+          Enum.sum(
+            Enum.map(
+              summary.usages,
+              &(&1.input_tokens + &1.cache_write_tokens + &1.cache_read_tokens)
+            )
+          ),
+        cache_read: Enum.sum(Enum.map(summary.usages, & &1.cache_read_tokens)),
+        cost_usd: summary.spent_usd
+      }
     after
       File.rm_rf(root)
     end
@@ -156,6 +203,7 @@ defmodule Factory.Canary do
       memory: false,
       profile: :none,
       gap: :none,
+      index: Keyword.get(opts, :index, :none),
       directory: Keyword.get(opts, :catalog, "priv/specialists")
     ]
 
@@ -163,7 +211,16 @@ defmodule Factory.Canary do
       Dispatch.build(task, :builder, Worker.doctrine_for(task, :builder), dispatch_opts)
 
     {:ok, collector} = ReportResult.start_collector()
-    {:ok, tools} = AgentTools.build("builder", root, task.areas, collector)
+    {:ok, log} = CatalogEntry.start_log()
+
+    {:ok, tools} =
+      AgentTools.build("builder", root, task.areas, collector,
+        catalog_log: log,
+        directory: Keyword.get(opts, :catalog, "priv/specialists")
+      )
+
+    # Without the index the agent is not told the tool exists: it is not offered either.
+    tools = if dispatch_opts[:index] == :none, do: Map.delete(tools, "catalog"), else: tools
 
     {:ok, summary} =
       Loop.run(
@@ -178,7 +235,9 @@ defmodule Factory.Canary do
         ] ++ Keyword.take(opts, [:provider, :needle])
       )
 
-    summary.outcome
+    requested = CatalogEntry.requested(log)
+    CatalogEntry.stop_log(log)
+    {summary, requested}
   end
 
   defp passes?(root, %{"command" => command}) do

@@ -8,6 +8,8 @@ defmodule Factory.Agents.Tools do
 
   The closures capture `root` and the task `areas` at build time. `write` and `edit` refuse
   any path outside the task areas (the rule itself lives in `Factory.Tools.Files`).
+  `catalog` is read-only and goes to every role, the gates included; `opts[:catalog_log]`
+  (`Factory.Tools.CatalogEntry.start_log/0`) records which ids the agent asked for.
   `report_result` captures a collector (`Factory.Tools.ReportResult.start_collector/0`)
   instead: the caller reads `ReportResult.reports/1` from the same collector after the loop
   ends, and persists it together with the cycle.
@@ -21,6 +23,7 @@ defmodule Factory.Agents.Tools do
 
   alias Factory.Tasks.Area
   alias Factory.Tools.Catalog
+  alias Factory.Tools.CatalogEntry
   alias Factory.Tools.Command
   alias Factory.Tools.Files
   alias Factory.Tools.Guards
@@ -36,28 +39,28 @@ defmodule Factory.Agents.Tools do
   returns `{:error, :unknown_role}`, never an empty map: an agent with no tools would run
   silently until it hit the turn cap.
   """
-  @spec build(String.t(), Path.t(), [Area.t()], pid()) ::
+  @spec build(String.t(), Path.t(), [Area.t()], pid(), keyword()) ::
           {:ok, %{String.t() => tool()}} | {:error, :unknown_role}
-  def build(role, root, areas, collector) do
+  def build(role, root, areas, collector, opts \\ []) do
     with {:ok, role_tools} <- Catalog.for_role(role) do
       map =
         role_tools
         |> Map.keys()
-        |> Map.new(&{&1, build_tool(&1, root, areas, collector)})
+        |> Map.new(&{&1, build_tool(&1, root, areas, collector, opts)})
 
       {:ok, map}
     end
   end
 
-  defp build_tool("read", root, _areas, _collector) do
+  defp build_tool("read", root, _areas, _collector, _opts) do
     fn args, _root -> Files.read(root, fetch(args, "path")) end
   end
 
-  defp build_tool("list", root, _areas, _collector) do
+  defp build_tool("list", root, _areas, _collector, _opts) do
     fn args, _root -> Files.list(root, fetch(args, "pattern", "**/*")) end
   end
 
-  defp build_tool("search", root, _areas, _collector) do
+  defp build_tool("search", root, _areas, _collector, _opts) do
     fn args, _root ->
       opts = [
         pattern: fetch(args, "pattern", "**/*"),
@@ -68,7 +71,7 @@ defmodule Factory.Agents.Tools do
     end
   end
 
-  defp build_tool("write", root, areas, _collector) do
+  defp build_tool("write", root, areas, _collector, _opts) do
     fn args, _root ->
       Files.write(
         root,
@@ -79,7 +82,7 @@ defmodule Factory.Agents.Tools do
     end
   end
 
-  defp build_tool("edit", root, areas, _collector) do
+  defp build_tool("edit", root, areas, _collector, _opts) do
     fn args, _root ->
       Files.edit(
         root,
@@ -91,7 +94,13 @@ defmodule Factory.Agents.Tools do
     end
   end
 
-  defp build_tool("run", root, _areas, _collector) do
+  defp build_tool("catalog", _root, _areas, _collector, opts) do
+    log = Keyword.get(opts, :catalog_log)
+    catalog_opts = Keyword.take(opts, [:directory])
+    fn args, _root -> CatalogEntry.fetch(fetch(args, "id"), log, catalog_opts) end
+  end
+
+  defp build_tool("run", root, _areas, _collector, _opts) do
     fn args, _root ->
       program = fetch(args, "program")
       argv = fetch(args, "args", [])
@@ -103,7 +112,7 @@ defmodule Factory.Agents.Tools do
     end
   end
 
-  defp build_tool("report_result", _root, _areas, collector) do
+  defp build_tool("report_result", _root, _areas, collector, _opts) do
     fn args, _root -> ReportResult.append(collector, args) end
   end
 

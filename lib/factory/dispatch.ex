@@ -26,6 +26,14 @@ defmodule Factory.Dispatch do
   `opts[:entries]` overrides: `:none` injects nothing, a list of ids injects exactly those.
   `entries/2` returns only the ids, for the dispatch record.
 
+  ## The catalog index (FAB-707.18)
+
+  Besides the injected entries, the doctrine band carries a `<catalog-index>` block: id plus one
+  line for every active entry, ordered by id (`Factory.Catalog.summaries/1`), BEFORE the
+  per-project blocks so the same bytes sit at the head of every prefix. The agent reads an
+  entry body on demand with the read-only `catalog(id)` tool (`Factory.Tools.CatalogEntry`).
+  `opts[:index]: :none` leaves the block out.
+
   ## The project profile goes BEFORE the knowledge block (FAB-707.14)
 
   `Factory.Profile.derive/1` reads, by code and with no model, the real stack, proof command and
@@ -154,8 +162,28 @@ defmodule Factory.Dispatch do
     role
     |> Resolution.resolve(reference, active)
     |> Resolution.doctrine(role_text)
+    |> append_block(index_block(opts))
     |> append_block(profile_block(task, opts))
     |> append_block(knowledge_block(project_ids, opts))
+  end
+
+  # The catalog index: one line per active entry, ordered by id, identical bytes for the same
+  # catalog directory. It goes BEFORE the per-project blocks so the stable part of the cached
+  # prefix is as long as possible. `opts[:index]: :none` disables it.
+  defp index_block(opts) do
+    with :default <- Keyword.get(opts, :index, :default),
+         [_ | _] = summaries <- Factory.Catalog.summaries(opts) do
+      lines = Enum.map(summaries, fn {id, summary} -> "- `#{id}`: #{summary}" end)
+
+      header =
+        "Specialist notes you can read on demand: call the `catalog` tool with an id to get " <>
+          "the entry body. Entries already injected into this prompt need not be requested. " <>
+          "Request one only when the task needs it."
+
+      Enum.join(["<catalog-index>", header] ++ lines ++ ["</catalog-index>"], "\n")
+    else
+      _ -> nil
+    end
   end
 
   defp profile_block(task, opts) do

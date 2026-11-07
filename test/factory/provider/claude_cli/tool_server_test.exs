@@ -6,6 +6,7 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
   alias Factory.Provider.ClaudeCLI.ToolServer
   alias Factory.Provider.Request
   alias Factory.Provider.Response
+  alias Factory.Tools.CatalogEntry
   alias Factory.Tools.Confinement
   alias Factory.Tools.Files
   alias Factory.Tools.ReportResult
@@ -155,6 +156,31 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
       assert text =~ "outside_confinement"
       refute File.exists?(Path.join(base, "outside.txt"))
       assert [%{name: "write", error: true}] = ToolServer.calls(session)
+    end
+
+    test "catalog is served when bound: a body for a real id, an error for an unknown one", %{
+      root: root
+    } do
+      {:ok, session} =
+        ToolServer.open(
+          root: root,
+          tools: %{
+            "catalog" => fn args, _ -> CatalogEntry.fetch(args["id"], nil) end
+          }
+        )
+
+      on_exit(fn -> ToolServer.close(session) end)
+
+      assert %{"isError" => false, "content" => [%{"text" => text}]} =
+               call(session, "catalog", %{"id" => "node-core"})
+
+      assert text == Factory.Catalog.get("node-core").body
+
+      assert %{"isError" => true, "content" => [%{"text" => refusal}]} =
+               call(session, "catalog", %{"id" => "nope"})
+
+      assert refusal =~ "Valid ids"
+      assert "mcp__factory__catalog" in ToolServer.cli_names(session)
     end
 
     test "a tool not served (the shell) is an error result, not a crash", %{session: session} do

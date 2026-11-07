@@ -16,6 +16,9 @@ defmodule Factory.Catalog do
   @min_words 200
   @max_words 450
 
+  # A row of the INDEX.md table: id and the "when to use" cell.
+  @row_in_table ~r/^\|\s*`([a-z0-9-]+)`\s*\|([^|\r\n]*)\|/m
+
   @typedoc "One catalog entry, already read from disk."
   @type entry :: %{
           id: String.t(),
@@ -60,6 +63,40 @@ defmodule Factory.Catalog do
   @doc "Is the entry retired (`retired: yes` in the frontmatter)? Selection never injects it."
   @spec retired?(entry()) :: boolean()
   def retired?(entry), do: Map.get(entry.fields, "retired") == "yes"
+
+  @doc """
+  One line per ACTIVE (non-retired) entry for the dispatch index: `{id, summary}`, ordered by id.
+  The summary is the "when to use" cell of the entry's row in `INDEX.md`; an entry with no row
+  falls back to its labels. Pure and deterministic: the same directory yields the same list.
+  """
+  @spec summaries(keyword()) :: [{String.t(), String.t()}]
+  def summaries(opts \\ []) do
+    rows = index_rows(opts)
+
+    opts
+    |> list()
+    |> Enum.reject(&retired?/1)
+    |> Enum.map(fn entry -> {entry.id, Map.get(rows, entry.id) || fallback_summary(entry)} end)
+  end
+
+  defp fallback_summary(entry) do
+    case labels(entry) do
+      [] -> "catalog entry"
+      labels -> "for: " <> Enum.join(labels, ", ")
+    end
+  end
+
+  defp index_rows(opts) do
+    case File.read(Path.join(directory(opts), @index_file)) do
+      {:ok, content} ->
+        @row_in_table
+        |> Regex.scan(content)
+        |> Map.new(fn [_all, id, summary] -> {id, String.trim(summary)} end)
+
+      {:error, _reason} ->
+        %{}
+    end
+  end
 
   @doc """
   The problems of ONE entry: a required field missing or empty, a `version` that is not an

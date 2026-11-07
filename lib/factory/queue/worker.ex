@@ -94,6 +94,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Tasks.Transition
   alias Factory.Team
   alias Factory.Team.Resolution
+  alias Factory.Tools.CatalogEntry
   alias Factory.Tools.ReportResult
   alias Factory.Tracks
 
@@ -438,6 +439,7 @@ defmodule Factory.Queue.Worker do
     # In-memory collector for `report_result` calls: the `cycles` row only exists at the END
     # of the dispatch. It lives and dies with this dispatch.
     {:ok, collector} = ReportResult.start_collector()
+    {:ok, catalog_log} = CatalogEntry.start_log()
 
     function = fn ->
       result =
@@ -448,7 +450,7 @@ defmodule Factory.Queue.Worker do
           role: Atom.to_string(role),
           messages: messages,
           max_turns: plan.max_turns,
-          tools: tools_for(task, role, collector),
+          tools: tools_for(task, role, collector, catalog_log),
           run_prefixes: Criteria.rehearsable_commands(task.criteria)
         )
 
@@ -461,13 +463,18 @@ defmodule Factory.Queue.Worker do
 
     result =
       receive do
-        {^ref, :finished, {:ok, summary}} -> {:finished, attach_reports(summary, collector)}
-        {^ref, :dead, reason} -> {:dead, reason}
+        {^ref, :finished, {:ok, summary}} ->
+          summary = Map.put(summary, :requested_entries, CatalogEntry.requested(catalog_log))
+          {:finished, attach_reports(summary, collector)}
+
+        {^ref, :dead, reason} ->
+          {:dead, reason}
       after
         @agent_wait -> {:dead, :no_response}
       end
 
     ReportResult.stop_collector(collector)
+    CatalogEntry.stop_log(catalog_log)
     result
   end
 
@@ -487,13 +494,14 @@ defmodule Factory.Queue.Worker do
   end
 
   # `role in @roles` is always known to the catalog, so `{:ok, _}` is an assertion.
-  defp tools_for(task, role, collector) do
+  defp tools_for(task, role, collector, catalog_log) do
     {:ok, tools} =
       AgentTools.build(
         Atom.to_string(role),
         task.project.path,
         task.areas,
-        collector
+        collector,
+        catalog_log: catalog_log
       )
 
     tools
@@ -556,6 +564,7 @@ defmodule Factory.Queue.Worker do
         turns: summary.turns,
         outcome: outcome,
         injected_entries: Dispatch.entries(task),
+        requested_entries: Map.get(summary, :requested_entries, []),
         started_at: started_at,
         finished_at: DateTime.utc_now()
       },

@@ -66,6 +66,13 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
       schema: %{"text" => "string", "pattern" => "string", "limit" => "integer"},
       required: ["text"]
     },
+    "catalog" => %{
+      description:
+        "Returns the body of ONE catalog entry announced in the <catalog-index> of the " <>
+          "prompt, by `id`. Has no side effects; an unknown id is refused with the valid ids.",
+      schema: %{"id" => "string"},
+      required: ["id"]
+    },
     "write" => %{
       description: "Writes a whole project file, creating missing directories.",
       schema: %{"path" => "string", "content" => "string"},

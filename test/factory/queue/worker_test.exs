@@ -569,6 +569,33 @@ defmodule Factory.Queue.WorkerTest do
       assert dispatch.injected_entries == ["elixir-phoenix"]
     end
 
+    test "a finished dispatch records apart the entries the AGENT asked for", %{project: project} do
+      task = task!(project, %{status: :ready})
+
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(
+              blocks: [
+                %{type: :tool_use, id: "1", name: "catalog", arguments: %{"id" => "node-core"}},
+                %{type: :tool_use, id: "2", name: "catalog", arguments: %{"id" => "no-such"}}
+              ],
+              stop_reason: :tool_use
+            ),
+            Fake.response()
+          ]
+        )
+
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert dispatch = Repo.get_by(Dispatch, cycle_id: cycle.id)
+      assert dispatch.requested_entries == ["node-core"]
+      assert dispatch.injected_entries == []
+    end
+
     test "wires the REAL tools: a 'write' request really writes to disk",
          %{project: _project} do
       root =

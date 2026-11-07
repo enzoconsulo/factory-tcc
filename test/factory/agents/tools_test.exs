@@ -21,14 +21,14 @@ defmodule Factory.Agents.ToolsTest do
   end
 
   describe "build/4 — known role" do
-    test "for the builder, returns the seven catalog tools (with report_result)",
+    test "for the builder, returns the eight catalog tools (with report_result)",
          %{root: root, collector: collector} do
       assert {:ok, tools} = Tools.build("builder", root, [], collector)
 
       {:ok, expected} = Catalog.for_role("builder")
 
       assert Map.keys(tools) |> Enum.sort() == Map.keys(expected) |> Enum.sort()
-      assert map_size(expected) == 7
+      assert map_size(expected) == 8
       assert Map.has_key?(tools, "report_result")
 
       for {_name, function} <- tools do

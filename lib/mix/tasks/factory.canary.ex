@@ -19,7 +19,7 @@ defmodule Mix.Tasks.Factory.Canary do
 
   @impl Mix.Task
   def run(args) do
-    {opts, rest} = OptionParser.parse!(args, strict: [n: :integer])
+    {opts, rest} = OptionParser.parse!(args, strict: [n: :integer, index: :boolean])
     n = Keyword.get(opts, :n, 1)
 
     entry =
@@ -32,6 +32,30 @@ defmodule Mix.Tasks.Factory.Canary do
     if n < 1, do: Mix.raise("--n must be at least 1")
 
     Mix.Task.run("app.start")
-    Mix.shell().info(Canary.render(Canary.run(entry, n)))
+
+    if Keyword.get(opts, :index, false) do
+      Mix.shell().info(render_index(entry, n))
+    else
+      Mix.shell().info(Canary.render(Canary.run(entry, n)))
+    end
+  end
+
+  # FAB-707.18: the arms are the index tradeoff, not the entry's value.
+  #   index          the entry is injected AND the index + `catalog` tool are on (new design)
+  #   no_index       the entry is injected, no index, no tool (what ran before)
+  #   index_only     nothing injected; the index and the tool are all the agent has
+  defp render_index(entry, n) do
+    arms = [{:index, [entry], true}, {:no_index, [entry], false}, {:index_only, :none, true}]
+
+    arms
+    |> Canary.run_index(n)
+    |> Enum.sort_by(fn {name, _} -> name end)
+    |> Enum.map_join("\n", fn {name, runs} ->
+      s = Canary.index_summary(runs)
+
+      "#{name}: runs=#{s.runs} asked=#{s.runs_that_asked} catalog_calls=#{s.catalog_calls} " <>
+        "input_tokens=#{round(s.mean_input_tokens)} cache_read=#{round(s.mean_cache_read)} " <>
+        "score=#{Float.round(s.mean_score, 2)} cost_usd=#{Float.round(s.mean_cost_usd, 3)}"
+    end)
   end
 end
