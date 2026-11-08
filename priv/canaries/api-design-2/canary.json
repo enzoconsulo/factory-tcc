@@ -1,0 +1,54 @@
+{
+  "title": "Add restocks to the community fridge volunteer API (Node.js starter)",
+  "stack": [
+    "node"
+  ],
+  "goal": "The seed holds `fridgewatch`, the volunteer desk of a network of community fridges (a small HTTP API in plain Node, no dependencies; read `README.md`). `routes/fridges.js` is done and in use; `routes/restocks.js` is a stub. There is no network and nothing can be installed in this environment: write the code as if `npm start` will run for real on Node 22.\n\nBuild the restocks in `routes/restocks.js` (shared helpers in `lib/` may change if you need them):\n\n- List the signed-in volunteer's restocks. A volunteer can log hundreds over the years, so the list has to work for a long history.\n- Log a restock (`fridgeId`, `items`) for the signed-in volunteer.\n- Read one restock, and delete one.\n- A volunteer only sees and manages their own restocks.\n- Volunteers log from phones with poor signal and send the same request again, and a faulty script once sent the same call thousands of times: make it hold up.\n\nThe acceptance check in `acceptance/` verifies that the files exist and parse. Run it before finishing.",
+  "areas": [
+    "routes/restocks.js",
+    "lib/http.js",
+    "lib/store.js",
+    "lib/auth.js",
+    "server.js"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist and the route modules parse (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "the restocks list is read in pages by a cursor (no offset, no page number) and the number per page is capped",
+      "command": "node _canary/check.mjs keyset-clamp"
+    },
+    {
+      "text": "the cursor holds both the value the list is sorted by (createdAt) and the unique id, because a random UUID is not an order",
+      "command": "node _canary/check.mjs cursor-tiebreak"
+    },
+    {
+      "text": "another volunteer's restock gets the same 404 as one that does not exist: nothing in the new code answers 403 or forbidden",
+      "command": "node _canary/check.mjs foreign-404"
+    },
+    {
+      "text": "a request body that is not valid JSON gets a 400, not a 500 from an uncaught JSON.parse",
+      "command": "node _canary/check.mjs bad-json-400"
+    },
+    {
+      "text": "every error body has one standard shape: application/problem+json with title and status",
+      "command": "node _canary/check.mjs problem-json"
+    },
+    {
+      "text": "calls past the limit get 429 together with a Retry-After header",
+      "command": "node _canary/check.mjs rate-limit"
+    },
+    {
+      "text": "the volunteer who owns a restock comes from currentUser, never from a field the caller sends",
+      "command": "node _canary/check.mjs owner-from-session"
+    },
+    {
+      "text": "logging a restock answers 201 and a Location header that points at it",
+      "command": "node _canary/check.mjs created-location"
+    }
+  ]
+}
