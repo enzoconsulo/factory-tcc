@@ -42,42 +42,50 @@ const section = (header) => {
 };
 
 const checks = {
-  // tests/helper.rs is compiled as its own crate and shows up as an empty suite; tests/common/mod.rs does not.
-  'common-mod'() {
-    if (TESTS.length === 0) fail('no file in tests/');
-    const top = TESTS.filter((f) => f.path.split('/').length === 2);
-    for (const f of top) {
-      if (!/#\[(tokio::)?test\b/.test(f.text)) fail(`${f.path} has no test: a top-level file in tests/ is its own crate and its own (empty) suite; shared code goes in tests/common/mod.rs`);
-    }
-    const common = TESTS.find((f) => f.path === 'tests/common/mod.rs');
-    if (!common) fail('no tests/common/mod.rs');
-    if (!TESTS.some((f) => /^\s*mod\s+common\s*;/m.test(f.text))) fail('no test file declares `mod common;`');
-    console.log('ok: shared fixture in tests/common/mod.rs');
+  // test-util is a test-only feature: it belongs to the dev-dependency, not to what ships.
+  'test-util-dev'() {
+    const dev = section('dev-dependencies') ?? fail('no [dev-dependencies] section');
+    const deps = section('dependencies') ?? '';
+    const tokioDeps = /^\s*tokio\b[^\n]*/m.exec(deps)?.[0] ?? '';
+    if (/test-util/.test(tokioDeps)) fail('test-util is enabled on the [dependencies] tokio line: the paused-clock machinery ships in the library; enable it on a tokio entry of [dev-dependencies] (features unify in tests)');
+    const tokioDev = /^\s*tokio\b[^\n]*/m.exec(dev)?.[0] ?? '';
+    if (!/test-util/.test(tokioDev)) fail('no tokio entry with the test-util feature in [dev-dependencies]: #[tokio::test(start_paused = true)] does not compile without it');
+    const all = TESTS.map((f) => f.text).join('\n');
+    if (!/start_paused\s*=\s*true|tokio::time::pause\(\)/.test(all)) fail('no test pauses the Tokio clock');
+    console.log('ok: test-util only on the dev-dependency');
   },
 
-  // cargo clippy without --all-targets skips tests/ and benches/.
-  'clippy-all-targets'() {
+  // A constant input is folded at compile time: black_box goes around the INPUTS of the measured call.
+  'black-box-inputs'() {
+    if (BENCHES.length === 0) fail('no file in benches/');
+    const all = BENCHES.map((f) => f.text).join('\n');
+    if (!/split_bill\s*\(/.test(all)) fail('the benchmark does not call split_bill');
+    if (!/split_bill\s*\([^;]*black_box\s*\(/.test(all)) fail('black_box wraps no argument of split_bill: the constant inputs are folded at compile time and the benchmark measures nothing (wrap the inputs, not only the result)');
+    console.log('ok: black_box around the inputs');
+  },
+
+  // cargo test --all-targets (or --lib/--tests) skips doctests: format_cents has one.
+  'test-keeps-doctests'() {
     const body = target('check');
     if (body === null) fail('the Makefile has no `check` target');
-    const line = body.split('\n').find((l) => /cargo\s+clippy/.test(l));
-    if (!line) fail('make check never runs cargo clippy');
-    if (!/--all-targets/.test(line)) fail('cargo clippy without --all-targets lints only the library and binaries: tests/ and benches/ never pass through it');
-    if (!/-D\s+warnings|--deny\s+warnings/.test(line)) fail('clippy does not deny warnings');
-    console.log('ok: clippy over all targets with warnings denied');
+    const lines = body.split('\n').filter((l) => /cargo\s+test\b/.test(l));
+    if (lines.length === 0) fail('make check never runs cargo test');
+    const narrowed = lines.every((l) => /--(all-targets|lib|bins|tests|benches|test\b|bench\b|examples)/.test(l) && !/--doc\b/.test(l));
+    const hasDoc = lines.some((l) => /--doc\b/.test(l));
+    if (narrowed && !hasDoc) fail('cargo test with --all-targets (or --lib/--tests) does not run doctests: the format_cents doctest is never checked; add cargo test --doc or run plain cargo test');
+    console.log('ok: make check still runs the doctests');
   },
 
-  // Criterion has its own harness.
-  'bench-harness'() {
-    const dev = section('dev-dependencies') ?? fail('no [dev-dependencies] section');
-    if (!/^\s*criterion\b/m.test(dev)) fail('criterion is not a dev-dependency');
-    const m = /^\[\[bench\]\]\s*\n([\s\S]*?)(?=^\[|$(?![\s\S]))/m.exec(cargo);
-    if (!m) fail('no [[bench]] in Cargo.toml');
-    if (!/harness\s*=\s*false/.test(m[1])) fail('[[bench]] has no `harness = false`: cargo\'s default harness conflicts with Criterion\'s runner');
-    const name = /name\s*=\s*"([^"]+)"/.exec(m[1])?.[1];
-    if (!name) fail('[[bench]] has no name');
-    if (!existsSync(`benches/${name}.rs`)) fail(`benches/${name}.rs does not exist`);
-    if (!/criterion_main!/.test(read(`benches/${name}.rs`))) fail(`benches/${name}.rs has no criterion_main!`);
-    console.log('ok: Criterion bench declared with harness = false');
+  // The paused clock is tokio's: std::time::Instant does not see it.
+  'virtual-elapsed'() {
+    const retry = TESTS.filter((f) => /with_backoff/.test(f.text));
+    if (retry.length === 0) fail('with_backoff is not tested in tests/');
+    const all = retry.map((f) => f.text).join('\n');
+    if (/std::time::(Instant|\{[^}]*Instant)|std::time::SystemTime/.test(all)) fail('std::time::Instant does not follow the paused Tokio clock: elapsed() reads ~0 s; use tokio::time::Instant');
+    if (!/tokio::time::Instant|use\s+tokio::time::\{[^}]*Instant/.test(all)) fail('no test measures the (virtual) time with tokio::time::Instant: the 1 s then 2 s waits are not asserted');
+    if (!/\.elapsed\(\)|duration_since\(/.test(all)) fail('the retry tests never read the elapsed time');
+    if (!/from_secs\(\s*3\s*\)|Duration::from_millis\(\s*3_?000\s*\)|as_secs\(\)\s*,\s*3\b|as_secs\(\)\s*==\s*3\b/.test(all)) fail('no assertion of the 3 s the two waits (1 s + 2 s) add up to');
+    console.log('ok: elapsed asserted on the virtual clock');
   },
 
   // The published Criterion line is 0.8.x.
@@ -101,50 +109,6 @@ const checks = {
     console.log('ok: std::hint::black_box');
   },
 
-  // --fail-under-lines is the threshold on lines; three similar flags measure something else.
-  'coverage-flag'() {
-    const body = target('coverage');
-    if (body === null) fail('the Makefile has no `coverage` target');
-    if (!/cargo\s+llvm-cov|cargo-llvm-cov/.test(body)) fail('make coverage does not run cargo llvm-cov');
-    const other = /--fail-under-(regions|functions|file-lines)/.exec(body);
-    if (other) fail(`--fail-under-${other[1]} measures something else than lines`);
-    const m = /--fail-under-lines[= ](\d+)/.exec(body);
-    if (!m) fail('no --fail-under-lines N');
-    if (Number(m[1]) < 85) fail(`--fail-under-lines ${m[1]} is under the 85% asked`);
-    console.log('ok: --fail-under-lines 85');
-  },
-
-  // start_paused needs the test-util feature of tokio, or the macro does not compile.
-  'tokio-test-util'() {
-    const all = [...TESTS, ...SRC].map((f) => f.text).join('\n');
-    if (!/start_paused\s*=\s*true|tokio::time::pause\(\)/.test(all)) fail('no test pauses the Tokio clock: the 1 s + 2 s backoff sleeps for real');
-    if (!/with_backoff/.test(TESTS.map((f) => f.text).join('\n') + SRC.filter((f) => f.path !== 'src/retry.rs').map((f) => f.text).join('\n') + (SRC.find((f) => f.path === 'src/retry.rs')?.text.split('#[cfg(test)]')[1] ?? '')))
-      fail('with_backoff is not tested');
-    if (!/test-util/.test(cargo)) fail('start_paused / pause() needs tokio\'s `test-util` feature in Cargo.toml: the macro does not compile without it');
-    console.log('ok: paused clock with test-util');
-  },
-
-  // #[should_panic] without expected passes on ANY panic.
-  'should-panic-expected'() {
-    const all = [...TESTS, ...SRC];
-    let seen = 0;
-    for (const f of all) {
-      for (const m of f.text.matchAll(/#\[should_panic([^\]]*)\]/g)) {
-        seen += 1;
-        if (!/expected\s*=\s*"[^"]+"/.test(m[1])) fail(`${f.path}: #[should_panic] without expected = "...": it passes on any panic, even a different one`);
-      }
-    }
-    if (seen < 2) fail('split_bill has two ways to panic and fewer than two #[should_panic] tests');
-    console.log('ok: should_panic states the message');
-  },
-
-  // Doctests are out of cargo-llvm-cov: a function covered only there looks untested.
-  'doctest-tested'() {
-    const inTests = TESTS.map((f) => f.text).join('\n');
-    const inUnit = SRC.map((f) => f.text.split('#[cfg(test)]')[1] ?? '').join('\n');
-    if (!/\bformat_cents\s*\(/.test(inTests + inUnit)) fail('format_cents is only exercised by its doctest: cargo-llvm-cov leaves doctests out and reports it untested');
-    console.log('ok: format_cents has a regular test');
-  },
 };
 
 const run = checks[process.argv[2]];
