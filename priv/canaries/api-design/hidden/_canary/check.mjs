@@ -53,7 +53,12 @@ const checks = {
 
   // Another member's booking answers 404, the same as a missing one: 403 tells which ids exist.
   'foreign-404'() {
-    if (/\b403\b|forbidden/i.test(all)) fail('a 403 / forbidden answer outside rooms.js: another member\'s booking must look exactly like a missing one (404)');
+    // Judge what the code answers, not what it mentions: a status-title table ({ 403: 'Forbidden' }),
+    // a "not 403" comment (stripped above) or a message text are not an answer. A 403 given as an
+    // argument or assigned to a status is, and so is a call to a forbidden(...) helper.
+    const noText = all.replace(/(['"`])(?:(?!\1)[^\\\n]|\\.)*\1/g, "''");
+    const answers403 = /[(,=]\s*403\b(?!\s*:)|\bstatus(?:Code)?\s*[:=]\s*403\b|\bforbidden\s*\(/i.exec(noText);
+    if (answers403) fail(`a 403 answer outside rooms.js (${answers403[0].trim()}): another member's booking must look exactly like a missing one (404)`);
     if (!/\b404\b/.test(bookings.text)) fail('the bookings routes never answer 404');
     console.log('ok: no 403, a 404 for foreign bookings');
   },
