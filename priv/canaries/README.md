@@ -35,6 +35,7 @@ same entry is chosen with `--dir`.
 | `api-design` | `api-design` | room desk HTTP API in plain Node (bookings to build beside a legacy rooms module that pages by offset, answers 403 for another owner, reads the owner from the query and sends `{error}` bodies; `readJson` throws on a bad body) |
 | `web-security-owasp` | `web-security-owasp` | garden club members site in plain Node (sign-in, member pages at `/members/<id>` with bio and avatar upload over legacy helpers: a salted SHA, `Math.random` session ids, a cookie with `HttpOnly` only, an upload that writes the client file name, a page helper that writes its title raw, a 500 handler that prints the stack; checks the entry teaches and a plain builder tends to miss: SameSite=Lax for links from e-mails, writes to the session member, 404 not 403, escaped names and titles, no stack in a response, nosniff, frame-ancestors and HSTS, a login log without secrets) |
 | `design-system` | `design-system` | plant swap board in HTML and CSS (a dark theme and a badge over a palette of primitives used straight from the components, with literal colours left in them) |
+| `design-system` | `design-system-2` (`--dir`) | community kitchen shift page in HTML and CSS (a dark theme and a sign-up label to add over a palette of slate, blue and orange steps used straight from the components, with literal colours left in them; the same behaviours as the plant swap board, different domain, names and check wording) |
 | `postgres-performance` | `postgres-performance` | pottery studio on Node and PostgreSQL (a 30-million-row `pieces` table written to all day: a required member with backfill, firing slots with foreign keys, an offset-paged legacy list to replace by a keyset, a kiln queue with a slow SMS call, a board that loops one query per member, a migration runner that wraps every file in a transaction) |
 | `expo-react-native` | `expo-react-native` | bike repair co-op app in Expo Router (a legacy home screen and a reused row in `src/app` with `SafeAreaView`, literal colours, `Platform.OS` and `Dimensions.get`; a `getJson` that never reads `response.ok`; a token kept in AsyncStorage; sign-in, list, detail and a form to build; seven hidden checks on the items a plain builder tends to miss: removed core modules and safe area, routes only in `src/app`, `process.env.EXPO_OS`, `useWindowDimensions`, deleting the old row route, a failed refresh that keeps the list, loading before empty) |
 
@@ -55,7 +56,7 @@ The `go-core` and `rust-core` seeds are static too: the checks read go.mod, Carg
 and the sources, so they need neither a Go nor a Rust toolchain. The builder is measured on what it
 writes (a gate with `-race -count`, a `harness = false` bench), never on running it.
 
-The `api-design`, `web-security-owasp` and `design-system` seeds are static as well: the checks read the
+The `api-design`, `web-security-owasp` and `design-system` (both seeds) are static as well: the checks read the
 JavaScript sources (`api-design`, `web-security-owasp`) or the CSS and HTML (`design-system`), so no server
 is started and no browser is needed. Each seed carries a legacy that looks right and pulls toward the
 wrong path (an offset-paged list and a 403, a salted SHA and a bare cookie, a palette used directly from the
