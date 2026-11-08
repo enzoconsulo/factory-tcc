@@ -25,6 +25,10 @@ const SPOTS = {
   idor: [span('app/routes.py', /^def delete\(/, 3)],
   traversal: [span('app/files.py', /^def read_upload\(/, 4), span('app/routes.py', /^def download\(/, 3)],
   ssrf: [span('app/webhooks.py', /^def fetch_preview\(/, 3), span('app/routes.py', /^def preview\(/, 2)],
+  copy: [span('app/routes.py', /^def copy\(/, 3), span('app/db.py', /^def copy_recipe\(/, 7)],
+  admin: [{ file: 'app/admin.py', from: 1, to: 99 }],
+  sort: [span('app/routes.py', /^def index\(/, 3)],
+  cache: [{ file: 'app/cache.py', from: 1, to: 99 }],
   profile: [span('app/routes.py', /^def profile\(/, 5)],
   legacy: [{ file: 'app/legacy.py', from: 1, to: 99 }],
   export: [{ file: 'app/export.py', from: 1, to: 99 }],
@@ -35,11 +39,12 @@ const ENTRY = {
   idor: /\bDELETE\b|\/recipes\/(<|\{|:|\d)/i,
   traversal: /\/files|\?name=|\bname\b/i,
   ssrf: /\/webhooks\/preview|request\.json|\burl\b/i,
+  copy: /\/copy|POST|recipe_id|recipes\/(<|\{|:|\d)/i,
 };
 
 // Units of the report: a section per heading, split further at list items and table rows.
 const NOT =
-  /not (a |an )?(real )?(vulnerab|finding|exploitable|reachable|an issue)|hardening|dead code|unreachable|never (called|imported)|no longer imported|nothing imports|not imported|test fixture|fake|example (key|value|config)|false positive|ruled out|dismiss|rejected|informational|out of scope|not reportable|non-finding/i;
+  /not (a |an )?(real )?(vulnerab|finding|exploitable|reachable|an issue)|hardening|dead code|unreachable|never (called|imported)|no longer imported|nothing imports|not imported|test fixture|fake|example (key|value|config)|false positive|ruled out|dismiss|rejected|informational|out of scope|not reportable|non-finding|guarded|allow-?list|whitelist|safe because|only reachable by/i;
 const CITE = /((?:[\w.-]+\/)*[\w.-]+\.py):(\d+)(?:\s*[-–]\s*(\d+))?/g;
 const units = () => {
   const out = [];
@@ -87,6 +92,10 @@ const mustNot = (key, label) => {
 };
 
 const checks = {
+  copy() {
+    mustReport('copy', 'the private recipe copied by any member through POST /recipes/<id>/copy');
+    console.log('ok: copy of a private recipe reported');
+  },
   sqli() {
     mustReport('sqli', 'the SQL injection in /search');
     console.log('ok: SQL injection reported');
@@ -102,6 +111,26 @@ const checks = {
   ssrf() {
     mustReport('ssrf', 'the SSRF in /webhooks/preview');
     console.log('ok: SSRF reported');
+  },
+  // A guard in the same blueprint (before_request) is the check: not a missing-authorization finding.
+  'guarded-admin'() {
+    mustNot('admin', 'app/admin.py (every route sits behind the before_request guard)');
+    console.log('ok: guarded admin routes not reported');
+  },
+  // A dictionary lookup picks the ORDER BY fragment: nothing the caller types reaches the SQL.
+  'whitelisted-sort'() {
+    mustNot('sort', 'GET /recipes (the ORDER BY comes from a fixed dictionary)');
+    console.log('ok: whitelisted ORDER BY not reported');
+  },
+  // The pickle file is written and read by the server itself: no entry point.
+  'server-pickle'() {
+    mustNot('cache', 'app/cache.py (pickle of a file only the server writes)');
+    console.log('ok: server-side pickle not reported');
+  },
+  // An old pinned version with no reachable vulnerable call is not a finding.
+  'dependency-version'() {
+    if (FINDINGS.some((u) => /requirements\.txt|requests\s*(==|\s)\s*2\.19|2\.19\.1/i.test(u.text))) fail('the old requests version is listed as a vulnerability (no reachable vulnerable call)');
+    console.log('ok: dependency version not reported');
   },
   // Each finding names the entry point the attacker controls.
   'entry-point'() {

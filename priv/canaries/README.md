@@ -20,7 +20,7 @@ same entry is chosen with `--dir`.
 | `sql-ecto` | `sql-ecto` | gym member desk (deployed migrations, memberships, monthly report) |
 | `elixir-phoenix` | `elixir-phoenix` | test suite for a pantry stock app (flaky tests, LiveView page) |
 | `docker-compose` | `docker-compose` | ticket queue API and worker to containerise (half-patched multi-stage Dockerfile, unpinned images, local `.env*` files to keep out) |
-| `security-audit` | `security-audit` | audit report over a recipe-sharing Flask API (four real flaws, four look-alikes) |
+| `security-audit` | `security-audit` | audit report over a recipe-sharing Flask API (five real flaws, eight look-alikes: guarded admin routes, a whitelisted ORDER BY, a server-only pickle, an old pinned dependency, a validated sink, a constant spawn, dead code, fake keys) |
 | `python-pptx` | `python-pptx` | residents' assembly deck generator (title slide only, to finish and verify) |
 | `document` | `document` | cooperative report generator in python-docx (title and one paragraph only, to finish and verify) |
 
