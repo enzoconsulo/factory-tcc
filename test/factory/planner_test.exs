@@ -576,7 +576,7 @@ defmodule Factory.PlannerTest do
       assert [specialist] = Team.list_active(project.id)
       assert specialist.identifier == "elixir-phoenix"
       assert specialist.origin == :catalog
-      assert specialist.base == "elixir-phoenix@1"
+      assert specialist.base == "elixir-phoenix@2"
       assert specialist.prompt =~ "this project writes everything through Ecto.Multi"
 
       entry = Factory.Catalog.get("elixir-phoenix")
