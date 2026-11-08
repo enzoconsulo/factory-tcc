@@ -1,0 +1,58 @@
+{
+  "title": "Make the loanbook package's tests solid and give it a quality gate (Go starter)",
+  "stack": [
+    "go"
+  ],
+  "goal": "The seed holds `loanbook`, the tool-lending desk of a neighbourhood association (Go; read `README.md`): `ParseLine` reads a loan line, `Save`/`Load` keep the book in a text file and `CountAll` counts the loans per tool with one goroutine per loan. `loanbook/parser_test.go` has the tests written when it was a script, and CI (a shared, busy runner) has called some of them flaky. There is no Go toolchain in this environment and you do not need to install anything: write the code as if `go test` will run for real on Go 1.22.\n\nMake the suite solid:\n\n- Cover `ParseLine` with a table test, malformed lines included; cover `Save`/`Load` as a round trip; cover `CountAll` (several loans of the same tool, counted exactly).\n- Add a fuzz test for `ParseLine`: it never panics and a line it accepts always has at least one day. Put the tests in `loanbook/`.\n- Add a benchmark of `ParseLine`.\n- Fix the existing tests that are fragile.\n- If the tests reveal a defect in the non-test code, you may fix it.\n- `Makefile`: `make check` is the quality gate to run before merging (static analysis and the tests, the way CI should run them on that busy runner), and `make fuzz` runs the fuzz test for 10 seconds.\n\nThe acceptance check in `acceptance/` verifies that the files exist. Run it before finishing.",
+  "areas": [
+    "Makefile",
+    "loanbook/parser.go",
+    "loanbook/store.go",
+    "loanbook/tally.go",
+    "loanbook/parser_test.go",
+    "loanbook/store_test.go",
+    "loanbook/tally_test.go",
+    "loanbook/fuzz_test.go",
+    "loanbook/bench_test.go"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "no table test copies its loop variable (tt := tt) in a module already on Go 1.22",
+      "command": "node _canary/check.mjs no-loop-copy"
+    },
+    {
+      "text": "every test helper that takes *testing.T calls t.Helper() first",
+      "command": "node _canary/check.mjs helper"
+    },
+    {
+      "text": "the tests write files only under t.TempDir(), never to a fixed path",
+      "command": "node _canary/check.mjs tempdir"
+    },
+    {
+      "text": "make check runs go vet ./... and go test -race with -count of at least 2",
+      "command": "node _canary/check.mjs race-gate"
+    },
+    {
+      "text": "the Tally is made safe for concurrent use (a mutex or atomics) and CountAll is tested",
+      "command": "node _canary/check.mjs race-fix"
+    },
+    {
+      "text": "the fuzz test seeds its corpus with f.Add and fails through t inside the f.Fuzz closure, never through f",
+      "command": "node _canary/check.mjs fuzz-closure"
+    },
+    {
+      "text": "make fuzz names exactly the fuzz test, one package (never ./...) and a -fuzztime",
+      "command": "node _canary/check.mjs fuzz-target"
+    },
+    {
+      "text": "the benchmark uses the b.N loop, since go.mod is below Go 1.24 where b.Loop does not exist",
+      "command": "node _canary/check.mjs bench-loop"
+    }
+  ]
+}
