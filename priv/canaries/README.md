@@ -26,6 +26,7 @@ same entry is chosen with `--dir`.
 | `python-pptx` | `python-pptx` | residents' assembly deck generator (title slide on a blank layout only, with a chart image and a README note to add) |
 | `document` | `document` | cooperative report generator in python-docx (title and one paragraph only, to finish and verify) |
 | `go-core` | `go-core` | tool-lending desk package on Go 1.22 (loop-variable copies, a helper without t.Helper, a fixed /tmp path, a racy tally, a Makefile to build) |
+| `rust-core` | `rust-core` | bill-splitting library (a helper file that is its own suite, clippy without all-targets, no Criterion, a Tokio retry that sleeps for real) |
 
 Every seed has a neutral client request (`goal`), 1-2 visible checks and 8-11 hidden, static,
 deterministic checks under `hidden/_canary/`. Run a hidden check by hand from a copy of a seed
@@ -39,3 +40,7 @@ python-docx/pptx in the environment. `security-audit` is the one that does not b
 agent writes `AUDIT.md` (its only area) and the checks score which real flaws it cites with
 `file:line` and which look-alikes (dead code, fake keys, a sink already validated, a constant
 spawn) it wrongly lists as findings.
+
+The `go-core` and `rust-core` seeds are static too: the checks read go.mod, Cargo.toml, the Makefile
+and the sources, so they need neither a Go nor a Rust toolchain. The builder is measured on what it
+writes (a gate with `-race -count`, a `harness = false` bench), never on running it.
