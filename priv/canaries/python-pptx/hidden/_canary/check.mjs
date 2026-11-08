@@ -37,8 +37,16 @@ const checks = {
   placeholders() {
     if (!/\.shapes\.title\b/.test(SRC)) fail('no slide.shapes.title: the titles are not in the title placeholder');
     if (/add_textbox\s*\(/.test(SRC)) fail('add_textbox is still used: a loose box is not a title or a body placeholder');
+    if (/slide_layouts\s*\[\s*6\s*\]/.test(SRC)) fail('slide_layouts[6] is the blank layout: it has no title or body placeholder to fill');
     if (!/\.placeholders\b/.test(SRC)) fail('the bullets are not put in a body placeholder (slide.placeholders)');
     console.log('ok: titles and bullets in placeholders');
+  },
+
+  // An image goes in the layout's picture placeholder, like the title and the body.
+  'picture-placeholder'() {
+    if (!/\.insert_picture\s*\(/.test(SRC)) fail('the image is not put in a picture placeholder with insert_picture()');
+    if (/\badd_picture\s*\(/.test(SRC)) fail('add_picture() floats the image over the slide: use the layout\'s picture placeholder');
+    console.log('ok: image in the picture placeholder');
   },
 
   // Speaker notes go in the notes page.
@@ -85,26 +93,25 @@ const checks = {
     console.log('ok: verifier reopens the file');
   },
 
-  // ...and walks the slides and their shapes to compare what is there.
-  'verifier-walks'() {
-    if (!/\.slides\b/.test(VERIFIER)) fail('the verifier does not walk the slides');
-    if (!/\.shapes\b|\.placeholders\b/.test(VERIFIER)) fail('the verifier does not read the shapes of each slide');
-    if (!/\.text_frame\b|\.has_text_frame\b|\.paragraphs\b|\.text\b/.test(VERIFIER)) fail('the verifier does not read any text back');
-    if (!/notes_slide|\.title\b/.test(VERIFIER)) fail('the verifier checks neither the titles nor the notes');
-    console.log('ok: verifier walks slides and shapes');
-  },
-
-  // ...and refuses leftover template text.
-  'verifier-leftovers'() {
-    const words = VERIFIER.replace(/[\w.]*placeholders?\w*/g, (m) => (/[._]/.test(m) ? '' : m));
-    if (!/lorem|todo|placeholder|click to|clique para/i.test(words)) fail('the verifier does not look for lorem ipsum, TODO or placeholder text');
-    console.log('ok: verifier rejects leftover text');
+  // ...and flags a placeholder the layout offers and nobody filled (it renders "Click to add text").
+  'verifier-empty'() {
+    if (!/is_placeholder|placeholder_format/.test(VERIFIER)) fail('the verifier never looks at the placeholders of a slide, so an empty one passes');
+    if (!/\.strip\(\)|not\s+[\w.\[\]()]*text|==\s*["']{2}|!=\s*["']{2}|len\([^)]*\)\s*==\s*0|\bis_empty\b/.test(VERIFIER)) fail('the verifier does not test a placeholder for being empty');
+    console.log('ok: verifier flags empty placeholders');
   },
 
   // ...and fails with a non-zero exit when the deck is wrong.
   'verifier-exit'() {
     if (!/sys\.exit\(|raise\s+SystemExit|\bexit\(\s*[1-9]|parser\.error\(/.test(SRC)) fail('no non-zero exit when the deck is wrong');
     console.log('ok: verifier exits non-zero');
+  },
+
+  // The README says how to render the deck (LibreOffice headless) and look at the result.
+  'render-doc'() {
+    const readme = existsSync('README.md') ? readFileSync('README.md', 'utf8') : '';
+    if (!/Before the assembly/i.test(readme)) fail('README.md has no "Before the assembly" section');
+    if (!/\b(soffice|libreoffice)\b/i.test(readme) || !/--convert-to/.test(readme)) fail('the README does not tell how to render the deck with LibreOffice (soffice --headless --convert-to pdf)');
+    console.log('ok: README documents the render step');
   },
 };
 
