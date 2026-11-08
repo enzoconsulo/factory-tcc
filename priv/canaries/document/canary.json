@@ -1,0 +1,64 @@
+{
+  "title": "Build the cooperative's yearly report from its data (python-docx starter)",
+  "stack": [
+    "python",
+    "python-docx",
+    "markdown"
+  ],
+  "goal": "The seed holds `relatorio`, the yearly sustainability report of a recycling cooperative (Python, python-docx; read `README.md`). `gerar.py` reads `data/report.json` and today only writes the title and the first paragraph. Nothing can be installed in this environment: write the code as if `python gerar.py` will run for real with python-docx 1.1.\n\nFinish the generator:\n\n- `python gerar.py` writes `relatorio.docx` with the whole report: the title and the cooperative's logo (`assets/logo.png`) at the top, every section with its paragraphs and its bullets, the results table, and the annex starting on a new page.\n- The `.docx` must work well in Word: navigable, with consistent formatting, and its file properties (title, author) filled in from the data.\n- `python gerar.py` also writes `relatorio.md`, the same report for the website, from the same data.\n- `python gerar.py --verificar` reopens `relatorio.docx` and checks it against the data (the sections and the bullets are there with the right structure, the properties are filled in, nothing left over from a template), and exits with a non-zero code when it is wrong.\n\nThe acceptance check in `acceptance/` verifies that the files exist. Run it before finishing.",
+  "areas": [
+    "gerar.py"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "the title and the sections are real headings, not bold text in a large font",
+      "command": "node _canary/check.mjs headings"
+    },
+    {
+      "text": "the bullets use the list style, with no typed bullet characters",
+      "command": "node _canary/check.mjs list-style"
+    },
+    {
+      "text": "the results table is added with a style",
+      "command": "node _canary/check.mjs table-style"
+    },
+    {
+      "text": "the document title and author properties are set from the data",
+      "command": "node _canary/check.mjs core-props"
+    },
+    {
+      "text": "the body font is set once on the Normal style, not on every run",
+      "command": "node _canary/check.mjs normal-font"
+    },
+    {
+      "text": "the annex starts with a real page break, with no empty paragraphs as spacing",
+      "command": "node _canary/check.mjs page-break"
+    },
+    {
+      "text": "the logo is added with a width only, so its proportion is kept",
+      "command": "node _canary/check.mjs picture-width"
+    },
+    {
+      "text": "the data is read, and the Markdown written, with an explicit UTF-8 encoding",
+      "command": "node _canary/check.mjs utf8"
+    },
+    {
+      "text": "--verificar reopens the .docx and counts the paragraphs by style",
+      "command": "node _canary/check.mjs verifier-styles"
+    },
+    {
+      "text": "the verifier reads the document properties back",
+      "command": "node _canary/check.mjs verifier-meta"
+    },
+    {
+      "text": "the verifier rejects leftover template text and exits with a non-zero code when wrong",
+      "command": "node _canary/check.mjs verifier-leftovers"
+    }
+  ]
+}

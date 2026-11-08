@@ -1,0 +1,50 @@
+{
+  "title": "Relatório de Sustentabilidade 2026",
+  "author": "Equipe de Operações, Cooperativa Verde Vale",
+  "language": "pt-BR",
+  "sections": [
+    {
+      "heading": "Resumo executivo",
+      "paragraphs": [
+        "Em 2026 a cooperativa reduziu em 18% o consumo de energia e dobrou o volume de material reciclado entregue às indústrias parceiras.",
+        "Este relatório reúne os resultados do ano, as metas atingidas e os compromissos para 2027."
+      ],
+      "bullets": []
+    },
+    {
+      "heading": "Metas atingidas",
+      "paragraphs": [
+        "Das seis metas definidas em janeiro, quatro foram cumpridas integralmente."
+      ],
+      "bullets": [
+        "Consumo de energia: queda de 18%, acima da meta de 12%",
+        "Reciclagem: 412 toneladas entregues, contra 205 em 2025",
+        "Água de reuso: 63% do total usado na lavagem",
+        "Acidentes de trabalho: nenhum com afastamento"
+      ]
+    },
+    {
+      "heading": "Compromissos para 2027",
+      "paragraphs": [],
+      "bullets": [
+        "Painéis solares na cobertura do galpão principal",
+        "Programa de capacitação para 40 novos cooperados",
+        "Certificação ambiental até o terceiro trimestre"
+      ]
+    }
+  ],
+  "results": {
+    "columns": ["Indicador", "2025", "2026"],
+    "rows": [
+      ["Energia (MWh)", "310", "254"],
+      ["Reciclado (t)", "205", "412"],
+      ["Cooperados", "86", "104"]
+    ]
+  },
+  "annex": {
+    "heading": "Anexo: metodologia",
+    "paragraphs": [
+      "Os dados de energia vêm das faturas mensais da concessionária. O material reciclado é a soma das pesagens registradas na balança do galpão."
+    ]
+  }
+}

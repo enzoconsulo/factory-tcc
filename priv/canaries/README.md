@@ -16,10 +16,23 @@ same entry is chosen with `--dir`.
 | `python-fastapi` | `python-fastapi-2` (`--dir`) | tool library API |
 | `python-pytest` | `python-pytest` | test suite for a CSV report CLI |
 | `node-core` | `node-core` | uptime watcher (CommonJS + jest starter to bring to ESM + node:test) |
+| `node-core` | `node-core-2` (`--dir`) | library lending desk (CommonJS + express + mocha starter) |
 | `sql-ecto` | `sql-ecto` | gym member desk (deployed migrations, memberships, monthly report) |
 | `elixir-phoenix` | `elixir-phoenix` | test suite for a pantry stock app (flaky tests, LiveView page) |
+| `docker-compose` | `docker-compose` | ticket queue API to containerise (naive Dockerfile and compose to rework) |
+| `security-audit` | `security-audit` | audit report over a recipe-sharing Flask API (four real flaws, four look-alikes) |
+| `python-pptx` | `python-pptx` | residents' assembly deck generator (title slide only, to finish and verify) |
+| `document` | `document` | cooperative report generator in python-docx (title and one paragraph only, to finish and verify) |
 
-Every seed has a neutral client request (`goal`), 1-2 visible checks and 8-10 hidden, static,
+Every seed has a neutral client request (`goal`), 1-2 visible checks and 8-11 hidden, static,
 deterministic checks under `hidden/_canary/`. Run a hidden check by hand from a copy of a seed
 with `hidden/_canary` copied next to it (`node _canary/check.mjs <name>` or
 `python _canary/check.py <name>`).
+
+The artifact seeds (`security-audit`, `python-pptx`, `document`, `docker-compose`) are measured
+on what the builder writes, never on running it: the checks read the report, the generator
+source or the Dockerfile/compose text, so they need no Docker daemon, LibreOffice or
+python-docx/pptx in the environment. `security-audit` is the one that does not build code: the
+agent writes `AUDIT.md` (its only area) and the checks score which real flaws it cites with
+`file:line` and which look-alikes (dead code, fake keys, a sink already validated, a constant
+spawn) it wrongly lists as findings.
