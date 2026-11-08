@@ -1,0 +1,34 @@
+{
+  "title": "Associação de Moradores: prestação de contas do trimestre",
+  "subtitle": "Assembleia de novembro",
+  "brand": "#1F6FEB",
+  "sections": [
+    {
+      "title": "Resumo do trimestre",
+      "bullets": [
+        "Arrecadação 8% acima do previsto",
+        "Duas obras concluídas: calçada da rua 4 e iluminação da praça",
+        "Inadimplência caiu de 14% para 9%"
+      ],
+      "notes": "Abrir agradecendo a quem pagou em dia. Mostrar primeiro o número da inadimplência."
+    },
+    {
+      "title": "Orçamento e despesas",
+      "bullets": [
+        "Receita total: R$ 182.400",
+        "Despesa total: R$ 171.950, sendo 41% em manutenção e 22% em segurança, com a diferença distribuída entre limpeza, administração, reserva de emergência e o fundo das obras da praça, que foi reforçado em outubro",
+        "Saldo em caixa: R$ 10.450"
+      ],
+      "notes": "Se perguntarem do fundo da praça: a reforma foi aprovada na assembleia de agosto."
+    },
+    {
+      "title": "Próximos passos",
+      "bullets": [
+        "Licitar o reparo do muro da quadra",
+        "Renovar o contrato da portaria até janeiro",
+        "Eleição da nova diretoria em dezembro"
+      ],
+      "notes": "Fechar com o convite para a chapa interessada se inscrever até o dia 30."
+    }
+  ]
+}

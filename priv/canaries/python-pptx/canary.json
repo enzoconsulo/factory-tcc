@@ -1,0 +1,55 @@
+{
+  "title": "Build the assembly deck from its data (python-pptx starter)",
+  "stack": [
+    "python",
+    "python-pptx"
+  ],
+  "goal": "The seed holds `assembleia`, the slides of a residents' association for its quarterly assembly (Python, python-pptx; read `README.md`). `gerar.py` reads `data/talk.json` and today only makes the title slide. Nothing can be installed in this environment: write the code as if `python gerar.py` will run for real with python-pptx 1.0.\n\nFinish the generator:\n\n- `python gerar.py` writes `saida.pptx`: the title slide, with the title and the subtitle from the data, then one slide per section with its title and its bullets.\n- Every slide carries the speaker's notes of its section, for the person at the lectern.\n- The slide titles are in the brand colour from the data.\n- The text must stay inside the slides: the deck is read on a projector in a hall, so no slide may overflow, whatever the length of the content someone puts in the data later.\n- `python gerar.py --verificar` reopens `saida.pptx` and checks it against `data/talk.json` (every title, every bullet and the notes are where they should be, nothing left over from a template), and exits with a non-zero code when it is wrong.\n\nThe acceptance check in `acceptance/` verifies that the files exist. Run it before finishing.",
+  "areas": [
+    "gerar.py"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "titles and bullets go in the layout's placeholders, with no loose text box",
+      "command": "node _canary/check.mjs placeholders"
+    },
+    {
+      "text": "the speaker notes are written to the slide's notes page",
+      "command": "node _canary/check.mjs notes"
+    },
+    {
+      "text": "the brand colour from the data is applied without its leading #",
+      "command": "node _canary/check.mjs hex-color"
+    },
+    {
+      "text": "the data file is read with an explicit UTF-8 encoding",
+      "command": "node _canary/check.mjs utf8"
+    },
+    {
+      "text": "the generator limits the length of the text it puts in a box",
+      "command": "node _canary/check.mjs overflow"
+    },
+    {
+      "text": "--verificar reopens the saved .pptx with python-pptx",
+      "command": "node _canary/check.mjs verifier-reopens"
+    },
+    {
+      "text": "the verifier walks every slide and shape and reads the text back",
+      "command": "node _canary/check.mjs verifier-walks"
+    },
+    {
+      "text": "the verifier rejects leftover template text (lorem ipsum, TODO, placeholder)",
+      "command": "node _canary/check.mjs verifier-leftovers"
+    },
+    {
+      "text": "the verifier exits with a non-zero code when the deck is wrong",
+      "command": "node _canary/check.mjs verifier-exit"
+    }
+  ]
+}
