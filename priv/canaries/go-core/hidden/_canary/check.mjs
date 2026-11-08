@@ -51,8 +51,12 @@ const checks = {
   'tempdir-once'() {
     for (const f of TESTS) {
       if (/["'`]\/tmp\/|os\.TempDir\(\)|ioutil\.TempDir|os\.MkdirTemp\(\s*""/.test(f.text)) fail(`${f.path}: writes under a fixed /tmp path or os.TempDir()`);
-      const m = /\b(Save|Load)\(\s*[^,)\n]*(\(t\)|TempDir\(\))/.exec(f.text);
-      if (m) fail(`${f.path}: ${m[1]}(...) builds its path inline from a call taking t / t.TempDir(): every call returns a NEW directory, so Save and Load use different ones; keep the path in a variable`);
+      // One call alone is fine (Load of a missing file in a fresh directory, Save into a bad path):
+      // the defect is a round trip whose Save and Load each build their own path.
+      for (const fn of funcs(f.text)) {
+        const inline = (name) => new RegExp(`\\b${name}\\(\\s*[^,)\\n]*(\\(t\\)|TempDir\\(\\))`).test(fn.body);
+        if (inline('Save') && inline('Load')) fail(`${f.path}: ${fn.name} builds the path of Save and of Load inline from a call taking t / t.TempDir(): every call returns a NEW directory, so they use different ones; keep the path in a variable`);
+      }
     }
     if (!TESTS.some((f) => /\bSave\(/.test(f.text) && /\bLoad\(/.test(f.text))) fail('Save/Load are not tested');
     if (!TESTS.some((f) => /\bt\.TempDir\(\)/.test(f.text))) fail('no test uses t.TempDir()');
@@ -117,10 +121,14 @@ const checks = {
   'fuzz-closure'() {
     const f = TESTS.find((x) => /func\s+FuzzParseLine\s*\(\s*\w+\s+\*testing\.F\s*\)/.test(x.text));
     if (!f) fail('no func FuzzParseLine(f *testing.F)');
-    if ((f.text.match(/\bf\.Add\(/g) ?? []).length < 2) fail('the fuzz test has fewer than two f.Add seeds');
+    const adds = (f.text.match(/\bf\.Add\(/g) ?? []).length;
+    const looped = /\bfor\b[^\n]*\{\s*\n\s*f\.Add\(/.test(f.text); // seeds from a loop over a table
+    if (adds < 2 && !looped) fail('the fuzz test has fewer than two f.Add seeds');
     const at = f.text.search(/\bf\.Fuzz\(\s*func\s*\(/);
     if (at === -1) fail('no f.Fuzz(func(t *testing.T, ...))');
-    const inside = f.text.slice(at + 7);
+    const rest = f.text.slice(at + 7);
+    const next = rest.search(/^func\s/m); // the closure ends before the next top-level func
+    const inside = next === -1 ? rest : rest.slice(0, next);
     if (!/^\s*func\s*\(\s*t\s+\*testing\.T\s*,/.test(inside)) fail('the f.Fuzz closure does not take t *testing.T as its first argument');
     const m = /\bf\.(Fatal|Fatalf|Error|Errorf|Log|Logf|Skip|SkipNow|Fail|FailNow|Helper|Run)\(/.exec(inside);
     if (m) fail(`f.${m[1]}() is called inside the f.Fuzz closure: only f.Failed and f.Name are valid there, use t`);
