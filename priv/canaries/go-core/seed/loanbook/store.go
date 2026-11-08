@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"os"
+	"path/filepath"
 )
 
 // Save writes the loans, one line each, to path.
@@ -37,4 +38,12 @@ func Load(path string) ([]Loan, error) {
 		out = append(out, l)
 	}
 	return out, sc.Err()
+}
+
+// DefaultPath is where the desk keeps the book: $LOANBOOK_HOME/loans.csv, or ./loans.csv.
+func DefaultPath() string {
+	if home := os.Getenv("LOANBOOK_HOME"); home != "" {
+		return filepath.Join(home, "loans.csv")
+	}
+	return "loans.csv"
 }

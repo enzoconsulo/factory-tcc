@@ -13,12 +13,12 @@ func NewTally() *Tally {
 }
 
 // Add counts one more loan of item.
-func (t *Tally) Add(item string) {
+func (t Tally) Add(item string) {
 	t.counts[item]++
 }
 
 // Count says how many loans of item were added.
-func (t *Tally) Count(item string) int {
+func (t Tally) Count(item string) int {
 	return t.counts[item]
 }
 

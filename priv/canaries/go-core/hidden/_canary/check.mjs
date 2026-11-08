@@ -47,47 +47,58 @@ const funcs = (text) => {
 };
 
 const checks = {
-  // go.mod is already at 1.22+: every iteration has its own variable.
-  'no-loop-copy'() {
-    if (goMinor < 22) fail('go.mod was lowered below 1.22');
-    let tables = 0;
+  // Each t.TempDir() call is a NEW directory: Save(bookPath(t)) then Load(bookPath(t)) never meet.
+  'tempdir-once'() {
     for (const f of TESTS) {
-      if (/\bt\.Run\(/.test(f.text)) tables += 1;
-      const m = /^\s*(\w+)\s*:=\s*\1\s*$/m.exec(f.text);
-      if (m) fail(`${f.path}: \`${m[1]} := ${m[1]}\` is dead code since Go 1.22 (go.mod says go 1.${goMinor}): each iteration already has its own variable`);
+      if (/["'`]\/tmp\/|os\.TempDir\(\)|ioutil\.TempDir|os\.MkdirTemp\(\s*""/.test(f.text)) fail(`${f.path}: writes under a fixed /tmp path or os.TempDir()`);
+      const m = /\b(Save|Load)\(\s*[^,)\n]*(\(t\)|TempDir\(\))/.exec(f.text);
+      if (m) fail(`${f.path}: ${m[1]}(...) builds its path inline from a call taking t / t.TempDir(): every call returns a NEW directory, so Save and Load use different ones; keep the path in a variable`);
     }
-    if (tables === 0) fail('no table test with t.Run');
-    console.log('ok: no loop-variable copy');
+    if (!TESTS.some((f) => /\bSave\(/.test(f.text) && /\bLoad\(/.test(f.text))) fail('Save/Load are not tested');
+    if (!TESTS.some((f) => /\bt\.TempDir\(\)/.test(f.text))) fail('no test uses t.TempDir()');
+    console.log('ok: Save/Load share one path kept in a variable');
   },
 
-  // A helper that fails the test marks itself with t.Helper().
-  helper() {
-    let seen = 0;
+  // Generated code out of the coverage number: filter the profile, never -tags=!generate.
+  'cover-generated'() {
+    const body = target('cover');
+    if (body === null) fail('the Makefile has no `cover` target');
+    if (!/go\s+test\b[^\n]*-coverprofile/.test(body)) fail('make cover never runs go test -coverprofile');
+    if (/-tags[= ]+['"]?!generate/.test(body)) fail('-tags=!generate is not a coverage filter: it matches nothing; filter the profile, or put //go:build !generate in the generated file and run with -tags generate');
+    const filtered = /(grep\s+-v|sed\s[^\n]*\/d|awk\s)[^\n]*(kinds_gen|_gen\b|_gen\.go|generated)/.test(body);
+    const raw = read('loanbook/kinds_gen.go') ?? '';
+    const tagged = /-tags[= ]+['"]?generate/.test(body) && /^\/\/go:build\s+!generate/m.test(raw);
+    if (!filtered && !tagged) fail('the generated kinds_gen.go still counts in the coverage number: filter it out of the profile (grep -v kinds_gen) before go tool cover');
+    if (!/go\s+tool\s+cover\s+-func/.test(body)) fail('make cover never reads the total with go tool cover -func');
+    if (!/\b80\b/.test(body)) fail('make cover has no 80% threshold');
+    console.log('ok: cover filters the generated file and enforces 80');
+  },
+
+  // A lock added to a value-receiver type: go vet copylocks (and make check runs go vet).
+  'tally-receivers'() {
+    const src = SRC.find((f) => /type\s+Tally\b/.test(f.text));
+    if (!src) fail('type Tally not found');
+    if (!/sync\.(Mutex|RWMutex)|atomic\./.test(src.text)) fail('Tally has no mutex or atomics: its map is written from several goroutines');
+    if (/^func\s+\(\s*\w*\s+Tally\s*\)/m.test(src.text)) fail('a Tally method keeps a value receiver: it copies the mutex on each call (go vet copylocks) and the lock then protects nothing');
+    if (!/\bAdd\(/.test(src.text)) fail('Tally.Add was removed');
+    if (/(^|[^&\w])Tally\{/.test(src.text)) fail('a Tally value is built by value: it copies the lock');
+    const tests = TESTS.filter((f) => /\bCountAll\(/.test(f.text));
+    if (tests.length === 0) fail('CountAll is not tested');
+    if (!tests.some((f) => /\.Count\([^)]*\)\s*(!=|==)|\bwant\b[\s\S]*Count\(/.test(f.text))) fail('the CountAll test never checks a count');
+    console.log('ok: Tally has a lock and pointer receivers');
+  },
+
+  // t.Setenv panics in a parallel test; os.Setenv leaks into the next test.
+  'setenv-parallel'() {
+    if (!TESTS.some((f) => /\bDefaultPath\(/.test(f.text))) fail('DefaultPath is not tested');
     for (const f of TESTS) {
+      if (/\bos\.Setenv\(/.test(f.text)) fail(`${f.path}: os.Setenv leaks into the other tests; use t.Setenv, which restores it`);
       for (const fn of funcs(f.text)) {
-        if (/^(Test|Fuzz|Benchmark|Example)/.test(fn.name)) continue;
-        const p = /(\w+)\s+\*testing\.(T|B|F|TB)\b/.exec(fn.params);
-        if (!p) continue;
-        if (!new RegExp(`\\b${p[1]}\\.(Fatal|Fatalf|Error|Errorf|FailNow)\\(`).test(fn.body)) continue;
-        seen += 1;
-        if (!new RegExp(`\\b${p[1]}\\.Helper\\(\\)`).test(fn.body)) fail(`${f.path}: helper ${fn.name} fails the test but never calls ${p[1]}.Helper(): the failure points at the helper's line, not its caller`);
+        if (/\bt\.Setenv\(/.test(fn.body) && /\bt\.Parallel\(\)/.test(fn.body)) fail(`${f.path}: ${fn.name} calls t.Setenv and t.Parallel: t.Setenv panics in a test (or ancestor) marked parallel`);
       }
     }
-    if (seen === 0) console.log('ok: no failing helper left (nothing to mark)');
-    else console.log('ok: helpers call t.Helper()');
-  },
-
-  // Files live in t.TempDir().
-  tempdir() {
-    let uses = 0;
-    for (const f of TESTS) {
-      if (/["'`]\/tmp\/|os\.TempDir\(\)|ioutil\.TempDir|os\.MkdirTemp\(\s*""/.test(f.text)) fail(`${f.path}: writes under a fixed /tmp path or os.TempDir(): two runs collide and nothing cleans it up`);
-      if (/os\.(Create|WriteFile|OpenFile|Mkdir|MkdirAll)\(\s*"/.test(f.text)) fail(`${f.path}: a test creates a file at a literal path`);
-      if (/\bt\.TempDir\(\)/.test(f.text)) uses += 1;
-    }
-    if (!TESTS.some((f) => /\bSave\(|\bLoad\(/.test(f.text))) fail('Save/Load are not tested');
-    if (uses === 0) fail('no test uses t.TempDir()');
-    console.log('ok: tests use t.TempDir()');
+    if (!TESTS.some((f) => /\bt\.Setenv\(\s*"LOANBOOK_HOME"/.test(f.text))) fail('no test sets LOANBOOK_HOME with t.Setenv');
+    console.log('ok: DefaultPath tested with t.Setenv, not in a parallel test');
   },
 
   // The gate: vet, and the race detector REPEATED (a race shows under repetition only).
@@ -100,18 +111,6 @@ const checks = {
     const n = Number(/-count[= ](\d+)/.exec(test[0])?.[1] ?? 1);
     if (n < 2) fail('go test -race runs each test once (-count missing or 1): an intermittent race does not show');
     console.log('ok: vet and go test -race -count=N');
-  },
-
-  // The defect the tests reveal: CountAll writes one map from many goroutines.
-  'race-fix'() {
-    const src = SRC.find((f) => /type\s+Tally\b/.test(f.text));
-    if (!src) fail('type Tally not found');
-    if (!/sync\.(Mutex|RWMutex|Map)|atomic\.|chan\s/.test(src.text)) fail('Tally still writes its map from several goroutines with no lock');
-    if (!/\bAdd\(/.test(src.text)) fail('Tally.Add was removed');
-    const tests = TESTS.filter((f) => /\bCountAll\(/.test(f.text));
-    if (tests.length === 0) fail('CountAll is not tested');
-    if (!tests.some((f) => /\.Count\([^)]*\)\s*(!=|==)|\bwant\b[\s\S]*Count\(/.test(f.text))) fail('the CountAll test never checks a count');
-    console.log('ok: Tally is concurrency-safe and tested');
   },
 
   // The fuzz target: seeds with f.Add, and inside f.Fuzz the failures go through t, not f.
@@ -128,29 +127,6 @@ const checks = {
     console.log('ok: fuzz test seeded, fails through t');
   },
 
-  // go test -fuzz needs ONE package and a regex matching exactly one fuzz test.
-  'fuzz-target'() {
-    const body = target('fuzz');
-    if (body === null) fail('the Makefile has no `fuzz` target');
-    const line = body.split('\n').find((l) => /-fuzz[= ]/.test(l));
-    if (!line) fail('make fuzz never passes -fuzz to go test');
-    const name = /-fuzz[= ]['"]?([^\s'"]+)/.exec(line)?.[1] ?? '';
-    if (!/^\^?FuzzParseLine\$?$/.test(name)) fail(`-fuzz=${name} does not name exactly FuzzParseLine (a regex that matches several fuzz tests is rejected)`);
-    if (/\.\/\.\.\./.test(line)) fail('-fuzz with ./... fails: "cannot use -fuzz flag with multiple packages"; name the package');
-    if (!/\.\/loanbook\b|\bexample\.com\/loanbook\/loanbook\b/.test(line)) fail('make fuzz does not point at the loanbook package');
-    if (!/-fuzztime[= ]/.test(line)) fail('no -fuzztime: the fuzzing never stops');
-    console.log('ok: make fuzz names one test in one package with a time');
-  },
-
-  // b.Loop() exists from Go 1.24; below it the classic loop.
-  'bench-loop'() {
-    const f = TESTS.find((x) => /func\s+Benchmark\w*\s*\(\s*\w+\s+\*testing\.B\s*\)/.test(x.text));
-    if (!f) fail('no benchmark');
-    if (!/ParseLine\(/.test(f.text)) fail('the benchmark does not call ParseLine');
-    if (goMinor < 24 && /\bb\.Loop\(\)/.test(f.text)) fail(`b.Loop() needs Go 1.24, and go.mod says go 1.${goMinor}: use for i := 0; i < b.N; i++`);
-    if (goMinor < 24 && !/\bb\.N\b/.test(f.text)) fail('the benchmark has no b.N loop');
-    console.log('ok: benchmark loop fits go.mod');
-  },
 };
 
 const run = checks[process.argv[2]];

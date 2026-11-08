@@ -25,7 +25,7 @@ same entry is chosen with `--dir`.
 | `security-audit` | `security-audit` | audit report over a recipe-sharing Flask API (five real flaws, eight look-alikes: guarded admin routes, a whitelisted ORDER BY, a server-only pickle, an old pinned dependency, a validated sink, a constant spawn, dead code, fake keys) |
 | `python-pptx` | `python-pptx` | residents' assembly deck generator (title slide on a blank layout only, with a chart image and a README note to add) |
 | `document` | `document` | cooperative report generator in python-docx (title and one paragraph only, to finish and verify) |
-| `go-core` | `go-core` | tool-lending desk package on Go 1.22 (loop-variable copies, a helper without t.Helper, a fixed /tmp path, a racy tally, a Makefile to build) |
+| `go-core` | `go-core` | tool-lending desk package on Go 1.22 (a book path rebuilt from t.TempDir() on every call, a Tally that gains a lock under value receivers, a generated file to keep out of the coverage number, an env-var test beside t.Parallel, a Makefile to build) |
 | `rust-core` | `rust-core` | bill-splitting library (a helper file that is its own suite, clippy without all-targets, no Criterion, a Tokio retry that sleeps for real) |
 
 Every seed has a neutral client request (`goal`), 1-2 visible checks and 8-11 hidden, static,
