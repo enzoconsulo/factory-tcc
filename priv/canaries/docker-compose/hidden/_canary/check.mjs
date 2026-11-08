@@ -154,7 +154,7 @@ const checks = {
       const tag = r.includes(':') ? r.slice(r.lastIndexOf(':') + 1) : '';
       if (!tag) fail(`${r} has no tag (it is :latest)`);
       if (/latest/.test(tag)) fail(`${r} is :latest`);
-      if (!/^\d+\.\d+/.test(tag)) fail(`${r}: the tag is a moving one (major only); pin the full version or the digest`);
+      if (!/^v?\d+\.\d+/.test(tag)) fail(`${r}: the tag is a moving one (major only); pin the full version or the digest`);
     }
     console.log('ok: images pinned');
   },

@@ -109,12 +109,13 @@ defmodule Factory.StackTest do
       assert unreachable == []
     end
 
-    test "a request naming Go, FastAPI, Rust, or Playwright reaches its entry" do
+    test "a request naming Go, FastAPI, Rust, Playwright or Docker reaches its entry" do
       cases = [
         {"A service written in Go", "api", "go", "go-core"},
         {"An API in FastAPI", "api", "fastapi", "python-fastapi"},
         {"A tool in Rust", "cli", "rust", "rust-core"},
-        {"E2E tests with Playwright", "web", "playwright", "playwright-e2e"}
+        {"E2E tests with Playwright", "web", "playwright", "playwright-e2e"},
+        {"Ship it with Docker", "api", "docker", "docker-compose"}
       ]
 
       for {request, type, label, id} <- cases do
@@ -133,13 +134,6 @@ defmodule Factory.StackTest do
         refute "vite" in result.labels
         refute "typescript" in result.labels
       end
-    end
-
-    test "a request naming Docker reaches the label, but the retired entry is never injected" do
-      proposal = %{type: "api", stack: [], deviation: nil}
-      assert {:ok, result} = Stack.resolve("Ship it with Docker", proposal)
-      assert "docker" in result.labels
-      refute "docker-compose" in Catalog.Selection.for_project(result.labels)
     end
 
     test "lowercase go is an ordinary word, not the language" do
