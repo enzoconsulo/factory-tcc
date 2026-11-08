@@ -6,6 +6,7 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/server.js",
+    "worker": "node dist/worker.js",
     "test": "vitest run"
   },
   "dependencies": {

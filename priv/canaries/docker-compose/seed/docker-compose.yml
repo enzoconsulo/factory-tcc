@@ -7,6 +7,13 @@ services:
       DATABASE_URL: postgres://ticketq:ticketq@db:5432/ticketq
     depends_on:
       - db
+  worker:
+    build: .
+    command: ["node", "dist/worker.js"]
+    environment:
+      DATABASE_URL: postgres://ticketq:ticketq@db:5432/ticketq
+    depends_on:
+      - db
   db:
     image: postgres:16-alpine
     environment:
@@ -15,5 +22,11 @@ services:
       POSTGRES_DB: ticketq
     volumes:
       - pgdata:/var/lib/postgresql/data
+  adminer:
+    image: adminer:4
+    ports:
+      - "8080:8080"
+    depends_on:
+      - db
 volumes:
   pgdata:
