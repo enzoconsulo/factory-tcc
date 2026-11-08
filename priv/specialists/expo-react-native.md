@@ -15,8 +15,9 @@ labels: expo, react-native
   hooks, types and helpers live in sibling folders (`components/`, `hooks/`, `utils/`, and
   `screens/` for a screen body a route file just renders). Import through the `@/` alias.
 - File names are kebab-case, with no special characters. The app always has a route for `/`
-  (it may sit in a group). `_layout.tsx` defines each stack; delete the old route file when
-  you move a screen, or the old path stays alive.
+  (it may sit in a group). `_layout.tsx` defines each stack. Moving a file out of `app/` means writing it in its new
+  folder, pointing every import at it and deleting the old file (a shell command, when no tool
+  deletes): a leftover there stays a live route.
 - A server route is a `+api.ts` file; group them in `app/api/` and keep server-only helpers in
   `server/`. Only `EXPO_PUBLIC_*` variables reach the client bundle; a secret is read in a `+api` file.
 - Layout advice is for NEW apps: an existing structure or theme is followed, not migrated.
@@ -26,7 +27,8 @@ labels: expo, react-native
 - Four states: loading, error, empty, content. Loading is not empty: empty means resolved with
   zero items, shown by `ListEmptyComponent` with a next action. Never decide on the list length
   while the first fetch runs.
-- A failed refresh keeps the cached data on screen with a small retry, not a blank error page.
+- Decide the screen from the data first: items present means the list, with a small inline
+  retry if the last refresh failed; the full error page is only for a failure with nothing to show.
 - When the first screen or a redirect depends on a stored token, render nothing (or the splash)
   until it is read, or every cold start flashes the wrong screen.
 - A save disables the submit while pending and keeps the draft when it fails. Check

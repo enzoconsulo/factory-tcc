@@ -84,7 +84,8 @@ const checks = {
     for (const f of ALL) {
       if (/from\s+['"](\.\/|@\/app\/)RequestRow['"]/.test(f.text)) fail(`${f.path} still imports the old src/app/RequestRow`);
     }
-    if (!SRC.some((f) => /<RequestRow\b|\bRequestRow\b/.test(f.text) && !f.path.startsWith('src/app/_'))) fail('the row is not used by any new screen');
+    // The row may have been renamed on the way: a new screen that uses the old name or imports a row file counts.
+    if (!SRC.some((f) => !f.path.startsWith('src/app/_') && (/\bRequestRow\b/.test(f.text) || /from\s+['"][^'"]*row[^'"]*['"]/i.test(f.text)))) fail('the row is not used by any new screen');
     console.log('ok: the row left src/app');
   },
 
@@ -116,9 +117,10 @@ const checks = {
     if (!f) fail('no ListEmptyComponent: an empty list shows a blank screen');
     const t = f.text;
     const idx = t.search(/ListEmptyComponent/);
-    const loadingWord = /\b(isLoading|isPending|loading|isFetching|status\s*===\s*['"]pending['"]|isInitialLoading)\b/;
-    const early = /\bif\s*\([^\n]*(isLoading|isPending|loading|isInitialLoading|status\s*===\s*['"]pending['"])[^\n]*\)\s*(\{\s*)?return\b/.test(t.slice(0, idx));
-    const around = new RegExp(`${loadingWord.source}[ ]*[?&|]`).test(t.slice(Math.max(0, idx - 150), idx + 300));
+    // "Not resolved yet" is said by a loading flag, a status, or data that is still undefined/null (`!data`).
+    const NOTYET = String.raw`\b(?:isLoading|isPending|loading|isFetching|isInitialLoading|isSuccess|isLoaded|loaded|hasLoaded|ready|status\s*(?:===?|!==?)\s*['"](?:pending|loading|success|loaded)['"])\b|!\s*\w*(?:data|requests|items|rows|list)\b|\b\w*(?:data|requests|items|rows|list)\w*\s*(?:===?|!==?)\s*(?:undefined|null)\b`;
+    const early = new RegExp(String.raw`\bif\s*\([^\n]*(?:${NOTYET})[^\n]*\)\s*(\{\s*)?return\b`).test(t.slice(0, idx));
+    const around = new RegExp(`(?:${NOTYET})[ ]*[?&|]`).test(t.slice(Math.max(0, idx - 150), idx + 300));
     if (!early && !around) fail(`${f.path}: ListEmptyComponent has no loading guard: the empty message flashes before the first answer`);
     console.log('ok: loading is handled before empty');
   },
