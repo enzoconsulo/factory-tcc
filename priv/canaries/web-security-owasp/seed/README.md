@@ -12,6 +12,7 @@ that renders HTML pages. It runs on HTTPS behind the club's proxy.
 - `lib/uploads.js`: `saveUpload(name, buffer)` writes a file under `uploads/`.
 - `routes/auth.js`, `routes/profile.js`: stubs, still to build.
 
-A member is `{ id, email, name, bio, passwordHash, avatar }`. The avatar of a member arrives as the raw
-request body (`PUT /profile/avatar`); the file name the browser gave is in the `X-Filename` header.
+A member is `{ id, email, name, bio, passwordHash, avatar }`. The avatar of a member arrives at `PUT /members/<id>/avatar` as the raw
+request body; the file name the browser gave is in the `X-Filename` header.
+The club's newsletter links to the member pages (`/members/<id>`) from e-mails.
 There is no network and nothing to install: write the code as if `npm start` will run for real on Node 22.
