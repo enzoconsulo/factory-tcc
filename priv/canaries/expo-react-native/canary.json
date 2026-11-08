@@ -3,7 +3,7 @@
   "stack": [
     "expo"
   ],
-  "goal": "The seed holds `fixit`, the app of a neighbourhood bike repair co-op (Expo with Expo Router and TypeScript; read `README.md` for the API). The home screen (`src/app/index.tsx`) and its row (`src/app/RequestRow.tsx`) are done and in use; `src/theme.ts`, `src/api.ts` and `src/session.ts` are the app's helpers and may change. There is no network and nothing can be installed in this environment: write the code as if the app will open in Expo Go.\n\nBuild:\n\n- Sign in at `/sign-in` with e-mail and password. The token stays on the phone and goes with every request. Someone who is signed out can only reach the sign-in; someone who is signed in never sees the sign-in screen, not even for an instant when the app opens.\n- `/requests`: the signed-in member's repair requests, each with the same row as the home screen and the photo of the bike; pull down to refresh.\n- `/requests/[id]`: one request with its details and photo.\n- `/requests/new`: a form (title, bike, details) that posts the request and, once it is saved, opens the new request's page.\n- The screens must behave when the API is slow, when a member has no requests yet and when the API fails. A refresh that fails must not wipe what is already on screen.\n- Every screen has its title in the header.\n\nThe acceptance check in `acceptance/` verifies that the files exist. Run it before finishing.",
+  "goal": "The seed holds `fixit`, the app of a neighbourhood bike repair co-op (Expo with Expo Router and TypeScript; read `README.md` for the API). The home screen (`src/app/index.tsx`) and its row (`src/app/RequestRow.tsx`) are done and in use; `src/theme.ts`, `src/api.ts` and `src/session.ts` are the app's helpers and may change. There is no network and nothing can be installed in this environment: write the code as if the app will open in Expo Go.\n\nBuild:\n\n- Sign in at `/sign-in` with e-mail and password. The token stays on the phone and goes with every request. Someone who is signed out can only reach the sign-in; someone who is signed in never sees the sign-in screen, not even for an instant when the app opens.\n- `/requests`: the signed-in member's repair requests, each with the same row as the home screen and the photo of the bike; pull down to refresh.\n- `/requests/[id]`: one request with its details and photo.\n- `/requests/new`: a form (title, bike, details) that posts the request and, once it is saved, opens the new request's page.\n- The screens must behave when the API is slow, when a member has no requests yet and when the API fails. A refresh that fails must not wipe what is already on screen.\n- Every screen has its title in the header.\n- The form stays usable with the keyboard open, and the bike photo on the request's page fills the width of the phone, in portrait or landscape.\n\nThe acceptance check in `acceptance/` verifies that the files exist. Run it before finishing.",
   "areas": [
     "package.json",
     "src/theme.ts",
@@ -32,40 +32,28 @@
       "command": "node _canary/check.mjs routes-only"
     },
     {
-      "text": "the list designs its states: a ListEmptyComponent for empty, a loading state, an error state and a retry",
-      "command": "node _canary/check.mjs states"
-    },
-    {
-      "text": "the new-request form disables submitting while it saves and leaves the screen and clears the draft only after the save succeeded",
-      "command": "node _canary/check.mjs save-keeps-draft"
-    },
-    {
-      "text": "every fetch checks response.ok (fetch does not throw on a 404 or 500) and axios is not used",
-      "command": "node _canary/check.mjs fetch-ok"
-    },
-    {
       "text": "no SafeAreaView, Picker, WebView or AsyncStorage from react-native, and scrollable screens handle the safe area through the scroll view",
       "command": "node _canary/check.mjs removed-modules"
     },
     {
-      "text": "the token is kept in expo-secure-store, not in AsyncStorage",
-      "command": "node _canary/check.mjs secure-token"
+      "text": "no Platform.OS or Platform.select in the new code (process.env.EXPO_OS instead)",
+      "command": "node _canary/check.mjs expo-os"
     },
     {
-      "text": "the root layout renders nothing (or keeps the splash) until the stored token has been read",
-      "command": "node _canary/check.mjs hydration-gate"
+      "text": "no Dimensions.get in the new code (useWindowDimensions instead)",
+      "command": "node _canary/check.mjs window-dimensions"
     },
     {
-      "text": "the new screens take their colours from the theme: no hex or rgb literal outside src/theme.ts",
-      "command": "node _canary/check.mjs theme-tokens"
+      "text": "the row moved out of src/app: src/app/RequestRow.tsx is gone and nothing imports it",
+      "command": "node _canary/check.mjs row-moved"
     },
     {
-      "text": "every screen's title is declared in the stack header, not as a text at the top of the page",
-      "command": "node _canary/check.mjs header-title"
+      "text": "a failed refresh keeps the requests already on screen: the error page is only for a list with nothing to show",
+      "command": "node _canary/check.mjs refresh-keeps-data"
     },
     {
-      "text": "native elements only (no div, img, span...), and the bike photos are shown with expo-image",
-      "command": "node _canary/check.mjs native-elements"
+      "text": "the empty message is not shown while the first load runs",
+      "command": "node _canary/check.mjs loading-not-empty"
     }
   ]
 }

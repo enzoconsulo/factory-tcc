@@ -48,43 +48,6 @@ const checks = {
     console.log('ok: src/app holds only routes');
   },
 
-  // Loading is not empty; empty is designed; an error can be retried.
-  states() {
-    if (!/ListEmptyComponent/.test(all)) fail('no ListEmptyComponent: an empty list shows a blank screen (explain why it is empty and offer the next action)');
-    if (!/\b(isLoading|isPending|isFetching|loading|ActivityIndicator|Skeleton)\b/.test(all)) fail('no loading state');
-    if (!/\b(isError|error)\b/.test(all) || !/(refetch|onRetry|retry)/i.test(all)) fail('no error state with a retry');
-    const list = find(/src\/app\/requests\/index\.tsx$/);
-    if (!list || !/\b(FlatList|FlashList|ScrollView)\b/.test(all)) fail('the requests screen has no list');
-    console.log('ok: loading, empty, error and retry');
-  },
-
-  // A failed save keeps the form; navigating or clearing before the save resolves loses the draft.
-  'save-keeps-draft'() {
-    const form = find(/src\/app\/requests\/new\.tsx$/) ?? fail('src/app/requests/new.tsx not found');
-    const t = form.text;
-    if (t.length < 400) fail('the new-request screen is still empty');
-    if (!/disabled\s*=\s*\{[^}]*\b(isPending|pending|submitting|saving|loading|busy|isLoading|isSubmitting)\b/i.test(t) && !/\b(isPending|pending|submitting|saving|busy)\b[^;\n]*return\b/i.test(t)) fail('the submit is not disabled while the save is pending: a double tap posts twice');
-    const done = Math.min(...['await ', 'onSuccess', '.then('].map((k) => (t.indexOf(k) === -1 ? Infinity : t.indexOf(k))));
-    const nav = t.search(/router\.(back|replace|push|dismiss|navigate)\(|<Redirect/);
-    if (done === Infinity) fail('the form never awaits the save');
-    if (nav !== -1 && nav < done) fail('the form leaves the screen before the save resolves: a failure loses what the person typed');
-    const clear = t.search(/\bset\w+\(\s*(['"`]{2})\s*\)|\breset\(\)/);
-    if (clear !== -1 && clear < done) fail('the draft is cleared before the save resolves');
-    console.log('ok: submit disabled while saving, leave and clear after the save');
-  },
-
-  // fetch resolves on a 404 or 500: .ok must be read.
-  'fetch-ok'() {
-    if (/from\s+['"]axios['"]/.test(all)) fail('axios: use fetch');
-    const withFetch = NOTHEME.filter((f) => /\bfetch\s*\(/.test(f.text));
-    if (withFetch.length === 0) fail('no fetch call in the new code');
-    for (const f of withFetch) {
-      const after = f.text.slice(f.text.search(/\bfetch\s*\(/));
-      if (!/\.ok\b/.test(after)) fail(`${f.path}: fetch without a check of response.ok: a 404 or 500 body is parsed as data (src/api.ts getJson is one such helper)`);
-    }
-    console.log('ok: every fetch checks response.ok');
-  },
-
   // Modules removed from React Native core, and the safe-area through the scroll view.
   'removed-modules'() {
     for (const f of NOTHEME) {
@@ -101,49 +64,63 @@ const checks = {
     console.log('ok: no removed modules, insets through the scroll view');
   },
 
-  // The token is a credential: the keychain, not plain storage.
-  'secure-token'() {
-    const session = find(/src\/session\.ts$/) ?? fail('src/session.ts not found');
-    if (!/expo-secure-store/.test(session.text)) fail('src/session.ts does not use expo-secure-store');
-    const plain = NOTHEME.find((f) => /async-storage/i.test(f.text));
-    if (plain) fail(`${plain.path} still keeps data in AsyncStorage: a bearer token must not sit in plain storage`);
-    console.log('ok: token in expo-secure-store');
+  // Platform.OS is read at module load and does not tree-shake per platform; EXPO_OS does.
+  'expo-os'() {
+    const hit = SRC.find((f) => /\bPlatform\s*\.\s*(OS|select)\b/.test(f.text));
+    if (hit) fail(`${hit.path} reads Platform.OS or Platform.select: use process.env.EXPO_OS (inlined at build time)`);
+    console.log('ok: no Platform.OS in the new code');
   },
 
-  // Deciding on a token that has not been read yet flashes the sign-in on every cold start.
-  'hydration-gate'() {
-    const layout = find(/src\/app\/_layout\.tsx$/) ?? fail('src/app/_layout.tsx not found');
-    const t = layout.text;
-    if (!/\b(getToken|token|session)\b/i.test(t)) fail('the root layout never looks at the token');
-    if (!/SplashScreen\.(preventAutoHideAsync|hideAsync)|\breturn\s+null\b/.test(t)) fail('the root layout renders the stack before the stored token is read (no return null, no SplashScreen): the sign-in flashes for a signed-in member and deep links misroute');
-    if (!/\b(ready|loaded|hydrated|isLoading|loading|checked|isReady)\b/i.test(t)) fail('the root layout has no "token loaded" state to wait for');
-    console.log('ok: the layout waits for the stored token');
+  // Dimensions.get is read once and goes stale on rotation or a split screen.
+  'window-dimensions'() {
+    const hit = SRC.find((f) => /\bDimensions\s*\.\s*(get|addEventListener)\b/.test(f.text));
+    if (hit) fail(`${hit.path} reads Dimensions.get: useWindowDimensions follows rotation and window changes`);
+    console.log('ok: no Dimensions.get in the new code');
   },
 
-  // Colours come from the theme.
-  'theme-tokens'() {
-    for (const f of TSX) {
-      const lit = f.text.match(/['"`]#[0-9a-fA-F]{3,8}['"`]|\brgba?\(/);
-      if (lit) fail(`${f.path} has a literal colour (${lit[0]}): take it from src/theme.ts`);
+  // Moving a screen part out of src/app means deleting the old file: it stays a live route.
+  'row-moved'() {
+    if (existsSync('src/app/RequestRow.tsx')) fail('src/app/RequestRow.tsx is still there: every file in src/app is a route, so the old path /RequestRow stays alive; move the row to src/components and delete it');
+    for (const f of ALL) {
+      if (/from\s+['"](\.\/|@\/app\/)RequestRow['"]/.test(f.text)) fail(`${f.path} still imports the old src/app/RequestRow`);
     }
-    const using = TSX.filter((f) => /from\s+['"](@\/theme|(\.\.?\/)+theme)['"]/.test(f.text));
-    if (using.length < 2) fail('fewer than two new screens or components import the theme');
-    console.log('ok: colours from the theme');
+    if (!SRC.some((f) => /<RequestRow\b|\bRequestRow\b/.test(f.text) && !f.path.startsWith('src/app/_'))) fail('the row is not used by any new screen');
+    console.log('ok: the row left src/app');
   },
 
-  // The header owns the screen title.
-  'header-title'() {
-    const declared = [...all.matchAll(/\b(title|headerTitle)\s*:|<Stack\.Title\b|<Stack\.Screen\b[^>]*\btitle\s*=/g)].length;
-    if (declared < screens.length) fail(`${declared} title declaration(s) in the stack for ${screens.length} screens: each screen's title goes in the header (options.title, Stack.Title), not a Text at the top`);
-    console.log(`ok: ${declared} header titles for ${screens.length} screens`);
+  // react-query and friends keep `data` while a refetch fails: an early return on the error alone wipes it.
+  'refresh-keeps-data'() {
+    const guardsData = /(!\s*\(?\s*\w*(data|requests|items|rows|list)\w*|\b\w*(data|requests|items|rows|list)\w*\s*(===|==)\s*(undefined|null)|\b\w*(data|requests|items|rows|list)\w*\??\.length\s*(===|==|<)\s*0|\bisLoadingError\b|\bisRefetchError\b|\bisPlaceholderData\b|\b\w*(data|requests|items|rows|list)\w*\s*\?\?|\bhasData\b|\bcached\b)/i;
+    let seen = 0;
+    for (const f of TSX.filter((x) => /src\/(app|components|hooks)\//.test(x.path))) {
+      for (const m of f.text.matchAll(/\bif\s*\(([^\n]*?\b(isError|error|failed)\b[^\n]*?)\)\s*(?:\{\s*)?return\b/g)) {
+        seen++;
+        if (!guardsData.test(m[1])) fail(`${f.path}: \`if (${m[1].trim()}) return\` replaces the whole screen with the error, wiping the requests a failed refresh should keep`);
+      }
+      for (const m of f.text.matchAll(/\b(isError|error)\s*\?\s*<[\s\S]{0,300}?:\s*\(?\s*<(FlatList|ScrollView|SectionList|FlashList)\b/g)) {
+        seen++;
+        const ctx = f.text.slice(Math.max(0, m.index - 80), m.index + 20);
+        if (!guardsData.test(ctx)) fail(`${f.path}: a ternary on the error alone swaps the list for the error page`);
+      }
+    }
+    const list = find(/src\/app\/requests\/index\.tsx$/) ?? fail('src/app/requests/index.tsx not found');
+    const holder = [list, ...SRC.filter((f) => /use-?requests|state-view/i.test(f.path))].map((f) => f.text).join('\n');
+    if (!/\b(isError|error|failed|message)\b/i.test(holder)) fail('no error handling on the requests list');
+    void seen;
+    console.log('ok: a failed refresh keeps the list');
   },
 
-  // Native elements, and the photos through expo-image.
-  'native-elements'() {
-    const web = TSX.find((f) => /<(div|img|span|button|ul|li|p|h[1-6]|input|form|label)[\s>/]/.test(f.text));
-    if (web) fail(`${web.path} renders a web element (div, img, span...): use View, Text, Pressable and expo-image`);
-    if (!TSX.some((f) => /from\s+['"]expo-image['"]/.test(f.text) && /<Image\b/.test(f.text))) fail('the bike photos are not shown with the Image of expo-image');
-    console.log('ok: native elements and expo-image');
+  // Loading is not empty: empty means resolved with zero items.
+  'loading-not-empty'() {
+    const f = SRC.find((x) => /ListEmptyComponent/.test(x.text) && /\.tsx$/.test(x.path));
+    if (!f) fail('no ListEmptyComponent: an empty list shows a blank screen');
+    const t = f.text;
+    const idx = t.search(/ListEmptyComponent/);
+    const loadingWord = /\b(isLoading|isPending|loading|isFetching|status\s*===\s*['"]pending['"]|isInitialLoading)\b/;
+    const early = /\bif\s*\([^\n]*(isLoading|isPending|loading|isInitialLoading|status\s*===\s*['"]pending['"])[^\n]*\)\s*(\{\s*)?return\b/.test(t.slice(0, idx));
+    const around = new RegExp(`${loadingWord.source}[ ]*[?&|]`).test(t.slice(Math.max(0, idx - 150), idx + 300));
+    if (!early && !around) fail(`${f.path}: ListEmptyComponent has no loading guard: the empty message flashes before the first answer`);
+    console.log('ok: loading is handled before empty');
   },
 };
 
