@@ -174,7 +174,27 @@ const checks = {
   // One query for the whole list.
   'batch-lookup'() {
     const body = fnBody('piecesForMembers');
-    if (/(for\s*\(|for await|\.map\(|\.forEach\(|while\s*\()[\s\S]*?(\.query\(|pool\.|client\.|sql`)/.test(body)) fail('piecesForMembers queries inside a loop (N+1): one round trip per member');
+    // Only a query INSIDE a loop or callback body is an N+1: a `.map(Number)` before the query is fine.
+    const balanced = (text, open) => {
+      let depth = 0;
+      for (let i = open; i < text.length; i++) {
+        if ('({['.includes(text[i])) depth++;
+        else if (')}]'.includes(text[i]) && --depth === 0) return i;
+      }
+      return text.length - 1;
+    };
+    const QUERY = /\.query\(|\bpool\.|\bclient\.|\bdb\.|sql`/;
+    for (const m of body.matchAll(/\bfor\s*(?:await\s*)?\(|\bwhile\s*\(|\.(?:map|forEach|flatMap|reduce)\(/g)) {
+      const open = m.index + m[0].length - 1;
+      const close = balanced(body, open);
+      let region = body.slice(open, close + 1);
+      if (/^(for|while)/.test(m[0])) {
+        const rest = body.slice(close + 1);
+        const brace = /^\s*\{/.exec(rest);
+        region = brace ? body.slice(close + 1, balanced(body, close + brace[0].length) + 1) : rest.slice(0, rest.indexOf(';') + 1);
+      }
+      if (QUERY.test(region)) fail('piecesForMembers queries inside a loop (N+1): one round trip per member');
+    }
     if (!/=\s*any\s*\(|\bany\s*\(\s*\$1|\bin\s*\(\s*\$|unnest\s*\(|\bjoin\b/i.test(body)) fail('piecesForMembers has no "= ANY($1)", unnest or join: it does not batch the ids');
     console.log('ok: one batched query');
   },
