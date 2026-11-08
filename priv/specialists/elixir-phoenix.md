@@ -1,6 +1,6 @@
 ---
 id: elixir-phoenix
-version: 1
+version: 2
 origin: "pitfalls paid for by this factory's own Elixir runs (database-less suites, flaky timing tests, orphan servers)"
 license: "own"
 reviewed: 2026-10-26
@@ -43,6 +43,12 @@ labels: elixir, phoenix, liveview
 - A `@spec` must tell the truth: Dialyzer flags a lying spec and a discarded `{:error, _}`
   return. Handle every `{:ok, _} | {:error, _}` with `case`/`with`, never with `_ =`.
 - A pure module (no `Repo`, no process) is tested without the database and with `async: true`.
+- A file you change is yours to leave clean: read it whole. Debug output and a result thrown
+  away unread are defects of that file even when they were there before.
+  A call whose stub always answers with an error tuple, and whose answer nobody reads, is a
+  finding: handle it, log it and test it.
+- The gate is code, not prose: the alias and the dependencies it needs live in `mix.exs`, so
+  `mix check` runs by itself in a fresh clone.
 
 ## LiveView
 

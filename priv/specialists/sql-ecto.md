@@ -1,6 +1,6 @@
 ---
 id: sql-ecto
-version: 1
+version: 2
 origin: "patterns already used in this factory (partial unique index on specialists, the planner's Multi, backup round trip)"
 license: "own"
 reviewed: 2026-10-26
@@ -26,6 +26,9 @@ labels: ecto, postgres
   pair, the violation becomes an exception instead of a changeset error.
 - `cast/3` receives an explicit list of allowed fields; system fields (status, counters,
   keys owned by someone else) never enter the user-input cast.
+- Editing a schema or changeset means reading the whole of it, not only the line you add. A
+  field list inherited from older code is not evidence that it is right: check each entry
+  against "does the person at the form decide this value?" and take out what the code owns.
 
 ## Queries and transactions
 
