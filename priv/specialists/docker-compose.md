@@ -4,9 +4,10 @@ version: 1
 origin: "official Docker documentation (docs.docker.com/build/building/multi-stage, /reference/dockerfile, /reference/compose-file/services, /reference/compose-file/secrets, consulted 2026-11-03) and docs.npmjs.com/cli/v10/commands/npm-prune (2026-11-03), plus affaan-m/everything-claude-code skills/docker-patterns/SKILL.md @b38be6a7f6350964d59328b52f0624e1d1d552d1 (MIT) only as a topic index — three skill errors were not followed: a moving tag presented as the counterexample to `:latest`, 'secrets only in Swarm', and the ECC plugin harness section, discarded entirely"
 license: "public Docker and npm documentation; topic index MIT (everything-claude-code)"
 reviewed: 2026-11-03
-remove-when: "no active project uses Docker/Compose, or the per-version metric shows no gain over 10 tasks"
+remove-when: "canary 2026-11-08: WITH 0.90 x WITHOUT 0.97, no criterion gained; the entry worsened image pinning (WITH 0/3 x WITHOUT 2/3): its tag guidance is conditional ('when the example must always reproduce') and shows one image, so the builder pinned that image and left the others on a major tag"
 proof: "docker compose config and docker build"
 labels: docker
+retired: yes
 ---
 
 ## Multi-stage build
