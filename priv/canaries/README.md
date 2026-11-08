@@ -18,6 +18,7 @@ same entry is chosen with `--dir`.
 | `node-core` | `node-core` | uptime watcher (CommonJS + jest starter to bring to ESM + node:test) |
 | `node-core` | `node-core-2` (`--dir`) | library lending desk (CommonJS + express + mocha starter) |
 | `sql-ecto` | `sql-ecto` | gym member desk (deployed migrations, memberships, monthly report) |
+| `sql-ecto` | `sql-ecto-2` (`--dir`) | clinic reception desk (deployed migrations, durations with a check constraint, double-booking index, waitlist, reschedule, doctor report) |
 | `elixir-phoenix` | `elixir-phoenix` | test suite for a pantry stock app (flaky tests, LiveView page) |
 | `docker-compose` | `docker-compose` | ticket queue API and worker to containerise (half-patched multi-stage Dockerfile, unpinned images, local `.env*` files to keep out) |
 | `security-audit` | `security-audit` | audit report over a recipe-sharing Flask API (five real flaws, eight look-alikes: guarded admin routes, a whitelisted ORDER BY, a server-only pickle, an old pinned dependency, a validated sink, a constant spawn, dead code, fake keys) |
