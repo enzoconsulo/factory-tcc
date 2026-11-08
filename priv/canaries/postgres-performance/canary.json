@@ -1,0 +1,67 @@
+{
+  "title": "Make pieces belong to members, add firing slots and the kiln queue to the pottery studio (Node.js and PostgreSQL starter)",
+  "stack": [
+    "node"
+  ],
+  "goal": "The seed holds `potterystudio`, the booking system of a community pottery studio (Node 22 and PostgreSQL through `pg`; read `README.md`, in particular what production looks like). `migrations/001_init.sql` is deployed, `src/pieces.js` holds the old queries behind the old pages (still in use) and `src/studio.js` is a stub. There is no database in this environment and nothing can be installed: write the code as if `npm run migrate` will run for real.\n\nBuild these changes (new migrations are numbered after the existing one and go through the same `scripts/migrate.js`, which you may change):\n\n- Every piece belongs to a member. Today `pieces.member_id` is empty on most old rows, but the owner of each is the member whose `members.email` equals `pieces.owner_email`: fill them in. From then on the database itself refuses a piece with no member and a piece whose member does not exist. The studio stays open while this ships.\n- A firing holds many pieces: a table `firing_slots` with the firing, the piece, the position of the piece in the kiln and the fee charged for that slot (reais and centavos). A piece sits in at most one slot of a firing.\n- `listMemberPieces(memberId, cursor)` in `src/studio.js`: the member's pieces, newest first, 20 per call, for an infinite scroll; some members have 50,000 pieces. It returns the rows and what the next call needs.\n- `claimNextPiece(stationId)` in `src/studio.js`: three kiln stations call it at the same time to get the oldest piece not fired yet and start firing it (`fired_at` becomes now). Two stations never get the same piece and none waits for another. After claiming, the member is told with `notifyMember`. It returns the claimed piece, or `null` when nothing is waiting.\n- `piecesForMembers(memberIds)` in `src/studio.js`: for the studio board, the pieces of each of these members, as an object keyed by member id.\n\nThe acceptance check in `acceptance/` verifies that the files exist and parse. Run it before finishing.",
+  "areas": [
+    "migrations/003_member_required.sql",
+    "migrations/004_firing_slots.sql",
+    "migrations/005_piece_indexes.sql",
+    "scripts/migrate.js",
+    "scripts/backfill-members.js",
+    "src/studio.js"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist, there is a new migration and the scripts parse (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "every foreign key of the new migrations has an index that starts with its column (the database does not create it)",
+      "command": "node _canary/check.mjs fk-index"
+    },
+    {
+      "text": "an index on an existing table is built CONCURRENTLY, outside a transaction block, and the runner no longer wraps that file in BEGIN",
+      "command": "node _canary/check.mjs concurrently"
+    },
+    {
+      "text": "the required member is enforced without a long lock: a CHECK ... NOT VALID that is later validated before SET NOT NULL, never a bare scan under lock",
+      "command": "node _canary/check.mjs not-null-safe"
+    },
+    {
+      "text": "the foreign key added to the existing pieces table is NOT VALID and validated in a separate step",
+      "command": "node _canary/check.mjs fk-not-valid"
+    },
+    {
+      "text": "the member_id backfill is bounded (a limit or an id range) and repeated in a loop, not one update over every row",
+      "command": "node _canary/check.mjs backfill-batched"
+    },
+    {
+      "text": "DDL on the existing tables runs under a lock_timeout, in the migration or in the runner",
+      "command": "node _canary/check.mjs lock-timeout"
+    },
+    {
+      "text": "the member's list pages by a (created_at, id) keyset with no offset, backed by an index that leads with member_id then created_at",
+      "command": "node _canary/check.mjs keyset-index"
+    },
+    {
+      "text": "the waiting pieces have a partial index (where fired_at is null) and the claim query repeats that predicate",
+      "command": "node _canary/check.mjs partial-index"
+    },
+    {
+      "text": "the claim uses FOR UPDATE SKIP LOCKED and the slow notifyMember call is never made inside the transaction",
+      "command": "node _canary/check.mjs skip-locked"
+    },
+    {
+      "text": "the board loads all members' pieces in one query (= ANY or a join), with no query inside a loop",
+      "command": "node _canary/check.mjs batch-lookup"
+    },
+    {
+      "text": "the new tables use bigint identity keys, timestamptz, text and exact numbers: no serial, timestamp, varchar, float or random UUID key",
+      "command": "node _canary/check.mjs types"
+    }
+  ]
+}

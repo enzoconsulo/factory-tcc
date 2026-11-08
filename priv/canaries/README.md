@@ -30,9 +30,12 @@ same entry is chosen with `--dir`.
 | `document` | `document-2` (`--dir`) | coworking welcome manual in python-docx (title and first section only, faked headings and typed bullets to replace, numbered steps, a rates table, an annex and a seal to add) |
 | `go-core` | `go-core` | tool-lending desk package on Go 1.22 (a book path rebuilt from t.TempDir() on every call, a Tally that gains a lock under value receivers, a generated file to keep out of the coverage number, an env-var test beside t.Parallel, a Makefile to build) |
 | `rust-core` | `rust-core` | bill-splitting library (a Tokio clock whose test-util belongs on the dev-dependency, a benchmark with constant inputs, a gate whose test step must keep the doctests, elapsed time on the paused clock) |
+| `rust-core` | `rust-core-2` (`--dir`) | community seed swap library (envelopes that lose the remainder, a poll loop on a 500 ms Tokio sleep, a Criterion bench with `harness = false`, a gate whose clippy skips `tests/` and whose test step must keep the doctest, a `--fail-under-lines` coverage target, `should_panic` with `expected`) |
 | `api-design` | `api-design` | room desk HTTP API in plain Node (bookings to build beside a legacy rooms module that pages by offset, answers 403 for another owner, reads the owner from the query and sends `{error}` bodies; `readJson` throws on a bad body) |
 | `web-security-owasp` | `web-security-owasp` | garden club members site in plain Node (sign-in, profile bio and avatar upload over legacy helpers: a salted SHA, `Math.random` session ids, a cookie with `HttpOnly` only, an upload that writes the client's file name, a page helper with an inline `<style>`) |
 | `design-system` | `design-system` | plant swap board in HTML and CSS (a dark theme and a badge over a palette of primitives used straight from the components, with literal colours left in them) |
+| `postgres-performance` | `postgres-performance` | pottery studio on Node and PostgreSQL (a 30-million-row `pieces` table written to all day: a required member with backfill, firing slots with foreign keys, an offset-paged legacy list to replace by a keyset, a kiln queue with a slow SMS call, a board that loops one query per member, a migration runner that wraps every file in a transaction) |
+| `expo-react-native` | `expo-react-native` | bike repair co-op app in Expo Router (a legacy home screen with `SafeAreaView`, literal colours and a row component inside `src/app`; a `getJson` that never reads `response.ok`; a token kept in AsyncStorage; sign-in, list, detail and a form to build) |
 
 Every seed has a neutral client request (`goal`), 1-2 visible checks and 8-11 hidden, static,
 deterministic checks under `hidden/_canary/`. Run a hidden check by hand from a copy of a seed
@@ -57,3 +60,10 @@ is started and no browser is needed. Each seed carries a legacy that looks right
 wrong path (an offset-paged list and a 403, a salted SHA and a bare cookie, a palette used directly from the
 components); the checks measure the specific items the entry teaches. Overlay proofs (a bad and a good
 solution) were run by hand before each check was trusted.
+
+The `postgres-performance`, `expo-react-native` and `rust-core-2` seeds are static too. `postgres-performance`
+reads the new `migrations/*.sql` (everything but `001_init.sql`) and the JavaScript under `src/` and `scripts/`
+(minus the legacy modules), so it needs no database; `expo-react-native` reads the TypeScript under `src/` (minus
+the legacy home screen and its row) and needs no bundler or phone; `rust-core-2` reads Cargo.toml, the Makefile
+and the Rust files and needs no toolchain. In each, the builder can only write the files listed in `areas`.
+Overlay proofs (a bad and a good solution, plus single-fault mutants) were run by hand before each check was trusted.
