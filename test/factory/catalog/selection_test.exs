@@ -133,6 +133,31 @@ defmodule Factory.Catalog.SelectionTest do
              ]
     end
 
+    test "migration, SQL and repo areas select `postgres-performance`, after `sql-ecto`", %{
+      opts: opts,
+      directory: directory
+    } do
+      put(directory, "sql-ecto", "ecto")
+      put(directory, "postgres-performance", "pg")
+
+      both = ["sql-ecto", "postgres-performance"]
+      assert Selection.for_task(["priv/repo/migrations/1_x.exs"], [], opts) == both
+
+      for path <- [
+            "migrations/001_init.sql",
+            "db/migrations/002_idx.sql",
+            "db/queries.sql",
+            "priv/repo/seeds.exs"
+          ] do
+        assert Selection.for_task([path], [], opts) == ["postgres-performance"], path
+      end
+
+      assert Selection.for_task(["priv/repo/migrations/1_x.exs"], ["sql-ecto"], opts) ==
+               ["postgres-performance"]
+
+      assert Selection.for_task(["src/index.js"], [], opts) == []
+    end
+
     test "a migration area selects `sql-ecto`", %{opts: opts, directory: directory} do
       put(directory, "sql-ecto", "ecto")
       assert Selection.for_task(["priv/repo/migrations/1_x.exs"], [], opts) == ["sql-ecto"]

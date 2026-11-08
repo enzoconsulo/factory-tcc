@@ -29,6 +29,8 @@ defmodule Factory.Stack do
   # Closed vocabulary technology name -> label. A list (not a map) so matching follows this
   # order deterministically.
   @vocabulary [
+    {"react native", "react-native"},
+    {"expo", "expo"},
     {"react", "react"},
     {"typescript", "typescript"},
     {"vite", "vite"},
@@ -58,6 +60,8 @@ defmodule Factory.Stack do
   # `postgres`) is absent and never displaces anything from the default.
   @layers %{
     "react" => :frontend,
+    "react-native" => :frontend,
+    "expo" => :frontend,
     "typescript" => :frontend,
     "vite" => :frontend,
     "liveview" => :frontend,

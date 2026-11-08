@@ -31,6 +31,7 @@ defmodule Factory.Catalog.Selection do
     {["**/*.tsx", "**/*.css"], "interface"},
     {["**/*.tsx", "**/*.css", "**/*.html"], "a11y-wcag"},
     {["priv/repo/migrations/**", "**/schema*.ex"], "sql-ecto"},
+    {["**/migrations/**", "migrations/**", "**/*.sql", "priv/repo/**"], "postgres-performance"},
     {[
        "**/routes/**",
        "routes/**",

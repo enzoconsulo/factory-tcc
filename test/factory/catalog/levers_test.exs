@@ -54,7 +54,12 @@ defmodule Factory.Catalog.LeversTest do
     test "an area glob matches the path, active entries only" do
       assert Selection.for_path("src/App.tsx", []) == ["interface", "a11y-wcag"]
       assert Selection.for_path("./src/App.tsx", []) == ["interface", "a11y-wcag"]
-      assert Selection.for_path("priv/repo/migrations/1_x.exs", []) == ["sql-ecto"]
+
+      assert Selection.for_path("priv/repo/migrations/1_x.exs", []) == [
+               "sql-ecto",
+               "postgres-performance"
+             ]
+
       assert Selection.for_path("src/x.js", []) == []
     end
 

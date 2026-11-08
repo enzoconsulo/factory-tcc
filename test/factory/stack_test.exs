@@ -95,7 +95,7 @@ defmodule Factory.StackTest do
     end
 
     # Area entries, the audit and the role-planner entries are injected by area, milestone or phase.
-    @not_by_stack ~w(a11y-wcag api-design design-system web-security-owasp interface sql-ecto security-audit product-capability requirements-stories user-personas)
+    @not_by_stack ~w(a11y-wcag postgres-performance api-design design-system web-security-owasp interface sql-ecto security-audit product-capability requirements-stories user-personas)
 
     test "every entry that is injected by stack has a label the stack can emit" do
       reachable = Stack.reachable_labels()
@@ -122,6 +122,16 @@ defmodule Factory.StackTest do
         assert {:ok, result} = Stack.resolve(request, proposal)
         assert label in result.labels, "#{request}: #{inspect(result.labels)}"
         assert id in Catalog.Selection.for_project(result.labels), "#{request}: #{id}"
+      end
+    end
+
+    test "a request naming Expo or React Native reaches `expo-react-native` and replaces the web front end" do
+      for request <- ["A mobile app in Expo", "An app in React Native with Expo Router"] do
+        proposal = %{type: "web", stack: [], deviation: nil}
+        assert {:ok, result} = Stack.resolve(request, proposal)
+        assert "expo-react-native" in Catalog.Selection.for_project(result.labels), request
+        refute "vite" in result.labels
+        refute "typescript" in result.labels
       end
     end
 

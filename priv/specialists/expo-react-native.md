@@ -1,0 +1,52 @@
+---
+id: expo-react-native
+version: 1
+origin: "distilled from expo/skills plugins/expo/skills (expo-router, expo-data-fetching, expo-project-structure, expo-design-system, expo-native-ui; plugin 1.14.3) @a9e5bd3fa00b4e61f632e43f85da73aee1942582 (MIT), SKILL.md text only, no plugin or MCP installed. Written against Expo SDK 56: the skills name `SDK 56+` options (`expo-router/react-navigation`, `headerLargeTitleEnabled`) and `SDK 55+` loaders; the newest `expo-template-tabs` published on 2026-11-08 is already 58.x, so the version-tied lines are marked and must be rechecked on an upgrade. Left out: SwiftUI/Liquid Glass flourishes, `@expo/ui`, animation, EAS."
+license: "MIT (expo/skills)"
+reviewed: 2026-11-08
+remove-when: "a screen walk-through (failed load, empty list, retry) and a grep for literal colours show no difference against the generic role, or the factory stops generating Expo apps"
+proof: "npx expo-doctor and npx tsc --noEmit pass; the app opens in Expo Go and each data screen shows loading, error, empty and content; grep finds no hex colour outside the theme folder"
+labels: expo, react-native
+---
+
+## Routes
+
+- `app/` (or `src/app/`) holds ONLY routes: every file there becomes a route, so components,
+  hooks, types and helpers live in sibling folders (`components/`, `hooks/`, `utils/`, and
+  `screens/` for a screen body a route file just renders). Import through the `@/` alias.
+- File names are kebab-case, with no special characters. The app always has a route for `/`
+  (it may sit in a group). `_layout.tsx` defines each stack; delete the old route file when
+  you move a screen, or the old path stays alive.
+- A server route is a `+api.ts` file; group them in `app/api/` and keep server-only helpers in
+  `server/`. Only `EXPO_PUBLIC_*` variables reach the client bundle; a secret is read in a `+api` file.
+- Layout advice is for NEW apps: an existing structure or theme is followed, not migrated.
+
+## Data screens
+
+- Four states: loading, error, empty, content. Loading is not empty: empty means resolved with
+  zero items, shown by `ListEmptyComponent` with a next action. Never decide on the list length
+  while the first fetch runs.
+- A failed refresh keeps the cached data on screen with a small retry, not a blank error page.
+- When the first screen or a redirect depends on a stored token, render nothing (or the splash)
+  until it is read, or every cold start flashes the wrong screen.
+- A save disables the submit while pending and keeps the draft when it fails. Check
+  `response.ok` after `fetch`: it does not throw on a 404 or 500. Prefer `fetch` to axios; keep tokens in
+  `expo-secure-store`.
+
+## Native UI
+
+- Modules removed from React Native core: `Picker`, `WebView`, `SafeAreaView`, `AsyncStorage`.
+  Use `react-native-safe-area-context`, or `contentInsetAdjustmentBehavior="automatic"` on the
+  `ScrollView`/`FlatList`.
+- `expo-audio` and `expo-video`, not `expo-av`; `expo-image`, not `<img>`; never `div` or `img`
+  outside a DOM component. `process.env.EXPO_OS` over `Platform.OS`;
+  `useWindowDimensions` over `Dimensions.get`.
+- The screen title belongs to the stack header, not a `Text` at the top of the page.
+- Try Expo Go first; a custom build is for local native modules or modules Go lacks.
+- SDK 56+: import navigation types from `expo-router/react-navigation`, never `@react-navigation/*`.
+
+## Theme
+
+- One theme entry point (`theme.ts` or `theme/`). Every visual value repeated twice is a token;
+  a hex colour, font size or spacing outside it is drift. Semantic colours (`Color` from
+  `expo-router`) adapt to dark mode on their own.
