@@ -85,7 +85,7 @@ defmodule Factory.CanaryTest do
   test "default_dir/1 picks priv/canaries/<entry> when it exists, else node-core (FAB-707.17)" do
     assert Canary.default_dir("a11y-wcag") |> Path.basename() == "a11y-wcag"
     assert Canary.default_dir("playwright-e2e") |> Path.basename() == "playwright-e2e"
-    assert Canary.default_dir("rust-core") |> Path.basename() == "node-core"
+    assert Canary.default_dir("an-entry-without-a-seed") |> Path.basename() == "node-core"
   end
 
   test "run/3 without :dir measures the entry on its own canary" do
