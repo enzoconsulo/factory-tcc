@@ -30,7 +30,37 @@ defmodule Factory.Catalog.Selection do
   @area_rules [
     {["**/*.tsx", "**/*.css"], "interface"},
     {["**/*.tsx", "**/*.css", "**/*.html"], "a11y-wcag"},
-    {["priv/repo/migrations/**", "**/schema*.ex"], "sql-ecto"}
+    {["priv/repo/migrations/**", "**/schema*.ex"], "sql-ecto"},
+    {[
+       "**/routes/**",
+       "routes/**",
+       "**/controllers/**",
+       "controllers/**",
+       "**/api/**",
+       "api/**",
+       "**/*_controller.ex",
+       "**/*controller*.js",
+       "**/*controller*.ts"
+     ], "api-design"},
+    {[
+       "**/auth/**",
+       "auth/**",
+       "**/*session*",
+       "**/*upload*",
+       "**/plugs/**",
+       "plugs/**",
+       "**/middleware/**",
+       "middleware/**",
+       "**/routes/**",
+       "routes/**",
+       "**/controllers/**",
+       "controllers/**",
+       "**/api/**",
+       "api/**",
+       "**/*_controller.ex"
+     ], "web-security-owasp"},
+    {["**/*.css", "**/tokens/**", "tokens/**", "**/tailwind*", "tailwind*", "*.css"],
+     "design-system"}
   ]
 
   @doc """

@@ -95,7 +95,7 @@ defmodule Factory.StackTest do
     end
 
     # Area entries, the audit and the role-planner entries are injected by area, milestone or phase.
-    @not_by_stack ~w(a11y-wcag interface sql-ecto security-audit product-capability requirements-stories user-personas)
+    @not_by_stack ~w(a11y-wcag api-design design-system web-security-owasp interface sql-ecto security-audit product-capability requirements-stories user-personas)
 
     test "every entry that is injected by stack has a label the stack can emit" do
       reachable = Stack.reachable_labels()

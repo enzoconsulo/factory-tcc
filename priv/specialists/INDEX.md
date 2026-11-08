@@ -32,3 +32,6 @@ Rules of an entry (checked by format, not by goodwill):
 | `product-capability` | planner: capability contract before the task list (invariants, trust boundaries, lifecycle, open questions) | each invariant has a criterion that tries to break it and expects refusal |
 | `requirements-stories` | planner: job stories and acceptance criteria that become `verificar:` commands | each criterion names a value and a command that turns red without the feature |
 | `user-personas` | planner: behavioural personas and flows that precede every UI task | persona task is an ancestor of every UI task |
+| `api-design` | HTTP/REST API routes and controllers: status codes, problem+json errors, keyset cursors, 404 for foreign resources, 429 with Retry-After | a request per rule answers the status and header the entry names |
+| `web-security-owasp` | code that handles auth, sessions, uploads or user HTML, structured by the OWASP Top 10:2025 | `curl -i` shows the cookie flags and CSP; a forged id answers 404 |
+| `design-system` | design tokens (primitive, semantic, component), light/dark theme, Tailwind v4 `@theme` | no literal colour in component CSS; screenshots of both themes |

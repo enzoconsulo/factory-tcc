@@ -44,13 +44,13 @@ defmodule Factory.CatalogTest do
   end
 
   describe "the project's real catalog" do
-    test "the 18 real entries pass without problems" do
+    test "the 21 real entries pass without problems" do
       entries = Catalog.list()
 
       assert Enum.map(entries, & &1.id) ==
-               ~w[a11y-wcag docker-compose document elixir-phoenix go-core interface node-core
+               ~w[a11y-wcag api-design design-system docker-compose document elixir-phoenix go-core interface node-core
                   playwright-e2e product-capability python-fastapi python-pptx python-pytest react-typescript
-                  requirements-stories rust-core security-audit sql-ecto user-personas]
+                  requirements-stories rust-core security-audit sql-ecto user-personas web-security-owasp]
 
       for entry <- entries do
         assert Catalog.validate(entry) == [],

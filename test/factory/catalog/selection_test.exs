@@ -90,6 +90,49 @@ defmodule Factory.Catalog.SelectionTest do
       assert Selection.for_task(["assets/App.tsx"], ["interface"], opts) == ["a11y-wcag"]
     end
 
+    test "route, controller and API areas select `api-design` and `web-security-owasp`", %{
+      opts: opts,
+      directory: directory
+    } do
+      put(directory, "api-design", "api-design")
+      put(directory, "web-security-owasp", "owasp")
+
+      both = ["api-design", "web-security-owasp"]
+
+      for path <- [
+            "routes/bookings.js",
+            "src/routes/bookings.js",
+            "app/api/users.ts",
+            "lib/web/controllers/page_controller.ex",
+            "src/controllers/user.ts"
+          ] do
+        assert Selection.for_task([path], [], opts) == both, path
+      end
+
+      assert Selection.for_task(["lib/web/plugs/auth.ex"], [], opts) == ["web-security-owasp"]
+      assert Selection.for_task(["src/auth/login.ts"], [], opts) == ["web-security-owasp"]
+      assert Selection.for_task(["src/session.js"], [], opts) == ["web-security-owasp"]
+      assert Selection.for_task(["routes/x.js"], ["api-design"], opts) == ["web-security-owasp"]
+    end
+
+    test "token and Tailwind areas select `design-system`; plain css falls behind interface", %{
+      opts: opts,
+      directory: directory
+    } do
+      put(directory, "interface", "interface")
+      put(directory, "a11y-wcag", "a11y")
+      put(directory, "design-system", "design-system")
+
+      assert Selection.for_task(["src/tokens/colors.json"], [], opts) == ["design-system"]
+      assert Selection.for_task(["tailwind.config.js"], [], opts) == ["design-system"]
+      assert Selection.for_task(["styles/theme.css"], [], opts) == ["interface", "a11y-wcag"]
+
+      assert Selection.for_task(["styles/theme.css"], ["interface"], opts) == [
+               "a11y-wcag",
+               "design-system"
+             ]
+    end
+
     test "a migration area selects `sql-ecto`", %{opts: opts, directory: directory} do
       put(directory, "sql-ecto", "ecto")
       assert Selection.for_task(["priv/repo/migrations/1_x.exs"], [], opts) == ["sql-ecto"]
