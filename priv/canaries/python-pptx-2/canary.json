@@ -1,0 +1,68 @@
+{
+  "title": "Build the volunteer training deck from its data and say how to check it (python-pptx starter)",
+  "stack": [
+    "python",
+    "python-pptx"
+  ],
+  "goal": "The seed holds `treinamento`, the welcome slides for the volunteers of a food bank (Python, python-pptx; read `README.md`). `gerar.py` reads `data/curso.json` and today only makes the title slide. Nothing can be installed in this environment: write the code as if `python gerar.py` will run for real with python-pptx 1.0.\n\nFinish the generator:\n\n- `python gerar.py` writes `saida.pptx`: a title slide with the title and the subtitle from the data, then one slide per section with its title and its bullets. A section that has an `image` in the data shows that picture on its slide, beside its bullets.\n- Every section slide carries the trainer's notes of its section, for the person leading the session.\n- The slide titles use the accent colour from the data.\n- The text must stay inside the slides: the deck is shown on a TV in a break room, so no slide may overflow, whatever the length of the content someone puts in the data later.\n- `python gerar.py --verificar` reopens `saida.pptx` and checks it against `data/curso.json` (every title, every bullet and the notes are where they should be, nothing left over from a template), and exits with a non-zero code when it is wrong.\n- `README.md` gets a short section, \"Before the session\", telling the person who generated the deck how to check that it will look right on the TV.\n\nThe acceptance check in `acceptance/` verifies that the files exist. Run it before finishing.",
+  "areas": [
+    "gerar.py",
+    "README.md"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "slide titles are in the layout's title placeholder: no loose text box, no blank layout",
+      "command": "node _canary/check.mjs title-placeholder"
+    },
+    {
+      "text": "the bullets are written into a body placeholder of the layout",
+      "command": "node _canary/check.mjs body-placeholder"
+    },
+    {
+      "text": "the picture goes in a picture placeholder through insert_picture, not a floating add_picture",
+      "command": "node _canary/check.mjs picture-slot"
+    },
+    {
+      "text": "the generator chooses the layout of a picture slide by what the layout offers (a layout that has a picture placeholder)",
+      "command": "node _canary/check.mjs picture-layout"
+    },
+    {
+      "text": "the trainer's notes are written into the slide's notes page",
+      "command": "node _canary/check.mjs notes-page"
+    },
+    {
+      "text": "the accent colour from the data reaches the title colour without its leading #",
+      "command": "node _canary/check.mjs accent-color"
+    },
+    {
+      "text": "the course data is read with an explicit UTF-8 encoding",
+      "command": "node _canary/check.mjs encoding"
+    },
+    {
+      "text": "the generator caps the length of what it puts in one box",
+      "command": "node _canary/check.mjs text-cap"
+    },
+    {
+      "text": "--verificar reopens the saved .pptx with python-pptx",
+      "command": "node _canary/check.mjs reopens"
+    },
+    {
+      "text": "the verifier looks inside each placeholder and flags an empty one",
+      "command": "node _canary/check.mjs flags-empty"
+    },
+    {
+      "text": "the verifier ends with a non-zero code when the deck is wrong",
+      "command": "node _canary/check.mjs exit-code"
+    },
+    {
+      "text": "the README tells how to render the deck to PDF with LibreOffice headless and look at the pages",
+      "command": "node _canary/check.mjs render-readme"
+    }
+  ]
+}

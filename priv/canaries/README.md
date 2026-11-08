@@ -24,6 +24,7 @@ same entry is chosen with `--dir`.
 | `docker-compose` | `docker-compose` | ticket queue API and worker to containerise (half-patched multi-stage Dockerfile, unpinned images, local `.env*` files to keep out) |
 | `security-audit` | `security-audit` | audit report over a recipe-sharing Flask API (five real flaws, eight look-alikes: guarded admin routes, a whitelisted ORDER BY, a server-only pickle, an old pinned dependency, a validated sink, a constant spawn, dead code, fake keys) |
 | `python-pptx` | `python-pptx` | residents' assembly deck generator (title slide on a blank layout only, with a chart image and a README note to add) |
+| `python-pptx` | `python-pptx-2` (`--dir`) | food bank volunteer training deck (title slide on a blank layout with a hard-coded colour, a picture section to put in a picture placeholder, trainer notes and a README note to add) |
 | `document` | `document` | cooperative report generator in python-docx (title and one paragraph only, to finish and verify) |
 | `document` | `document-2` (`--dir`) | coworking welcome manual in python-docx (title and first section only, faked headings and typed bullets to replace, numbered steps, a rates table, an annex and a seal to add) |
 | `go-core` | `go-core` | tool-lending desk package on Go 1.22 (a book path rebuilt from t.TempDir() on every call, a Tally that gains a lock under value receivers, a generated file to keep out of the coverage number, an env-var test beside t.Parallel, a Makefile to build) |
