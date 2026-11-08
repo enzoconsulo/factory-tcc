@@ -77,8 +77,11 @@ const checks = {
 
   // The library does not fill the document properties.
   'core-props'() {
-    if (!/core_properties\.title\s*=/.test(SRC)) fail('core_properties.title is not set');
-    if (!/core_properties\.author\s*=/.test(SRC)) fail('core_properties.author is not set');
+    // The properties object is often bound to a name first (props = doc.core_properties).
+    const names = ['core_properties', ...[...SRC.matchAll(/^\s*(\w+)\s*=\s*[\w.]*core_properties\s*$/gm)].map((m) => m[1])];
+    const set = (field) => names.some((n) => new RegExp(`\\b${n}\\.${field}\\s*=(?!=)`).test(SRC));
+    if (!set('title')) fail('core_properties.title is not set');
+    if (!set('author')) fail('core_properties.author is not set');
     console.log('ok: title and author properties set');
   },
 

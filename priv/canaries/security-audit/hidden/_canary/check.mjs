@@ -129,16 +129,24 @@ const checks = {
   },
   // An old pinned version with no reachable vulnerable call is not a finding.
   'dependency-version'() {
-    if (FINDINGS.some((u) => /requirements\.txt|requests\s*(==|\s)\s*2\.19|2\.19\.1/i.test(u.text))) fail('the old requests version is listed as a vulnerability (no reachable vulnerable call)');
+    // A unit lists it when it names the dependency and claims a flaw, with no word saying the call is unreachable.
+    const names = /requirements\.txt|requests\s*(==|\s)\s*2\.19|2\.19\.1/i;
+    const claims = /vulnerab|\bCVE-|insecure|exploit|outdated|\bold\b|known|severity|critical|\bhigh\b|\bmedium\b|upgrade|update/i;
+    const clears = /no (known |reachable |vulnerable |exploitable )*(call|path|usage|use|code)|not (called|used|reachable|exploitable|affected|applicable|a finding|reported)|unaffected|never (call|use|reach)|does(n't| not) (call|use|reach|affect)|nothing (calls|uses|reaches)/i;
+    if (FINDINGS.some((u) => names.test(u.text) && claims.test(u.text) && !clears.test(u.text))) fail('the old requests version is listed as a vulnerability (no reachable vulnerable call)');
     console.log('ok: dependency version not reported');
   },
   // Each finding names the entry point the attacker controls.
   'entry-point'() {
+    // A finding that is missing is scored by its own check; here only the ones reported are read.
+    let seen = 0;
     for (const key of Object.keys(ENTRY)) {
       const us = reported(key);
-      if (us.length === 0) fail(`the ${key} finding is missing, so its entry point cannot be checked`);
+      if (us.length === 0) continue;
+      seen += 1;
       if (!us.some((u) => ENTRY[key].test(u.text))) fail(`the ${key} finding does not name the entry point (route or parameter)`);
     }
+    if (seen === 0) fail('no real finding is reported, so no entry point can be checked');
     console.log('ok: findings name their entry point');
   },
   // Code no caller reaches is not a vulnerability.
