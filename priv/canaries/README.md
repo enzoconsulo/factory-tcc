@@ -30,6 +30,9 @@ same entry is chosen with `--dir`.
 | `document` | `document-2` (`--dir`) | coworking welcome manual in python-docx (title and first section only, faked headings and typed bullets to replace, numbered steps, a rates table, an annex and a seal to add) |
 | `go-core` | `go-core` | tool-lending desk package on Go 1.22 (a book path rebuilt from t.TempDir() on every call, a Tally that gains a lock under value receivers, a generated file to keep out of the coverage number, an env-var test beside t.Parallel, a Makefile to build) |
 | `rust-core` | `rust-core` | bill-splitting library (a Tokio clock whose test-util belongs on the dev-dependency, a benchmark with constant inputs, a gate whose test step must keep the doctests, elapsed time on the paused clock) |
+| `api-design` | `api-design` | room desk HTTP API in plain Node (bookings to build beside a legacy rooms module that pages by offset, answers 403 for another owner, reads the owner from the query and sends `{error}` bodies; `readJson` throws on a bad body) |
+| `web-security-owasp` | `web-security-owasp` | garden club members site in plain Node (sign-in, profile bio and avatar upload over legacy helpers: a salted SHA, `Math.random` session ids, a cookie with `HttpOnly` only, an upload that writes the client's file name, a page helper with an inline `<style>`) |
+| `design-system` | `design-system` | plant swap board in HTML and CSS (a dark theme and a badge over a palette of primitives used straight from the components, with literal colours left in them) |
 
 Every seed has a neutral client request (`goal`), 1-2 visible checks and 8-11 hidden, static,
 deterministic checks under `hidden/_canary/`. Run a hidden check by hand from a copy of a seed
@@ -47,3 +50,10 @@ spawn) it wrongly lists as findings.
 The `go-core` and `rust-core` seeds are static too: the checks read go.mod, Cargo.toml, the Makefile
 and the sources, so they need neither a Go nor a Rust toolchain. The builder is measured on what it
 writes (a gate with `-race -count`, a `harness = false` bench), never on running it.
+
+The `api-design`, `web-security-owasp` and `design-system` seeds are static as well: the checks read the
+JavaScript sources (`api-design`, `web-security-owasp`) or the CSS and HTML (`design-system`), so no server
+is started and no browser is needed. Each seed carries a legacy that looks right and pulls toward the
+wrong path (an offset-paged list and a 403, a salted SHA and a bare cookie, a palette used directly from the
+components); the checks measure the specific items the entry teaches. Overlay proofs (a bad and a good
+solution) were run by hand before each check was trusted.

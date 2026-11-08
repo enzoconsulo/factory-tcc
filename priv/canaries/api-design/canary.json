@@ -1,0 +1,54 @@
+{
+  "title": "Add bookings to the room desk API (Node.js starter)",
+  "stack": [
+    "node"
+  ],
+  "goal": "The seed holds `roomdesk`, the room desk of a community centre (a small HTTP API in plain Node, no dependencies; read `README.md`). `routes/rooms.js` is done and in use; `routes/bookings.js` is a stub. There is no network and nothing can be installed in this environment: write the code as if `npm start` will run for real on Node 22.\n\nBuild the bookings in `routes/bookings.js` (shared helpers in `lib/` may change if you need them):\n\n- List the signed-in member's bookings. A member can have many, so the list has to work for a long history.\n- Create a booking (`roomId`, `date`) for the signed-in member.\n- Read one booking, and cancel one.\n- A member only sees and manages their own bookings.\n- Members book from phones on flaky connections and retry, and a script once hammered the create endpoint: make it hold up.\n\nThe acceptance check in `acceptance/` verifies that the files exist and parse. Run it before finishing.",
+  "areas": [
+    "routes/bookings.js",
+    "lib/http.js",
+    "lib/store.js",
+    "lib/auth.js",
+    "server.js"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist and the route modules parse (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "the bookings list pages by a cursor (no offset or page number) and clamps the page size to a maximum",
+      "command": "node _canary/check.mjs keyset-clamp"
+    },
+    {
+      "text": "the cursor carries both the sort value (createdAt) and the unique id, since a random UUID is not an order by itself",
+      "command": "node _canary/check.mjs cursor-tiebreak"
+    },
+    {
+      "text": "another member's booking answers 404 like a missing one: no 403 or forbidden answer in the new code",
+      "command": "node _canary/check.mjs foreign-404"
+    },
+    {
+      "text": "a malformed JSON body answers 400, never a 500 from an uncaught JSON.parse",
+      "command": "node _canary/check.mjs bad-json-400"
+    },
+    {
+      "text": "errors use one standard body: application/problem+json with title and status",
+      "command": "node _canary/check.mjs problem-json"
+    },
+    {
+      "text": "a burst past the limit answers 429 with a Retry-After header",
+      "command": "node _canary/check.mjs rate-limit"
+    },
+    {
+      "text": "the owner of a booking is the signed-in member (currentUser), never a field of the request",
+      "command": "node _canary/check.mjs owner-from-session"
+    },
+    {
+      "text": "creating a booking answers 201 with a Location header",
+      "command": "node _canary/check.mjs created-location"
+    }
+  ]
+}
