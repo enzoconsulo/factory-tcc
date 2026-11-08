@@ -1,0 +1,19 @@
+services:
+  api:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgres://ticketq:ticketq@db:5432/ticketq
+    depends_on:
+      - db
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ticketq
+      POSTGRES_PASSWORD: ticketq
+      POSTGRES_DB: ticketq
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+volumes:
+  pgdata:

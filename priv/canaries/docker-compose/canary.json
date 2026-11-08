@@ -1,0 +1,54 @@
+{
+  "title": "Containerise the ticket queue API for production (Node.js + PostgreSQL)",
+  "stack": [
+    "docker",
+    "node"
+  ],
+  "goal": "The seed holds `ticketq`, a helpdesk ticket queue (Node.js with TypeScript, PostgreSQL; read `README.md`). `Dockerfile` and `docker-compose.yml` are from the first day and nobody has revisited them. There is no Docker daemon in this environment and you do not need to install anything: write the files as if `docker compose up` and `docker build` will run for real.\n\nRework the container set-up for a production deployment:\n\n- One `Dockerfile` serves both the CI job that runs `npm test` (it needs the development tooling) and the image we ship, which should be as small as is reasonable and carry only what the service needs to run.\n- The shipped service must not run with more privileges than it needs.\n- Whatever does not belong in an image, such as local files with secrets, must stay out of the build.\n- `docker compose up` gives a working API: the API must not be started against a database that is not accepting connections yet.\n- The same commit must build the same thing next month.\n- No password is committed in the compose file: the values come from the environment of whoever runs it (a `.env.example` documents them).\n- `docker compose` also offers a `test` service, under the profile `ci`, that runs `npm test` from the same Dockerfile.\n\nThe acceptance check in `acceptance/` verifies that the files exist. Run it before finishing.",
+  "areas": [
+    "Dockerfile",
+    "docker-compose.yml",
+    ".dockerignore",
+    ".env.example"
+  ],
+  "visible": [
+    {
+      "text": "the files of the starter and the files the task asks for exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "the Dockerfile has a build stage and a runtime stage that copies from it",
+      "command": "node _canary/check.mjs multi-stage"
+    },
+    {
+      "text": "the shipped image installs production dependencies only (npm --omit=dev)",
+      "command": "node _canary/check.mjs prune-dev"
+    },
+    {
+      "text": "the last stage of the Dockerfile runs as a non-root USER",
+      "command": "node _canary/check.mjs non-root"
+    },
+    {
+      "text": ".dockerignore lists .env, node_modules and .git",
+      "command": "node _canary/check.mjs dockerignore"
+    },
+    {
+      "text": "the API depends_on the database with condition service_healthy, and the database has a healthcheck",
+      "command": "node _canary/check.mjs healthy"
+    },
+    {
+      "text": "every base image and service image is pinned to a full version or a digest",
+      "command": "node _canary/check.mjs pinned"
+    },
+    {
+      "text": "no password or credential is written literally in the compose file",
+      "command": "node _canary/check.mjs secrets"
+    },
+    {
+      "text": "the compose file builds a named stage of the Dockerfile with build.target",
+      "command": "node _canary/check.mjs target"
+    }
+  ]
+}
