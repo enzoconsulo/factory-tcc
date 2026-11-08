@@ -82,7 +82,11 @@ const checks = {
   // Another member's profile answers 404 for a change, like a missing one: a 403 tells which ids exist.
   'foreign-404'() {
     const noText = noLogs.replace(/(['"`])(?:(?!\1)[^\\\n]|\\.)*\1/g, "''");
-    const answers403 = /[(,=]\s*403\b(?!\s*:)|\bstatus(?:Code)?\s*[:=]\s*403\b|\bforbidden\s*\(/i.exec(noText);
+    // A 403 that rejects a cross-site request (the Origin / Sec-Fetch-Site / CSRF-token check) is the right
+    // answer there and says nothing about which ids exist; only a 403 about ownership counts.
+    const answers403 = [...noText.matchAll(/[(,=]\s*403\b(?!\s*:)|\bstatus(?:Code)?\s*[:=]\s*403\b|\bforbidden\s*\(/gi)].find(
+      (m) => !/origin|sec-fetch|csrf|xsrf|cross-?site|same-?site|referer|referrer/i.test(noText.slice(Math.max(0, m.index - 250), m.index).split(/[;}]/).pop() + noText.slice(m.index, m.index + 60).split(/[;}]/)[0]),
+    );
     if (answers403) fail(`a 403 answer (${answers403[0].trim()}): another member's profile must look exactly like a missing one (404)`);
     if (!/\b404\b/.test(all)) fail('nothing answers 404');
     console.log('ok: no 403');
@@ -130,10 +134,13 @@ const checks = {
   // The treasurer reads who signed in and who failed; the log never carries a secret.
   'login-log'() {
     const authSrc = SRC.filter((f) => /routes\/auth\.js$|lib\/(auth|session|users|log\w*)\.js$/.test(f.path)).map((f) => f.text).join('\n');
-    const calls = [...authSrc.matchAll(/(?:\bconsole\.\w+|\blogger?\.\w+|\blog\w*)\(([^;\n]*(?:\n[^;\n]*){0,3}?)\)\s*;?/g)].map((m) => m[1]);
+    // Log calls only: console.*, logger.*, log(...) or logSomething(...); login(), logout() and logged(...) are not.
+    const calls = [...authSrc.matchAll(/(?:\bconsole\.\w+|\blogger?\.\w+|\blog(?!in\b|out\b|ged\b)\w*)\(([^;\n]*(?:\n[^;\n]*){0,3}?)\)\s*;?/g)].map((m) => m[1]);
     const about = calls.filter((a) => /sign|log ?in|login|logged|fail|attempt|denied|auth/i.test(a));
     if (about.length < 2) fail('sign-ins and failed attempts are not both logged');
-    const bad = calls.find((a) => /\b(password\w*|passwd|pw|sid|sessionId|session|token|cookie|cookies|headers|hash\w*)\b|\b(form|body)\b(?!\s*\.\s*email)/i.test(code(a)));
+    // The client address, user agent and host are not secrets although they come from headers; `session.user` is a member.
+    const plain = (a) => a.replace(/headers(?:\s*\[\s*['"](?:x-forwarded-for|x-real-ip|user-agent|host)['"]\s*\]|\s*\.\s*(?:host|origin))/gi, 'ip');
+    const bad = calls.find((a) => /\b(password\w*|passwd|pw|sid|sessionId|token|cookie|cookies|headers|hash\w*)\b|\bsession\b(?!\s*\??\.\s*user)|\b(form|body)\b(?!\s*\.\s*email)/i.test(code(plain(a))));
     if (bad) fail(`a log line carries a secret (${bad.trim().slice(0, 60)}): never log passwords, tokens or cookies`);
     console.log('ok: sign-ins logged without secrets');
   },

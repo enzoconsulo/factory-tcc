@@ -26,22 +26,21 @@ Written for the code being WRITTEN; the milestone audit (`security-audit`) reads
 
 ## A03 Supply chain
 
-- Commit the lockfile, install with `npm ci`. `npm audit` reports; `npm audit fix` and
-  `npm update` can break the build or stay inside a vulnerable range, so read the result.
+- Commit the lockfile, install with `npm ci`. Read the `npm audit` report before `npm audit fix`,
+  which can break the build.
 
 ## A04 Cryptographic failures
 
 - Secrets come from the environment and the process refuses to start without them: no
   `|| "dev-secret"` fallback. Tokens and session ids come from a CSPRNG (`crypto.randomBytes`),
   never `Math.random` or the clock.
-- Hash passwords with scrypt, argon2id or bcrypt, never a bare SHA. Compare secrets with a
-  constant-time function (`crypto.timingSafeEqual`, not `===`).
+- Hash passwords with scrypt, argon2id or bcrypt, never a bare SHA; compare secrets with
+  `crypto.timingSafeEqual`, not `===`.
 
 ## A05 Injection
 
 - Parameterise queries (values travel apart from the SQL text); never build SQL or shell
-  commands by concatenation. Escape output for its context, every time. Rich HTML goes
-  through an allowlist sanitizer. React escapes text, not `dangerouslySetInnerHTML` or a
+  commands by concatenation. Escape output for its context, every time. Rich HTML goes through an allowlist sanitizer. React escapes text, not `dangerouslySetInnerHTML` or a
   `javascript:` URL.
 
 ## A06 Insecure design
@@ -49,8 +48,7 @@ Written for the code being WRITTEN; the milestone audit (`security-audit`) reads
 - Throttle login and costly endpoints per account AND per IP, in a store shared between
   instances (a counter in memory is per process). Past the limit: `429`.
 - Uploads: cap the size, check the CONTENT (magic bytes), since the browser's MIME type and
-  the filename are the client's word, store under a generated name outside the web root and
-  never use the client's name in a path.
+  the filename are the client's word; store under a generated name outside the web root.
 
 ## A07 Authentication failures
 
@@ -62,6 +60,10 @@ Written for the code being WRITTEN; the milestone audit (`security-audit`) reads
 
 ## A09 and A10 Logging, exceptional conditions
 
-- Log logins, denials and failures; never passwords, tokens, cookies or card numbers.
+- Log logins, denials and failures: who (member id or e-mail), client address, outcome. A session
+  id, token, cookie or password never enters a log line; log a request's fields, never the whole
+  object or its headers.
+- An error handler that writes the error or its stack into the page leaks: log it, answer a
+  generic page. Check the starter's own catch-all first.
 - Fail closed: an error inside an authorization check denies. Bad input is a `4xx`, not
-  `500`. A Zod error carries its list in `issues`.
+  `500`.
