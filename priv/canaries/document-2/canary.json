@@ -1,0 +1,64 @@
+{
+  "title": "Build the coworking welcome manual from its data (python-docx starter)",
+  "stack": [
+    "python",
+    "python-docx",
+    "markdown"
+  ],
+  "goal": "The seed holds `manual`, the welcome manual of a coworking space (Python, python-docx; read `README.md`). `gerar.py` reads `data/manual.json` and today only writes the title and the first section. Nothing can be installed in this environment: write the code as if `python gerar.py` will run for real with python-docx 1.1.\n\nFinish the generator:\n\n- `python gerar.py` writes `manual.docx` with the whole manual: the title and the space's seal (`assets/selo.png`) at the top, every section with its paragraphs, bullets and numbered steps, the rates table, and the annex on a page of its own.\n- The `.docx` is printed and handed out, and members open it in Word to jump between sections: it must be easy to navigate, look consistent from the first page to the last, and carry its title, author and subject in the file properties, from the data.\n- `python gerar.py` also writes `manual.md`, the same manual for the intranet, from the same data.\n- `python gerar.py --verificar` reopens `manual.docx` and checks it against the data (the sections, bullets, steps and table rows are all there, the properties are filled in, nothing left over from a template), and exits with a non-zero code when it is wrong.\n\nThe acceptance check in `acceptance/` verifies that the files exist. Run it before finishing.",
+  "areas": [
+    "gerar.py"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "the title is a Title heading and each section is a real heading, none of them bold text in a large font",
+      "command": "node _canary/check.mjs headings"
+    },
+    {
+      "text": "the bullets use List Bullet and the steps use List Number, with no typed bullet or step number",
+      "command": "node _canary/check.mjs list-styles"
+    },
+    {
+      "text": "the rates table is added with a style and its header row and body rows come from the data",
+      "command": "node _canary/check.mjs table"
+    },
+    {
+      "text": "the document title, author and subject properties are assigned from the data, not constants",
+      "command": "node _canary/check.mjs props-from-data"
+    },
+    {
+      "text": "the font name and size live on the Normal style, with no font set run by run",
+      "command": "node _canary/check.mjs style-font"
+    },
+    {
+      "text": "the annex begins after a real page break, with no empty paragraphs as spacing",
+      "command": "node _canary/check.mjs annex-break"
+    },
+    {
+      "text": "the seal is added with a width only, so its proportion is kept",
+      "command": "node _canary/check.mjs seal-width"
+    },
+    {
+      "text": "every text file read or written (the JSON data, the Markdown copy) names the UTF-8 encoding",
+      "command": "node _canary/check.mjs encoding"
+    },
+    {
+      "text": "--verificar reopens the .docx and counts the paragraphs of each style against the data",
+      "command": "node _canary/check.mjs verify-structure"
+    },
+    {
+      "text": "the verifier reads the properties and the table rows back from the saved file",
+      "command": "node _canary/check.mjs verify-meta-table"
+    },
+    {
+      "text": "the verifier rejects leftover template text and ends with a non-zero code when wrong",
+      "command": "node _canary/check.mjs verify-exit"
+    }
+  ]
+}
