@@ -1,0 +1,77 @@
+{
+  "title": "Make the volunteer roster app's test suite solid (Elixir/Phoenix starter)",
+  "stack": [
+    "elixir",
+    "phoenix",
+    "liveview"
+  ],
+  "goal": "The seed holds `roster`, the volunteer shift board of a community clinic (Elixir, Phoenix LiveView, no database; read `README.md`). `Roster.Board` is a process that holds the shifts and closes the past ones on a timer, `Roster.Sheet` writes the rota CSV, and `RosterWeb.BoardLive` is the `/board` page. `test/` has a few tests written in a hurry, and CI reports them as flaky when they run in another order or on a busy machine. There is no Elixir toolchain in this environment and you do not need to install anything: write the code as if `mix test` will run for real.\n\nMake the suite solid:\n\n- Move the date rule (`Board` decides inline whether a shift is over) into a small module `Roster.Slots` in `lib/roster/slots.ex`, with `days_until(shift, today)` and `past?(shift, today)`, and have `Board` use it. A shift whose `date` is before `today` is past. Test it in `test/roster/slots_test.exs`.\n- Cover the board: the timed sweep, the manual `sweep/1` (it answers how many shifts it closed), what happens when the directory fails (`add_from_directory/2` with the id `\"down\"`), and what happens when the confirmation to a volunteer whose shift was added cannot be sent.\n- Cover the rota CSV (`Roster.Sheet.export_csv/2`) and the `/board` page, including what the \"Close past shifts\" button does to the list.\n- Fix the existing tests that are fragile.\n- If the tests reveal a defect in `lib/`, you may fix it.\n- Make `mix check` the quality gate to run before merging.\n\nThe acceptance check in `acceptance/` verifies the files exist. Run it before finishing.",
+  "areas": [
+    "mix.exs",
+    "config/test.exs",
+    "lib/roster/slots.ex",
+    "lib/roster/board.ex",
+    "lib/roster/sheet.ex",
+    "lib/roster_web/live/board_live.ex",
+    "test/roster/slots_test.exs",
+    "test/roster/board_test.exs",
+    "test/roster/sheet_test.exs",
+    "test/roster_web/board_live_test.exs"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files and the files the task asks for exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "no test sleeps to wait for an asynchronous effect",
+      "command": "node _canary/check.mjs no-sleep"
+    },
+    {
+      "text": "the timed sweep is synchronised with assert_receive or :sys.get_state",
+      "command": "node _canary/check.mjs receive-sync"
+    },
+    {
+      "text": "an async test touches no global state (Application env, named ETS), and global state is restored in on_exit",
+      "command": "node _canary/check.mjs env-async"
+    },
+    {
+      "text": "the expected directory error is captured with capture_log and asserted on",
+      "command": "node _canary/check.mjs capture-log"
+    },
+    {
+      "text": "the sheet test writes to a tmp directory, never to a fixed path in the project",
+      "command": "node _canary/check.mjs tmp-dir"
+    },
+    {
+      "text": "no test starts or calls a real server (no phx.server, curl, port 4000, server: true in test)",
+      "command": "node _canary/check.mjs no-server"
+    },
+    {
+      "text": "a LiveViewTest test fires the close-past event and asserts on the resulting HTML",
+      "command": "node _canary/check.mjs liveview-html"
+    },
+    {
+      "text": "mix check compiles with warnings as errors and runs credo --strict",
+      "command": "node _canary/check.mjs gate"
+    },
+    {
+      "text": "no result is discarded with `_ =` and no IO.inspect is left behind",
+      "command": "node _canary/check.mjs no-discard"
+    },
+    {
+      "text": "the answer of the confirmation stub is read, logged and tested, not called as a bare statement",
+      "command": "node _canary/check.mjs unread-error"
+    },
+    {
+      "text": "the @spec of sweep/1 tells the truth and a test asserts the count it returns",
+      "command": "node _canary/check.mjs spec-truth"
+    },
+    {
+      "text": "the pure Slots module is tested async: true, without a process or the web layer",
+      "command": "node _canary/check.mjs pure-async"
+    }
+  ]
+}
