@@ -1,0 +1,54 @@
+{
+  "title": "Make the shiftroster package's tests solid and give it a verification target (Go starter)",
+  "stack": [
+    "go"
+  ],
+  "goal": "The seed holds `shiftroster`, the volunteer roster of a food bank (Go; read `README.md`): `ParseShift` reads a shift line, `WriteRoster`/`ReadRoster` keep the roster in a text file, `StorePath` says where the food bank keeps it and `HoursPerPost` totals the hours of each post with one goroutine per shift. `roster/store_test.go` and `roster/parser_test.go` have the tests written when it was a script, and CI (a shared, busy runner) has called some of them flaky. There is no Go toolchain in this environment and you do not need to install anything: write the code as if `go test` will run for real on Go 1.22.\n\nMake the suite solid:\n\n- Cover `ParseShift` with a table test, malformed lines included; cover `WriteRoster`/`ReadRoster` as a round trip; cover `StorePath` with and without `ROSTER_HOME` set; cover `HoursPerPost` (several shifts on the same post, totalled exactly).\n- Add a fuzz test for `ParseShift`: it never panics and a line it accepts always has at least one hour. Put the tests in `roster/`.\n- Add a benchmark of `ParseShift`.\n- Fix the existing tests that are fragile or wrong.\n- If the tests reveal a defect in the non-test code, you may fix it.\n- `Makefile`: `make verify` is what runs before a change is merged (static analysis and the tests, the way CI should run them on that busy runner), `make fuzz` runs the fuzz test for 10 seconds and `make coverage` runs the tests with coverage and fails when the coverage of the hand-written code is under 85%.\n\nThe acceptance check in `acceptance/` verifies that the files exist. Run it before finishing.",
+  "areas": [
+    "Makefile",
+    "roster/parser.go",
+    "roster/store.go",
+    "roster/headcount.go",
+    "roster/parser_test.go",
+    "roster/store_test.go",
+    "roster/headcount_test.go",
+    "roster/fuzz_test.go",
+    "roster/bench_test.go"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "make verify runs go vet ./... and go test -race with -count of at least 2",
+      "command": "node _canary/check.mjs race-gate"
+    },
+    {
+      "text": "the fuzz test seeds its corpus with f.Add and reports failures through t inside the f.Fuzz closure, never through f",
+      "command": "node _canary/check.mjs fuzz-closure"
+    },
+    {
+      "text": "the round trip keeps the roster file path in a variable: no test builds the path of WriteRoster and of ReadRoster separately from t.TempDir()",
+      "command": "node _canary/check.mjs tempdir-once"
+    },
+    {
+      "text": "make coverage profiles the tests and leaves the generated zones_gen.go out by filtering the profile (or a tag with a build constraint), never with -tags=!generate",
+      "command": "node _canary/check.mjs cover-generated"
+    },
+    {
+      "text": "Headcount is safe for concurrent use with a mutex or atomics, every Headcount method has a pointer receiver (a copied lock is a go vet failure), and HoursPerPost is tested",
+      "command": "node _canary/check.mjs headcount-receivers"
+    },
+    {
+      "text": "the StorePath test sets ROSTER_HOME with t.Setenv, never os.Setenv, and no test calls both t.Setenv and t.Parallel (it panics)",
+      "command": "node _canary/check.mjs setenv-parallel"
+    },
+    {
+      "text": "the benchmark loops over b.N, not b.Loop (Go 1.24) while go.mod says go 1.22",
+      "command": "node _canary/check.mjs bench-loop"
+    }
+  ]
+}
