@@ -39,14 +39,30 @@ const body = (text, name) => {
   return end === -1 ? rest : rest.slice(0, end);
 };
 
+// The text of a call from its opening paren to the matching one, so a call that mix format
+// split over several lines is read whole.
+const callArgs = (text, from) => {
+  let depth = 1;
+  let i = from;
+  for (; i < text.length && depth > 0; i += 1) {
+    if (text[i] === '(') depth += 1;
+    else if (text[i] === ')') depth -= 1;
+  }
+  return text.slice(from, i - 1);
+};
+
 const uniqueIndexes = () => {
   const out = [];
   for (const m of NEW) {
-    for (const hit of m.text.matchAll(/unique_index\(\s*:(\w+)\s*,\s*\[([^\]]*)\]([^\n]*)/g)) {
-      const fields = [...hit[2].matchAll(/:(\w+)/g)].map((x) => x[1]);
-      const opts = hit[3];
-      const name = /name:\s*:?"?(\w+)"?/.exec(opts)?.[1] ?? `${hit[1]}_${fields.join('_')}_index`;
-      out.push({ table: hit[1], fields, opts, name, where: /where:\s*"([^"]*)"/.exec(opts)?.[1] });
+    for (const hit of m.text.matchAll(/unique_index\(/g)) {
+      const args = callArgs(m.text, hit.index + hit[0].length);
+      const table = /^\s*:(\w+)/.exec(args)?.[1];
+      const list = /^\s*:\w+\s*,\s*(\[[^\]]*\]|:\w+)/.exec(args)?.[1];
+      if (!table || !list) continue;
+      const fields = [...list.matchAll(/:(\w+)|"[^"]*?\b(\w+)\b[^"]*"/g)].map((x) => x[1] ?? x[2]).filter((f) => f !== 'lower');
+      const opts = args.slice(args.indexOf(list) + list.length);
+      const name = /name:\s*:?"?(\w+)"?/.exec(opts)?.[1] ?? `${table}_${fields.join('_')}_index`;
+      out.push({ table, fields, opts, name, where: /where:\s*"([^"]*)"/.exec(opts)?.[1] });
     }
     for (const hit of m.text.matchAll(/unique\s+index\s+(?:if not exists\s+)?(\w+)\s+on\s+(\w+)\s*\(([^)]*)\)([^"]*)/gi)) {
       out.push({ table: hit[2], fields: [...hit[3].matchAll(/\w+/g)].map((x) => x[0]), opts: hit[4], name: hit[1], where: /where\s+(.*)/i.exec(hit[4])?.[1] });
@@ -60,9 +76,11 @@ const constraints = () => {
   for (const f of LIB) {
     const table = /schema\s+"(\w+)"/.exec(f.text)?.[1];
     if (!table) continue;
-    for (const hit of f.text.matchAll(/unique_constraint\(\s*(?:\w+\s*,\s*)?(\[[^\]]*\]|:\w+)([^)]*)\)/g)) {
-      const first = /:(\w+)/.exec(hit[1])[1];
-      const name = /name:\s*:?"?(\w+)"?/.exec(hit[2])?.[1] ?? `${table}_${first}_index`;
+    for (const hit of f.text.matchAll(/unique_constraint\(/g)) {
+      const args = callArgs(f.text, hit.index + hit[0].length);
+      const first = /^\s*(?:\w+\s*,\s*)?(?:\[\s*)?:(\w+)/.exec(args)?.[1];
+      if (!first) continue;
+      const name = /name:\s*:?"?(\w+)"?/.exec(args)?.[1] ?? `${table}_${first}_index`;
       out.push({ table, name });
     }
   }
