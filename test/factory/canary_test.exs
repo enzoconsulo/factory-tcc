@@ -69,6 +69,57 @@ defmodule Factory.CanaryTest do
     end
   end
 
+  defp tmp_dir do
+    dir = Path.join(System.tmp_dir!(), "canary-rec-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+    dir
+  end
+
+  test "a failed check is recorded with run, criterion, command, exit code and output" do
+    dir = tmp_dir()
+    {:ok, needle} = Fake.start(script: [Fake.response(), Fake.response()])
+    Canary.run("node-core", 1, provider: SpyProvider, needle: needle, invalid_dir: dir)
+
+    for arm <- ~w(with without) do
+      text = File.read!(Path.join(dir, "canary-fail-node-core-#{arm}.txt"))
+      assert text =~ "=== run 1 ==="
+      assert text =~ "criterion: package.json declares no dependency at all"
+      assert text =~ "command: "
+      assert text =~ ~r/exit code: \d+/
+      assert text =~ "--- output ---"
+    end
+  end
+
+  test "--keep copies each run tree without node_modules and the failure file starts clean" do
+    dir = tmp_dir()
+    File.write!(Path.join(dir, "canary-fail-node-core-with.txt"), "stale")
+    {:ok, needle} = Fake.start(script: [Fake.response(), Fake.response()])
+
+    Canary.run("node-core", 1,
+      provider: SpyProvider,
+      needle: needle,
+      invalid_dir: dir,
+      keep: true
+    )
+
+    refute File.read!(Path.join(dir, "canary-fail-node-core-with.txt")) =~ "stale"
+
+    for arm <- ~w(with without) do
+      tree = Path.join([dir, "canary-keep", "node-core", "#{arm}-1"])
+      assert File.dir?(tree), inspect(File.ls(Path.join(dir, "canary-keep")))
+      assert File.exists?(Path.join(tree, "package.json"))
+      refute File.exists?(Path.join(tree, "node_modules"))
+    end
+  end
+
+  test "without --keep nothing is kept" do
+    dir = tmp_dir()
+    {:ok, needle} = Fake.start(script: [Fake.response(), Fake.response()])
+    Canary.run("node-core", 1, provider: SpyProvider, needle: needle, invalid_dir: dir)
+    refute File.exists?(Path.join(dir, "canary-keep"))
+  end
+
   test "summarize/1 averages the fraction of criteria passed per run" do
     runs = [
       %{outcome: :end_turn, criteria: [{"a", true}, {"b", false}]},

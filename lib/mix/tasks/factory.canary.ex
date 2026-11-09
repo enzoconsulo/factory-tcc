@@ -25,7 +25,14 @@ defmodule Mix.Tasks.Factory.Canary do
   def run(args) do
     {opts, rest} =
       OptionParser.parse!(args,
-        strict: [n: :integer, index: :boolean, arms: :string, dir: :string, calibrate: :boolean]
+        strict: [
+          n: :integer,
+          index: :boolean,
+          arms: :string,
+          dir: :string,
+          calibrate: :boolean,
+          keep: :boolean
+        ]
       )
 
     n = Keyword.get(opts, :n, 1)
@@ -44,14 +51,14 @@ defmodule Mix.Tasks.Factory.Canary do
     cond do
       Keyword.get(opts, :calibrate, false) ->
         Mix.shell().info(
-          Canary.render_calibration(Canary.calibrate(entry, n, Keyword.take(opts, [:dir])))
+          Canary.render_calibration(Canary.calibrate(entry, n, Keyword.take(opts, [:dir, :keep])))
         )
 
       Keyword.get(opts, :index, false) ->
-        Mix.shell().info(render_index(entry, n, Keyword.get(opts, :arms)))
+        Mix.shell().info(render_index(entry, n, Keyword.get(opts, :arms), opts))
 
       true ->
-        Mix.shell().info(Canary.render(Canary.run(entry, n, Keyword.take(opts, [:dir]))))
+        Mix.shell().info(Canary.render(Canary.run(entry, n, Keyword.take(opts, [:dir, :keep]))))
     end
   end
 
@@ -59,7 +66,7 @@ defmodule Mix.Tasks.Factory.Canary do
   #   index          the entry is injected AND the index + `catalog` tool are on (new design)
   #   no_index       the entry is injected, no index, no tool (what ran before)
   #   index_only     nothing injected; the index and the tool are all the agent has
-  defp render_index(entry, n, only) do
+  defp render_index(entry, n, only, opts) do
     arms = [
       {:index, [entry], true},
       {:no_index, [entry], false},
@@ -76,7 +83,7 @@ defmodule Mix.Tasks.Factory.Canary do
 
     arms
     |> Enum.filter(fn arm -> Atom.to_string(elem(arm, 0)) in wanted end)
-    |> Canary.run_index(n)
+    |> Canary.run_index(n, Keyword.take(opts, [:keep]))
     |> Enum.sort_by(fn {name, _} -> name end)
     |> Enum.map_join("\n", fn {name, runs} ->
       s = Canary.index_summary(runs)

@@ -55,10 +55,11 @@ defmodule Factory.Canary do
   @spec run(String.t(), pos_integer(), keyword()) :: map()
   def run(entry, n, opts \\ []) do
     spec = load(dir(entry, opts))
+    _ = reset_failures(spec, opts)
 
     arms =
       Map.new([with: [entry], without: :none], fn {arm, entries} ->
-        {arm, Enum.map(1..n, fn _ -> execute(spec, entries, opts) end)}
+        {arm, Enum.map(1..n, &execute(spec, entries, arm_opts(opts, arm, &1)))}
       end)
 
     summary = Map.new(arms, fn {arm, runs} -> {arm, summarize(runs)} end)
@@ -81,7 +82,8 @@ defmodule Factory.Canary do
   @spec calibrate(String.t(), pos_integer(), keyword()) :: map()
   def calibrate(entry, n, opts \\ []) do
     spec = load(dir(entry, opts))
-    runs = Enum.map(1..n, fn _ -> execute(spec, :none, opts) end)
+    _ = reset_failures(spec, opts)
+    runs = Enum.map(1..n, &execute(spec, :none, arm_opts(opts, :without, &1)))
     summary = summarize(runs)
     %{entry: entry, n: n, runs: runs, criteria: summary.criteria, mean_score: summary.mean_score}
   end
@@ -119,6 +121,7 @@ defmodule Factory.Canary do
   @spec run_index([tuple()], pos_integer(), keyword()) :: map()
   def run_index(arms, n, opts \\ []) do
     spec = load(dir("node-core", opts))
+    _ = reset_failures(spec, opts)
 
     Map.new(arms, fn arm ->
       {name, entries, index?, levers} = normalize_arm(arm)
@@ -128,9 +131,11 @@ defmodule Factory.Canary do
         |> Keyword.put(:index, if(index?, do: :default, else: :none))
         |> Keyword.put(:levers, levers)
 
-      {name, Enum.map(1..n, fn _ -> execute(spec, entries, arm_opts) end)}
+      {name, Enum.map(1..n, &execute(spec, entries, arm_opts(arm_opts, name, &1)))}
     end)
   end
+
+  defp arm_opts(opts, arm, n), do: Keyword.merge(opts, arm: to_string(arm), run: n)
 
   defp normalize_arm({name, entries, index?}), do: {name, entries, index?, []}
   defp normalize_arm({_name, _entries, _index?, _levers} = arm), do: arm
@@ -231,7 +236,11 @@ defmodule Factory.Canary do
       {summary, requested, hinted} = build(spec, root, entries, opts)
       _ = File.cp_r!(Path.join(spec["dir"], "hidden"), root)
 
-      criteria = for c <- spec["visible"] ++ spec["hidden"], do: {c["text"], passes?(root, c)}
+      criteria =
+        for c <- spec["visible"] ++ spec["hidden"],
+            do: {c["text"], passes?(root, c, spec, opts)}
+
+      if opts[:keep], do: keep_tree(root, spec, opts)
 
       %{
         outcome: summary.outcome,
@@ -322,10 +331,101 @@ defmodule Factory.Canary do
     {summary, requested, hinted}
   end
 
-  defp passes?(root, %{"command" => command}) do
-    match?(
-      {:ok, %{code: 0}},
-      Command.run_split_streams(root, command, timeout: @criterion_timeout)
-    )
+  defp passes?(root, %{"command" => command} = criterion, spec, opts) do
+    result = Command.run_split_streams(root, command, timeout: @criterion_timeout)
+
+    if match?({:ok, %{code: 0}}, result) do
+      true
+    else
+      _ = record_failure(spec, opts, criterion, result)
+      false
+    end
+  end
+
+  @output_cap 2048
+
+  # FAB-707.17: WHY a check failed. Each failing criterion appends a block to
+  # `<dir>/canary-fail-<id>-<arm>.txt` (`:invalid_dir`, default the tmp dir, the same as the
+  # planner's `canary-invalid-*`): run number, criterion text, command, exit code and
+  # stdout + stderr cut to ~2 KB. Without it only the count survives and a wrong sensor cannot be
+  # told from a bad input.
+  defp record_failure(spec, opts, criterion, result) do
+    dir = Keyword.get(opts, :invalid_dir, System.tmp_dir!())
+    _ = File.mkdir_p(dir)
+
+    {code, output} =
+      case result do
+        {:ok, r} -> {r.code, r.stdout <> r.stderr}
+        other -> {"error", inspect(other)}
+      end
+
+    output =
+      if byte_size(output) > @output_cap,
+        do: binary_part(output, 0, @output_cap) <> "
+...[cut]",
+        else: output
+
+    block =
+      "=== run #{opts[:run]} ===
+criterion: #{criterion["text"]}
+command: #{criterion["command"]}
+" <>
+        "exit code: #{code}
+--- output ---
+#{String.trim_trailing(output)}
+
+"
+
+    _ = File.write(fail_path(spec, opts), block, [:append])
+  end
+
+  defp fail_path(spec, opts) do
+    id = spec["dir"] |> to_string() |> Path.basename()
+    dir = Keyword.get(opts, :invalid_dir, System.tmp_dir!())
+    Path.join(dir, "canary-fail-#{id}-#{opts[:arm] || "run"}.txt")
+  end
+
+  # Start of each command: the failure files of this mini-project begin empty.
+  defp reset_failures(spec, opts) do
+    id = spec["dir"] |> to_string() |> Path.basename()
+    dir = Keyword.get(opts, :invalid_dir, System.tmp_dir!())
+    prefix = "canary-fail-#{id}-"
+
+    # not Path.wildcard: a Windows tmp dir has backslashes, which a glob reads as escapes
+    for f <- ls_or_empty(dir),
+        String.starts_with?(f, prefix),
+        do: File.rm(Path.join(dir, f))
+  end
+
+  defp ls_or_empty(dir) do
+    case File.ls(dir) do
+      {:ok, names} -> names
+      {:error, _} -> []
+    end
+  end
+
+  @skipped ~w(node_modules _build deps .git)
+
+  # Own walk (not `File.cp_r`) so the heavy directories are never copied at all.
+  defp copy_tree(from, to) do
+    File.mkdir_p!(to)
+
+    for name <- File.ls!(from), name not in @skipped do
+      src = Path.join(from, name)
+      dst = Path.join(to, name)
+      if File.dir?(src), do: copy_tree(src, dst), else: File.cp!(src, dst)
+    end
+
+    :ok
+  end
+
+  # `--keep`: the final tree of the run, at `<dir>/canary-keep/<id>/<arm>-<n>/`.
+  defp keep_tree(root, spec, opts) do
+    id = spec["dir"] |> to_string() |> Path.basename()
+    dir = Keyword.get(opts, :invalid_dir, System.tmp_dir!())
+    dest = Path.join([dir, "canary-keep", id, "#{opts[:arm] || "run"}-#{opts[:run]}"])
+    _ = File.rm_rf(dest)
+    copy_tree(root, dest)
+    IO.puts("canary: run tree kept at #{dest}")
   end
 end
