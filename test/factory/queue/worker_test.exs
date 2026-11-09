@@ -772,6 +772,28 @@ defmodule Factory.Queue.WorkerTest do
       assert %{"task_id" => task.id, "role" => "builder"} in waiting
     end
 
+    test "a parallel sibling's uncommitted work neither refuses this commit nor enters it" do
+      root = git_root!()
+      write(root, "lib/a.ex", "mine")
+      write(root, "lib/b.ex", "the sibling's work in progress")
+
+      project = project_at!(root)
+      task = task!(project, %{status: :ready, code: "T-208", title: "mine"})
+      area!(task, "lib/a.ex")
+      sibling = task!(project, %{status: :in_progress, code: "T-209", title: "sibling"})
+      area!(sibling, "lib/b.ex")
+
+      Application.put_env(:factory, :test_mode, :respond)
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+      assert last_commit_subject(root) == "T-208: mine"
+      assert {:ok, %{code: 0, stdout: status}} = git(root, ["status", "--porcelain"])
+      assert status =~ "lib/b.ex"
+      refute status =~ "lib/a.ex"
+    end
+
     test "the phase audit's untracked report does not refuse the next task's commit" do
       root = git_root!()
       write(root, "lib/a.ex", "declared")

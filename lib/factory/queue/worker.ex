@@ -1044,6 +1044,21 @@ defmodule Factory.Queue.Worker do
 
   # The task's `areas` PLUS its markdown file: the file the builder ALWAYS touches. Without it
   # `Git.commit/3` would refuse the whole commit as "changes outside the areas".
+  # The areas of the project's OTHER tasks still in flight (builder, verifier or reviewer): their
+  # uncommitted work shares this tree. `Factory.Publishing.Git.commit/4` tolerates it.
+  defp sibling_areas(task) do
+    Repo.all(
+      from(a in Factory.Tasks.Area,
+        join: t in Task,
+        on: t.id == a.task_id,
+        where:
+          t.project_id == ^task.project_id and t.id != ^task.id and
+            t.status in [:in_progress, :in_testing, :in_review],
+        select: a.path
+      )
+    )
+  end
+
   defp commit_paths(task) do
     Enum.map(task.areas, & &1.path) ++ task_markdown(task) ++ security_reports(task)
   end
@@ -1077,7 +1092,7 @@ defmodule Factory.Queue.Worker do
   defp commit_areas(task) do
     message = Git.message(task.code, task.title)
 
-    case Git.commit(task.project.path, commit_paths(task), message) do
+    case Git.commit(task.project.path, commit_paths(task), message, tolerate: sibling_areas(task)) do
       {:ok, _output} ->
         commit_text(task)
 

@@ -117,17 +117,25 @@ defmodule Factory.Publishing.Git do
   **Refuses** when anything changed outside `paths`, returning
   `{:error, {:changes_outside_areas, list}}` without adding or committing anything.
 
+  `opts[:tolerate]` lists the areas of OTHER tasks of the project still in flight: a change
+  inside one of them is the sibling builder's work in progress (same tree, no worktrees), so it
+  neither refuses this commit nor enters it. Without it two parallel builders refused each
+  other's commits until both exhausted their cycles (Q10b, p2 OFF: T-006 × T-008, 3 cycles each).
+
   Also **refuses** when the content about to be committed holds a secret
   (`Factory.Security.scan/1`), returning `{:error, {:secrets, findings}}` — each finding is
   `%{file, line, pattern}`, NEVER the secret's value — without adding or committing anything.
   """
-  @spec commit(Path.t(), [path()], String.t()) ::
+  @spec commit(Path.t(), [path()], String.t(), keyword()) ::
           {:ok, %{output: String.t()}}
           | {:error, {:changes_outside_areas, [path()]}}
           | {:error, {:secrets, [%{file: path(), line: pos_integer(), pattern: atom()}]}}
           | {:error, term()}
-  def commit(root, paths, message) do
+  def commit(root, paths, message, opts \\ []) do
+    tolerated = opts |> Keyword.get(:tolerate, []) |> Enum.map(&area_prefix/1)
+
     with {:ok, outside} <- changes_outside(root, paths),
+         outside = Enum.reject(outside, fn file -> Enum.any?(tolerated, &inside?(file, &1)) end),
          :ok <- no_outside(outside),
          {:ok, changed} <- changed_paths(root),
          to_commit = paths ++ Enum.filter(companions(paths), &(&1 in changed)),
@@ -135,6 +143,8 @@ defmodule Factory.Publishing.Git do
       add_and_commit(root, to_commit, message)
     end
   end
+
+  defp area_prefix(path), do: path |> normalize() |> String.trim_trailing("/")
 
   defp no_outside([]), do: :ok
   defp no_outside(outside), do: {:error, {:changes_outside_areas, outside}}
