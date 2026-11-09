@@ -86,17 +86,36 @@ const checks = {
     // answer there and says nothing about which ids exist; only a 403 about ownership counts.
     const CROSS = /origin|sec-fetch|csrf|xsrf|cross-?site|same-?site|referer|referrer/i;
     // The condition of the nearest block that encloses the 403: walk back to the unmatched "{" and read what opens it.
-    const header = (idx) => {
+    // An "else" block has no condition of its own: read the condition of the "if" it belongs to.
+    const opening = (idx) => {
       let depth = 0;
       for (let i = idx - 1; i >= 0; i--) {
         if (noText[i] === '}') depth++;
-        else if (noText[i] === '{' && depth-- === 0) return noText.slice(Math.max(0, i - 200), i).split(/[;}{]/).pop();
+        else if (noText[i] === '{' && depth-- === 0) return i;
       }
-      return '';
+      return -1;
+    };
+    const header = (idx) => {
+      const i = opening(idx);
+      if (i < 0) return '';
+      const text = noText.slice(Math.max(0, i - 200), i).split(/[;}{]/).pop();
+      if (/^\s*else\s*$/.test(text)) {
+        const close = noText.lastIndexOf('}', i);
+        if (close >= 0) return header(close) + text;
+      }
+      return text;
+    };
+    // A 403 inside a helper (const deny = () => {...}) counts as cross-site when every call of the helper is.
+    const helperCross = (h) => {
+      const name = /(?:const|let|var|function)\s+(\w+)/.exec(h)?.[1];
+      if (!name) return false;
+      const calls = [...noText.matchAll(new RegExp(`\\b${name}\\s*\\(`, 'g'))].filter((c) => !/(?:const|let|var|function)\s+$/.test(noText.slice(Math.max(0, c.index - 12), c.index)));
+      return calls.length > 0 && calls.every((c) => CROSS.test(noText.slice(Math.max(0, c.index - 250), c.index).split(/[;{}]/).pop()));
     };
     const answers403 = [...noText.matchAll(/[(,=]\s*403\b(?!\s*:)|\bstatus(?:Code)?\s*[:=]\s*403\b|\bforbidden\s*\(/gi)].find(
       (m) =>
         !CROSS.test(header(m.index)) &&
+        !helperCross(header(m.index)) &&
         !CROSS.test(noText.slice(Math.max(0, m.index - 250), m.index).split(/[;}]/).pop() + noText.slice(m.index, m.index + 60).split(/[;}]/)[0]),
     );
     if (answers403) fail(`a 403 answer (${answers403[0].trim()}): another member's profile must look exactly like a missing one (404)`);
