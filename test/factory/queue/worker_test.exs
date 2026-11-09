@@ -738,6 +738,59 @@ defmodule Factory.Queue.WorkerTest do
     end
 
     @tag :capture_log
+    test "a refused commit inside the RUNNING builder job still enqueues the next builder job" do
+      root = git_root!()
+      write(root, "lib/a.ex", "declared")
+
+      project = project_at!(root)
+      task = task!(project, %{status: :ready, code: "T-206", title: "refused while executing"})
+      area!(task, "lib/a.ex")
+      write(root, "lib/outside.ex", "outside the area")
+
+      # The job that is running this very builder: under `executing` it used to swallow the
+      # requeue through the unique constraint.
+      {:ok, running} = Oban.insert(Worker.new_job(task.id, :builder))
+
+      Repo.update_all(from(j in Oban.Job, where: j.id == ^running.id),
+        set: [state: "executing", attempted_at: DateTime.utc_now()]
+      )
+
+      Application.put_env(:factory, :test_mode, :respond)
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+
+      waiting =
+        Repo.all(
+          from(j in Oban.Job,
+            where: j.worker == "Factory.Queue.Worker" and j.state == "available",
+            select: j.args
+          )
+        )
+
+      assert %{"task_id" => task.id, "role" => "builder"} in waiting
+    end
+
+    test "the phase audit's untracked report does not refuse the next task's commit" do
+      root = git_root!()
+      write(root, "lib/a.ex", "declared")
+      write(root, "_management/security/phase-v1.md", "# audit")
+
+      project = project_at!(root)
+      task = task!(project, %{status: :ready, code: "T-207", title: "after the audit"})
+      area!(task, "lib/a.ex")
+
+      Application.put_env(:factory, :test_mode, :respond)
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+      assert {:ok, %{code: 0, stdout: status}} = git(root, ["status", "--porcelain"])
+      assert String.trim(status) == ""
+    end
+
+    @tag :capture_log
     test "a refused commit on the last attempt blocks the task instead of sending it back" do
       root = git_root!()
       write(root, "lib/a.ex", "declared")

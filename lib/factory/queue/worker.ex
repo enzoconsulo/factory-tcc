@@ -133,19 +133,26 @@ defmodule Factory.Queue.Worker do
   The job changeset for `task_id` in the given `role`, ready for `Oban.insert/3`. Unique per
   `{task_id, role}` among incomplete states.
   """
-  @spec new_job(integer(), atom()) :: Ecto.Changeset.t()
-  def new_job(task_id, role) when role in @roles do
+  @spec new_job(integer(), atom(), keyword()) :: Ecto.Changeset.t()
+  def new_job(task_id, role, opts \\ []) when role in @roles do
     %{task_id: task_id, role: Atom.to_string(role)}
     |> new(
       queue: role,
       unique: [
         fields: [:args],
         keys: [:task_id, :role],
-        states: Oban.Job.unique_states(:incomplete),
+        states: unique_states(Keyword.get(opts, :requeue, false)),
         period: :infinity
       ]
     )
   end
+
+  # A job that sends its task back to its OWN role (the builder whose commit was refused) runs
+  # while that job is still `executing`: with `executing` among the unique states the new job
+  # was silently dropped and the task sat in `in_progress` with no job, the autopilot waiting
+  # forever (Q10b, p1b T-010). The requeue ignores only the job that is enqueueing it.
+  defp unique_states(false), do: Oban.Job.unique_states(:incomplete)
+  defp unique_states(true), do: Oban.Job.unique_states(:incomplete) -- [:executing]
 
   @doc """
   Applies the state transition AND enqueues the job for the resulting role, in the SAME
@@ -171,19 +178,22 @@ defmodule Factory.Queue.Worker do
   @spec build(integer(), atom(), keyword()) :: Multi.t()
   def build(id, to, opts \\ []) do
     {oban, opts} = Keyword.pop(opts, :oban, Oban)
+    {requeue, opts} = Keyword.pop(opts, :requeue, false)
 
     id
     |> Transition.build(to, opts)
-    |> maybe_enqueue(oban, to)
+    |> maybe_enqueue(oban, to, requeue)
   end
 
-  defp maybe_enqueue(multi, oban, to) do
+  defp maybe_enqueue(multi, oban, to, requeue) do
     case Map.get(Scheduler.role_by_status(), to) do
       nil ->
         multi
 
       role ->
-        Oban.insert(oban, multi, :job, fn %{task: task} -> new_job(task.id, role) end)
+        Oban.insert(oban, multi, :job, fn %{task: task} ->
+          new_job(task.id, role, requeue: requeue)
+        end)
     end
   end
 
@@ -593,7 +603,9 @@ defmodule Factory.Queue.Worker do
       usages: usages_to_record(summary, plan.model)
     ]
 
-    case dispatch(task.id, to, opts) do
+    requeue = Map.get(Scheduler.role_by_status(), to) == role
+
+    case dispatch(task.id, to, [{:requeue, requeue} | opts]) do
       {:ok, %Task{status: :blocked}} when leaked? ->
         Logger.warning("queue: task #{task.code} blocked: secret found in the work")
         emit_stop(task, summary.outcome, summary)
@@ -1033,7 +1045,18 @@ defmodule Factory.Queue.Worker do
   # The task's `areas` PLUS its markdown file: the file the builder ALWAYS touches. Without it
   # `Git.commit/3` would refuse the whole commit as "changes outside the areas".
   defp commit_paths(task) do
-    Enum.map(task.areas, & &1.path) ++ task_markdown(task)
+    Enum.map(task.areas, & &1.path) ++ task_markdown(task) ++ security_reports(task)
+  end
+
+  # The phase audit (`Factory.Security.Audit`) writes `_management/security/phase-*.md` and
+  # commits nothing: left untracked, it refused EVERY later builder commit as "outside the
+  # areas" (Q10b, p1b). The next task's commit carries it, like the task's own markdown.
+  defp security_reports(task) do
+    task.project.path
+    |> Path.join("_management/security/phase-*.md")
+    |> String.replace("\\", "/")
+    |> Path.wildcard()
+    |> Enum.map(&("_management/security/" <> Path.basename(&1)))
   end
 
   # The relative path of `_management/tasks/<code>-*.md`, found by glob since the slug is not in
