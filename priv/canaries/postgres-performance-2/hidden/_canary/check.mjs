@@ -177,7 +177,9 @@ const checks = {
     const both = /stall_id\s*=\s*\$\d[\s\S]{0,160}?\bstatus\s*=\s*\$\d|\bstatus\s*=\s*\$\d[\s\S]{0,160}?stall_id\s*=\s*\$\d/i;
     if (!both.test(APP)) fail('no query filters by "stall_id = $n" and "status = $n" with parameters: the report needs both');
     if (!/(?:\w+\.)?issued_at\s*>=?\s*\$\d/i.test(APP)) fail('no "issued_at >= $n" range with a parameter in the report query');
-    if (/\b(date|date_trunc|cast|extract|coalesce|to_char)\s*\(\s*(?:\w+\.)?issued_at\b|\bissued_at\s*::/i.test(APP)) fail('a function or a cast wraps issued_at in a query: the index on issued_at cannot be used');
+    // A selected column with an alias (issued_at::text as issued_at_text) is output, not a filter: it does not touch the index.
+    const noProjection = APP.replace(/(?:\b(?:date|date_trunc|cast|extract|coalesce|to_char)\s*\([^()]*\)|(?:\w+\.)?issued_at\s*::\s*\w+)\s+as\s+\w+/gi, '');
+    if (/\b(date|date_trunc|cast|extract|coalesce|to_char)\s*\(\s*(?:\w+\.)?issued_at\b|\bissued_at\s*::/i.test(noProjection)) fail('a function or a cast wraps issued_at in a query: the index on issued_at cannot be used');
     const ok = indexes().some((i) => {
       const at = i.cols.indexOf('issued_at');
       return i.table === 'receipts' && at > 0 && i.cols.indexOf('stall_id') >= 0 && i.cols.indexOf('stall_id') < at && i.cols.indexOf('status') >= 0 && i.cols.indexOf('status') < at;
