@@ -61,7 +61,55 @@ defmodule Factory.Catalog.Selection do
        "**/*_controller.ex"
      ], "web-security-owasp"},
     {["**/*.css", "**/tokens/**", "tokens/**", "**/tailwind*", "tailwind*", "*.css"],
-     "design-system"}
+     "design-system"},
+    # Build/bundler configs, HTML documents and public assets: where the LCP image, fonts, script
+    # loading and cache headers are decided. NOT `*.tsx` or `*.css`: those already hold
+    # `interface` and `a11y-wcag` in every UI task, and the area ceiling is 2.
+    {[
+       "**/vite.config.*",
+       "vite.config.*",
+       "**/next.config.*",
+       "next.config.*",
+       "**/webpack.config.*",
+       "webpack.config.*",
+       "**/rollup.config.*",
+       "rollup.config.*",
+       "**/astro.config.*",
+       "astro.config.*",
+       "**/nuxt.config.*",
+       "nuxt.config.*",
+       "**/*.html",
+       "*.html",
+       "public/**",
+       "**/public/**",
+       "**/service-worker*",
+       "service-worker*",
+       "**/sw.js",
+       "sw.js"
+     ], "web-performance"},
+    {[".github/workflows/**", "**/.github/workflows/**"], "ci-github-actions"},
+    # Logging is not a stack, so it is selected by the files that hold it: logger, telemetry,
+    # OpenTelemetry, instrumentation, tracing and metrics modules.
+    {[
+       "**/*logger*",
+       "*logger*",
+       "**/*logging*",
+       "*logging*",
+       "**/telemetry*",
+       "telemetry*",
+       "**/otel*",
+       "otel*",
+       "**/otel/**",
+       "otel/**",
+       "**/instrumentation*",
+       "instrumentation*",
+       "**/tracing*",
+       "tracing*",
+       "**/*metrics*",
+       "*metrics*",
+       "**/observability/**",
+       "observability/**"
+     ], "observability-logs"}
   ]
 
   @doc """

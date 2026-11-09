@@ -158,6 +158,70 @@ defmodule Factory.Catalog.SelectionTest do
       assert Selection.for_task(["src/index.js"], [], opts) == []
     end
 
+    test "build configs, HTML and public assets select `web-performance`, never taking the UI vagas",
+         %{
+           opts: opts,
+           directory: directory
+         } do
+      put(directory, "interface", "interface")
+      put(directory, "a11y-wcag", "a11y")
+      put(directory, "web-performance", "perf")
+
+      for path <- [
+            "vite.config.ts",
+            "web/next.config.mjs",
+            "webpack.config.js",
+            "public/app.js",
+            "src/public/hero.jpg",
+            "sw.js",
+            "web/service-worker.js"
+          ] do
+        assert Selection.for_task([path], [], opts) == ["web-performance"], path
+      end
+
+      assert Selection.for_task(["index.html"], [], opts) == ["web-performance"]
+      assert Selection.for_task(["pages/home.html"], [], opts) == ["a11y-wcag", "web-performance"]
+      # a UI task keeps `interface` and `a11y-wcag`: the performance entry does not match them
+      assert Selection.for_task(["src/App.tsx"], [], opts) == ["interface", "a11y-wcag"]
+      assert Selection.for_task(["src/app.css"], [], opts) == ["interface", "a11y-wcag"]
+      assert Selection.for_task(["src/index.js"], [], opts) == []
+    end
+
+    test "workflow files select `ci-github-actions`", %{opts: opts, directory: directory} do
+      put(directory, "ci-github-actions", "ci")
+
+      for path <- [".github/workflows/ci.yml", "tools/.github/workflows/deploy.yaml"] do
+        assert Selection.for_task([path], [], opts) == ["ci-github-actions"], path
+      end
+
+      assert Selection.for_task([".github/dependabot.yml"], [], opts) == []
+      assert Selection.for_task(["docs/workflows/ci.yml"], [], opts) == []
+    end
+
+    test "logger, telemetry, tracing and metrics files select `observability-logs`", %{
+      opts: opts,
+      directory: directory
+    } do
+      put(directory, "observability-logs", "obs")
+
+      for path <- [
+            "src/logger.js",
+            "logger.js",
+            "lib/request_logging.ex",
+            "src/telemetry.ts",
+            "lib/otel/setup.ex",
+            "otel.js",
+            "src/instrumentation.ts",
+            "src/tracing.js",
+            "src/metrics.js",
+            "app/observability/index.js"
+          ] do
+        assert Selection.for_task([path], [], opts) == ["observability-logs"], path
+      end
+
+      assert Selection.for_task(["src/server.js"], [], opts) == []
+    end
+
     test "a migration area selects `sql-ecto`", %{opts: opts, directory: directory} do
       put(directory, "sql-ecto", "ecto")
       assert Selection.for_task(["priv/repo/migrations/1_x.exs"], [], opts) == ["sql-ecto"]
