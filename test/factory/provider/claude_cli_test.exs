@@ -1188,6 +1188,37 @@ defmodule Factory.Provider.ClaudeCLITest do
       assert approving == ["builder", "verifier"]
     end
 
+    test "WebSearch/WebFetch in --tools are approved by name, right after --tools (FAB-407.4)" do
+      line =
+        line!(%Request{
+          role: "researcher",
+          vocabulary: ["web_search", "web_fetch", "read"],
+          model: "haiku",
+          messages: []
+        })
+
+      assert line =~ ~s(--tools "Read,WebFetch,WebSearch" --allowedTools "WebSearch" "WebFetch" )
+      refute line =~ ~s("Bash")
+    end
+
+    test "only the web tool present is approved; none present approves nothing web" do
+      one =
+        line!(%Request{
+          role: "researcher",
+          vocabulary: ["web_search"],
+          model: "haiku",
+          messages: []
+        })
+
+      assert one =~ ~s(--tools "WebSearch" --allowedTools "WebSearch" )
+      refute one =~ "WebFetch"
+
+      none =
+        line!(%Request{role: "researcher", vocabulary: ["read"], model: "haiku", messages: []})
+
+      refute none =~ "--allowedTools"
+    end
+
     test "an unknown role (empty --tools) gets no approval" do
       line = line!(%Request{role: "unknown-role", model: "haiku", messages: []})
 

@@ -35,6 +35,9 @@ defmodule Factory.Provider.ClaudeCLI do
       denied. No generic rule (`Bash`, `Bash(*)`, `powershell`, `cmd`) is added. The residual
       risk is that a permitted command (such as `mix test`) is not confined by the OS, only by
       the code the agent wrote inside the root, which the reviewer reads in the diff.
+    * **Web approval.** `--allowedTools "WebSearch"` / `"WebFetch"` are added, by name, when
+      `--tools` contains them: `acceptEdits` does not approve them in `--print` and the model
+      gave up researching (FAB-407.4).
     * **Shell sandbox.** Every role with `Bash`, except on native Windows, gets `--settings` with
       `{"sandbox": {"enabled": true, "failIfUnavailable": true, "autoAllowBashIfSandboxed":
       true, "allowUnsandboxedCommands": false}}`, with no configuration key to turn it off.
@@ -121,6 +124,7 @@ defmodule Factory.Provider.ClaudeCLI do
   }
 
   @cli_shell Map.fetch!(@cli_vocabulary, "run")
+  @cli_web [Map.fetch!(@cli_vocabulary, "web_search"), Map.fetch!(@cli_vocabulary, "web_fetch")]
 
   # Internal model name -> full CLI model ID. Full IDs on purpose: the short aliases follow
   # the newest model silently. `Factory.Cost.Pricing` must price exactly these IDs.
@@ -521,7 +525,8 @@ defmodule Factory.Provider.ClaudeCLI do
   defp effort_flag(_other), do: ""
 
   defp tool_flags(tools, nil, root, platform) do
-    ~s(--tools "#{Enum.join(tools, ",")}" ) <> approved(shell_rules(tools, root, platform))
+    ~s(--tools "#{Enum.join(tools, ",")}" ) <>
+      approved(shell_rules(tools, root, platform) ++ web_rules(tools))
   end
 
   # Served by the factory: of the built-in tools only the shell can remain, with its own rules,
@@ -548,6 +553,11 @@ defmodule Factory.Provider.ClaudeCLI do
   end
 
   defp request_tools(%Request{role: role}), do: cli_tools(role)
+
+  # `WebSearch`/`WebFetch` are read-only network tools and, like the shell, are not approved by
+  # `acceptEdits`: without the rule the model gives up (FAB-407.4). Approved by name, only when
+  # `--tools` already contains them.
+  defp web_rules(tools), do: for(t <- @cli_web, t in tools, do: ~s("#{t}"))
 
   defp shell_rules(tools, root, platform) do
     cond do
