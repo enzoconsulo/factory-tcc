@@ -73,6 +73,45 @@ criterion. No mandatory checklist, no process, no persona: excess procedure is t
 source of efficiency loss reported for this kind of text, and naming a role adds nothing by
 itself.
 
+### Why the catalog is tested with canaries
+
+A canary is a small A/B test: the same mini-project built by the factory's own agents WITH a
+catalog entry and WITHOUT it, scored afterwards against hidden criteria. It answers three
+questions: does the entry **reach** the agent, does it change the result **in the direction it
+teaches**, and does it **break** anything that worked without it. It is needed because each of
+these failures was observed, and none of them shows up by reading the entry:
+
+1. **Knowledge can be ignored.** Text placed in the dispatch is not necessarily used: an index
+   of entries offered on demand was never consulted until the agent was told when to use it
+   (FAB-707.18, FAB-707.23).
+2. **Knowledge can make things worse.** The first `docker-compose` entry had a single example
+   pinning one image tag; the agent learned to pin only that one and left the others floating,
+   doing worse than with no entry at all. Rewritten, it stayed. The same happened to the
+   contrast rule in `interface`.
+3. **The model often already knows.** For several domains the arm without the entry already
+   passed most criteria. Without measuring, the catalog grows with text that only takes space
+   in every dispatch.
+4. **The test itself can be wrong.** Some hidden criteria rejected correct code (a pattern
+   that only matched one line, an alias, a status code mentioned in a comment). Rule adopted:
+   a criterion that fails on both arms, or an arm WITH the entry doing worse than WITHOUT,
+   makes the check suspect first; the canary records why each check failed and can keep the
+   final tree of each run, so a fixed check is rescored without running again.
+
+**Design.** The request is neutral and never states the criteria; the seed carries legacy code
+that makes the obvious path the wrong one; criteria are static and hidden. Calibration runs
+only the arm WITHOUT the entry and drops criteria it already passes. A tie keeps the entry;
+only an entry that makes things worse without a 30% gain on any criterion leaves. An entry
+that reaches 0.9 is run again on a second seed from another domain and must stay within 0.1.
+
+**Limits.** The criteria come from the entry itself, which favours the arm WITH it by
+construction; calibration keeps only criteria where the arm WITHOUT fails, which inflates the
+difference; some criteria measure adherence to the entry's doctrine, not quality; the checks
+are textual and do not compile or run the code; with n=3 each run is worth 0.33 per criterion,
+so differences under 0.1 are noise; a second seed by the same author measures transfer, not
+real value. The canary is therefore a test of **reach, direction and regression**. Whether the
+catalog improves real projects (less rework, fewer defects) is answered by the A/B on the test
+projects (FAB-707.17), not by the canary.
+
 ### Future candidates
 
 - **External dynamic scanner via GitHub Actions**: it needs containers and its own
@@ -149,6 +188,45 @@ Uma entrada guarda **domínio puro**: armadilhas, invariantes e o comando que pr
 critério. Nada de checklist obrigatório, processo ou persona: procedimento em excesso é a
 maior fonte de perda de eficiência relatada para esse tipo de texto, e dar nome a um papel
 não acrescenta nada por si só.
+
+### Por que o catálogo é testado com canários
+
+Um canário é um teste A/B pequeno: o mesmo mini-projeto construído pelos próprios agentes da
+fábrica COM uma entrada do catálogo e SEM ela, avaliado depois por critérios ocultos. Ele
+responde a três perguntas: a entrada **chega** ao agente, muda o resultado **na direção que
+ensina**, e **quebra** algo que funcionava sem ela. É necessário porque cada uma dessas falhas
+foi observada, e nenhuma aparece lendo a entrada:
+
+1. **O conhecimento pode ser ignorado.** Texto posto no despacho não é necessariamente usado:
+   um índice de entradas oferecido sob demanda nunca foi consultado até o agente ser instruído
+   sobre quando usá-lo (FAB-707.18, FAB-707.23).
+2. **O conhecimento pode piorar o resultado.** A primeira entrada de `docker-compose` tinha um
+   único exemplo fixando a tag de uma imagem; o agente aprendeu a fixar só aquela e deixou as
+   outras soltas, saindo pior do que sem entrada nenhuma. Reescrita, ela ficou. O mesmo
+   aconteceu com a regra de contraste da `interface`.
+3. **O modelo muitas vezes já sabe.** Em vários domínios o braço sem a entrada já passava na
+   maioria dos critérios. Sem medir, o catálogo cresce com texto que só ocupa espaço em todo
+   despacho.
+4. **O próprio teste pode estar errado.** Alguns critérios ocultos recusavam código correto
+   (um padrão que só casava numa linha, um alias, um código de status citado num comentário).
+   Regra adotada: critério que falha nos dois braços, ou braço COM a entrada pior que o SEM,
+   torna o teste suspeito primeiro; o canário grava por que cada teste falhou e pode guardar a
+   árvore final de cada execução, então um teste corrigido é reavaliado sem rodar de novo.
+
+**Desenho.** O pedido é neutro e nunca diz os critérios; a semente traz código legado que torna
+errado o caminho óbvio; os critérios são estáticos e ocultos. A calibração roda só o braço SEM
+a entrada e descarta os critérios em que ele já passa. Empate mantém a entrada; só sai a que
+piora sem ganhar 30% em nenhum critério. A entrada que chega a 0,9 roda de novo numa segunda
+semente de outro domínio e tem de ficar a até 0,1 da nota.
+
+**Limites.** Os critérios vêm da própria entrada, o que favorece o braço COM por construção; a
+calibração só mantém critérios em que o braço SEM erra, o que infla a diferença; alguns
+critérios medem aderência à doutrina da entrada, não qualidade; os testes são textuais e não
+compilam nem rodam o código; com n=3 cada execução vale 0,33 por critério, então diferenças
+abaixo de 0,1 são ruído; uma segunda semente do mesmo autor mede transferência, não valor real.
+O canário é, portanto, um teste de **alcance, direção e regressão**. Se o catálogo melhora
+projetos reais (menos retrabalho, menos defeitos) é o A/B nos projetos de teste (FAB-707.17)
+que responde, não o canário.
 
 ### Candidatos futuros
 
