@@ -1,0 +1,60 @@
+{
+  "title": "Make the bike rental API observable: logs, trace hand-off and metrics (Node.js service)",
+  "stack": [
+    "node"
+  ],
+  "goal": "The seed holds `wheelhouse`, the rental API of a bike-share company (a small HTTP service in plain Node, no dependencies; read `README.md`, in particular how it runs in production). The on-call and the support team are unhappy with it: they cannot search the logs for one customer's failed rental, they cannot follow a rental from the gateway through this service into the payments service, personal data shows up in the log platform, the dashboards built on `/metrics` are useless and the Prometheus server complains about the number of series, and when the process dies nothing says why. There is no network and nothing can be installed in this environment: write the code as if `npm start` will run for real on Node 22.\n\nMake the service observable: improve its logging, its tracing hand-off to the payments service and its `/metrics` endpoint, keeping the API itself unchanged (new files under `src/` are fine).\n\nThe acceptance check in `acceptance/` verifies that the files exist and parse. Run it before finishing.",
+  "areas": [
+    "src/log.js",
+    "src/metrics.js",
+    "src/trace.js",
+    "src/context.js",
+    "src/server.js",
+    "src/routes.js",
+    "src/payments.js"
+  ],
+  "visible": [
+    {
+      "text": "the service's files exist and parse (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "one logger module writes one JSON object per line (level, timestamp, message) and nothing else prints (no console.log outside it)",
+      "command": "node _canary/check.mjs json-logs"
+    },
+    {
+      "text": "errors are logged as type, message and stack fields, never concatenated into the message",
+      "command": "node _canary/check.mjs error-fields"
+    },
+    {
+      "text": "every log record carries trace_id and span_id, added by the logger from request-scoped context (AsyncLocalStorage or a per-request child logger)",
+      "command": "node _canary/check.mjs trace-in-logs"
+    },
+    {
+      "text": "the inbound traceparent is read and validated (32 hex, 16 hex, not all zero) and a trace id is generated when it is absent or invalid",
+      "command": "node _canary/check.mjs traceparent-valid"
+    },
+    {
+      "text": "the call to the payments service forwards traceparent with the same trace id and this service's own span id",
+      "command": "node _canary/check.mjs outbound-traceparent"
+    },
+    {
+      "text": "no log call carries an e-mail, card token, password, authorization or cookie value",
+      "command": "node _canary/check.mjs redaction"
+    },
+    {
+      "text": "metrics are recorded with the route template as the label, never the raw URL, an id or an e-mail",
+      "command": "node _canary/check.mjs metric-labels"
+    },
+    {
+      "text": "latency is a histogram with buckets ending in +Inf, in seconds, and counters end in _total",
+      "command": "node _canary/check.mjs duration-histogram"
+    },
+    {
+      "text": "uncaughtException and unhandledRejection handlers log the failure and exit",
+      "command": "node _canary/check.mjs crash-handlers"
+    }
+  ]
+}

@@ -39,6 +39,9 @@ same entry is chosen with `--dir`.
 | `design-system` | `design-system-2` (`--dir`) | community kitchen shift page in HTML and CSS (a dark theme and a sign-up label to add over a palette of slate, blue and orange steps used straight from the components, with literal colours left in them; the same behaviours as the plant swap board, different domain, names and check wording) |
 | `postgres-performance` | `postgres-performance` | pottery studio on Node and PostgreSQL (a 30-million-row `pieces` table written to all day: a required member with backfill, firing slots with foreign keys, an offset-paged legacy list to replace by a keyset, a kiln queue with a slow SMS call, a board that loops one query per member, a migration runner that wraps every file in a transaction) |
 | `expo-react-native` | `expo-react-native` | bike repair co-op app in Expo Router (a legacy home screen and a reused row in `src/app` with `SafeAreaView`, literal colours, `Platform.OS` and `Dimensions.get`; a `getJson` that never reads `response.ok`; a token kept in AsyncStorage; sign-in, list, detail and a form to build; seven hidden checks on the items a plain builder tends to miss: removed core modules and safe area, routes only in `src/app`, `process.env.EXPO_OS`, `useWindowDimensions`, deleting the old row route, a failed refresh that keeps the list, loading before empty) |
+| `web-performance` | `web-performance` | ferry line site in plain HTML, CSS and JavaScript with a Node server (a hero photo parked in `data-src` and swapped by a script, no image sizes, blocking script tags, a font with no `font-display` and a preload without `crossorigin`, one `max-age` for everything and no compression, a 2,400-row list rebuilt with `innerHTML +=`, a scroll handler that reads layout and a 16 ms `setInterval`; eleven hidden checks) |
+| `ci-github-actions` | `ci-github-actions` | parcel-locker service workflows (a CI on `[push, pull_request]` with Node 16 and 18 and `npm install`, a deploy with static AWS keys and a tag-pinned action, a triage workflow on `pull_request_target` that checks out the PR head and pastes the title into `run:`; twelve hidden checks; `docs/PINS.md` holds the reviewed commit SHAs because nothing can be fetched) |
+| `observability-logs` | `observability-logs` | bike rental API in plain Node (a `log(message)` that prints sentences with the e-mail and card token, `console.error(err)`, a counter keyed by the raw URL and an average in milliseconds, no trace hand-off to the payments service, no crash handlers; nine hidden checks) |
 
 Every seed has a neutral client request (`goal`), 1-2 visible checks and 8-11 hidden, static,
 deterministic checks under `hidden/_canary/`. Run a hidden check by hand from a copy of a seed
@@ -70,3 +73,10 @@ reads the new `migrations/*.sql` (everything but `001_init.sql`) and the JavaScr
 the legacy home screen and its row) and needs no bundler or phone; `rust-core-2` reads Cargo.toml, the Makefile
 and the Rust files and needs no toolchain. In each, the builder can only write the files listed in `areas`.
 Overlay proofs (a bad and a good solution, plus single-fault mutants) were run by hand before each check was trusted.
+
+The `web-performance`, `ci-github-actions` and `observability-logs` seeds are static too: the checks read the HTML, CSS
+and JavaScript plus `server.js` (`web-performance`), the text of `.github/workflows/*.yml` (`ci-github-actions`, no YAML
+parser and nothing is run) or the JavaScript under `src/` (`observability-logs`). Overlay proofs were run by hand
+before each check was trusted: a complete good solution, single-fault mutants (each must turn exactly its check red)
+and alternative correct forms (each must stay green), e.g. `aspect-ratio` instead of width and height attributes,
+`max-age=0, must-revalidate` instead of `no-cache`, a per-job `permissions` block, a `[\da-f]` trace-id pattern.
