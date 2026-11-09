@@ -31,6 +31,10 @@ defmodule Factory.Projects.Clone do
   """
   @spec clone_plan(Project.t(), String.t(), Path.t()) :: {:ok, Project.t()} | {:error, term()}
   def clone_plan(%Project{} = project, new_name, new_path) do
+    # The caller's struct may predate fields written later (e.g. the stack the profile records):
+    # copy what the database holds now, not what the caller happened to load.
+    project = Repo.get!(Project, project.id)
+
     cond do
       has_cycles?(project) -> {:error, :source_has_cycles}
       File.exists?(new_path) -> {:error, :path_exists}

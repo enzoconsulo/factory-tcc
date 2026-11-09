@@ -163,4 +163,14 @@ defmodule Factory.Projects.CloneTest do
   test "refuses an existing destination", %{project: project, base: base} do
     assert {:error, :path_exists} = Clone.clone_plan(project, name(), base)
   end
+
+  test "copies the stored project, not a stale struct (FAB-707.17)", %{
+    project: project,
+    base: base
+  } do
+    stale = %{project | stack: [], type: nil, stack_fixed: false}
+
+    assert {:ok, copy} = Clone.clone_plan(stale, name(), Path.join(base, "fresh"))
+    assert {copy.type, copy.stack, copy.stack_fixed} == {"cli", ["elixir"], true}
+  end
 end
