@@ -130,9 +130,13 @@ defmodule Mix.Tasks.Factory.Plan do
   end
 
   # Phases are unique per `{project, version}`: planning again over a project that already has
-  # them would only fail at the write, after the planner's cost was spent.
+  # them would only fail at the write, after the planner's cost was spent. A plan without phases
+  # (generic domains) leaves no such trace, so existing tasks count as "already planned" too:
+  # otherwise the second plan would ADD its tasks on top of the first. Lineage replanning goes
+  # through `Planner.replan/3`, which does not pass here.
   defp ensure_not_planned(project) do
-    if Repo.exists?(from(p in Phase, where: p.project_id == ^project.id)) do
+    if Repo.exists?(from(p in Phase, where: p.project_id == ^project.id)) or
+         Repo.exists?(from(t in Factory.Tasks.Task, where: t.project_id == ^project.id)) do
       {:error, {:project_already_exists, project.name}}
     else
       :ok

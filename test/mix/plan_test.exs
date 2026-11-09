@@ -290,6 +290,27 @@ defmodule Factory.PlanTaskTest do
     end
   end
 
+  describe "plan/3 — a project with tasks but no phases (FAB-707.17)" do
+    test "is refused BEFORE the planner runs, instead of adding tasks on top", %{
+      root: root,
+      name: name
+    } do
+      File.mkdir_p!(root)
+
+      project =
+        %Project{} |> Project.changeset(%{name: name, path: root}) |> Repo.insert!()
+
+      Repo.insert!(%Task{project_id: project.id, code: "T-001", title: "x", status: :ready})
+
+      {:ok, needle} = Fake.start(script: [])
+
+      assert {:error, {:project_already_exists, ^name}} =
+               Plan.plan("again", name, needle: needle, path: root)
+
+      assert Repo.aggregate(Ecto.Query.where(Task, project_id: ^project.id), :count) == 1
+    end
+  end
+
   describe "default_path/2 — where a new project is created" do
     test "is INSIDE the factory, under generated-projects/, not next to it" do
       base = Path.expand("/factory")
