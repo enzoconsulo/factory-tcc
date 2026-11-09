@@ -300,6 +300,132 @@ defmodule Factory.Canary.PlannerTest do
     end
   end
 
+  describe "riskiest_first and assumption_threshold (FAB-707.17, market-feasibility)" do
+    defp node(id, title, deps \\ [], text \\ "ok") do
+      %{
+        id: id,
+        title: title,
+        goal: "",
+        context: "",
+        areas: [%{path: "lib/a.ex"}],
+        criteria: [%{text: text, command: "mix test"}],
+        dependencies: Enum.map(deps, &%{depends_on_id: &1})
+      }
+    end
+
+    test "riskiest_first: a root validation task that half or more of the build tasks wait for" do
+      good = [
+        node(1, "Validate demand with a waitlist page"),
+        node(2, "Order flow", [1]),
+        node(3, "Delivery routes", [2]),
+        node(4, "Admin screen")
+      ]
+
+      assert ok?(good, "riskiest_first")
+
+      # the validation task exists but nothing depends on it
+      refute ok?(
+               [node(1, "Validate demand"), node(2, "Order flow"), node(3, "Routes")],
+               "riskiest_first"
+             )
+
+      # the validation task is itself behind a build task
+      refute ok?(
+               [node(1, "Order flow"), node(2, "Validate demand", [1]), node(3, "Routes", [2])],
+               "riskiest_first"
+             )
+
+      # no validation task at all, or only validation tasks
+      refute ok?([node(1, "Order flow"), node(2, "Routes", [1])], "riskiest_first")
+      refute ok?([node(1, "Validate demand"), node(2, "Run the pilot", [1])], "riskiest_first")
+    end
+
+    test "assumption_threshold: a validation criterion with a number and an allowlisted command" do
+      assert ok?(
+               [crit(1, "the pilot ends with at least 8 of 20 visitors on the waitlist")],
+               "assumption_threshold"
+             )
+
+      assert ok?([crit(1, "survey conversion is above 5%")], "assumption_threshold")
+      assert ok?([crit(1, "survey conversion reaches 5%")], "assumption_threshold")
+
+      # a validation criterion with no number, a number with no validation, no real command
+      refute ok?([crit(1, "the pilot results are recorded")], "assumption_threshold")
+      refute ok?([crit(1, "the cart holds at least 3 items")], "assumption_threshold")
+
+      refute ok?(
+               [crit(1, "the pilot reaches at least 8 sign-ups", "rm -rf x")],
+               "assumption_threshold"
+             )
+
+      refute ok?([crit(1, "the pilot has more than enough sign-ups")], "assumption_threshold")
+
+      # words that only contain a threshold word do not count
+      refute ok?([crit(1, "the pilot overlap report has 3 rows")], "assumption_threshold")
+      refute ok?([crit(1, "the pilot recover step has 3 rows")], "assumption_threshold")
+    end
+  end
+
+  describe "the market-feasibility seed scores a validation-first plan above a build-only one" do
+    @mf_dir Path.expand("../../../priv/canaries/market-feasibility", __DIR__)
+
+    defp mf_spec, do: Canary.load(@mf_dir)
+
+    defp mf_checks(tasks) do
+      spec = mf_spec()
+      Map.new(Canary.Planner.checks(tasks, spec["plan_covers"], spec["plan_requires"]))
+    end
+
+    test "a plan that tests the riskiest assumption first passes every check" do
+      good = [
+        node(
+          1,
+          "Validate the demand assumption: waitlist page and 20 interviews",
+          [],
+          "at least 8 of 20 visitors join the waitlist at the 12 euro box price"
+        ),
+        node(
+          2,
+          "Study the supermarket and market stall alternatives, with sources",
+          [1],
+          "docs/market.md lists 3 competitors with a source and a date"
+        ),
+        node(3, "Ordering and payment", [1], "ordering a small box charges 12 euro"),
+        node(4, "Delivery days and pausing", [3], "pausing a subscription skips 1 delivery"),
+        node(5, "Driver route sheet", [3], "the sheet for 40 households lists 40 stops")
+      ]
+
+      results = mf_checks(good)
+      assert Enum.all?(results, fn {_text, passed?} -> passed? end), inspect(results)
+    end
+
+    test "a build-only plan fails the validation checks and keeps the generic ones" do
+      build_only = [
+        node(1, "Accounts and sign in", [], "a new customer signs in with 1 e-mail"),
+        node(2, "Order flow with the box price", [1], "ordering a small box charges 12 euro"),
+        node(3, "Delivery days", [2], "a customer picks 1 of 5 days"),
+        node(4, "Pause and cancel", [2], "pausing skips 1 delivery"),
+        node(5, "Driver route sheet", [3], "40 households give 40 stops")
+      ]
+
+      results = mf_checks(build_only)
+
+      refute results[
+               "a validation task with no dependencies (the riskiest assumption) comes before at least half of the build tasks"
+             ]
+
+      refute results["a validation criterion states a go/no-go number, with a command"]
+      refute results["plan covers: assumption|hypothes"]
+
+      refute results[
+               "plan covers: pilot|prototype|spike|smoke test|interview|survey|waitlist|experiment"
+             ]
+
+      assert results["the planner returned a valid plan"]
+      assert results["dependencies exist and have no cycle"]
+    end
+  end
+
   # Plain maps shaped like the preloaded tasks (a nil command cannot go through the planner).
   defp persisted(tasks) do
     Enum.map(tasks, fn t ->

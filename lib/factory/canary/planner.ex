@@ -17,6 +17,9 @@ defmodule Factory.Canary.Planner do
   in the arguments of its command; "works correctly" never counts) and
   `persona_before_ui` (a persona/journey task that every UI task depends on, transitively),
   `invariant_proof` (a criterion that repeats an action and expects refusal, with a command),
+  `riskiest_first` (a validation/assumption task with no dependencies that at least half of the
+  other tasks depend on, directly or not) and `assumption_threshold` (a criterion of a
+  validation with a go/no-go number and a command),
   `edge_criteria` (error/edge criteria with a command in at least 2 tasks) and `boundary_proof`
   (a criterion that acts as the wrong actor and expects refusal, with a command). The write runs inside a transaction that is rolled back, so the canary leaves
   nothing in the database (it does need the database, like any `Factory.Planner` call).
@@ -38,6 +41,8 @@ defmodule Factory.Canary.Planner do
   @edge ~r/(past|empty|blank|invalid|missing|unknown|not found|404|expired|zero|negative|maximum|too long|cancelled twice|already cancelled)/
   @actor ~r/(another user|other user|not the owner|wrong user|unauthori[sz]ed|forbidden|403|401|anonymous|without permission|non-admin)/
   @ui ~r/\b(ui|screen|page|form|template|liveview|html|component|view)\b/
+  @validation ~r/(assumption|hypothes|validat|pilot|prototype|spike|smoke test|interview|survey|waitlist|demand|experiment|feasibility|willing)/
+  @threshold ~r/(\b(at least|at most|no more than|fewer than|more than|over|under|below|above)\b|>=|<=|[≥≤><]|\d+\s*%|\d+\s+(of|out of)\b)/u
 
   @doc "One execution: `%{outcome, criteria: [{check text, passed?}], ...}` (shape of `Factory.Canary`)."
   @spec execute(map(), [String.t()] | :none, keyword()) :: map()
@@ -154,11 +159,36 @@ defmodule Factory.Canary.Planner do
     do:
       "a criterion tries to break an invariant (repeated action) and expects refusal, with a command"
 
+  defp require_text("riskiest_first"),
+    do:
+      "a validation task with no dependencies (the riskiest assumption) comes before at least half of the build tasks"
+
+  defp require_text("assumption_threshold"),
+    do: "a validation criterion states a go/no-go number, with a command"
+
   defp require_text("edge_criteria"),
     do: "edge or error cases are criteria of their own, with a command, in at least 2 tasks"
 
   defp require_text("boundary_proof"),
     do: "a criterion acts as the wrong actor and expects refusal, with a command"
+
+  defp requirement?("riskiest_first", tasks) do
+    {validation, build} = Enum.split_with(tasks, &Regex.match?(@validation, head_text(&1)))
+    deps = Map.new(tasks, &{&1.id, Enum.map(&1.dependencies, fn d -> d.depends_on_id end)})
+
+    build != [] and
+      Enum.any?(validation, fn v ->
+        Map.get(deps, v.id, []) == [] and
+          Enum.count(build, &(v.id in ancestors(&1.id, deps, []))) * 2 >= length(build)
+      end)
+  end
+
+  defp requirement?("assumption_threshold", tasks),
+    do:
+      any_criterion?(tasks, fn text ->
+        Regex.match?(@validation, text) and Regex.match?(@threshold, text) and
+          Regex.match?(~r/\d/, text)
+      end)
 
   defp requirement?("invariant_proof", tasks),
     do: any_criterion?(tasks, &(Regex.match?(@repeat, &1) and Regex.match?(@refusal, &1)))
