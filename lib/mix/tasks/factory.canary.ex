@@ -21,6 +21,8 @@ defmodule Mix.Tasks.Factory.Canary do
   alias Factory.Canary
   alias Factory.Catalog
 
+  @passed [:dir, :keep, :max_waits, :max_wait_ms]
+
   @impl Mix.Task
   def run(args) do
     {opts, rest} =
@@ -31,9 +33,17 @@ defmodule Mix.Tasks.Factory.Canary do
           arms: :string,
           dir: :string,
           calibrate: :boolean,
-          keep: :boolean
+          keep: :boolean,
+          max_waits: :integer,
+          max_wait_hours: :integer
         ]
       )
+
+    opts =
+      case Keyword.pop(opts, :max_wait_hours) do
+        {nil, rest} -> rest
+        {hours, rest} -> Keyword.put(rest, :max_wait_ms, :timer.hours(hours))
+      end
 
     n = Keyword.get(opts, :n, 1)
 
@@ -51,14 +61,14 @@ defmodule Mix.Tasks.Factory.Canary do
     cond do
       Keyword.get(opts, :calibrate, false) ->
         Mix.shell().info(
-          Canary.render_calibration(Canary.calibrate(entry, n, Keyword.take(opts, [:dir, :keep])))
+          Canary.render_calibration(Canary.calibrate(entry, n, Keyword.take(opts, @passed)))
         )
 
       Keyword.get(opts, :index, false) ->
         Mix.shell().info(render_index(entry, n, Keyword.get(opts, :arms), opts))
 
       true ->
-        Mix.shell().info(Canary.render(Canary.run(entry, n, Keyword.take(opts, [:dir, :keep]))))
+        Mix.shell().info(Canary.render(Canary.run(entry, n, Keyword.take(opts, @passed))))
     end
   end
 
@@ -83,7 +93,7 @@ defmodule Mix.Tasks.Factory.Canary do
 
     arms
     |> Enum.filter(fn arm -> Atom.to_string(elem(arm, 0)) in wanted end)
-    |> Canary.run_index(n, Keyword.take(opts, [:keep]))
+    |> Canary.run_index(n, Keyword.take(opts, @passed -- [:dir]))
     |> Enum.sort_by(fn {name, _} -> name end)
     |> Enum.map_join("\n", fn {name, runs} ->
       s = Canary.index_summary(runs)

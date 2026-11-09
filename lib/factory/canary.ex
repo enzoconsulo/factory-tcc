@@ -31,6 +31,7 @@ defmodule Factory.Canary do
   alias Factory.Agents.Loop
   alias Factory.Agents.Tools, as: AgentTools
   alias Factory.Canary.Planner, as: PlannerArm
+  alias Factory.Canary.QuotaWait
   alias Factory.Canary.Verdict
   alias Factory.Dispatch
   alias Factory.Projects.Project
@@ -54,6 +55,7 @@ defmodule Factory.Canary do
   """
   @spec run(String.t(), pos_integer(), keyword()) :: map()
   def run(entry, n, opts \\ []) do
+    opts = QuotaWait.with_budget(opts)
     spec = load(dir(entry, opts))
     _ = reset_failures(spec, opts)
 
@@ -81,6 +83,7 @@ defmodule Factory.Canary do
   """
   @spec calibrate(String.t(), pos_integer(), keyword()) :: map()
   def calibrate(entry, n, opts \\ []) do
+    opts = QuotaWait.with_budget(opts)
     spec = load(dir(entry, opts))
     _ = reset_failures(spec, opts)
     runs = Enum.map(1..n, &execute(spec, :none, arm_opts(opts, :without, &1)))
@@ -120,6 +123,7 @@ defmodule Factory.Canary do
   """
   @spec run_index([tuple()], pos_integer(), keyword()) :: map()
   def run_index(arms, n, opts \\ []) do
+    opts = QuotaWait.with_budget(opts)
     spec = load(dir("node-core", opts))
     _ = reset_failures(spec, opts)
 
@@ -223,12 +227,17 @@ defmodule Factory.Canary do
       else: Application.app_dir(:factory, "priv/canaries/node-core")
   end
 
+  # An execution that hits the quota wall does not count: it waits and repeats (FAB-707.24).
+  defp execute(spec, entries, opts) do
+    QuotaWait.run(opts, fn -> execute_once(spec, entries, opts) end)
+  end
+
   # `"role": "planner"` scores the generated plan (Factory.Canary.Planner); absent = builder.
-  defp execute(%{"role" => "planner"} = spec, entries, opts),
+  defp execute_once(%{"role" => "planner"} = spec, entries, opts),
     do: PlannerArm.execute(spec, entries, opts)
 
   # One execution in its own fresh root.
-  defp execute(spec, entries, opts) do
+  defp execute_once(spec, entries, opts) do
     root = Path.join(System.tmp_dir!(), "canary-#{System.unique_integer([:positive])}")
 
     try do
@@ -328,7 +337,11 @@ defmodule Factory.Canary do
     requested = CatalogEntry.requested(log)
     hinted = CatalogEntry.hinted(log)
     CatalogEntry.stop_log(log)
-    {summary, requested, hinted}
+
+    case summary do
+      %{outcome: :error, error_reason: {:quota, reopens_at}} -> QuotaWait.wall!(reopens_at)
+      _ -> {summary, requested, hinted}
+    end
   end
 
   defp passes?(root, %{"command" => command} = criterion, spec, opts) do

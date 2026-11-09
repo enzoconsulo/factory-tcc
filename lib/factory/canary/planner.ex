@@ -22,6 +22,7 @@ defmodule Factory.Canary.Planner do
   nothing in the database (it does need the database, like any `Factory.Planner` call).
   """
 
+  alias Factory.Canary.QuotaWait
   alias Factory.Criteria.Allowlist
   alias Factory.Planner
   alias Factory.Projects.Project
@@ -49,34 +50,40 @@ defmodule Factory.Canary.Planner do
         Keyword.take(opts, [:needle, :model, :max_turns])
 
     try do
-      {:error, {:scored, outcome, tasks}} =
-        Repo.transaction(
-          fn ->
-            project =
-              %Project{}
-              |> Project.changeset(%{
-                name: "canary-plan-#{System.unique_integer([:positive])}",
-                path: root
-              })
-              |> Repo.insert!()
+      {outcome, tasks} =
+        scored(
+          Repo.transaction(
+            fn ->
+              project =
+                %Project{}
+                |> Project.changeset(%{
+                  name: "canary-plan-#{System.unique_integer([:positive])}",
+                  path: root
+                })
+                |> Repo.insert!()
 
-            {outcome, tasks} =
-              case Planner.plan(
-                     spec["goal"],
-                     project,
-                     plan_opts ++ [on_invalid: fn raw, _reason -> Process.put(@raw_key, raw) end]
-                   ) do
-                {:ok, %{tasks: tasks}} ->
-                  {:planned, Repo.preload(tasks, [:areas, :criteria, :dependencies])}
+              {outcome, tasks} =
+                case Planner.plan(
+                       spec["goal"],
+                       project,
+                       plan_opts ++
+                         [on_invalid: fn raw, _reason -> Process.put(@raw_key, raw) end]
+                     ) do
+                  {:ok, %{tasks: tasks}} ->
+                    {:planned, Repo.preload(tasks, [:areas, :criteria, :dependencies])}
 
-                {:error, reason} ->
-                  dump_refusal(spec, opts, reason, Process.delete(@raw_key))
-                  {:refused, []}
-              end
+                  {:error, {:provider, {:quota, reopens_at}}} ->
+                    Repo.rollback({:quota_wall, reopens_at})
 
-            Repo.rollback({:scored, outcome, tasks})
-          end,
-          timeout: :infinity
+                  {:error, reason} ->
+                    dump_refusal(spec, opts, reason, Process.delete(@raw_key))
+                    {:refused, []}
+                end
+
+              Repo.rollback({:scored, outcome, tasks})
+            end,
+            timeout: :infinity
+          )
         )
 
       %{
@@ -93,6 +100,10 @@ defmodule Factory.Canary.Planner do
       File.rm_rf(root)
     end
   end
+
+  # The transaction always rolls back; the quota wall leaves the arm so it can wait and repeat.
+  defp scored({:error, {:scored, outcome, tasks}}), do: {outcome, tasks}
+  defp scored({:error, {:quota_wall, reopens_at}}), do: QuotaWait.wall!(reopens_at)
 
   # EVERY refusal (parse, provider error, write failure) goes to
   # `<dir>/canary-invalid-<id>-<timestamp>.txt` (`:invalid_dir`, default the tmp dir) with the

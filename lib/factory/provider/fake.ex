@@ -4,7 +4,8 @@ defmodule Factory.Provider.Fake do
   suite runs without network, quota or API key. It has no path to the network or to
   credentials, and a test fails if this file references any HTTP module.
 
-  The script is a list of `Response`s delivered in order. When exhausted it returns
+  The script is a list of `Response`s (or `{:error, reason}` entries, e.g.
+  `{:error, {:quota, reopens_at}}`) delivered in order. When exhausted it returns
   `{:error, :script_exhausted}`; it never hangs and never invents an answer.
 
       {:ok, needle} = Fake.start(script: [response_a, response_b])
@@ -81,6 +82,7 @@ defmodule Factory.Provider.Fake do
 
       case state.script do
         [%Response{} = next | rest] -> {{:ok, next}, %{state | script: rest}}
+        [{:error, _reason} = error | rest] -> {error, %{state | script: rest}}
         [] -> {{:error, :script_exhausted}, state}
       end
     end)
