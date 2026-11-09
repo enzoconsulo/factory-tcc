@@ -41,7 +41,6 @@ defmodule Mix.Tasks.Factory.Plan do
   alias Factory.Projects.Phase
   alias Factory.Projects.Project
   alias Factory.Repo
-  alias Factory.Tasks.Scheduler
   alias Factory.Tasks.Transition
   alias Factory.Tools.Command
 
@@ -213,16 +212,7 @@ defmodule Mix.Tasks.Factory.Plan do
   # The planner returns tasks with `:areas`, `:criteria` and `:dependencies` preloaded, and
   # every dependency points inside the same batch (the planner rejects outside references
   # and cycles), so promotion only needs this batch.
-  defp promote(tasks) do
-    case Scheduler.promote(tasks) do
-      {:ok, %{promote: promotable}} ->
-        Enum.each(promotable, &Transition.apply(&1, :ready))
-        length(promotable)
-
-      {:error, _reason} ->
-        0
-    end
-  end
+  defp promote(tasks), do: Transition.promote_ready(tasks)
 
   defp print(report) do
     Mix.shell().info(

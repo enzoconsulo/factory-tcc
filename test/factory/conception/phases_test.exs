@@ -61,7 +61,8 @@ defmodule Factory.Conception.PhasesTest do
     %{"phases" => phases}
   end
 
-  defp plan_answer(version) do
+  # `deps`: task id => ids it depends on (default: none).
+  defp plan_answer(version, deps \\ %{}) do
     tasks =
       for id <- 1..8 do
         %{
@@ -71,7 +72,7 @@ defmodule Factory.Conception.PhasesTest do
           "context" => "c",
           "areas" => ["lib/#{String.downcase(version)}_#{id}.ex"],
           "criteria" => [%{"text" => "ok", "command" => "mix test test/x_#{id}_test.exs"}],
-          "dependencies" => []
+          "dependencies" => Map.get(deps, id, [])
         }
       end
 
@@ -156,6 +157,44 @@ defmodule Factory.Conception.PhasesTest do
       on_exit(fn -> Application.put_env(:factory, :phase_planner, original) end)
       assert Phases.model_for(road, "P1") == "a"
       assert Phases.model_for(road, "P2") == "b"
+    end
+  end
+
+  describe "a planned phase is released for dispatch" do
+    @deps %{2 => [1], 3 => [1, 2]}
+
+    defp statuses(project, prefix) do
+      project |> tasks_of(prefix) |> Enum.frequencies_by(& &1.status)
+    end
+
+    test "P1 and P2 come out with the free tasks ready and the dependents in backlog", %{
+      project: project
+    } do
+      approved = approve!(project)
+      needle = script([plan_answer("P1", @deps), plan_answer("P2", @deps)])
+
+      assert {:ok, _} = Phases.plan_phase(approved, "P1", needle: needle)
+      assert statuses(approved, "P1 ") == %{ready: 6, backlog: 2}
+
+      phase = finish!(approved, "P1")
+
+      assert {:ok, :planned, _} =
+               Phases.close_phase(approved, phase, needle: needle, milestone: &passed/2)
+
+      assert statuses(approved, "P2 ") == %{ready: 6, backlog: 2}
+    end
+
+    test "promote_ready is idempotent and releases a phase left in backlog", %{project: project} do
+      approved = approve!(project)
+      needle = script([plan_answer("P1", @deps)])
+      assert {:ok, _} = Phases.plan_phase(approved, "P1", needle: needle)
+
+      from(t in Task, where: t.project_id == ^approved.id)
+      |> Repo.update_all(set: [status: :backlog])
+
+      assert Phases.promote_ready(approved) == 6
+      assert Phases.promote_ready(approved) == 0
+      assert statuses(approved, "P1 ") == %{ready: 6, backlog: 2}
     end
   end
 

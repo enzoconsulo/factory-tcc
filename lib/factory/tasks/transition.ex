@@ -37,6 +37,7 @@ defmodule Factory.Tasks.Transition do
   alias Factory.Repo
   alias Factory.Tasks.Cycle
   alias Factory.Tasks.Dispatch
+  alias Factory.Tasks.Scheduler
   alias Factory.Tasks.StateMachine
   alias Factory.Tasks.Task
   alias Factory.Tasks.Usage
@@ -218,6 +219,22 @@ defmodule Factory.Tasks.Transition do
       has_dispatch? and not has_cycle? -> {:error, :dispatch_without_cycle}
       has_usage? and not has_dispatch? -> {:error, :usage_without_dispatch}
       true -> :ok
+    end
+  end
+
+  @doc """
+  Promotes to `:ready` the `:backlog` tasks (among `tasks`, loaded with `:areas` and
+  `:dependencies`) whose dependencies are all done. Returns how many were promoted; a cycle or
+  unloaded association promotes nothing (0). Shared by `mix factory.plan` and the roadmap phases.
+  """
+  @spec promote_ready([Task.t()]) :: non_neg_integer()
+  def promote_ready(tasks) do
+    case Scheduler.promote(tasks) do
+      {:ok, %{promote: promotable}} ->
+        Enum.count(promotable, &match?({:ok, _}, __MODULE__.apply(&1, :ready)))
+
+      {:error, _reason} ->
+        0
     end
   end
 

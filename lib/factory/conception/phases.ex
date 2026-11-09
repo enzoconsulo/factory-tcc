@@ -59,6 +59,7 @@ defmodule Factory.Conception.Phases do
   alias Factory.Repo
   alias Factory.Security.Audit
   alias Factory.Tasks.Task
+  alias Factory.Tasks.Transition
   alias Factory.Team.Lesson
 
   @state_file "roadmap-state.json"
@@ -212,9 +213,22 @@ defmodule Factory.Conception.Phases do
       with {:ok, %{tasks: tasks}} <-
              Planner.plan(request(project, entry, state), project, plan_opts) do
         record_planned(project, phase_id, model, tasks)
+        promote_ready(project)
         {:ok, %{phase: phase_id, model: model, tasks: tasks}}
       end
     end
+  end
+
+  @doc """
+  Promotes to `:ready` the project's `:backlog` tasks whose dependencies are all `:done` (the
+  same rule as `mix factory.plan`). Idempotent; returns how many were promoted. Without it a
+  planned phase sits in backlog and the autopilot stops with `:no_ready_task`.
+  """
+  @spec promote_ready(Project.t()) :: non_neg_integer()
+  def promote_ready(%Project{id: id}) do
+    from(t in Task, where: t.project_id == ^id, preload: [:areas, :dependencies])
+    |> Repo.all()
+    |> Transition.promote_ready()
   end
 
   defp record_planned(project, phase_id, model, tasks) do
