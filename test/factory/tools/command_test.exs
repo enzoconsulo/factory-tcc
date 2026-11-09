@@ -407,6 +407,23 @@ defmodule Factory.Tools.CommandTest do
     end
   end
 
+  describe "a .cmd shim (npm on Windows)" do
+    test "run/4 executes a .cmd and returns its output and exit code", %{root: root} do
+      if windows?() do
+        shim = Path.join(root, "shim-q10b.cmd")
+        File.write!(shim, "@echo off
+echo shim %1
+exit /b 4
+")
+
+        assert {:ok, %{code: 4, reason: :normal, stdout: stdout}} =
+                 Command.run(root, shim, ["arg"])
+
+        assert stdout =~ "shim arg"
+      end
+    end
+  end
+
   describe "the temporary script" do
     test "runs without depending on the file's execute bit", %{root: root} do
       # Proves both halves: the command ran AND the file the shell read was not executable.

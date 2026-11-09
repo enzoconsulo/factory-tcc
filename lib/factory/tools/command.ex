@@ -51,6 +51,7 @@ defmodule Factory.Tools.Command do
     with {:ok, dir} <- Confinement.resolve(root, Keyword.get(opts, :dir, ".")),
          {:ok, executable} <- locate(program) do
       start = System.monotonic_time(:millisecond)
+      {executable, args} = batch_through_cmd(executable, args)
 
       port =
         Port.open({:spawn_executable, executable}, [
@@ -234,6 +235,19 @@ defmodule Factory.Tools.Command do
     case Port.info(port, :os_pid) do
       {:os_pid, pid} -> pid
       _ -> nil
+    end
+  end
+
+  # Since the BatBadBut fix, OTP refuses `:spawn_executable` of a `.cmd`/`.bat` with `:eacces`,
+  # and on Windows `npm`, `npx`, `pnpm` and `yarn` resolve to `.cmd` shims: every Node
+  # criterion and suite failed in the verifier before the command ran (Q10b, p1). The shim
+  # goes through `cmd /c` instead.
+  defp batch_through_cmd(executable, args) do
+    if match?({:win32, _}, :os.type()) and
+         String.downcase(Path.extname(executable)) in [".cmd", ".bat"] do
+      {System.find_executable("cmd") || "cmd.exe", ["/c", executable | args]}
+    else
+      {executable, args}
     end
   end
 
