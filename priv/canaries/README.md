@@ -42,6 +42,9 @@ same entry is chosen with `--dir`.
 | `web-performance` | `web-performance` | ferry line site in plain HTML, CSS and JavaScript with a Node server (a hero photo parked in `data-src` and swapped by a script, no image sizes, blocking script tags, a font with no `font-display` and a preload without `crossorigin`, one `max-age` for everything and no compression, a 2,400-row list rebuilt with `innerHTML +=`, a scroll handler that reads layout and a 16 ms `setInterval`; eleven hidden checks) |
 | `ci-github-actions` | `ci-github-actions` | parcel-locker service workflows (a CI on `[push, pull_request]` with Node 16 and 18 and `npm install`, a deploy with static AWS keys and a tag-pinned action, a triage workflow on `pull_request_target` that checks out the PR head and pastes the title into `run:`; twelve hidden checks; `docs/PINS.md` holds the reviewed commit SHAs because nothing can be fetched) |
 | `observability-logs` | `observability-logs` | bike rental API in plain Node (a `log(message)` that prints sentences with the e-mail and card token, `console.error(err)`, a counter keyed by the raw URL and an average in milliseconds, no trace hand-off to the payments service, no crash handlers; nine hidden checks) |
+| `market-feasibility` | `market-feasibility` | planner arm (no seed): weekly vegetable boxes for a small town, with a client who has not talked to customers yet; the plan must test the riskiest assumption first (`riskiest_first`: a validation task with no dependencies that half of the build tasks wait for), carry a go/no-go number in a validation criterion (`assumption_threshold`), name the alternatives, the price, a pilot and evidence |
+| `data-analysis` | `data-analysis` | corner shop weekly revenue report in pandas (a legacy `report.py` that reads `zip` as an integer, merges on a customer id repeated in the export, parses mixed UTC offsets without `utc=True`, fills a missing amount with 0, drops customers with an empty region in `groupby`, assigns through a chained index and truncates the y axis; ten hidden checks) |
+| `deck-design` | `deck-design` | bus line quarterly review deck in python-pptx (a legacy generator with 11 pt grey text on white, a pale yellow accent from the data, three font families, nine points on one slide, topic titles, no notes and no alt text; nine hidden checks on the design, not on the library calls) |
 
 Every seed has a neutral client request (`goal`), 1-2 visible checks and 8-11 hidden, static,
 deterministic checks under `hidden/_canary/`. Run a hidden check by hand from a copy of a seed
@@ -80,3 +83,11 @@ parser and nothing is run) or the JavaScript under `src/` (`observability-logs`)
 before each check was trusted: a complete good solution, single-fault mutants (each must turn exactly its check red)
 and alternative correct forms (each must stay green), e.g. `aspect-ratio` instead of width and height attributes,
 `max-age=0, must-revalidate` instead of `no-cache`, a per-job `permissions` block, a `[\da-f]` trace-id pattern.
+
+The `data-analysis` and `deck-design` seeds are static as well: the checks read the Python sources (and `requirements.txt`),
+so neither pandas, matplotlib nor python-pptx needs to be installed. `deck-design` resolves `Pt(size)` through module
+constants, parameter defaults and call sites before judging a font size, and ties a chunking limit to the code that
+slices the points. `market-feasibility` runs on the planner arm: `Factory.Canary.Planner` scores the plan with
+`riskiest_first` and `assumption_threshold` (both unit-tested with a right and a wrong plan). Overlay proofs for the two
+builder seeds (a complete good solution, single-fault mutants that must turn exactly their check red, and alternative
+correct forms that must stay green) were run by hand before each check was trusted.

@@ -1,0 +1,68 @@
+{
+  "title": "Line 14 quarterly review",
+  "subtitle": "Neighbourhood transport council, third quarter",
+  "accent": "F2C94C",
+  "sections": [
+    {
+      "topic": "Punctuality",
+      "takeaway": "Buses ran on time on 91% of days, up from 84% last quarter",
+      "points": [
+        "On-time means a bus leaves its first stop within two minutes of the timetable",
+        "91% of weekdays met that rule in the third quarter, against 84% in the second",
+        "The new departure sheet at the depot is the main reason, according to the dispatchers",
+        "Saturday service is still the weak spot: 78% on time",
+        "Three late departures in September came from the same driver shortage",
+        "Dispatchers now call in a standby driver when a shift is empty at 05:30",
+        "Passengers will see the on-time figure on the stop displays from November",
+        "The target for the fourth quarter is 93% of weekdays and 85% of Saturdays",
+        "We will report the figures by day of the week every quarter"
+      ],
+      "talk": "Start with the number people notice: nine in ten days on time. Explain what on time means before anyone argues about it. Be honest that Saturdays are behind and that the shortage in September explains the three bad days."
+    },
+    {
+      "topic": "Ridership",
+      "takeaway": "Boardings grew 6%, almost all of it on the evening trips",
+      "points": [
+        "Average weekday boardings rose from 8,120 to 8,610",
+        "Evening trips after 18:00 carried 5% more people than in the second quarter",
+        "Morning peak trips are full: 62 passengers on a 60-seat bus at 07:45",
+        "The school term explains part of the growth, the new clinic stop explains the rest",
+        "Boardings per trip fell on the 10:00 run, which now carries 9 people on average",
+        "Weekend ridership is flat",
+        "A survey of 400 riders in August asked why they ride; 41% answered cost",
+        "Only 12% mentioned frequency, although it is the complaint we hear most"
+      ],
+      "talk": "The growth is real but uneven. The morning peak is the problem to talk about, because a bus with more people than seats is a safety issue as well as a comfort one. The survey result about frequency surprised the team; do not oversell it."
+    },
+    {
+      "topic": "Stop upgrades",
+      "takeaway": "Fourteen stops got shelters; six still wait for lighting",
+      "image": "data/route-map.png",
+      "alt": "Map of the route with the fourteen stops that now have shelters marked in green and the six unlit stops in red",
+      "points": [
+        "Fourteen of the twenty stops now have a shelter",
+        "Six stops, mostly on the hill section, still have no lighting",
+        "The lighting contract was signed in July and work starts in November",
+        "Two stops moved 80 metres to sit beside a crossing",
+        "Real-time displays are installed at five stops",
+        "The map shows the stops done and the stops waiting"
+      ],
+      "talk": "Walk the route from the depot to the hospital using the map. The six unlit stops are the ones residents ask about; give the date the work starts and say what is not decided yet, which is the order of the stops."
+    },
+    {
+      "topic": "Budget",
+      "takeaway": "The line ended the quarter 3% under budget, with fuel the one overspend",
+      "points": [
+        "Spending was 3% below the quarterly budget of 412,000",
+        "Fuel was 7% over because of the price rise in August",
+        "Maintenance came in 11% under after the depot contract was renegotiated",
+        "Fares covered 58% of the cost of the line",
+        "The shelter programme was paid from a separate fund and is not in these figures",
+        "We propose to keep the saving as a reserve for the lighting work",
+        "The council votes on that proposal at the next meeting",
+        "If it passes, the reserve will be 12,400 at the end of the year"
+      ],
+      "talk": "Say the amounts out loud; people remember them better than they read them. The reserve proposal is the only decision asked of the council tonight, so end the section by saying exactly what the vote is."
+    }
+  ]
+}
