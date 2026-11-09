@@ -18,6 +18,7 @@ defmodule Factory.Conception.PhasesTest do
   alias Factory.Projects.Phase
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
+  alias Factory.Publishing.Git
   alias Factory.Tasks.Task
 
   setup do
@@ -124,6 +125,60 @@ defmodule Factory.Conception.PhasesTest do
     pid = self()
     :telemetry.attach(id, name, fn n, _m, meta, _c -> send(pid, {:event, n, meta}) end, nil)
     on_exit(fn -> :telemetry.detach(id) end)
+  end
+
+  describe "the conception files are committed in the generated project (FAB-407.5)" do
+    defp git!(root, args) do
+      {out, 0} =
+        System.cmd("git", ["-c", "user.name=t", "-c", "user.email=t@t"] ++ args,
+          cd: root,
+          stderr_to_stdout: true
+        )
+
+      out
+    end
+
+    setup %{project: project} do
+      git!(project.path, ["init"])
+      File.write!(Path.join(project.path, ".gitignore"), "_build/\n")
+      git!(project.path, ["add", ".gitignore"])
+      git!(project.path, ["commit", "-m", "init"])
+      :ok
+    end
+
+    test "after approve and plan_phase nothing is pending in _management/conception/", %{
+      project: project
+    } do
+      approved = approve!(project)
+      assert git!(project.path, ["status", "--porcelain", "--", "_management/conception"]) == ""
+
+      assert {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      assert git!(project.path, ["status", "--porcelain", "--", "_management/conception"]) == ""
+      assert git!(project.path, ["log", "--format=%s"]) =~ "chore(conception):"
+    end
+
+    test "a task commit is not refused after a conception", %{project: project} do
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+
+      File.mkdir_p!(Path.join(project.path, "lib"))
+      File.write!(Path.join(project.path, "lib/p1_1.ex"), "defmodule P11 do\nend\n")
+
+      assert {:ok, _} =
+               Git.commit(project.path, ["lib/p1_1.ex"], "T-001: first")
+    end
+
+    test "commit_artifacts/1 is idempotent and tolerates a project without a repository", %{
+      project: project
+    } do
+      assert :ok = Conception.commit_artifacts(project)
+      assert :ok = Conception.commit_artifacts(project)
+
+      bare = Path.join(System.tmp_dir!(), "bare-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(bare)
+      on_exit(fn -> File.rm_rf(bare) end)
+      assert {:warn, :no_repository} = Conception.commit_artifacts(%Project{path: bare})
+    end
   end
 
   describe "approve releases phase 1" do

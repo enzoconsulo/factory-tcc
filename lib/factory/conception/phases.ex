@@ -113,6 +113,7 @@ defmodule Factory.Conception.Phases do
   defp save_state(project, state) do
     File.mkdir_p!(Conception.directory(project))
     File.write!(file(project, @state_file), Jason.encode!(state, pretty: true))
+    _ = Conception.commit_artifacts(project, "roadmap state")
     state
   end
 
@@ -513,6 +514,7 @@ defmodule Factory.Conception.Phases do
          {:ok, merged} <- Roadmap.validate(%{"phases" => frozen ++ new}),
          :ok <- keeps_frozen(frozen, merged["phases"]) do
       File.write!(file(project, "roadmap.json"), Jason.encode!(merged, pretty: true))
+      _ = Conception.commit_artifacts(project, "roadmap reassessed")
       mark_reassessed(project, phase_id)
       changed = answer["scope_changed"] == true
       if changed, do: call_human(project, phase_id)
@@ -539,6 +541,7 @@ defmodule Factory.Conception.Phases do
     n = System.unique_integer([:positive, :monotonic])
     File.mkdir_p!(Conception.directory(project))
     File.write!(file(project, "roadmap-reassess-raw-#{n}.txt"), raw)
+    _ = Conception.commit_artifacts(project, "roadmap reassessment answer")
     :ok
   end
 

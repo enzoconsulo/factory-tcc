@@ -51,6 +51,7 @@ defmodule Factory.Conception do
   """
 
   import Ecto.Query, only: [from: 2]
+  require Logger
 
   alias Factory.Catalog.Selection
   alias Factory.Conception.Capture
@@ -63,6 +64,7 @@ defmodule Factory.Conception do
   alias Factory.Provider
   alias Factory.Provider.Block
   alias Factory.Provider.Request
+  alias Factory.Publishing.Git
   alias Factory.Repo
   alias Factory.Tasks.Task
   alias Factory.Tools.Catalog
@@ -160,6 +162,7 @@ defmodule Factory.Conception do
       %Project{conception_state: "awaiting_approval"} = fresh ->
         with {:ok, tile} <- choose_tile(fresh, Keyword.get(opts, :tile)),
              :ok <- write_approval(fresh, tile),
+             _ = commit_artifacts(fresh, "approval"),
              {:ok, approved} <-
                fresh
                |> Project.changeset(%{conception_state: "approved", conception_tile: tile})
@@ -172,6 +175,56 @@ defmodule Factory.Conception do
       %Project{conception_state: state} ->
         {:error, {:not_awaiting_approval, state}}
     end
+  end
+
+  @relative_dir "_management/conception"
+
+  @doc """
+  Commits whatever is pending in `_management/conception/` in the generated project's own
+  repository, and ONLY those paths (FAB-407.5). Left untracked, those files made every later
+  builder commit refuse with `changes_outside_areas` and the task was replanned for nothing.
+
+  Idempotent: nothing pending is `:ok`. Returns `:ok`, `{:warn, reason}` when the project has no
+  git repository or the commit could not be made (it only warns, never fails the caller).
+  """
+  @spec commit_artifacts(Project.t(), String.t()) :: :ok | {:warn, term()}
+  def commit_artifacts(%Project{path: root}, what \\ "conception artifacts") do
+    cond do
+      not File.dir?(Path.join(root, ".git")) ->
+        Logger.warning("conception: #{root} has no git repository; artifacts left uncommitted")
+        {:warn, :no_repository}
+
+      not File.dir?(Path.join(root, @relative_dir)) ->
+        :ok
+
+      true ->
+        commit_pending(root, "chore(conception): #{what}")
+    end
+  rescue
+    error -> {:warn, error}
+  end
+
+  defp commit_pending(root, message) do
+    with {:ok, [_ | _]} <- Git.uncommitted(root, [@relative_dir]),
+         # Unrelated work sharing the tree (a builder in flight) must not refuse this commit.
+         {:ok, outside} <- Git.changes_outside(root, [@relative_dir]),
+         {:ok, _} <- Git.commit(root, [@relative_dir], message, tolerate: outside) do
+      :ok
+    else
+      {:ok, []} ->
+        :ok
+
+      {:error, {:git_failed, %{stdout: out}}} = error ->
+        if String.contains?(out, "nothing to commit"), do: :ok, else: warn(error)
+
+      other ->
+        warn(other)
+    end
+  end
+
+  defp warn(reason) do
+    Logger.warning("conception: could not commit the artifacts: " <> inspect(reason))
+    {:warn, reason}
   end
 
   defp choose_tile(_project, nil), do: {:ok, 1}
@@ -274,7 +327,12 @@ defmodule Factory.Conception do
       request = stored_request(dir, request)
       ctx = %{project: project, dir: dir, request: request, opts: opts}
 
-      case run_steps(ctx) do
+      # One commit per run (git costs a process spawn per call), success or halt alike, so the
+      # raw answer of a failed step is committed too.
+      result = run_steps(ctx)
+      _ = commit_artifacts(project, "conception")
+
+      case result do
         :ok ->
           {:ok, project} = set_state(project, "awaiting_approval")
           {:ok, %{project: project, state: project.conception_state, steps: list_steps(project)}}
