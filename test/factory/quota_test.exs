@@ -176,6 +176,33 @@ defmodule Factory.QuotaTest do
       assert at.hour == 12
       assert at.minute == 0
     end
+
+    test "a time WITHOUT a zone parses (the old regex dropped the trailing group)" do
+      at = Quota.reopen_time("resets 5:30pm")
+
+      assert %DateTime{hour: 17, minute: 30} = at
+      assert DateTime.compare(at, DateTime.utc_now()) == :gt
+    end
+
+    test "a dated reset (\"Oct 2, 3am (UTC)\") is that day, never 02:00 of today" do
+      at = Quota.reopen_time("resets Oct 2, 3am (UTC)")
+
+      assert %DateTime{month: 10, day: 2, hour: 3, minute: 0} = at
+      assert DateTime.compare(at, DateTime.utc_now()) == :gt
+    end
+
+    test "a date alone (\"resets Nov 1\") is midnight of that day" do
+      assert %DateTime{month: 11, day: 1, hour: 0} = Quota.reopen_time("resets Nov 1")
+    end
+
+    test "a bare number is not a time" do
+      assert Quota.reopen_time("try again in 2 tries") == nil
+    end
+
+    test "3:30am America/Sao_Paulo is 06:30 UTC" do
+      assert %DateTime{hour: 6, minute: 30} =
+               Quota.reopen_time("resets 3:30am (America/Sao_Paulo)")
+    end
   end
 
   describe "exponential backoff" do

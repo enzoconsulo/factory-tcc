@@ -100,6 +100,7 @@ defmodule Factory.Provider.ClaudeCLI do
   alias Factory.Provider.Request
   alias Factory.Provider.Response
   alias Factory.Provider.Usage
+  alias Factory.Quota
   alias Factory.Tools.Catalog
   alias Factory.Tools.Command
   alias Factory.Tools.Confinement
@@ -954,7 +955,17 @@ defmodule Factory.Provider.ClaudeCLI do
   defp time_in_text(text) do
     case Regex.run(~r/(\d{4}-\d{2}-\d{2}T[\d:]+(?:\.\d+)?Z?)/, text) do
       [_, iso] -> time(iso)
-      _ -> nil
+      _ -> text |> resets_fragment() |> Quota.reopen_time()
+    end
+  end
+
+  # "You've hit your limit · resets 3:30am (America/Sao_Paulo)" -> "3:30am (America/Sao_Paulo)".
+  # Until now only an ISO stamp in the text was read, so the real CLI phrase gave `nil` and the
+  # factory polled with a backoff instead of waking at the announced time.
+  defp resets_fragment(text) do
+    case Regex.run(~r/resets\s+([^\n"]+)/i, text) do
+      [_, fragment] -> fragment
+      _ -> ""
     end
   end
 

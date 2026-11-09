@@ -45,7 +45,11 @@ defmodule Factory.Quota do
     "Asia/Tokyo" => 9 * 3600
   }
 
-  @human_time_regex ~r/(\d{1,2})(?::(\d{2}))?\s*([AaPp][Mm])?\s*(?:\(([^)]+)\))?/
+  @months ~w(jan feb mar apr may jun jul aug sep oct nov dec)
+
+  # Optional "Oct 2," date, then a time: `3:30am` / `3am` (ap_*) or `17:30` (24 h), then `(Zone)`.
+  # A bare number is NOT a time: "Oct 2" must not read as 02:00.
+  @human_time_regex ~r/(?:(?<month>jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(?<day>\d{1,2})(?:st|nd|rd|th)?\b,?\s*)?(?:(?<ap_hour>\d{1,2})(?::(?<ap_min>\d{2}))?\s*(?<ap>[ap]m)\b|(?<h24>\d{1,2}):(?<m24>\d{2}))?\s*(?:\((?<zone>[^)]+)\))?/i
 
   defstruct [
     :timer,
@@ -152,38 +156,54 @@ defmodule Factory.Quota do
 
   ## Tolerant parsing of the human format
 
+  # Before this, `Regex.run` dropped the trailing unmatched zone group, so a time WITHOUT
+  # "(Zone)" ("resets 5:30pm") never parsed. Named captures keep every group ("" if absent).
   defp human_time(text) do
-    case Regex.run(@human_time_regex, text) do
-      [_full, hour, minute, meridiem, zone] ->
-        build_human_time(
-          hour,
-          minute_or_zero(minute),
-          empty_to_nil(meridiem),
-          empty_to_nil(zone)
-        )
+    names = Regex.names(@human_time_regex)
 
-      _no_match ->
-        nil
+    # Everything in the pattern is optional, so it also matches the empty string at index 0
+    # (before "resets"): scan, and take the first match that has a time or a date.
+    caps =
+      @human_time_regex
+      |> Regex.scan(text, capture: :all_names)
+      |> Enum.map(&Map.new(Enum.zip(names, &1)))
+      |> Enum.find(%{"ap_hour" => "", "h24" => "", "month" => ""}, fn caps ->
+        caps["ap_hour"] != "" or caps["h24"] != "" or caps["month"] != ""
+      end)
+
+    cond do
+      caps["ap_hour"] != "" -> build_human_time(caps, caps["ap_hour"], caps["ap_min"], caps["ap"])
+      caps["h24"] != "" -> build_human_time(caps, caps["h24"], caps["m24"], nil)
+      caps["month"] != "" -> build_human_time(caps, "0", "0", nil)
+      true -> nil
     end
   end
-
-  # A whole hour ("9am") leaves the optional minutes group as "", not nil.
-  defp minute_or_zero(""), do: "0"
-  defp minute_or_zero(minute), do: minute
 
   defp empty_to_nil(""), do: nil
   defp empty_to_nil(value), do: value
 
-  defp build_human_time(hour_text, minute_text, meridiem, zone) do
+  defp build_human_time(caps, hour_text, minute_text, meridiem) do
+    zone = empty_to_nil(caps["zone"])
+    minute_text = if minute_text == "", do: "0", else: minute_text
+
     with {hour, ""} <- Integer.parse(hour_text),
          {minute, ""} <- Integer.parse(minute_text),
          hour24 when not is_nil(hour24) <- hour_24(hour, meridiem),
          {:ok, time_of_day} <- Time.new(hour24, minute, 0) do
       offset = Map.get(@known_time_zones, zone && String.trim(zone), 0)
-      in_future(time_of_day, offset)
+      at(time_of_day, offset, date_of(caps))
     else
       _ -> nil
     end
+  end
+
+  # `{month, day}` of "Oct 2, 3am (UTC)" / "resets Nov 1", or nil when the text names no date.
+  defp date_of(%{"month" => ""}), do: nil
+
+  defp date_of(%{"month" => month, "day" => day}) do
+    index = Enum.find_index(@months, &(&1 == String.downcase(month)))
+    {day, ""} = Integer.parse(day)
+    {index + 1, day}
   end
 
   defp hour_24(12, meridiem) when is_binary(meridiem) do
@@ -205,20 +225,37 @@ defmodule Factory.Quota do
   defp hour_24(hour, nil) when hour in 0..23, do: hour
   defp hour_24(_hour, _meridiem), do: nil
 
-  defp in_future(time_of_day, offset_seconds) do
+  # Without a date: the next occurrence of the time in the zone (a reset is always ahead).
+  # With one: that day in the zone, next year when it already passed.
+  defp at(time_of_day, offset_seconds, date) do
     now = DateTime.utc_now()
-    local_date = now |> DateTime.add(offset_seconds, :second) |> DateTime.to_date()
+    local_today = now |> DateTime.add(offset_seconds, :second) |> DateTime.to_date()
 
-    {:ok, naive} = NaiveDateTime.new(local_date, time_of_day)
+    {local_date, step} =
+      case date do
+        nil -> {local_today, :day}
+        {month, day} -> {dated(local_today.year, month, day), :year}
+      end
 
-    target =
-      naive |> DateTime.from_naive!("Etc/UTC") |> DateTime.add(-offset_seconds, :second)
+    target = to_utc(local_date, time_of_day, offset_seconds)
 
-    if DateTime.compare(target, now) == :lt do
-      DateTime.add(target, 86_400, :second)
-    else
-      target
+    cond do
+      DateTime.compare(target, now) != :lt -> target
+      step == :day -> DateTime.add(target, 86_400, :second)
+      true -> to_utc(%{local_date | year: local_date.year + 1}, time_of_day, offset_seconds)
     end
+  end
+
+  defp dated(year, month, day) do
+    case Date.new(year, month, day) do
+      {:ok, date} -> date
+      {:error, _} -> Date.new!(year, month, 1)
+    end
+  end
+
+  defp to_utc(date, time_of_day, offset_seconds) do
+    {:ok, naive} = NaiveDateTime.new(date, time_of_day)
+    naive |> DateTime.from_naive!("Etc/UTC") |> DateTime.add(-offset_seconds, :second)
   end
 
   ## GenServer

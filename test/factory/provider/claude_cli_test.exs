@@ -442,6 +442,13 @@ defmodule Factory.Provider.ClaudeCLITest do
       assert reopens_at.minute == 30
     end
 
+    test "the CLI phrase \"resets 3:30am (America/Sao_Paulo)\" gives the time in UTC, not nil" do
+      text = "You've hit your limit · resets 3:30am (America/Sao_Paulo)"
+
+      assert {:error, {:quota, %DateTime{hour: 6, minute: 30}}} =
+               ClaudeCLI.parse(output([], text))
+    end
+
     test "a limit without a time is still a limit" do
       assert {:error, {:quota, nil}} = ClaudeCLI.parse(output([], "usage limit reached"))
     end
