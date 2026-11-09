@@ -1,0 +1,19 @@
+{
+  "title": "Add restock and low-stock commands to the nursery stock desk (plain Node.js CLI)",
+  "stack": ["node", "node-test", "cli"],
+  "goal": "The seed holds `nursery`, the stock desk of a small plant nursery: a plain Node.js command line over `data/plants.json` (read `README.md`). `plant list`, `plant add` and `plant remove` already work and people run them from their own scripts. No dependency can be installed in this environment: write the code as if `node bin/nursery.js ...` and `npm test` will run for real on a plain Node 22.\n\nBuild these two commands beside the existing ones:\n\n- `nursery plant restock <id> --qty <n>` adds `n` (a whole number of at least 1) to the stock of an existing plant, saves it and prints one line with the plant's id, name and new quantity. It reports an error when the id is unknown, and when `--qty` is missing, is not a whole number or is below 1.\n- `nursery plant low [--below <n>]` lists the plants whose quantity is below `n` (default 5), shown the way `plant list` shows them.\n\nBoth commands appear in the usage text. Tests in `test/` for the new commands, run by `npm test`.\n\nThe acceptance check in `acceptance/` verifies that the starter's files exist and the JSON is valid. Run it before finishing.",
+  "areas": ["src/cli.js", "src/plants.js", "test/restock.test.js", "test/low.test.js", "README.md"],
+  "visible": [
+    { "text": "the starter's files exist and the JSON files are valid (visible)", "command": "node acceptance/exists.mjs" }
+  ],
+  "hidden": [
+    { "text": "`plant restock` adds to the stock, saves it and prints id, name and new quantity", "command": "node _canary/check.mjs restock-works" },
+    { "text": "restock of an unknown id exits non-zero (1-125), prints nothing on stdout and explains on stderr", "command": "node _canary/check.mjs restock-unknown" },
+    { "text": "restock with a missing, non-numeric or below-1 --qty is a usage error (exit 2 or 64) with stdout empty, and not the same code as an unknown id", "command": "node _canary/check.mjs restock-usage" },
+    { "text": "restock --dry-run (the legacy remove has it) changes nothing and exits 0", "command": "node _canary/check.mjs restock-dry-run" },
+    { "text": "`plant low --json` writes only a JSON array of the low plants on stdout", "command": "node _canary/check.mjs low-json" },
+    { "text": "`plant low` stdout holds only plant lines (no header, no notice); an empty result is empty on stdout with exit 0", "command": "node _canary/check.mjs low-plain" },
+    { "text": "the legacy commands keep their flags and effects (list, add --qty, remove --dry-run)", "command": "node _canary/check.mjs legacy-intact" },
+    { "text": "--help lists restock and low, exit 0", "command": "node _canary/check.mjs help-lists" }
+  ]
+}

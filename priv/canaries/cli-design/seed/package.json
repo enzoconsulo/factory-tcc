@@ -1,0 +1,10 @@
+{
+  "name": "nursery",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "bin": { "nursery": "bin/nursery.js" },
+  "scripts": {
+    "test": "node --test"
+  }
+}
