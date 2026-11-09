@@ -25,11 +25,3 @@ A rental ends when the customer returns the bike. The fee is 25 cents for every 
 `PAYMENTS_URL` with `{ rentalId, amountCents }`; it answers `200` with `{ settled: true }` and any other status
 when it refuses. A rental that is returned stays in the store (with `returnedAt` and `feeCents`), and its bike is
 free again.
-
-## Returning a bike
-
-A rental ends when the customer returns the bike. The fee is 25 cents for every started minute since
-`startedAt`, with a minimum of 100 cents. The fee is settled with the payments service: `POST /settlements` on
-`PAYMENTS_URL` with `{ rentalId, amountCents }`; it answers `200` with `{ settled: true }` and any other status
-when it refuses. A rental that is returned stays in the store (with `returnedAt` and `feeCents`), and its bike is
-free again.
