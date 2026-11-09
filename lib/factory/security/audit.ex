@@ -193,7 +193,7 @@ defmodule Factory.Security.Audit do
     """
 
     with {:ok, response} <- chat(project, message, opts),
-         {:ok, %{"findings" => list}} when is_list(list) <- decode(response) do
+         {:ok, %{"findings" => list}} when is_list(list) <- decode(response, "findings") do
       {:ok, list |> Enum.map(&normalize/1) |> Enum.reject(&is_nil/1)}
     else
       {:error, {:provider, _reason}} = error -> error
@@ -218,7 +218,7 @@ defmodule Factory.Security.Audit do
     """
 
     with {:ok, response} <- chat(project, message, opts),
-         {:ok, %{"verdicts" => list}} when is_list(list) <- decode(response) do
+         {:ok, %{"verdicts" => list}} when is_list(list) <- decode(response, "verdicts") do
       {:ok, for(%{"id" => id} = verdict <- list, into: %{}, do: {to_string(id), verdict})}
     else
       {:error, {:provider, _reason}} = error -> error
@@ -290,18 +290,60 @@ defmodule Factory.Security.Audit do
 
   # --- reading the answers ----------------------------------------------------------------
 
-  defp decode(%{blocks: blocks}) do
+  # The answer is the LAST json object that carries `key`: the model narrates between tool turns
+  # (text blocks are joined), may fence the answer or not, and may mention braces in prose. A
+  # single greedy fence regex broke on any of those (FAB-707.17).
+  defp decode(%{blocks: blocks}, key) do
     text = blocks |> Enum.filter(&(&1[:type] == :text)) |> Enum.map_join("\n", & &1[:text])
 
-    candidate =
-      case Regex.run(~r/```(?:json)?\s*(\{.*\})\s*```/s, text) do
-        [_all, json] -> json
-        nil -> text
-      end
+    fenced = for [_all, body] <- Regex.scan(~r/```(?:json)?\s*(.*?)```/s, text), do: body
 
-    case Jason.decode(candidate) do
-      {:ok, %{} = map} -> {:ok, map}
-      _other -> {:error, :not_json}
+    candidates = [text | fenced] ++ Enum.flat_map([text | fenced], &json_objects/1)
+
+    candidates
+    |> Enum.map(&Jason.decode/1)
+    |> Enum.filter(&match?({:ok, %{^key => _}}, &1))
+    |> List.last()
+    |> case do
+      {:ok, map} -> {:ok, map}
+      nil -> {:error, :not_json}
+    end
+  end
+
+  # Every balanced `{...}` span of `text` (outermost only), ignoring braces inside strings.
+  defp json_objects(text), do: scan_objects(String.graphemes(text), 0, false, false, [], [])
+
+  defp scan_objects([], _depth, _in_str, _esc, _acc, found), do: Enum.reverse(found)
+
+  defp scan_objects([ch | rest], depth, in_str, esc, acc, found) do
+    cond do
+      depth == 0 and ch == "{" ->
+        scan_objects(rest, 1, false, false, ["{"], found)
+
+      depth == 0 ->
+        scan_objects(rest, 0, false, false, [], found)
+
+      in_str and esc ->
+        scan_objects(rest, depth, true, false, [ch | acc], found)
+
+      in_str ->
+        scan_objects(rest, depth, ch != "\"", ch == "\\", [ch | acc], found)
+
+      ch == "\"" ->
+        scan_objects(rest, depth, true, false, [ch | acc], found)
+
+      ch == "{" ->
+        scan_objects(rest, depth + 1, false, false, [ch | acc], found)
+
+      ch == "}" and depth == 1 ->
+        json = IO.iodata_to_binary(Enum.reverse([ch | acc]))
+        scan_objects(rest, 0, false, false, [], [json | found])
+
+      ch == "}" ->
+        scan_objects(rest, depth - 1, false, false, [ch | acc], found)
+
+      true ->
+        scan_objects(rest, depth, false, false, [ch | acc], found)
     end
   end
 

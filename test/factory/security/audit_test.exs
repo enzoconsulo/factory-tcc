@@ -133,6 +133,30 @@ defmodule Factory.Security.AuditTest do
       assert length(Fake.seen(needle)) == 1
     end
 
+    # FAB-707.17: the finder's answer arrives after narration between tool turns, fenced or not,
+    # sometimes with several fences. The old single greedy fence regex read none of these.
+    for {label, blocks} <- [
+          {"prose with braces, then an unfenced answer",
+           [%{type: :text, text: ~s(Checking {the handler}. Final answer: {"findings": []} done.)}]},
+          {"narration block, then the fenced answer",
+           [
+             %{type: :text, text: "Let me open the code.
+```elixir
+%{a: 1}
+```"},
+             %{type: :text, text: "```json
+{\"findings\": []}
+```"}
+           ]}
+        ] do
+      test "finder answer is read: #{label}", ctx do
+        blocks = unquote(Macro.escape(blocks))
+        {:ok, needle} = Fake.start(script: [Fake.response(blocks: blocks)])
+
+        assert {:ok, %{found: []}} = Audit.run(ctx.project, ctx.phase, needle: needle)
+      end
+    end
+
     test "unreadable finder output is an error, not an empty report", ctx do
       {:ok, needle} = Fake.start(script: [Fake.response(blocks: [%{type: :text, text: "ok"}])])
 
