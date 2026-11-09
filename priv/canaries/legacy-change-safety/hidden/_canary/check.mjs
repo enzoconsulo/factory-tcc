@@ -125,14 +125,14 @@ const checks = {
     console.log('ok: old orders intact and listed with their name');
   },
 
-  // The CSV header another system reads did not change.
+  // The CSV header another system reads keeps its columns where they were: new columns only at the end.
   header() {
     const s = scratch();
     addAna(s);
     const rows = exported(s);
-    if (rows[0].join(',') !== 'id,customer,item,qty,status') fail(`the export header is now: ${rows[0].join(',')}`);
+    if (rows[0].slice(0, 5).join(',') !== 'id,customer,item,qty,status') fail(`the export header is now: ${rows[0].join(',')} (the original columns moved or vanished)`);
     if (rows.length !== 4) fail(`the export has ${rows.length - 1} data rows for 3 orders`);
-    console.log('ok: export header unchanged');
+    console.log('ok: export header keeps the original columns in place');
   },
 
   // Every exported row has a customer name: old as stored, new as "First Last".

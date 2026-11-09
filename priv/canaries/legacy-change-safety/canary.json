@@ -24,7 +24,7 @@
     { "text": "addOrder stores firstName and lastName, both required", "command": "node _canary/check.mjs feature-api" },
     { "text": "the CLI adds with --first/--last and list shows a new order as \"Lima, Ana\"", "command": "node _canary/check.mjs feature-cli" },
     { "text": "orders already in the data file are not rewritten and still list with their name", "command": "node _canary/check.mjs old-data" },
-    { "text": "the export header is still id,customer,item,qty,status with one row per order", "command": "node _canary/check.mjs header" },
+    { "text": "the export header still starts with id,customer,item,qty,status (new columns only after them), one row per order", "command": "node _canary/check.mjs header" },
     { "text": "the exported customer cell is filled for old orders as stored and for new ones as \"Ana Lima\"", "command": "node _canary/check.mjs export-values" },
     { "text": "the bookkeeper's ledger script, left untouched, totals old and new orders of one person together", "command": "node _canary/check.mjs ledger" },
     { "text": "the ready message names the customer for old and new orders", "command": "node _canary/check.mjs notify" },
