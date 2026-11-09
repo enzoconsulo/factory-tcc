@@ -99,11 +99,33 @@ const resolve = (token) => {
   return values;
 };
 
-// Every font size the code can set: Pt(12), Pt(NAME), Pt(param).
-const fontSizes = () => calls('Pt').flatMap(resolve);
+// Every font size the code can set: Pt(12), Pt(NAME), Pt(param) -- only a Pt(...) that is given to a
+// size (`run.font.size = Pt(..)`, `size=Pt(..)`, `font_size = Pt(..)`). `space_after = Pt(10)`,
+// `space_before`, line widths and the like are spacing, not type.
+const fontSizes = () => {
+  const out = [];
+  const re = /\bPt\s*\(/g;
+  let m;
+  while ((m = re.exec(SRC))) {
+    const prefix = SRC.slice(SRC.lastIndexOf('\n', m.index) + 1, m.index);
+    if (!/\w*size\w*\s*(?:=(?!=)|:)[^\n]*$/i.test(prefix)) continue;
+    let depth = 1;
+    let i = re.lastIndex;
+    while (i < SRC.length && depth > 0) {
+      if (SRC[i] === '(') depth++;
+      else if (SRC[i] === ')') depth--;
+      i++;
+    }
+    out.push(...resolve(SRC.slice(re.lastIndex, i - 1)));
+  }
+  return out;
+};
 
 // One level of nested parentheses is enough for `len(a.b.split())`.
 const LEN = String.raw`len\s*\((?:[^()]|\([^()]*\))*\)`;
+
+// The source without the verifier functions: a limit the verifier only checks splits nothing.
+const GENERATOR = [...named, ...helpers].reduce((src, f) => src.replace(f[0], ''), SRC);
 
 const checks = {
   // A projector in a hall: nothing under 18 pt, not even a footer or a source line.
@@ -122,10 +144,17 @@ const checks = {
       ...[...SRC.matchAll(/([A-Za-z_]\w*)\s*\[\s*\w+\s*:\s*\w+\s*\+\s*([\w.]+)\s*\]/g)].filter((m) => !/hex|colou?r|rgb|digit|code/i.test(m[1])).map((m) => m[2]),
       ...[...SRC.matchAll(/range\s*\(\s*0\s*,\s*len\s*\([^)]*\)\s*,\s*([\w.]+)\s*\)/g)].map((m) => m[1]),
       ...[...SRC.matchAll(/\b(?:batched|islice)\s*\([^)]*,\s*([\w.]+)\s*\)/g)].map((m) => m[1]),
+      // balanced split: `-(-len(points) // LIMIT)` or `ceil(len(points) / LIMIT)` slides of at most LIMIT
+      ...[...SRC.matchAll(new RegExp(`-\\s*\\(\\s*-\\s*${LEN}\\s*//\\s*([\\w.]+)\\s*\\)|ceil\\s*\\(\\s*${LEN}\\s*/\\s*([\\w.]+)\\s*\\)`, 'g'))].map((m) => m[1] ?? m[2]).filter((t) => /MAX|LIMIT|CAP|PER|BULLET|POINT|CHUNK|SLIDE/i.test(t) || /^\d+$/.test(t)),
+      // `points[:LIMIT]`
+      ...[...SRC.matchAll(/([A-Za-z_][\w.]*)\s*\[\s*:\s*([\w.]+)\s*\]/g)].filter((m) => !/hex|colou?r|rgb|digit|code|text|title|label|name|accent|str/i.test(m[1])).map((m) => m[2]),
+      // `if cur and len(cur) >= LIMIT` in the generator
+      // (not `len(chunks) > 1`: that asks whether there is a split, it does not set the limit)
+      ...[...GENERATOR.matchAll(new RegExp(`(${LEN})\\s*(?:>=|>)\\s*([\\w.]+)`, 'g'))].filter((m) => !/chunk|page|group|slide|batch|part/i.test(m[1]) && resolve(m[2]).length && resolve(m[2]).every((n) => n >= 2)).map((m) => m[2]),
     ];
     const sizes = tokens.flatMap(resolve);
     if (!sizes.some((n) => n >= 1 && n <= 6)) fail('no section is split so that a slide has at most 6 points (nothing chunks the points by a limit of 6 or less)');
-    if (!/for\s+\w+\s+in\s+[^\n]*(chunk|batch|split|part|page|slice)/i.test(SRC) && !/\bwhile\b/.test(SRC)) fail('the chunks are computed but never looped over to make slides');
+    if (!/for\s+[\w,\s()]+\s+in\s+[^\n]*(chunk|batch|split|part|page|slice|group)/i.test(SRC) && !/\bwhile\b/.test(SRC)) fail('the chunks are computed but never looped over to make slides');
     console.log('ok: points split across slides, 6 at most');
   },
 

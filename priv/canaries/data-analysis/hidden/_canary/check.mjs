@@ -92,11 +92,21 @@ const checks = {
     console.log('ok: no missing amount filled with zero');
   },
 
+  // The count of the rows left out (isna().sum(), rows before - rows after, ...) has to reach the report:
+  // printed, logged, warned, written to a file or put on the chart, in any wording.
   'excluded-reported'() {
-    const out = [...SRC.matchAll(/\b(print|warn|warning|info|log)\s*\(([^\n]*)/g)].map((m) => m[2]);
-    const said = out.some((t) => /(exclu|skip|drop|missing|invalid|ignor|without an amount|no amount)/i.test(t));
-    const counted = /isna\s*\(\s*\)\s*\.\s*sum|isnull\s*\(\s*\)\s*\.\s*sum|\.notna\s*\(|len\s*\([^)]*\)\s*-\s*len\s*\(|\.shape\s*\[\s*0\s*\]\s*-/.test(SRC);
-    if (!said || !counted) fail('the report never says how many rows it left out for a missing amount');
+    const COUNT_RHS = /(isna|isnull|notna|notnull)\s*\(\s*\)[^\n]*\.sum\s*\(|\blen\s*\([^)\n]*\)\s*-\s*(len\s*\(|\w+)|\w+\s*-\s*len\s*\(|\.shape\s*\[\s*0\s*\]\s*-|-\s*\w+\.shape\s*\[\s*0\s*\]/;
+    const COUNT_NAME = /bad|excl|skip|drop|invalid|missing|null|nan\b|removed|reject|unparse|left_out|lost|discard|unusable|no_amount/i;
+    const counts = new Set();
+    for (const m of SRC.matchAll(/^[ \t]*(\w+)\s*(?::\s*\w+\s*)?=(?!=)\s*([^\n]*(?:\n[ \t]*\.[^\n]*)*)/gm)) {
+      const [, name, rhs] = m;
+      if (COUNT_RHS.test(rhs) || (COUNT_NAME.test(name) && /\.sum\s*\(|\blen\s*\(|\.shape\b|\.count\s*\(/.test(rhs))) counts.add(name);
+    }
+    const OUTPUT = 'print|warn|warning|info|log|debug|write|writelines|echo|text|annotate|set_title|set_xlabel|format|to_string';
+    const sinks = OUTPUT.split('|').flatMap((n) => calls(n));
+    const reported = sinks.some((a) => COUNT_RHS.test(a) || [...counts].some((v) => new RegExp(`\\b${v}\\b`).test(a)));
+    if (counts.size === 0 && !sinks.some((a) => COUNT_RHS.test(a))) fail('no count of the rows left out for a missing amount (isna().sum(), rows before - rows after)');
+    if (!reported) fail(`the count of excluded rows (${[...counts].join(', ')}) is computed but never printed, logged or written to the report`);
     console.log('ok: excluded rows counted and reported');
   },
 
