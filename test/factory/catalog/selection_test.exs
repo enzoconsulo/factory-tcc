@@ -87,6 +87,7 @@ defmodule Factory.Catalog.SelectionTest do
       assert Selection.for_task(["assets/App.tsx"], [], opts) == ["interface", "a11y-wcag"]
       assert Selection.for_task(["priv/static/app.css"], [], opts) == ["interface", "a11y-wcag"]
       assert Selection.for_task(["public/index.html"], [], opts) == ["a11y-wcag"]
+      assert Selection.for_task(["index.html"], [], opts) == ["a11y-wcag"]
       assert Selection.for_task(["assets/App.tsx"], ["interface"], opts) == ["a11y-wcag"]
     end
 
@@ -179,7 +180,8 @@ defmodule Factory.Catalog.SelectionTest do
         assert Selection.for_task([path], [], opts) == ["web-performance"], path
       end
 
-      assert Selection.for_task(["index.html"], [], opts) == ["web-performance"]
+      # a root `index.html` is a page like any other: `**/` does not match an empty directory
+      assert Selection.for_task(["index.html"], [], opts) == ["a11y-wcag", "web-performance"]
       assert Selection.for_task(["pages/home.html"], [], opts) == ["a11y-wcag", "web-performance"]
       # a UI task keeps `interface` and `a11y-wcag`: the performance entry does not match them
       assert Selection.for_task(["src/App.tsx"], [], opts) == ["interface", "a11y-wcag"]
@@ -326,6 +328,31 @@ defmodule Factory.Catalog.SelectionTest do
       assert Selection.for_project(["role-planner"], opts) == []
       assert Selection.for_project(["react"], opts) == ["r"]
       assert Selection.for_path("src/x.js", ["role-planner"], opts) == []
+    end
+  end
+
+  # The shipped catalog (no `directory:`): the labels of the lot-4B entries really select them.
+  describe "the shipped catalog (FAB-707.17, lot 4B)" do
+    test "a pandas or notebook stack selects `data-analysis`" do
+      assert Selection.for_project(["python", "pandas"]) == ["data-analysis"]
+      assert Selection.for_project(["jupyter", "python"]) == ["data-analysis"]
+      assert Selection.for_project(["python"]) == []
+    end
+
+    test "a deck stack selects `deck-design` beside `python-pptx`" do
+      assert Selection.for_project(["python", "python-pptx"]) == ["deck-design", "python-pptx"]
+      assert Selection.for_project(["pptx"]) == ["deck-design"]
+    end
+
+    test "`market-feasibility` is a planner entry, never a stack one" do
+      assert "market-feasibility" in Selection.for_role(:planner)
+      refute "market-feasibility" in Selection.for_project(["role-planner", "market"])
+
+      # fitted into a phase by the map, as the :conception phase will do
+      assert Selection.for_role(:planner,
+               phase: :conception,
+               planner_entries: %{conception: ["market-feasibility", "user-personas"]}
+             ) == ["market-feasibility", "user-personas"]
     end
   end
 end
