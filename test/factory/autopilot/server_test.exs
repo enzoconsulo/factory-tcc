@@ -86,6 +86,26 @@ defmodule Factory.Autopilot.ServerTest do
       )
     end
 
+    # FAB-407.4: the gate must be what holds the task back. `build_round/1` swallows the
+    # gate's error into `:no_work`, so the proof is on the task and the queue: the ready task
+    # of a project awaiting approval stays `ready` and no job is enqueued. Removing the
+    # `ensure_plannable` guard makes this test fail.
+    for state <- ["awaiting_approval", "in_progress"] do
+      test "a ready task of a project #{state} is not dispatched", %{project: project} do
+        task = task!(project, %{status: :ready})
+        project |> Project.changeset(%{conception_state: unquote(state)}) |> Repo.update!()
+
+        assert Server.build_round(project.id) == :no_work
+        assert Repo.get!(Task, task.id).status == :ready
+        refute_enqueued(worker: Factory.Queue.Worker)
+
+        project |> Project.changeset(%{conception_state: "approved"}) |> Repo.update!()
+        assert {:ok, moved} = Server.build_round(project.id)
+        assert moved.id == task.id
+        assert moved.status == :in_progress
+      end
+    end
+
     test "without a ready task, returns :no_work", %{project: project} do
       task!(project, %{status: :backlog})
 

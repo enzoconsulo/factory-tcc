@@ -4,8 +4,8 @@ defmodule Factory.Conception.Step do
   the model/effort it ran with and what it cost. A rerun reads these rows to resume after the
   last `done` step instead of paying for it again.
 
-  `status` is `"pending"`, `"done"` or `"failed"`; `"pending"` is also the resting state of
-  step F (the one-page summary and style tiles of part 2), registered but not yet executed.
+  `status` is `"pending"`, `"done"` or `"failed"`; `"pending"` is also the state of a step that has not run yet; F is
+  the one-page summary and style tiles, whose `error` column notes a preview that could not be rendered.
   """
 
   use Ecto.Schema

@@ -26,6 +26,8 @@ defmodule Factory.Application do
       # Each project's autopilot lives under this supervisor, so closing the page that started it
       # does not take it down. Callers find it through `Factory.Autopilot.Server.name/1`.
       {DynamicSupervisor, strategy: :one_for_one, name: Factory.Autopilot.Supervisor},
+      # Long jobs started from the panel (the conception): they outlive the page that asked for them.
+      {Task.Supervisor, name: Factory.TaskSupervisor},
       # Start to serve requests, typically the last entry
       FactoryWeb.Endpoint
     ]

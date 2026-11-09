@@ -1084,6 +1084,23 @@ defmodule Factory.Provider.ClaudeCLITest do
       end
     end
 
+    test "a known effort level becomes --effort; an unknown or absent one leaves it out" do
+      request = %Request{role: "planner", model: "opus-5", messages: [], max_turns: 4}
+
+      for level <- ~w[low medium high xhigh max] do
+        assert {:ok, line} = ClaudeCLI.command_line(request, effort: level)
+        assert line =~ " --effort #{level} "
+      end
+
+      for other <- [nil, "turbo", ""] do
+        assert {:ok, line} = ClaudeCLI.command_line(request, effort: other)
+        refute line =~ "--effort"
+      end
+
+      assert {:ok, line} = ClaudeCLI.command_line(request)
+      refute line =~ "--effort"
+    end
+
     test "cli_model/1 is the translation, and is idempotent on the real ID" do
       for {internal, id} <- ClaudeCLI.cli_models() do
         assert ClaudeCLI.cli_model(internal) == {:ok, id}

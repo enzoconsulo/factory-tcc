@@ -8,7 +8,8 @@ defmodule Factory.Conception do
       C conception (Opus)    `CONCEPCAO.md` + the roadmap JSON of the WHOLE project
       D critic     (Opus)    tries to bring scope, premises and schedule down; one correction
       E validation (code)    `Factory.Conception.Roadmap`; invalid roadmap is refused unwritten
-      F summary    (part 2)  registered as pending, executed by nobody here (extension point)
+      F summary    (Sonnet)  `SUMMARY.md` (one page for the human) + 2-3 style tiles, each an
+                             HTML file rendered to a PNG beside it
 
   C and D share the SAME request prefix (doctrine + request + brief + research), on the same
   model and role, back to back: D reads the prefix from the cache C wrote. Only the message
@@ -22,17 +23,28 @@ defmodule Factory.Conception do
   middle costs only the step that was in flight. If E refuses the roadmap, D goes back to
   pending and its next run receives the refusal.
 
+  ## Step F: summary and style tiles
+
+  F reads the revised conception and the roadmap and answers ONE message: the one-page summary
+  followed by 2-3 fenced `html` blocks. Code (not the model) writes `SUMMARY.md` and
+  `style-tiles/tile-N.html`, and renders each tile to `style-tiles/tile-N.png` with
+  `Factory.Conception.Capture` (Edge/Chrome headless). A machine without a browser still
+  finishes F: the HTML stays, the PNG is absent, and `SUMMARY.md` and the step's `error` column
+  say so. Fewer than 2 or more than 3 tiles is refused (`{:invalid_summary, ...}`) and F is
+  retried alone on the next run.
+
   ## The gate
 
-  When E passes, `projects.conception_state` becomes `"awaiting_approval"`. Nothing plans a
+  When F passes, `projects.conception_state` becomes `"awaiting_approval"`. Nothing plans a
   task until `approve/1` moves it to `"approved"`: `Factory.Planner.plan/3` and the autopilot
   ask `ensure_plannable/1`. A project with no conception (`nil`) is unaffected.
 
   ## Configuration
 
   `config :factory, :conception` maps `:briefing | :research | :concept | :critic` to
-  `%{model:, effort:, max_turns:}`; `step_config/1` reads it. Opus only in `:concept` and
-  `:critic`. `effort` is recorded on the step and passed to the provider as an option.
+  `%{model:, effort:, max_turns:}`; `step_config/1` reads it (`:summary` too). Opus only in
+  `:concept` and `:critic`. `effort` is recorded on the step and passed to the provider, which
+  the CLI adapter turns into `--effort <level>`.
 
   Running against the real `claude` CLI consumes subscription quota. Tests use
   `Factory.Provider.Fake`.
@@ -40,6 +52,7 @@ defmodule Factory.Conception do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Factory.Conception.Capture
   alias Factory.Conception.Roadmap
   alias Factory.Conception.Step
   alias Factory.Cost.Pricing
@@ -74,7 +87,8 @@ defmodule Factory.Conception do
     briefing: %{model: "sonnet-5", effort: "low", max_turns: 6},
     research: %{model: "sonnet-5", effort: "medium", max_turns: 15},
     concept: %{model: "opus-5", effort: "high", max_turns: 10},
-    critic: %{model: "opus-5", effort: "high", max_turns: 10}
+    critic: %{model: "opus-5", effort: "high", max_turns: 10},
+    summary: %{model: "sonnet-5", effort: "medium", max_turns: 6}
   }
 
   # Research is the only step with the web. The names are the catalogue's; the CLI adapter owns
@@ -123,19 +137,104 @@ defmodule Factory.Conception do
   @doc """
   The human approval. Only a project `awaiting_approval` moves to `approved`; any other state
   is refused with `{:error, {:not_awaiting_approval, state}}`. Callable by the panel.
+
+  `tile: n` is the visual direction chosen (default 1). It must be one of the tiles that exist
+  (`{:error, {:unknown_tile, n}}` otherwise) and is recorded in `projects.conception_tile` and in
+  `APPROVAL.md`, which the planners of the phases read later.
   """
-  @spec approve(Project.t() | String.t()) :: {:ok, Project.t()} | {:error, term()}
-  def approve(name) when is_binary(name) do
+  @spec approve(Project.t() | String.t(), keyword()) :: {:ok, Project.t()} | {:error, term()}
+  def approve(target, opts \\ [])
+
+  def approve(name, opts) when is_binary(name) do
     case Repo.get_by(Project, name: name) do
       nil -> {:error, :project_not_found}
-      project -> approve(project)
+      project -> approve(project, opts)
     end
   end
 
-  def approve(%Project{} = project) do
+  def approve(%Project{} = project, opts) do
     case Repo.get!(Project, project.id) do
-      %Project{conception_state: "awaiting_approval"} = fresh -> set_state(fresh, "approved")
-      %Project{conception_state: state} -> {:error, {:not_awaiting_approval, state}}
+      %Project{conception_state: "awaiting_approval"} = fresh ->
+        with {:ok, tile} <- choose_tile(fresh, Keyword.get(opts, :tile)),
+             :ok <- write_approval(fresh, tile) do
+          fresh
+          |> Project.changeset(%{conception_state: "approved", conception_tile: tile})
+          |> Repo.update()
+        end
+
+      %Project{conception_state: state} ->
+        {:error, {:not_awaiting_approval, state}}
+    end
+  end
+
+  defp choose_tile(_project, nil), do: {:ok, 1}
+
+  defp choose_tile(project, tile) when is_integer(tile) do
+    available = Enum.map(tiles(project), & &1.number)
+
+    if tile in available or (tile == 1 and available == []),
+      do: {:ok, tile},
+      else: {:error, {:unknown_tile, tile}}
+  end
+
+  defp choose_tile(_project, other), do: {:error, {:unknown_tile, other}}
+
+  defp write_approval(project, tile) do
+    dir = directory(project)
+    File.mkdir_p!(dir)
+    at = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+
+    File.write!(Path.join(dir, "APPROVAL.md"), """
+    # Approval
+
+    - Approved at: #{at}
+    - Visual direction: tile #{tile} (`style-tiles/tile-#{tile}.html`)
+
+    Planners of the phases: take palette, typography and component style from that tile and keep
+    every screen consistent with it. The rest of the conception is in `CONCEPCAO.md` and
+    `roadmap.json`.
+    """)
+
+    :ok
+  end
+
+  @doc "The text of `SUMMARY.md`, or `nil` while step F has not written it."
+  @spec summary(Project.t()) :: String.t() | nil
+  def summary(%Project{} = project) do
+    case File.read(Path.join(directory(project), "SUMMARY.md")) do
+      {:ok, text} -> text
+      {:error, _reason} -> nil
+    end
+  end
+
+  @doc """
+  The style tiles of a project as `%{number:, html:, png:}` in order; `png` is `nil` when the
+  preview could not be rendered.
+  """
+  @spec tiles(Project.t()) :: [%{number: pos_integer(), html: Path.t(), png: Path.t() | nil}]
+  def tiles(%Project{} = project) do
+    # `File.ls` and not `Path.wildcard`: on Windows the backslashes of the project path would be
+    # read as escapes by the glob.
+    tiles_dir = Path.join(directory(project), "style-tiles")
+
+    files =
+      case File.ls(tiles_dir) do
+        {:ok, files} -> files
+        {:error, _reason} -> []
+      end
+
+    files |> Enum.flat_map(&tile_entry(tiles_dir, &1)) |> Enum.sort_by(& &1.number)
+  end
+
+  defp tile_entry(tiles_dir, file) do
+    case Regex.run(~r/^tile-(\d+)\.html$/, file) do
+      [_, number] ->
+        html = Path.join(tiles_dir, file)
+        png = Path.rootname(html) <> ".png"
+        [%{number: String.to_integer(number), html: html, png: if(File.exists?(png), do: png)}]
+
+      nil ->
+        []
     end
   end
 
@@ -151,7 +250,8 @@ defmodule Factory.Conception do
   Runs (or resumes) the conception of `name` for `request`.
 
   Options: `:path`, `:domain` (only for a project that does not exist yet), `:needle` (the
-  `Factory.Provider.Fake` needle, required in tests). A project that was approved, or that
+  `Factory.Provider.Fake` needle, required in tests), `:capture` (a function
+  `(html_path, png_path)` replacing `Factory.Conception.Capture.png/2`, for tests). A project that was approved, or that
   already has tasks, is refused.
 
   Returns `{:ok, %{project: project, state: "awaiting_approval", steps: [step]}}` or
@@ -219,9 +319,6 @@ defmodule Factory.Conception do
     Repo.get_by(Step, project_id: project.id, key: key) ||
       Repo.insert!(Step.changeset(%Step{}, %{project_id: project.id, key: key, name: name}))
   end
-
-  # F is the extension point of part 2: registered, never executed here.
-  defp execute(_ctx, %Step{key: "F"}, :summary), do: {:cont, :ok}
 
   defp execute(ctx, %Step{key: key} = row, atom) do
     case perform(atom, ctx) do
@@ -322,6 +419,96 @@ defmodule Factory.Conception do
       {:ok, %{output_path: path, model: "code", effort: nil}}
     end
   end
+
+  defp perform(:summary, ctx) do
+    config = step_config(:summary)
+
+    text =
+      template("summary", %{
+        "request" => String.trim(ctx.request),
+        "conception" => read!(ctx, "CONCEPCAO.md"),
+        "roadmap" => read!(ctx, "roadmap.json")
+      })
+
+    with {:ok, answer, spend} <- chat(ctx, config, "planner", doctrine_prefix(), text),
+         {:ok, prose, tiles} <- split_summary(answer) do
+      {path, missing} = write_summary(ctx, prose, tiles)
+      {:ok, config |> output(path, spend) |> Map.put(:error, missing_note(missing))}
+    end
+  end
+
+  # The summary answer: prose first, then 2-3 fenced html blocks (the tiles).
+  defp split_summary(answer) do
+    blocks = Regex.scan(~r/```html[ \t]*\r?\n(.*?)\s*```/s, answer)
+    prose = answer |> String.replace(~r/```html[ \t]*\r?\n.*?```/s, "") |> String.trim()
+
+    cond do
+      length(blocks) not in 2..3 -> {:error, {:invalid_summary, {:tiles, length(blocks)}}}
+      prose == "" -> {:error, {:invalid_summary, :no_summary}}
+      true -> {:ok, prose, Enum.map(blocks, fn [_, html] -> html end)}
+    end
+  end
+
+  # Writes the tiles, renders them and writes SUMMARY.md. Returns `{summary_path, missing}` where
+  # `missing` is `[{tile_number, reason}]` for the previews that could not be rendered.
+  defp write_summary(ctx, prose, tiles) do
+    tiles_dir = Path.join(ctx.dir, "style-tiles")
+    _ = File.rm_rf!(tiles_dir)
+    File.mkdir_p!(tiles_dir)
+    capture = Keyword.get(ctx.opts, :capture, &Capture.png/2)
+
+    results =
+      tiles
+      |> Enum.with_index(1)
+      |> Enum.map(fn {html, number} ->
+        html_path = Path.join(tiles_dir, "tile-#{number}.html")
+        File.write!(html_path, html)
+
+        case capture.(html_path, Path.rootname(html_path) <> ".png") do
+          {:ok, _png} -> {number, :ok}
+          {:error, reason} -> {number, {:missing, reason}}
+        end
+      end)
+
+    missing = for {number, {:missing, reason}} <- results, do: {number, reason}
+    path = write!(ctx, "SUMMARY.md", prose <> "\n\n" <> summary_footer(ctx, results))
+    {path, missing}
+  end
+
+  defp summary_footer(ctx, results) do
+    lines =
+      Enum.map(results, fn
+        {number, :ok} ->
+          "- Tile #{number}: `style-tiles/tile-#{number}.html` (preview `tile-#{number}.png`)"
+
+        {number, {:missing, reason}} ->
+          "- Tile #{number}: `style-tiles/tile-#{number}.html` - PREVIEW NOT CAPTURED " <>
+            "(#{inspect(reason)}); open the HTML in a browser"
+      end)
+
+    spent =
+      ctx.project
+      |> list_steps()
+      |> Enum.reduce(Decimal.new(0), &Decimal.add(&2, &1.cost_usd))
+      |> Decimal.round(2)
+
+    Enum.join(
+      ["## Style tiles"] ++
+        lines ++
+        [
+          "",
+          "Approve with `mix factory.conceive --approve --project #{ctx.project.name} --tile N`.",
+          "Spent on the conception so far: US$ #{spent} (an estimate; the subscription is quota)."
+        ],
+      "\n"
+    ) <> "\n"
+  end
+
+  defp missing_note([]), do: nil
+
+  defp missing_note(missing),
+    do:
+      "png_missing: " <> Enum.map_join(missing, "; ", fn {n, r} -> "tile #{n} #{inspect(r)}" end)
 
   defp previous_error(ctx) do
     case Repo.get_by(Step, project_id: ctx.project.id, key: "E") do

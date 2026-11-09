@@ -273,7 +273,9 @@ defmodule Factory.Provider.ClaudeCLI do
     with {:ok, _model} <- cli_model(request.model),
          {:ok, root} <- long_root(Keyword.get(opts, :root, ".")),
          {:ok, served} <- open_tool_server(request, root, :os.type(), opts) do
-      {:ok, line} = command_line(request, root: root, served: served)
+      {:ok, line} =
+        command_line(request, root: root, served: served, effort: Keyword.get(opts, :effort))
+
       prompt_file = write_prompt(prompt_text(request))
 
       result =
@@ -475,6 +477,8 @@ defmodule Factory.Provider.ClaudeCLI do
       option: it requires `ANTHROPIC_API_KEY`.
     * `--settings "<sandbox json>"` before `--model`, when `--tools` contains `Bash` and the
       platform is not native Windows.
+    * `--effort <level>` from `opts[:effort]` when it is one of low/medium/high/xhigh/max
+      (FAB-407.4: the conception steps carry an effort level); otherwise the flag is left out.
     * `--model` with the ID from `cli_model/1`; an untranslated model returns
       `{:error, {:untranslated_model, name}}`.
 
@@ -501,11 +505,20 @@ defmodule Factory.Provider.ClaudeCLI do
          ~s(--permission-mode acceptEdits ) <>
          tool_flags(tools, Keyword.get(opts, :served), root, platform) <>
          ~s(--max-turns #{request.max_turns} ) <>
+         effort_flag(Keyword.get(opts, :effort)) <>
          ~s(--setting-sources user --strict-mcp-config ) <>
          shell_sandbox(tools, platform) <>
          ~s(--model #{model})}
     end
   end
+
+  # `--effort <level>` exists in the CLI (`claude --help`: low, medium, high, xhigh, max).
+  # Only a known level is passed; anything else (nil, a typo) leaves the CLI's own default
+  # instead of failing a paid call on a flag value.
+  @efforts ~w[low medium high xhigh max]
+
+  defp effort_flag(effort) when effort in @efforts, do: ~s(--effort #{effort} )
+  defp effort_flag(_other), do: ""
 
   defp tool_flags(tools, nil, root, platform) do
     ~s(--tools "#{Enum.join(tools, ",")}" ) <> approved(shell_rules(tools, root, platform))

@@ -111,6 +111,13 @@ defmodule FactoryWeb.BoardLive do
 
   def handle_info({:factory, _name, _measurements, _metadata}, socket), do: {:noreply, socket}
 
+  def handle_info({:conception_approved, project}, socket) do
+    {:noreply,
+     socket
+     |> assign(project: project)
+     |> put_flash(:info, "Conception approved: the plan may start.")}
+  end
+
   # The two buttons decide nothing: they only call `Factory.Team.Lessons`. The `reload/1`
   # afterwards covers both the Team table (promoting inserts a new version) and the pending
   # list (the lesson leaves it in both cases).
@@ -360,6 +367,14 @@ defmodule FactoryWeb.BoardLive do
           class="mt-6 rounded-lg border border-error/40 bg-error/10 p-8 text-center text-error"
         >
           Project not found.
+        </div>
+
+        <div :if={@page == :project and @project.conception_state == "awaiting_approval"} class="mt-6">
+          <.live_component
+            module={Components.Conception}
+            id={"conception-#{@project.id}"}
+            project={@project}
+          />
         </div>
 
         <.async_result :let={columns} :if={@page == :project} assign={@board}>

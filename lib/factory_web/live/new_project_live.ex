@@ -13,20 +13,41 @@ defmodule FactoryWeb.NewProjectLive do
 
   use FactoryWeb, :live_view
 
+  alias Factory.Conception
   alias Mix.Tasks.Factory.Plan
 
   @name_regex ~r/^[a-z0-9]+(-[a-z0-9]+)*$/
 
   @impl true
   def mount(_params, _session, socket) do
-    {:ok, assign(socket, form: empty_form(), error: nil, planning?: false)}
+    {:ok, assign(socket, form: empty_form(), error: nil, planning?: false, conceiving?: false)}
   end
 
   defp empty_form do
     to_form(%{"name" => "", "domain" => "software", "request" => ""}, as: :new_project)
   end
 
+  # "Conceive first" (FAB-407.4): the same `Factory.Conception.run/3` as the command line, in a
+  # task under `Factory.TaskSupervisor` so it outlives this page (a rerun resumes anyway). The
+  # LiveView only waits for it asynchronously.
   @impl true
+  def handle_event("create", %{"new_project" => params, "mode" => "conceive"}, socket) do
+    case validate(params) do
+      :ok ->
+        %{"name" => name, "domain" => domain, "request" => request} = params
+        domain = normalize_domain(domain)
+
+        {:noreply,
+         socket
+         |> assign(error: nil, planning?: true, conceiving?: true)
+         |> assign(form: to_form(params, as: :new_project))
+         |> start_async(:conceive, fn -> conceive(request, name, domain) end)}
+
+      {:error, reason} ->
+        {:noreply, assign(socket, error: reason, form: to_form(params, as: :new_project))}
+    end
+  end
+
   def handle_event("create", %{"new_project" => params}, socket) do
     case validate(params) do
       :ok ->
@@ -43,6 +64,12 @@ defmodule FactoryWeb.NewProjectLive do
     end
   end
 
+  defp conceive(request, name, domain) do
+    Factory.TaskSupervisor
+    |> Task.Supervisor.async_nolink(fn -> Conception.run(request, name, domain: domain) end)
+    |> Task.await(:infinity)
+  end
+
   defp validate(%{"name" => name, "request" => request}) do
     cond do
       not Regex.match?(@name_regex, name) ->
@@ -57,6 +84,18 @@ defmodule FactoryWeb.NewProjectLive do
   end
 
   @impl true
+  def handle_async(:conceive, {:ok, {:ok, report}}, socket) do
+    {:noreply, push_navigate(socket, to: ~p"/board?project_id=#{report.project.id}")}
+  end
+
+  def handle_async(:conceive, {:ok, {:error, reason}}, socket) do
+    {:noreply, assign(socket, error: readable(reason), planning?: false, conceiving?: false)}
+  end
+
+  def handle_async(:conceive, {:exit, reason}, socket) do
+    {:noreply, assign(socket, error: readable(reason), planning?: false, conceiving?: false)}
+  end
+
   def handle_async(:plan, {:ok, {:ok, report}}, socket) do
     {:noreply, push_navigate(socket, to: ~p"/board?project_id=#{report.project.id}")}
   end
@@ -72,6 +111,10 @@ defmodule FactoryWeb.NewProjectLive do
   defp readable({:domain_mismatch, stored, requested}),
     do:
       "this project already exists with domain #{stored}, different from the request (#{requested})"
+
+  defp readable({step, {:provider, reason}}) when is_binary(step),
+    do:
+      "conception stopped at step #{step}: the provider failed: #{inspect(reason)} (run again to resume)"
 
   defp readable({:provider, reason}), do: "the provider failed: #{inspect(reason)}"
   defp readable(reason), do: inspect(reason)
@@ -137,7 +180,17 @@ defmodule FactoryWeb.NewProjectLive do
             class="btn btn-primary mt-2 self-start"
             disabled={@planning?}
           >
-            {if @planning?, do: "Planning…", else: "Create"}
+            {if @planning? and not @conceiving?, do: "Planning…", else: "Create"}
+          </button>
+          <button
+            type="submit"
+            id="new-project-conceive"
+            name="mode"
+            value="conceive"
+            class="btn btn-outline mt-2 self-start"
+            disabled={@planning?}
+          >
+            {if @conceiving?, do: "Conceiving…", else: "Conceive first (with approval)"}
           </button>
         </.form>
 

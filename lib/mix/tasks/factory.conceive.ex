@@ -6,7 +6,7 @@ defmodule Mix.Tasks.Factory.Conceive do
 
       mix factory.conceive "<request>" --project <name>
       mix factory.conceive "<request>" --project <name> --domain <domain>
-      mix factory.conceive --approve --project <name>
+      mix factory.conceive --approve --project <name> [--tile N]
 
   The first form runs briefing, research, concept, critic and roadmap validation, writing each
   output under `<project>/_management/conception/` and one row per step in the database. If it
@@ -27,12 +27,14 @@ defmodule Mix.Tasks.Factory.Conceive do
     Mix.Task.run("app.start")
 
     {opts, rest} =
-      OptionParser.parse!(args, strict: [project: :string, domain: :string, approve: :boolean])
+      OptionParser.parse!(args,
+        strict: [project: :string, domain: :string, approve: :boolean, tile: :integer]
+      )
 
     name = Keyword.get(opts, :project) || usage!()
 
     if Keyword.get(opts, :approve, false) do
-      approve(name)
+      approve(name, opts[:tile])
     else
       conceive(List.first(rest) || usage!(), name, opts)
     end
@@ -46,10 +48,13 @@ defmodule Mix.Tasks.Factory.Conceive do
           "mix factory.conceive --approve --project <name>"
       )
 
-  defp approve(name) do
-    case Conception.approve(name) do
+  defp approve(name, tile) do
+    case Conception.approve(name, tile: tile) do
       {:ok, project} ->
-        Mix.shell().info("project #{project.name}: conception approved, the plan may start")
+        Mix.shell().info(
+          "project #{project.name}: conception approved (tile #{project.conception_tile}), " <>
+            "the plan may start"
+        )
 
       {:error, reason} ->
         Mix.raise("approval refused: #{inspect(reason)}")

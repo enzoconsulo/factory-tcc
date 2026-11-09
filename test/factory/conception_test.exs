@@ -9,6 +9,7 @@ defmodule Factory.ConceptionTest do
 
   alias Factory.Autopilot.Server
   alias Factory.Conception
+  alias Factory.Conception.Capture
   alias Factory.Conception.Roadmap
   alias Factory.Planner
   alias Factory.Projects.Project
@@ -81,10 +82,22 @@ defmodule Factory.ConceptionTest do
     needle
   end
 
-  defp full_script(map \\ roadmap()), do: upstream() ++ [concept_answer(map), critic_answer(map)]
+  defp tile_html(n), do: "<html><body><h1>direction #{n}</h1></body></html>"
 
-  defp conceive(request \\ "a habit tracker", name, root, needle) do
-    Conception.run(request, name, path: root, needle: needle)
+  defp summary_answer(tiles \\ 3) do
+    blocks = Enum.map_join(1..tiles//1, "\n", &"```html\n#{tile_html(&1)}\n```")
+    text("## Problem\nhabits slip\n\n## Needs your decision\n- nothing\n\n" <> blocks)
+  end
+
+  defp full_script(map \\ roadmap()),
+    do: upstream() ++ [concept_answer(map), critic_answer(map), summary_answer()]
+
+  # The capture is a stub by default: it writes a 1-byte "png" so no browser is needed.
+  defp stub_capture(_html, png), do: File.write(png, "x") |> then(fn :ok -> {:ok, png} end)
+
+  defp conceive(request \\ "a habit tracker", name, root, needle, extra \\ []) do
+    opts = Keyword.merge([path: root, needle: needle, capture: &stub_capture/2], extra)
+    Conception.run(request, name, opts)
   end
 
   defp project!(name), do: Repo.get_by!(Project, name: name)
@@ -124,12 +137,76 @@ defmodule Factory.ConceptionTest do
                dir |> Path.join("roadmap.json") |> File.read!() |> Jason.decode()
     end
 
-    test "step F is registered as pending and never executed (part 2 extension point)", %{
+    test "step F writes SUMMARY.md, the tiles and a done row", %{root: root, name: name} do
+      needle = script(full_script())
+      {:ok, %{project: project}} = conceive(name, root, needle)
+      dir = Conception.directory(project)
+
+      assert %{status: "done", name: "summary", model: "sonnet-5", error: nil} =
+               steps(project)["F"]
+
+      assert steps(project)["F"].output_path == Path.join(dir, "SUMMARY.md")
+
+      summary = File.read!(Path.join(dir, "SUMMARY.md"))
+      assert summary =~ "habits slip"
+      refute summary =~ "<html>"
+      assert summary =~ "tile-3.png"
+
+      for n <- 1..3 do
+        assert File.read!(Path.join(dir, "style-tiles/tile-#{n}.html")) == tile_html(n)
+        assert File.exists?(Path.join(dir, "style-tiles/tile-#{n}.png"))
+      end
+
+      assert [%{number: 1}, %{number: 2}, %{number: 3}] = Conception.tiles(project)
+      assert Conception.summary(project) == summary
+      assert List.last(Fake.seen(needle)).model == "sonnet-5"
+    end
+
+    test "without a browser the HTML stays, the PNG is absent and the flow does not fail", %{
       root: root,
       name: name
     } do
-      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
-      assert %{status: "pending", name: "summary"} = steps(project)["F"]
+      {:ok, %{state: "awaiting_approval", project: project}} =
+        conceive("x", name, root, script(full_script()),
+          capture: fn _html, _png -> {:error, :browser_unavailable} end
+        )
+
+      dir = Conception.directory(project)
+      assert %{status: "done", error: error} = steps(project)["F"]
+      assert error =~ "png_missing" and error =~ "browser_unavailable"
+      assert File.read!(Path.join(dir, "SUMMARY.md")) =~ "PREVIEW NOT CAPTURED"
+      assert File.exists?(Path.join(dir, "style-tiles/tile-1.html"))
+      assert [%{png: nil}, %{png: nil}, %{png: nil}] = Conception.tiles(project)
+    end
+
+    test "the real capture renders a tile, or reports the browser as unavailable", %{root: root} do
+      File.mkdir_p!(root)
+      html = Path.join(root, "t.html")
+      File.write!(html, tile_html(1))
+
+      case Capture.png(html, Path.join(root, "t.png")) do
+        {:ok, png} -> assert File.stat!(png).size > 0
+        {:error, :browser_unavailable} -> assert Capture.browser() == nil
+      end
+    end
+
+    test "an answer with one tile or four is refused and F is retried alone", %{
+      root: root,
+      name: name
+    } do
+      first = script(Enum.take(full_script(), 6) ++ [summary_answer(1)])
+      assert {:error, {"F", {:invalid_summary, {:tiles, 1}}}} = conceive(name, root, first)
+      assert steps(project!(name))["F"].status == "failed"
+      assert project!(name).conception_state == "in_progress"
+
+      again = script([summary_answer(4)])
+      assert {:error, {"F", {:invalid_summary, {:tiles, 4}}}} = conceive(name, root, again)
+      assert length(Fake.seen(again)) == 1
+
+      retry = script([summary_answer(2)])
+      assert {:ok, %{state: "awaiting_approval"}} = conceive(name, root, retry)
+      assert length(Fake.seen(retry)) == 1
+      assert [%{number: 1}, %{number: 2}] = Conception.tiles(project!(name))
     end
 
     test "the three research fronts run in sequence, one request each", %{root: root, name: name} do
@@ -168,16 +245,16 @@ defmodule Factory.ConceptionTest do
       requests = Fake.seen(needle)
 
       assert Enum.map(requests, & &1.model) ==
-               ~w[sonnet-5 sonnet-5 sonnet-5 sonnet-5 opus-5 opus-5]
+               ~w[sonnet-5 sonnet-5 sonnet-5 sonnet-5 opus-5 opus-5 sonnet-5]
 
-      [c, d] = Enum.take(requests, -2)
+      [c, d, _f] = Enum.take(requests, -3)
       assert c.prefix == d.prefix
       assert c.role == d.role
       assert c.messages != d.messages
       assert Enum.any?(c.prefix, & &1.cache_breakpoint)
 
-      assert Enum.map(Conception.list_steps(project), & &1.model) |> Enum.take(5) ==
-               ["sonnet-5", "sonnet-5", "opus-5", "opus-5", "code"]
+      assert Enum.map(Conception.list_steps(project), & &1.model) ==
+               ["sonnet-5", "sonnet-5", "opus-5", "opus-5", "code", "sonnet-5"]
     end
   end
 
@@ -296,10 +373,10 @@ defmodule Factory.ConceptionTest do
 
       assert steps(project!(name))["D"].status == "pending"
 
-      needle = script([critic_answer(roadmap())])
+      needle = script([critic_answer(roadmap()), summary_answer()])
       assert {:ok, %{state: "awaiting_approval"}} = conceive(name, root, needle)
 
-      assert [only] = Fake.seen(needle)
+      assert [only, _summary] = Fake.seen(needle)
       assert hd(only.messages).content =~ "REFUSED by the roadmap validator"
       assert hd(only.messages).content =~ "phase_dependency_cycle"
     end
@@ -351,12 +428,40 @@ defmodule Factory.ConceptionTest do
       {:error, _} = conceive(name, root, script(upstream()))
       assert {:error, {:not_awaiting_approval, "in_progress"}} = Conception.approve(name)
 
-      {:ok, _} = conceive(name, root, script(Enum.take(full_script(), -2)))
+      {:ok, _} = conceive(name, root, script(Enum.take(full_script(), -3)))
       assert {:ok, %Project{conception_state: "approved"} = project} = Conception.approve(name)
       assert Conception.ensure_plannable(project) == :ok
 
       assert {:error, {:not_awaiting_approval, "approved"}} = Conception.approve(name)
       assert {:error, :already_approved} = conceive(name, root, script([]))
+    end
+
+    test "approve with a tile records the choice in the database and in APPROVAL.md", %{
+      root: root,
+      name: name
+    } do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+
+      assert {:error, {:unknown_tile, 7}} = Conception.approve(name, tile: 7)
+      assert project!(name).conception_state == "awaiting_approval"
+      refute File.exists?(Path.join(Conception.directory(project), "APPROVAL.md"))
+
+      assert {:ok, %Project{conception_state: "approved", conception_tile: 2} = approved} =
+               Conception.approve(name, tile: 2)
+
+      assert Conception.ensure_plannable(approved) == :ok
+      assert project!(name).conception_tile == 2
+
+      approval = File.read!(Path.join(Conception.directory(project), "APPROVAL.md"))
+      assert approval =~ "tile 2" and approval =~ "style-tiles/tile-2.html"
+    end
+
+    test "approve without a tile chooses tile 1", %{root: root, name: name} do
+      {:ok, _} = conceive(name, root, script(full_script()))
+      assert {:ok, %Project{conception_tile: 1}} = Conception.approve(name)
+
+      approval = File.read!(Path.join(Conception.directory(project!(name)), "APPROVAL.md"))
+      assert approval =~ "tile 1"
     end
 
     test "a project that never went through conception is unaffected", %{root: root} do
@@ -396,10 +501,10 @@ defmodule Factory.ConceptionTest do
       a_file = rows["A"].output_path
       before = File.stat!(a_file).mtime
 
-      second = script([concept_answer(roadmap()), critic_answer(roadmap())])
+      second = script([concept_answer(roadmap()), critic_answer(roadmap()), summary_answer()])
       assert {:ok, %{state: "awaiting_approval", project: project}} = conceive(name, root, second)
 
-      assert length(Fake.seen(second)) == 2
+      assert length(Fake.seen(second)) == 3
       assert File.stat!(a_file).mtime == before
 
       assert Map.new(steps(project), fn {key, step} -> {key, step.status} end) ==
@@ -409,7 +514,7 @@ defmodule Factory.ConceptionTest do
                  "C" => "done",
                  "D" => "done",
                  "E" => "done",
-                 "F" => "pending"
+                 "F" => "done"
                }
     end
 
@@ -417,7 +522,7 @@ defmodule Factory.ConceptionTest do
       {:error, _} =
         conceive("the original request", name, root, script(upstream() ++ [{:error, :boom}]))
 
-      second = script([concept_answer(roadmap()), critic_answer(roadmap())])
+      second = script([concept_answer(roadmap()), critic_answer(roadmap()), summary_answer()])
       {:ok, _} = conceive("another request", name, root, second)
 
       [c | _] = Fake.seen(second)
