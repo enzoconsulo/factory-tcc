@@ -169,6 +169,34 @@ defmodule Factory.PlannerTest do
       refute text =~ "persona-craft"
     end
 
+    test "entries: [id] injects that entry even when no phase map lists it (canary WITH arm)", %{
+      project: project,
+      directory: directory
+    } do
+      File.write!(Path.join(directory, "not-in-map.md"), """
+      ---
+      id: not-in-map
+      labels: role-planner
+      ---
+
+      body of not-in-map
+      """)
+
+      needle = script!(valid_plan(9))
+
+      assert {:ok, _} =
+               Planner.plan("build X", project,
+                 needle: needle,
+                 directory: directory,
+                 planner_entries: %{plan: ["persona-craft"], conception: ["persona-craft"]},
+                 entries: ["not-in-map"]
+               )
+
+      text = prefix_text(needle)
+      assert text =~ ~s(<entry id="not-in-map">)
+      refute text =~ "body of persona-craft"
+    end
+
     test "entries: :none leaves the block out", %{project: project, directory: directory} do
       needle = script!(valid_plan(9))
 

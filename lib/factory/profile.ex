@@ -27,6 +27,10 @@ defmodule Factory.Profile do
   @max_conventions 3
   @guide_sections ["already exists", "known pitfalls"]
 
+  # A notebook stack by its dependency NAME (`jupyterlab`, `ipykernel`, `notebook`, `nbformat`),
+  # not by the word anywhere in the file: a description that says "a notebook for X" is not one.
+  @notebook_dependency ~r/(^|["'])\s*(jupyter\w*|ipykernel|notebook|nbformat)(?=\s*([=<>~!\[;,"']|$))/m
+
   @doc "Derives the profile of the project at `path`."
   @spec derive(Path.t()) :: t()
   def derive(path) do
@@ -84,6 +88,14 @@ defmodule Factory.Profile do
     ["python"]
     |> add_if(content, "fastapi", "fastapi")
     |> add_if(content, "pytest", "pytest")
+    |> add_if(content, "pandas", "pandas")
+    |> add_if_match(content, @notebook_dependency, "jupyter")
+    |> add_if(content, "python-pptx", "python-pptx")
+    |> add_if(content, "python-pptx", "pptx")
+  end
+
+  defp add_if_match(labels, content, regex, label) do
+    if Regex.match?(regex, content), do: labels ++ [label], else: labels
   end
 
   defp read_downcased(file) do

@@ -58,7 +58,9 @@ config :factory, :catalog_levers, [:l1, :l2, :l3]
 # Which `role-planner` catalog entries each planner phase receives (`Selection.for_role/2`, at
 # most 2, in this order; ids not in the catalog are skipped). `:plan` = `Planner.plan/3`,
 # `:replan` = `Planner.replan/3`. FAB-407.4 will add `:conception` with "market-feasibility"
-# and "user-personas".
+# and "user-personas": the `market-feasibility` entry (assumptions-risk merged into it) is
+# already in the catalog with the `role-planner` label, measured by the canary's planner arm
+# (`entries: ["market-feasibility"]` injects it with no phase map), and waits here for Q11.
 config :factory, :planner_entries, %{
   plan: ["product-capability", "requirements-stories"],
   replan: ["requirements-stories", "user-personas"]

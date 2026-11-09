@@ -46,6 +46,39 @@ defmodule Factory.ProfileTest do
       put(root, "package.json", "{}")
       assert Profile.derive(root).stack == ["node", "python"]
     end
+
+    test "pandas and a notebook dependency in pyproject.toml or requirements.txt (FAB-707.17)", %{
+      root: root
+    } do
+      put(root, "pyproject.toml", ~s([project]
+dependencies = ["pandas>=2.2", "jupyterlab"]
+))
+      assert Profile.derive(root).stack == ["jupyter", "pandas", "python"]
+
+      File.rm!(Path.join(root, "pyproject.toml"))
+      put(root, "requirements.txt", "Pandas==2.2.3
+ipykernel
+")
+      assert Profile.derive(root).stack == ["jupyter", "pandas", "python"]
+
+      put(root, "requirements.txt", "notebook>=7
+")
+      assert Profile.derive(root).stack == ["jupyter", "python"]
+    end
+
+    test "the word notebook in a description is not a notebook stack", %{root: root} do
+      put(root, "pyproject.toml", ~s([project]
+description = "a notebook for the shop"
+dependencies = ["requests"]
+))
+      assert Profile.derive(root).stack == ["python"]
+    end
+
+    test "python-pptx gives the python-pptx and pptx labels", %{root: root} do
+      put(root, "requirements.txt", "python-pptx==1.0.2
+")
+      assert Profile.derive(root).stack == ["pptx", "python", "python-pptx"]
+    end
   end
 
   describe "proof" do
