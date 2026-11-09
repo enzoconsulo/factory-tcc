@@ -1,0 +1,4 @@
+{
+  "file": "orders.csv",
+  "columns": ["id", "customer", "item", "qty", "status"]
+}

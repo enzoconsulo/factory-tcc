@@ -1,0 +1,8 @@
+{
+  "nextId": 4,
+  "orders": [
+    { "id": 1, "customer": "Ana Lima", "item": "Fern", "qty": 3, "status": "ready" },
+    { "id": 2, "customer": "Bruno Costa", "item": "Basil", "qty": 1, "status": "open" },
+    { "id": 3, "customer": "Ana Lima", "item": "Ficus", "qty": 1, "status": "open" }
+  ]
+}
