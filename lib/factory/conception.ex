@@ -327,7 +327,9 @@ defmodule Factory.Conception do
       {:ok, result} ->
         save(
           row,
-          Map.merge(%{status: "done", error: nil, finished_at: DateTime.utc_now()}, result)
+          %{status: "done", error: nil, finished_at: DateTime.utc_now()}
+          |> Map.merge(result)
+          |> carry_previous_spend(row)
         )
 
         {:cont, :ok}
@@ -335,7 +337,58 @@ defmodule Factory.Conception do
       {:error, reason} ->
         failure(ctx, row, atom, reason)
         {:halt, {:error, {key, reason}}}
+
+      # The provider answered and the step still failed: keep the raw answer and the spend
+      # (FAB-407.4). The row's counters are cumulative across attempts.
+      {:error, reason, %{raw: raw, spend: spend} = info} ->
+        suffix = if info[:label], do: "-" <> info.label, else: ""
+        _ = write!(ctx, "#{key}-raw#{suffix}.txt", raw)
+        failure(ctx, row, atom, reason)
+        save(Repo.reload!(row), spent_attrs(row, spend))
+        {:halt, {:error, {key, reason}}}
     end
+  end
+
+  # A step that failed (and was paid for) and then succeeded on a rerun keeps the failed
+  # attempts' spend.
+  defp carry_previous_spend(%{cost_usd: _} = result, %Step{status: "failed"} = row) do
+    spent =
+      add(
+        %{
+          input: row.input_tokens || 0,
+          cache_write: row.cache_write_tokens || 0,
+          cache_read: row.cache_read_tokens || 0,
+          output: row.output_tokens || 0,
+          cost: row.cost_usd || Decimal.new(0)
+        },
+        %{
+          input: result.input_tokens,
+          cache_write: result.cache_write_tokens,
+          cache_read: result.cache_read_tokens,
+          output: result.output_tokens,
+          cost: result.cost_usd
+        }
+      )
+
+    Map.merge(result, %{
+      input_tokens: spent.input,
+      cache_write_tokens: spent.cache_write,
+      cache_read_tokens: spent.cache_read,
+      output_tokens: spent.output,
+      cost_usd: spent.cost
+    })
+  end
+
+  defp carry_previous_spend(result, _row), do: result
+
+  defp spent_attrs(row, spend) do
+    %{
+      input_tokens: (row.input_tokens || 0) + spend.input,
+      cache_write_tokens: (row.cache_write_tokens || 0) + spend.cache_write,
+      cache_read_tokens: (row.cache_read_tokens || 0) + spend.cache_read,
+      output_tokens: (row.output_tokens || 0) + spend.output,
+      cost_usd: Decimal.add(row.cost_usd || Decimal.new(0), spend.cost)
+    }
   end
 
   # A refused roadmap sends D back to pending: its next run receives the refusal text.
@@ -376,8 +429,14 @@ defmodule Factory.Conception do
         })
 
       case research_front(ctx, config, front, text) do
-        {:ok, section, spend} -> {:cont, {:ok, [section | sections], add(spent, spend)}}
-        {:error, _reason} = error -> {:halt, error}
+        {:ok, section, spend} ->
+          {:cont, {:ok, [section | sections], add(spent, spend)}}
+
+        {:error, reason, %{spend: spend} = info} ->
+          {:halt, {:error, reason, %{info | spend: add(spent, spend)}}}
+
+        {:error, _reason} = error ->
+          {:halt, error}
       end
     end)
     |> case do
@@ -432,10 +491,15 @@ defmodule Factory.Conception do
         "roadmap" => read!(ctx, "roadmap.json")
       })
 
-    with {:ok, answer, spend} <- chat(ctx, config, "planner", doctrine_prefix(), text),
-         {:ok, prose, tiles} <- split_summary(answer) do
-      {path, missing} = write_summary(ctx, prose, tiles)
-      {:ok, config |> output(path, spend) |> Map.put(:error, missing_note(missing))}
+    with {:ok, answer, spend} <- chat(ctx, config, "planner", doctrine_prefix(), text) do
+      case split_summary(answer) do
+        {:ok, prose, tiles} ->
+          {path, missing} = write_summary(ctx, prose, tiles)
+          {:ok, config |> output(path, spend) |> Map.put(:error, missing_note(missing))}
+
+        {:error, reason} ->
+          {:error, reason, %{raw: answer, spend: spend}}
+      end
     end
   end
 
@@ -533,18 +597,17 @@ defmodule Factory.Conception do
 
   defp research_front(ctx, config, front, text) do
     with {:ok, answer, spend} <-
-           chat(ctx, config, "researcher", doctrine_prefix(), text, @research_vocabulary),
-         {:ok, data} <- front_json(answer, front) do
-      {:ok, render_front(front, data), spend}
+           chat(ctx, config, "researcher", doctrine_prefix(), text, @research_vocabulary) do
+      case front_json(answer, front) do
+        {:ok, data} -> {:ok, render_front(front, data), spend}
+        {:error, reason} -> {:error, reason, %{raw: answer, spend: spend, label: front}}
+      end
     end
   end
 
   defp front_json(answer, front) do
-    with [_ | _] = blocks <- Regex.scan(~r/```[a-zA-Z]*[ \t]*\r?\n(.*?)\s*```/s, answer),
-         [_, body] <- List.last(blocks),
-         {:ok, %{"findings" => [_ | _]} = data} <- Jason.decode(body) do
-      {:ok, data}
-    else
+    case Factory.JsonAnswer.decode(answer, "findings") do
+      {:ok, %{"findings" => [_ | _]} = data} -> {:ok, data}
       _ -> {:error, {:invalid_research, front}}
     end
   end
@@ -624,24 +687,36 @@ defmodule Factory.Conception do
       |> Keyword.merge(root: ctx.project.path, effort: config.effort)
 
     case Provider.chat(request, provider_opts) do
-      {:ok, %{stop_reason: :refusal}} -> {:error, :refusal}
-      {:ok, response} -> answer(response, config.model)
-      {:error, reason} -> {:error, {:provider, reason}}
+      {:ok, %{stop_reason: :refusal} = response} ->
+        {:error, :refusal, received(response, config.model)}
+
+      {:ok, response} ->
+        answer(response, config.model)
+
+      {:error, reason} ->
+        {:error, {:provider, reason}}
     end
   end
 
   defp answer(response, model) do
-    text =
-      response.blocks
-      |> Enum.filter(&(&1[:type] == :text))
-      |> Enum.map_join("\n", &(&1[:text] || ""))
+    text = answer_text(response)
 
     if String.trim(text) == "" do
-      {:error, {:empty_answer, response.stop_reason}}
+      {:error, {:empty_answer, response.stop_reason}, received(response, model)}
     else
       {:ok, text, spend(model, response.usage)}
     end
   end
+
+  defp answer_text(response) do
+    response.blocks
+    |> Enum.filter(&(&1[:type] == :text))
+    |> Enum.map_join("\n", &(&1[:text] || ""))
+  end
+
+  # What came back from a call that is about to be refused: the raw text and what it cost.
+  defp received(response, model),
+    do: %{raw: answer_text(response), spend: spend(model, response.usage)}
 
   defp role_tools(role) do
     case Catalog.for_role(role) do

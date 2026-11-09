@@ -26,7 +26,8 @@ defmodule Factory.Conception.Roadmap do
   def task_range, do: @min_tasks..@max_tasks
 
   @doc """
-  Extracts the LAST fenced JSON block that carries `phases` from an agent's answer.
+  Extracts the LAST JSON object that carries `phases` from an agent's answer: a fenced block
+  first, else any balanced object in the text.
 
   Returns `{:ok, map, prose}` where `prose` is the text without that block, or
   `{:error, :response_without_json}` / `{:error, {:invalid_json, reason}}`.
@@ -35,15 +36,19 @@ defmodule Factory.Conception.Roadmap do
   def extract(text) when is_binary(text) do
     blocks = Regex.scan(~r/```[a-zA-Z]*[ \t]*\r?\n(.*?)\s*```/s, text)
 
-    chosen =
+    with_phases =
       blocks
       |> Enum.reverse()
       |> Enum.find(fn [_, body] -> match?({:ok, %{"phases" => _}}, Jason.decode(body)) end)
-      |> Kernel.||(List.last(blocks))
+
+    chosen = with_phases || loose(text) || List.last(blocks)
 
     case chosen do
       nil ->
         {:error, :response_without_json}
+
+      {map, source} ->
+        {:ok, map, text |> String.replace(source, "", global: false) |> String.trim()}
 
       [whole, body] ->
         case Jason.decode(body) do
@@ -56,6 +61,15 @@ defmodule Factory.Conception.Roadmap do
           {:error, reason} ->
             {:error, {:invalid_json, reason}}
         end
+    end
+  end
+
+  # No fenced block carries `phases`: the roadmap may be unfenced or buried in prose
+  # (`Factory.JsonAnswer`, FAB-407.4).
+  defp loose(text) do
+    case Factory.JsonAnswer.locate(text, "phases") do
+      {:ok, map, source} -> {map, source}
+      {:error, :not_json} -> nil
     end
   end
 

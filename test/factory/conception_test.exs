@@ -556,4 +556,125 @@ defmodule Factory.ConceptionTest do
       assert steps(project!(name))["A"].status == "done"
     end
   end
+
+  describe "a step that fails after the provider answered (FAB-407.4)" do
+    test "keeps the raw answer and the spend, then a rerun adds its own", %{
+      root: root,
+      name: name
+    } do
+      first = script([hd(upstream()), research_json("market"), text("no json for platform")])
+      assert {:error, {"B", {:invalid_research, "platform"}}} = conceive(name, root, first)
+
+      project = project!(name)
+      dir = Conception.directory(project)
+      assert File.read!(Path.join(dir, "B-raw-platform.txt")) == "no json for platform"
+
+      failed = steps(project)["B"]
+      assert failed.status == "failed"
+      # two answered calls (market ok + platform refused), both paid
+      assert failed.output_tokens == 420
+      assert Decimal.compare(failed.cost_usd, 0) == :gt
+
+      retry =
+        script(
+          [research_json("market"), research_json("platform"), research_json("visual")] ++
+            [concept_answer(roadmap()), critic_answer(roadmap()), summary_answer()]
+        )
+
+      assert {:ok, _} = conceive(name, root, retry)
+
+      done = steps(project!(name))["B"]
+      assert done.status == "done"
+      assert done.output_tokens == 420 + 3 * 210
+      assert Decimal.compare(done.cost_usd, failed.cost_usd) == :gt
+    end
+
+    test "an empty answer is kept (as an empty file) and paid", %{root: root, name: name} do
+      first = script([text("   ")])
+      assert {:error, {"A", {:empty_answer, _}}} = conceive(name, root, first)
+
+      dir = Conception.directory(project!(name))
+      assert File.exists?(Path.join(dir, "A-raw.txt"))
+      row = steps(project!(name))["A"]
+      assert row.status == "failed"
+      assert row.output_tokens == 210
+      assert Decimal.compare(row.cost_usd, 0) == :gt
+    end
+
+    test "the refused summary is kept too", %{root: root, name: name} do
+      first = script(Enum.take(full_script(), 6) ++ [summary_answer(1)])
+      assert {:error, {"F", {:invalid_summary, _}}} = conceive(name, root, first)
+      assert File.exists?(Path.join(Conception.directory(project!(name)), "F-raw.txt"))
+      assert Decimal.compare(steps(project!(name))["F"].cost_usd, 0) == :gt
+    end
+  end
+
+  describe "research JSON is read from any shape of answer (FAB-407.4)" do
+    defp research_body(front),
+      do:
+        Jason.encode!(%{
+          "front" => front,
+          "summary" => "s",
+          "findings" => ["f1"],
+          "sources" => [],
+          "gaps" => []
+        })
+
+    for {label, build} <- [
+          {"no fence", :plain},
+          {"prose after the fence", :prose_after},
+          {"two fences, the last one valid", :two_fences}
+        ] do
+      test "accepts #{label}", %{root: root, name: name} do
+        build = fn json -> apply(__MODULE__, unquote(build), [json]) end
+
+        needle =
+          script([
+            hd(upstream()),
+            text(build.(research_body("market"))),
+            research_json("platform"),
+            research_json("visual"),
+            concept_answer(roadmap()),
+            critic_answer(roadmap()),
+            summary_answer()
+          ])
+
+        assert {:ok, %{state: "awaiting_approval"}} = conceive(name, root, needle)
+        dir = Conception.directory(project!(name))
+        assert File.read!(Path.join(dir, "B-research.md")) =~ "f1"
+      end
+    end
+
+    test "a roadmap without fence is accepted by the critic step", %{root: root, name: name} do
+      loose = text("## Critique
+- x
+
+## Revised conception
+revised
+
+" <> Jason.encode!(roadmap()))
+      needle = script(upstream() ++ [concept_answer(roadmap()), loose, summary_answer()])
+      assert {:ok, %{state: "awaiting_approval"}} = conceive(name, root, needle)
+
+      refute File.read!(Path.join(Conception.directory(project!(name)), "CONCEPCAO.md")) =~
+               "phases"
+    end
+
+    def plain(json), do: "Here is what I found.
+" <> json
+    def prose_after(json), do: "```json
+" <> json <> "
+```
+Hope this helps! {not json}"
+
+    def two_fences(json),
+      do: "```json
+{\"draft\": true}
+```
+revised:
+```json
+" <> json <> "
+```
+"
+  end
 end

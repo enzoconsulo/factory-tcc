@@ -290,52 +290,18 @@ defmodule Factory.Security.Audit do
 
   # --- reading the answers ----------------------------------------------------------------
 
-  # The answer is the LAST json object that carries `key`: the model narrates between tool turns
-  # (text blocks are joined), may fence the answer or not, and may mention braces in prose. A
-  # single greedy fence regex broke on any of those (FAB-707.17).
+  # The answer is the LAST json object that carries `key`; the extraction is shared with the
+  # conception (`Factory.JsonAnswer`, FAB-707.17 / FAB-407.4).
   defp decode(%{blocks: blocks}, key) do
-    text = blocks |> Enum.filter(&(&1[:type] == :text)) |> Enum.map_join("\n", & &1[:text])
-
-    fenced = for [_all, body] <- Regex.scan(~r/```(?:json)?\s*(.*?)```/s, text), do: body
-
-    candidates = [text | fenced] ++ Enum.flat_map([text | fenced], &json_objects/1)
-
-    candidates
-    |> Enum.map(&Jason.decode/1)
-    |> Enum.filter(&match?({:ok, %{^key => _}}, &1))
-    |> List.last()
-    |> case do
-      {:ok, map} -> {:ok, map}
-      nil -> {:error, :not_json}
-    end
+    blocks
+    |> Enum.filter(&(&1[:type] == :text))
+    |> Enum.map_join(
+      "
+",
+      & &1[:text]
+    )
+    |> Factory.JsonAnswer.decode(key)
   end
-
-  # Every balanced `{...}` span of `text` (outermost only), ignoring braces inside strings.
-  defp json_objects(text) do
-    text |> String.graphemes() |> scan_objects({0, :code, []}, []) |> Enum.reverse()
-  end
-
-  # State: {depth, :code | :string | :escape, chars of the open object, reversed}.
-  defp scan_objects([], _state, found), do: found
-
-  defp scan_objects([ch | rest], state, found) do
-    case step(ch, state) do
-      {:done, json} -> scan_objects(rest, {0, :code, []}, [json | found])
-      next -> scan_objects(rest, next, found)
-    end
-  end
-
-  defp step("{", {0, _mode, _acc}), do: {1, :code, ["{"]}
-  defp step(_ch, {0, _mode, _acc}), do: {0, :code, []}
-  defp step(ch, {depth, :escape, acc}), do: {depth, :string, [ch | acc]}
-  defp step(<<92>> = ch, {depth, :string, acc}), do: {depth, :escape, [ch | acc]}
-  defp step(<<34>> = ch, {depth, :string, acc}), do: {depth, :code, [ch | acc]}
-  defp step(ch, {depth, :string, acc}), do: {depth, :string, [ch | acc]}
-  defp step(<<34>> = ch, {depth, :code, acc}), do: {depth, :string, [ch | acc]}
-  defp step("{", {depth, :code, acc}), do: {depth + 1, :code, ["{" | acc]}
-  defp step("}", {1, :code, acc}), do: {:done, IO.iodata_to_binary(Enum.reverse(["}" | acc]))}
-  defp step("}", {depth, :code, acc}), do: {depth - 1, :code, ["}" | acc]}
-  defp step(ch, {depth, :code, acc}), do: {depth, :code, [ch | acc]}
 
   # A finding that does not name file, line and entry point is not a finding (doctrine).
   defp normalize(%{} = raw) do
