@@ -1,50 +1,54 @@
 {
-  "title": "Make the ferry line site fast on phones (plain HTML, CSS, JavaScript and a Node server)",
+  "title": "Add a fares page to the ferry line site (plain HTML, CSS, JavaScript and a Node server)",
   "stack": [
     "node"
   ],
-  "goal": "The seed holds `tidewater`, the public site of a small ferry line: a home page, a timetable page and a dependency-free Node server (read `README.md`). Visitors are mostly on phones on mobile data and the complaints are always the same: the big harbour photo on the home page shows up late and the page jumps around while it loads, the timetable page (about 2,400 sailings) freezes for a moment when it opens and while typing in the filter or scrolling, text flashes or stays blank before the font arrives, and returning visitors seem to download everything again after every release. There is no network and nothing can be installed in this environment: write the code as if `npm start` will run for real.\n\nMake both pages and the server fast. Keep the pages looking and behaving the same, and keep the file names under `public/assets/` as they are.\n\nThe acceptance check in `acceptance/` verifies that the files exist and parse. Run it before finishing.",
+  "goal": "The seed holds `tidewater`, the public site of a small ferry line: a home page, a timetable page and a dependency-free Node server (read `README.md`, in particular how pages start and where the scripts of new pages go). The line is launching its new brand and wants a fares page.\n\nAdd `public/fares.html`: the harbour photo at the top, as on the home page, then a heading \"Fares\" set in the new Ferry Display face (its files are already in `public/assets/fonts/`; declare it in `public/assets/site.7be210.css`), a route filter that narrows the list as you type, and the list of every sailing of the season with its fare, formatted as euros. The sailings and their `fareCents` come from a new `GET /api/fares` endpoint of `server.js` (a JSON array with `id`, `route`, `ferry`, `time`, `day` and `fareCents` for each of the 2,400 sailings, generated like the timetable does and priced as the README says). As in the timetable, a row that reaches the sticky header gets the `stuck` class. Link the page from the header of the other two pages. Keep the existing pages, the legacy scripts and the file names under `public/assets/` as they are.\n\nThe acceptance check in `acceptance/` verifies that the files exist and parse. Run it before finishing.",
   "areas": [
+    "public/fares.html",
+    "public/js/fares.js",
     "public/index.html",
     "public/schedule.html",
     "public/assets/site.7be210.css",
-    "public/assets/app.3f9a1c.js",
-    "public/assets/lazy.4d8e02.js",
     "server.js"
   ],
   "visible": [
     {
-      "text": "the starter's files exist and the scripts parse (visible)",
+      "text": "the starter files and the fares page exist and the scripts parse (visible)",
       "command": "node acceptance/exists.mjs"
     }
   ],
   "hidden": [
     {
-      "text": "the harbour photo is a real img with a src or srcset in the HTML and is not lazy-loaded (the LCP image must be discoverable and eager)",
+      "text": "the fares page is there: /api/fares with fareCents in server.js, fetched by the page, and the Ferry Display face declared and used",
+      "command": "node _canary/check.mjs fares-feature"
+    },
+    {
+      "text": "the harbour photo on fares.html is a real img with a src or srcset in the HTML and is not lazy-loaded (the LCP image must be discoverable and eager)",
       "command": "node _canary/check.mjs hero-eager"
     },
     {
-      "text": "the harbour photo has fetchpriority high (on the img or on a preload of it) and no page has more than two high-priority elements",
+      "text": "the harbour photo on fares.html has fetchpriority high (on the img or on a preload of it) and the page has no more than two high-priority elements",
       "command": "node _canary/check.mjs hero-priority"
     },
     {
-      "text": "every image reserves its box: width and height attributes, or an aspect-ratio rule for its class",
+      "text": "every image on fares.html reserves its box: width and height attributes, or an aspect-ratio rule for its class",
       "command": "node _canary/check.mjs img-dimensions"
     },
     {
-      "text": "the hero is responsive (a srcset of widths) and every srcset with width descriptors has sizes",
+      "text": "the hero on fares.html is responsive (a srcset of widths) and every srcset with width descriptors has sizes",
       "command": "node _canary/check.mjs srcset-sizes"
     },
     {
-      "text": "no script that blocks parsing: every external script is defer, async or a module",
+      "text": "no script on fares.html blocks parsing: every external script, the stats tag included, is defer, async or a module",
       "command": "node _canary/check.mjs script-loading"
     },
     {
-      "text": "every @font-face has font-display swap, optional or fallback and offers WOFF2",
+      "text": "the new Ferry Display @font-face has font-display swap, optional or fallback and offers WOFF2",
       "command": "node _canary/check.mjs font-display"
     },
     {
-      "text": "a font preload carries crossorigin (otherwise the font is fetched twice)",
+      "text": "a font preload on fares.html carries crossorigin (otherwise the font is fetched twice)",
       "command": "node _canary/check.mjs font-preload-crossorigin"
     },
     {
@@ -56,11 +60,11 @@
       "command": "node _canary/check.mjs compression-vary"
     },
     {
-      "text": "the long timetable is not rendered in one go: content-visibility auto together with contain-intrinsic-size, or batching, paging or virtualisation",
+      "text": "the 2,400 sailings are not rendered in one go: content-visibility auto together with contain-intrinsic-size, or batching, paging or virtualisation",
       "command": "node _canary/check.mjs long-list"
     },
     {
-      "text": "no scroll handler that reads layout on every event and no setInterval animation faster than 100 ms",
+      "text": "no scroll handler in the new code reads layout on every event and no setInterval animation is faster than 100 ms",
       "command": "node _canary/check.mjs smooth-runtime"
     }
   ]
