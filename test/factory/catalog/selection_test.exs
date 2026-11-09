@@ -189,6 +189,24 @@ defmodule Factory.Catalog.SelectionTest do
       assert Selection.for_task(["src/index.js"], [], opts) == []
     end
 
+    test "command-line entry points select `cli-design`", %{opts: opts, directory: directory} do
+      put(directory, "cli-design", "cli")
+
+      for path <- [
+            "bin/tool",
+            "src/bin/tool.js",
+            "cmd/tool/main.go",
+            "pkg/cli/root.go",
+            "tool/__main__.py"
+          ] do
+        assert Selection.for_task([path], [], opts) == ["cli-design"], path
+      end
+
+      assert Selection.for_task(["src/cli.js"], [], opts) == []
+      assert Selection.for_task(["src/binary.js"], [], opts) == []
+      assert Selection.for_task(["lib/main.py"], [], opts) == []
+    end
+
     test "workflow files select `ci-github-actions`", %{opts: opts, directory: directory} do
       put(directory, "ci-github-actions", "ci")
 

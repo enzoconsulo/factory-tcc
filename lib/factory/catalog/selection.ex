@@ -88,6 +88,18 @@ defmodule Factory.Catalog.Selection do
        "sw.js"
      ], "web-performance"},
     {[".github/workflows/**", "**/.github/workflows/**"], "ci-github-actions"},
+    # Where a command-line entry point lives: executables, `cmd/` mains, `cli/` packages and
+    # Python `__main__` modules. Not `*cli*` file names: too many false hits.
+    {[
+       "**/bin/**",
+       "bin/**",
+       "**/cmd/**",
+       "cmd/**",
+       "**/cli/**",
+       "cli/**",
+       "**/__main__.py",
+       "__main__.py"
+     ], "cli-design"},
     # Logging is not a stack, so it is selected by the files that hold it: logger, telemetry,
     # OpenTelemetry, instrumentation, tracing and metrics modules.
     {[
