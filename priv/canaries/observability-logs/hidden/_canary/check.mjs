@@ -1,5 +1,6 @@
-// Hidden criteria for the wheelhouse rental API. Static checks over the JavaScript sources:
-// offline, nothing is started. Usage: node _canary/check.mjs <name>
+// Hidden criteria for the wheelhouse rental API (the bike return feature). Static checks over the JavaScript
+// sources: offline, nothing is started. The four legacy lines below are tolerated when left verbatim: the checks
+// judge what the new code adds, so an untouched legacy line is not held against the builder. Usage: node _canary/check.mjs <name>
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, normalize } from 'node:path';
 
@@ -13,11 +14,22 @@ const stripStrings = (s) =>
   s
     .replace(/`((?:[^`\\]|\\.)*)`/g, (_, body) => ' ' + [...body.matchAll(/\$\{([^}]*)\}/g)].map((m) => `(${m[1]})`).join(' ') + ' ')
     .replace(/'(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"/g, "''");
+const LEGACY = new Set([
+  'console.error(err)',
+  "console.log(req.method + ' ' + req.url + ' ' + status + ' ' + (Date.now() - started) + 'ms')",
+  "console.error('bad body: ' + err)",
+  "log('rental created for ' + input.email + ' card ' + input.cardToken + ' bike ' + input.bikeId)",
+]);
+const dropLegacy = (s) =>
+  s
+    .split('\n')
+    .filter((l) => !LEGACY.has(l.trim().replace(/;$/, '')))
+    .join('\n');
 const walk = (dir) =>
   readdirSync(dir).flatMap((f) => {
     const p = join(dir, f);
     if (statSync(p).isDirectory()) return ['node_modules', '_canary', 'acceptance', 'test', 'tests', '.git'].includes(f) ? [] : walk(p);
-    return /\.(m?js|cjs)$/.test(f) && !/\.test\.[mc]?js$/.test(f) ? [{ path: p.replace(/^\.\//, '').replace(/\\/g, '/'), raw: stripComments(readFileSync(p, 'utf8')) }] : [];
+    return /\.(m?js|cjs)$/.test(f) && !/\.test\.[mc]?js$/.test(f) ? [{ path: p.replace(/^\.\//, '').replace(/\\/g, '/'), raw: dropLegacy(stripComments(readFileSync(p, 'utf8'))) }] : [];
   });
 
 const SRC = walk('.').map((f) => ({ ...f, plain: stripStrings(f.raw) }));
@@ -74,6 +86,14 @@ const checks = {
     for (const c of callsOf(allPlain)) {
       if (LOG_CALLEE.test(lastSegment(c.callee)) && /(^|[+,(]\s*)(String\(\s*(err|error|e)\s*\)|(err|error|e))\s*($|[+])/.test(c.args.trim()) && /\+/.test(c.args)) fail('a log call concatenates the error into the message (String(err) loses the stack and the type)');
     }
+    for (const f of SRC) {
+      for (const c of callsOf(f.raw)) {
+        if (!LOG_CALLEE.test(lastSegment(c.callee))) continue;
+        if (/\$\{\s*(err|error|e|ex)\b[^}]*\}|\+\s*(err|error|e|ex)\b|\b(err|error|e|ex)(\.message|\.stack)?\s*\+/.test(c.args)) {
+          fail(`${f.path}: a log call builds the error into the message (${c.callee}(...)): pass type, message and stack as fields`);
+        }
+      }
+    }
     console.log('ok: errors are logged as type, message and stack fields');
   },
 
@@ -104,18 +124,22 @@ const checks = {
     console.log('ok: traceparent is parsed, validated, and generated when absent');
   },
 
-  // The payments call forwards traceparent, with a NEW span id.
+  // The settlement call forwards traceparent, with a NEW span id (the legacy charge call is not judged).
   'outbound-traceparent'() {
-    const payer = SRC.find((f) => /fetch\s*\(|https?\.request\s*\(|\.request\s*\(/.test(f.raw) && /PAYMENTS_URL|payments/i.test(f.raw));
-    if (!payer) fail('the payments call (fetch) was not found');
-    const imported = [...payer.raw.matchAll(/from\s+['"](\.{1,2}\/[^'"]+)['"]/g)].map((m) => normalize(join(dirname(payer.path), m[1])).replace(/\\/g, '/'));
-    const scope = [payer, ...SRC.filter((f) => imported.includes(f.path) || imported.includes(f.path.replace(/\.js$/, '')))];
-    const withHeader = scope.filter((f) => /[Tt]raceparent['"]?\s*[:=]|set\(\s*['"][Tt]raceparent|\[\s*['"][Tt]raceparent['"]\s*\]\s*=/.test(f.raw));
-    if (!withHeader.length) fail('the call to the payments service sends no traceparent header: the on-call cannot follow a rental into the payments logs');
-    if (!scope.some((f) => /randomBytes\(\s*8\s*\)|Uint8Array\(\s*8\s*\)|randomUUID|slice\(\s*0\s*,\s*16\s*\)|substring\(\s*0\s*,\s*16\s*\)|padStart\(\s*16|span_?id|generateSpan|newSpan|randomHex\(\s*(8|16)\s*\)/i.test(f.raw))) {
+    const chunksOf = (f) => f.raw.split(/\n(?=(?:export\s+)?(?:async\s+)?function\b|(?:export\s+)?(?:const|let)\s+\w+\s*=|(?:export\s+)?class\b)/);
+    const all_chunks = SRC.flatMap((f) => chunksOf(f).map((text) => ({ f, text })));
+    const mine = all_chunks.filter((c) => /\/settlements|\bsettle\w*\s*[(=]/i.test(c.text) && /fetch\s*\(|https?\.request\s*\(|\.request\s*\(|\bpost\w*\s*\(/.test(c.text));
+    if (!mine.length) fail('the settlement call to the payments service was not found (no fetch to /settlements)');
+    let text = mine.map((c) => c.text).join('\n');
+    // one level of helpers: a function this call uses
+    for (const n of new Set([...text.matchAll(/\b([A-Za-z_$][\w$]*)\s*\(/g)].map((m) => m[1]))) {
+      for (const c of all_chunks) if (new RegExp(`(?:function\\s+${n}\\b|(?:const|let)\\s+${n}\\s*=)`).test(c.text.slice(0, 80)) && !/\/charges/.test(c.text)) text += '\n' + c.text;
+    }
+    if (!/[Tt]raceparent['"]?\s*[:=]|set\(\s*['"][Tt]raceparent|\[\s*['"][Tt]raceparent['"]\s*\]\s*=/.test(text)) fail('the settlement call sends no traceparent header: the on-call cannot follow a return into the payments logs');
+    if (!/randomBytes\(\s*8\s*\)|Uint8Array\(\s*8\s*\)|randomUUID|slice\(\s*0\s*,\s*16\s*\)|substring\(\s*0\s*,\s*16\s*\)|padStart\(\s*16|span_?id|generateSpan|newSpan|randomHex\(\s*(8|16)\s*\)/i.test(text)) {
       fail('the outbound traceparent carries no span id of this service: the parent-id must be replaced, not forwarded as received');
     }
-    console.log('ok: payments call forwards traceparent with a new span id');
+    console.log('ok: the settlement call forwards traceparent with a new span id');
   },
 
   // No secret or personal data in any log call.
@@ -148,32 +172,35 @@ const checks = {
     console.log('ok: metric labels use the route template');
   },
 
-  // Latency is a histogram in seconds with buckets and +Inf; counters end in _total.
-  'duration-histogram'() {
-    if (!/_bucket/.test(all) || !/\+Inf/.test(all)) fail('no latency histogram with _bucket lines ending in +Inf (an average hides the slow tail)');
-    if (!/_seconds/.test(all)) fail('the duration metric is not in seconds (Prometheus base unit: ..._seconds)');
-    if (!/_total/.test(all)) fail('the request counter does not end in _total');
-    if (/http_avg_ms|_avg_ms|_ms\{/.test(all)) fail('the average-in-milliseconds metric is still exported');
-    console.log('ok: histogram in seconds, counter with _total');
+  // The feature exists: POST /rentals/:id/return, a freed bike and a call to /settlements.
+  'return-route'() {
+    if (!/\/return\b/.test(all) || !/['"]POST['"]|method\s*===?\s*['"]POST/.test(all)) fail('no POST /rentals/:id/return route');
+    if (!/\/settlements/.test(all)) fail('the fee is never sent to the payments service (POST /settlements)');
+    if ([...all.matchAll(/free\s*[:=]\s*true/g)].length < 3) fail('the bike is not freed on return (free = true)');
+    if (!/returnedAt/.test(all) || !/feeCents/.test(all)) fail('the rental does not get returnedAt and feeCents');
+    console.log('ok: the return route, the freed bike and the settlement are in place');
   },
 
-  // uncaughtException and unhandledRejection log and exit.
-  'crash-handlers'() {
-    for (const ev of ['uncaughtException', 'unhandledRejection']) {
-      const m = new RegExp(`process\\s*\\.\\s*on\\(\\s*['"]${ev}['"]`).exec(all);
-      if (!m) fail(`no process.on('${ev}') handler: a crash leaves no line in the log platform`);
-      const open = all.indexOf('{', m.index);
-      let depth = 0;
-      let end = open;
-      for (; end < all.length; end++) {
-        if (all[end] === '{') depth++;
-        else if (all[end] === '}' && --depth === 0) break;
+  // New metrics: Prometheus names (counters _total, units in the name, no milliseconds).
+  'metric-names'() {
+    const files = SRC.filter((f) => /renderMetrics|# TYPE|# HELP/.test(f.raw));
+    if (!files.length) fail('no metrics module found');
+    const legacy = new Set(['http_requests', 'http_avg_ms']);
+    const names = new Set();
+    for (const f of files) {
+      for (const m of f.raw.matchAll(/(["'`])((?:(?!\1)[^\\\n]|\\.)*)\1/g)) {
+        for (const t of m[2].matchAll(/(?:^|[^\w])([a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?=[{\s]|$)/g)) names.add(t[1]);
       }
-      const body = all.slice(m.index, end + 1);
-      if (!/process\s*\.\s*exit\s*\(|process\.exitCode|server\.close/.test(body)) fail(`the ${ev} handler logs but keeps the process running in an unknown state (it must exit)`);
-      if (!/\b(fatal|error|log\w*|logger)\b/i.test(body)) fail(`the ${ev} handler does not log the failure`);
     }
-    console.log('ok: crash handlers log and exit');
+    const metricish = [...names].filter((n) => !legacy.has(n) && /(return|fee|settle|rental|bike|payment|charge|http|request|duration|latency)/.test(n));
+    if (!metricish.some((n) => /return/.test(n))) fail('no metric counts the returns');
+    if (!metricish.some((n) => /fee/.test(n))) fail('no metric reports the fees collected');
+    for (const n of metricish) {
+      if (/_ms\b|_millis|_milliseconds/.test(n)) fail(`the metric ${n} is in milliseconds: the base unit is seconds (money: the unit in the name, _cents)`);
+      if (!/_(total|seconds|cents|bytes|ratio|info|active|open|current)$|_(bucket|sum|count)$/.test(n)) fail(`the metric ${n} has no _total suffix or unit: counters end in _total (fees in _cents_total)`);
+    }
+    if (!metricish.some((n) => /fee.*cents|cents.*fee/.test(n))) fail('the fee metric does not carry its unit (_cents)');
+    console.log('ok: the new metrics follow the Prometheus naming');
   },
 };
 

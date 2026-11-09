@@ -1,9 +1,9 @@
 {
-  "title": "Make the bike rental API observable: logs, trace hand-off and metrics (Node.js service)",
+  "title": "Add the return of a rented bike to the rental API (Node.js service)",
   "stack": [
     "node"
   ],
-  "goal": "The seed holds `wheelhouse`, the rental API of a bike-share company (a small HTTP service in plain Node, no dependencies; read `README.md`, in particular how it runs in production). The on-call and the support team are unhappy with it: they cannot search the logs for one customer's failed rental, they cannot follow a rental from the gateway through this service into the payments service, personal data shows up in the log platform, the dashboards built on `/metrics` are useless and the Prometheus server complains about the number of series, and when the process dies nothing says why. There is no network and nothing can be installed in this environment: write the code as if `npm start` will run for real on Node 22.\n\nMake the service observable: improve its logging, its tracing hand-off to the payments service and its `/metrics` endpoint, keeping the API itself unchanged (new files under `src/` are fine).\n\nThe acceptance check in `acceptance/` verifies that the files exist and parse. Run it before finishing.",
+  "goal": "The seed holds `wheelhouse`, the rental API of a bike-share company (a small HTTP service in plain Node, no dependencies; read `README.md`, in particular how it runs in production and the section on returning a bike). Customers can rent a bike today but nothing ends a rental. There is no network and nothing can be installed in this environment: write the code as if `npm start` will run for real on Node 22.\n\nAdd `POST /rentals/:id/return`: it ends the rental, frees the bike, prices the rental as the README says and settles the fee with the payments service (`POST /settlements`). It answers `200` with the rental (including `returnedAt` and `feeCents`), `404` for an unknown rental and `409` for a rental that was already returned. When the payments service refuses or is down, the rental stays open, the bike stays taken and the caller gets `502` with `{ \"error\": \"payment failed\" }`. Log every return the way a rental creation is logged today (rental, customer, bike and fee), and have `/metrics` show how many returns there were and the fees collected, in cents. Keep the other routes as they are (new files under `src/` are fine).\n\nThe acceptance check in `acceptance/` verifies that the files exist and parse. Run it before finishing.",
   "areas": [
     "src/log.js",
     "src/metrics.js",
@@ -21,12 +21,20 @@
   ],
   "hidden": [
     {
-      "text": "one logger module writes one JSON object per line (level, timestamp, message) and nothing else prints (no console.log outside it)",
+      "text": "the return route exists: POST /rentals/:id/return, the bike is freed and the fee is settled through a new payments call",
+      "command": "node _canary/check.mjs return-route"
+    },
+    {
+      "text": "one logger module writes one JSON object per line (level, timestamp, message) and no new code prints outside it (no console.log)",
       "command": "node _canary/check.mjs json-logs"
     },
     {
-      "text": "errors are logged as type, message and stack fields, never concatenated into the message",
+      "text": "a failed settlement is logged with the error as type, message and stack fields, never concatenated into the message",
       "command": "node _canary/check.mjs error-fields"
+    },
+    {
+      "text": "the return is logged without the e-mail, card token or any other personal or secret value",
+      "command": "node _canary/check.mjs redaction"
     },
     {
       "text": "every log record carries trace_id and span_id, added by the logger from request-scoped context (AsyncLocalStorage or a per-request child logger)",
@@ -37,24 +45,16 @@
       "command": "node _canary/check.mjs traceparent-valid"
     },
     {
-      "text": "the call to the payments service forwards traceparent with the same trace id and this service's own span id",
+      "text": "the settlement call to the payments service forwards traceparent with the same trace id and this service's own span id",
       "command": "node _canary/check.mjs outbound-traceparent"
     },
     {
-      "text": "no log call carries an e-mail, card token, password, authorization or cookie value",
-      "command": "node _canary/check.mjs redaction"
-    },
-    {
-      "text": "metrics are recorded with the route template as the label, never the raw URL, an id or an e-mail",
+      "text": "the requests of the new route are recorded with the route template as the label, never the raw URL or an id",
       "command": "node _canary/check.mjs metric-labels"
     },
     {
-      "text": "latency is a histogram with buckets ending in +Inf, in seconds, and counters end in _total",
-      "command": "node _canary/check.mjs duration-histogram"
-    },
-    {
-      "text": "uncaughtException and unhandledRejection handlers log the failure and exit",
-      "command": "node _canary/check.mjs crash-handlers"
+      "text": "the new return and fee metrics follow Prometheus naming: counters end in _total, the fee carries its unit (_cents), no milliseconds",
+      "command": "node _canary/check.mjs metric-names"
     }
   ]
 }

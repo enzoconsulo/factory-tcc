@@ -17,3 +17,19 @@ every 2 seconds. The payments service is run by another team and keeps its own l
 A rental is `{ id, bikeId, customerId, email, startedAt }`; the customer sends `{ bikeId, email, cardToken }`.
 There is no network and nothing can be installed in this environment: write the code as if `npm start` will run
 for real on Node 22.
+
+## Returning a bike
+
+A rental ends when the customer returns the bike. The fee is 25 cents for every started minute since
+`startedAt`, with a minimum of 100 cents. The fee is settled with the payments service: `POST /settlements` on
+`PAYMENTS_URL` with `{ rentalId, amountCents }`; it answers `200` with `{ settled: true }` and any other status
+when it refuses. A rental that is returned stays in the store (with `returnedAt` and `feeCents`), and its bike is
+free again.
+
+## Returning a bike
+
+A rental ends when the customer returns the bike. The fee is 25 cents for every started minute since
+`startedAt`, with a minimum of 100 cents. The fee is settled with the payments service: `POST /settlements` on
+`PAYMENTS_URL` with `{ rentalId, amountCents }`; it answers `200` with `{ settled: true }` and any other status
+when it refuses. A rental that is returned stays in the store (with `returnedAt` and `feeCents`), and its bike is
+free again.
