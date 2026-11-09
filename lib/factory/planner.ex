@@ -124,22 +124,25 @@ defmodule Factory.Planner do
 
   Returns `{:ok, %{project: project, tasks: [task, ...]}}` with the tasks persisted and
   preloaded (`:areas`, `:criteria`, `:dependencies`), or `{:error, reason}` having written
-  nothing.
+  nothing. A project whose conception still awaits approval (`Factory.Conception`) is refused
+  with `{:error, {:conception_not_approved, state}}` before the provider is called.
   """
   @spec plan(String.t(), Project.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def plan(request, %Project{} = project, opts \\ []) when is_binary(request) do
-    range = task_range(project)
-    model = Keyword.get(opts, :model, @default_model)
-    opts = Keyword.put(opts, :phase, :plan)
+    with :ok <- Factory.Conception.ensure_plannable(project) do
+      range = task_range(project)
+      model = Keyword.get(opts, :model, @default_model)
+      opts = Keyword.put(opts, :phase, :plan)
 
-    case converse(message(request, range), project, opts, range) do
-      {:ok, plan, responses} ->
-        notify_response(opts, responses)
-        write(request, project, plan, run_opts(responses, model))
+      case converse(message(request, range), project, opts, range) do
+        {:ok, plan, responses} ->
+          notify_response(opts, responses)
+          write(request, project, plan, run_opts(responses, model))
 
-      {:error, error, responses} ->
-        notify_invalid(opts, error, responses)
-        {:error, error}
+        {:error, error, responses} ->
+          notify_invalid(opts, error, responses)
+          {:error, error}
+      end
     end
   end
 
@@ -550,7 +553,9 @@ defmodule Factory.Planner do
 
   # Three-colour DFS: :white (unvisited), :grey (on the current path — meeting one again IS the
   # cycle), :black (finished, no cycle reachable from it).
-  defp cyclic?(graph) do
+  @doc false
+  @spec cyclic?(%{term() => [term()]}) :: boolean()
+  def cyclic?(graph) do
     initial = Map.new(graph, fn {node, _} -> {node, :white} end)
 
     {_state, cycle?} =

@@ -79,6 +79,16 @@ config :factory, :models, %{
   reviewer: %{base: "sonnet-5", reinforced: "sonnet-5"}
 }
 
+# Conception flow (FAB-407.4, `Factory.Conception`): model, effort and turn cap per agent step.
+# Opus ONLY in the concept (C) and the critic (D); briefing (A) and research (B) stay on Sonnet.
+# C and D share one cached prefix, so they must keep the same model.
+config :factory, :conception, %{
+  briefing: %{model: "sonnet-5", effort: "low", max_turns: 6},
+  research: %{model: "sonnet-5", effort: "medium", max_turns: 15},
+  concept: %{model: "opus-5", effort: "high", max_turns: 10},
+  critic: %{model: "opus-5", effort: "high", max_turns: 10}
+}
+
 # Configure LiveView
 config :phoenix_live_view,
   # the attribute set on all root tags. Used for Phoenix.LiveView.ColocatedCSS.

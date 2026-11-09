@@ -93,6 +93,12 @@ defmodule Mix.Tasks.Factory.Plan do
             "choose another --project name"
         )
 
+      {:error, {:conception_not_approved, state}} ->
+        Mix.raise(
+          "conception of #{name} is #{state}: approve it first " <>
+            "(mix factory.conceive --approve --project #{name})"
+        )
+
       {:error, reason} ->
         Mix.raise("planning failed: #{inspect(reason)}")
     end
@@ -142,6 +148,11 @@ defmodule Mix.Tasks.Factory.Plan do
       :ok
     end
   end
+
+  @doc false
+  @spec ensure_project(String.t(), Path.t() | nil, String.t() | nil) ::
+          {:ok, Project.t()} | {:error, term()}
+  def ensure_project(name, path, domain), do: get_or_create_project(name, path, domain)
 
   defp get_or_create_project(name, path, domain) do
     case Repo.get_by(Project, name: name) do

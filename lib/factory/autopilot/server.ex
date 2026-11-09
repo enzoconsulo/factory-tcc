@@ -177,9 +177,11 @@ defmodule Factory.Autopilot.Server do
   """
   @spec build_round(term()) :: {:ok, Task.t()} | :no_work | {:error, term()}
   def build_round(project_id) do
-    case next_dispatch(project_id) do
-      nil -> :no_work
-      step -> Worker.dispatch(step.task.id, :in_progress)
+    with :ok <- Factory.Conception.ensure_plannable(project_id),
+         %{} = step <- next_dispatch(project_id) do
+      Worker.dispatch(step.task.id, :in_progress)
+    else
+      _no_work -> :no_work
     end
   end
 

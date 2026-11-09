@@ -115,7 +115,9 @@ defmodule Factory.Provider.ClaudeCLI do
     "search" => "Grep",
     "write" => "Write",
     "edit" => "Edit",
-    "run" => "Bash"
+    "run" => "Bash",
+    "web_search" => "WebSearch",
+    "web_fetch" => "WebFetch"
   }
 
   @cli_shell Map.fetch!(@cli_vocabulary, "run")

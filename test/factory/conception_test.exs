@@ -1,0 +1,433 @@
+defmodule Factory.ConceptionTest do
+  @moduledoc """
+  FAB-407.4: the conception flow, with the fake provider (no spend). Each step leaves a file and
+  a row; a bad roadmap is refused unwritten; the project stays blocked until approved; a rerun
+  resumes after the last concluded step.
+  """
+
+  use Factory.DataCase, async: true
+
+  alias Factory.Autopilot.Server
+  alias Factory.Conception
+  alias Factory.Conception.Roadmap
+  alias Factory.Planner
+  alias Factory.Projects.Project
+  alias Factory.Provider.ClaudeCLI
+  alias Factory.Provider.Fake
+  alias Mix.Tasks.Factory.Plan
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "conception-#{System.unique_integer([:positive])}")
+    on_exit(fn -> File.rm_rf(root) end)
+    %{root: root, name: "conceived-#{System.unique_integer([:positive])}"}
+  end
+
+  # --- builders ---------------------------------------------------------------------------
+
+  defp phase(id, opts \\ []) do
+    %{
+      "id" => id,
+      "title" => "phase #{id}",
+      "objective" => "what is true after #{id}",
+      "deliverables" => ["thing #{id}"],
+      "milestone" =>
+        Keyword.get(opts, :milestone, %{
+          "criterion" => "#{id} works",
+          "command" => "mix test test/#{String.downcase(id)}_test.exs"
+        }),
+      "planned_tasks" => Keyword.get(opts, :tasks, Enum.map(1..8, &"task #{id}.#{&1}")),
+      "depends_on" => Keyword.get(opts, :depends_on, [])
+    }
+  end
+
+  defp roadmap(phases \\ nil),
+    do: %{"phases" => phases || [phase("P1"), phase("P2", depends_on: ["P1"])]}
+
+  defp text(body), do: Fake.response(blocks: [%{type: :text, text: body}])
+
+  defp research_json(front) do
+    text("""
+    ```json
+    #{Jason.encode!(%{"front" => front, "summary" => "s", "findings" => ["f1"], "sources" => ["https://x.dev"], "gaps" => []})}
+    ```
+    """)
+  end
+
+  defp concept_answer(map) do
+    text("## Audience\nsomeone\n\n## MVP\nsmall\n\n```json\n#{Jason.encode!(map)}\n```\n")
+  end
+
+  defp critic_answer(map) do
+    text(
+      "## Critique\n- too big\n\n## Revised conception\n## Audience\nrevised someone\n\n" <>
+        "```json\n#{Jason.encode!(map)}\n```\n"
+    )
+  end
+
+  defp raw_critic_answer(body),
+    do: text("## Critique\n- x\n\n## Revised conception\nrevised\n\n" <> body)
+
+  defp upstream do
+    [
+      text("## Objective\nx\n\n## Assumptions\n- Assumption: web"),
+      research_json("market"),
+      research_json("platform"),
+      research_json("visual")
+    ]
+  end
+
+  defp script(list) do
+    {:ok, needle} = Fake.start(script: list)
+    needle
+  end
+
+  defp full_script(map \\ roadmap()), do: upstream() ++ [concept_answer(map), critic_answer(map)]
+
+  defp conceive(request \\ "a habit tracker", name, root, needle) do
+    Conception.run(request, name, path: root, needle: needle)
+  end
+
+  defp project!(name), do: Repo.get_by!(Project, name: name)
+
+  defp steps(project), do: project |> Conception.list_steps() |> Map.new(&{&1.key, &1})
+
+  # --- criterion 1: each step writes a file and a row --------------------------------------
+
+  describe "the happy path" do
+    test "every step leaves a file and a row with status and cost", %{root: root, name: name} do
+      needle = script(full_script())
+
+      assert {:ok, %{state: "awaiting_approval", project: project}} =
+               conceive(name, root, needle)
+
+      dir = Conception.directory(project)
+
+      for file <- ~w[request.md A-briefing.md B-research.md C-concept.md D-critique.md
+                     CONCEPCAO.md roadmap.json] do
+        assert File.exists?(Path.join(dir, file)), "missing #{file}"
+      end
+
+      rows = steps(project)
+      assert Map.keys(rows) == ~w[A B C D E F]
+
+      for key <- ~w[A B C D E] do
+        assert rows[key].status == "done"
+        assert rows[key].output_path |> File.exists?()
+      end
+
+      assert Decimal.compare(rows["C"].cost_usd, 0) == :gt
+      assert Decimal.compare(rows["B"].cost_usd, rows["A"].cost_usd) == :gt
+      assert File.read!(Path.join(dir, "CONCEPCAO.md")) =~ "revised someone"
+      refute File.read!(Path.join(dir, "CONCEPCAO.md")) =~ "too big"
+
+      assert {:ok, %{"phases" => [_, _]}} =
+               dir |> Path.join("roadmap.json") |> File.read!() |> Jason.decode()
+    end
+
+    test "step F is registered as pending and never executed (part 2 extension point)", %{
+      root: root,
+      name: name
+    } do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      assert %{status: "pending", name: "summary"} = steps(project)["F"]
+    end
+
+    test "the three research fronts run in sequence, one request each", %{root: root, name: name} do
+      needle = script(full_script())
+      {:ok, _} = conceive(name, root, needle)
+
+      fronts =
+        needle
+        |> Fake.seen()
+        |> Enum.map(&hd(&1.messages).content)
+        |> Enum.slice(1, 3)
+        |> Enum.map(&(Regex.run(~r/front: \*\*(\w+)\*\*/, &1) |> List.last()))
+
+      assert fronts == ~w[market platform visual]
+    end
+  end
+
+  # --- criterion 5: config -----------------------------------------------------------------
+
+  describe "model per step" do
+    test "the configuration resolves Opus for C and D, Sonnet for A and B" do
+      assert Conception.step_config(:concept).model == "opus-5"
+      assert Conception.step_config(:critic).model == "opus-5"
+      assert Conception.step_config(:briefing).model == "sonnet-5"
+      assert Conception.step_config(:research).model == "sonnet-5"
+      assert Conception.step_config(:concept).effort
+    end
+
+    test "the requests actually carry those models, and C and D share one prefix", %{
+      root: root,
+      name: name
+    } do
+      needle = script(full_script())
+      {:ok, project} = conceive(name, root, needle) |> then(fn {:ok, r} -> {:ok, r.project} end)
+
+      requests = Fake.seen(needle)
+
+      assert Enum.map(requests, & &1.model) ==
+               ~w[sonnet-5 sonnet-5 sonnet-5 sonnet-5 opus-5 opus-5]
+
+      [c, d] = Enum.take(requests, -2)
+      assert c.prefix == d.prefix
+      assert c.role == d.role
+      assert c.messages != d.messages
+      assert Enum.any?(c.prefix, & &1.cache_breakpoint)
+
+      assert Enum.map(Conception.list_steps(project), & &1.model) |> Enum.take(5) ==
+               ["sonnet-5", "sonnet-5", "opus-5", "opus-5", "code"]
+    end
+  end
+
+  describe "web access" do
+    test "only the research requests carry the web tools, translated by the CLI adapter", %{
+      root: root,
+      name: name
+    } do
+      needle = script(full_script())
+      {:ok, _} = conceive(name, root, needle)
+
+      {research, others} = needle |> Fake.seen() |> Enum.split_with(&(&1.role == "researcher"))
+
+      assert length(research) == 3
+      assert Enum.all?(others, &is_nil(&1.vocabulary))
+
+      for request <- research do
+        tools = ClaudeCLI.cli_tools_for_vocabulary(request.vocabulary)
+        assert "WebSearch" in tools and "WebFetch" in tools
+        refute "Bash" in tools or "Write" in tools
+      end
+    end
+  end
+
+  # --- criterion 2: invalid roadmap is refused unwritten -----------------------------------
+
+  describe "roadmap validation (step E)" do
+    @bad %{
+      "no milestone command" => {:milestone_not_executable, "P1", :no_command},
+      "chained milestone command" => {:milestone_not_executable, "P1", :chaining_forbidden},
+      "unlisted binary" => {:milestone_not_executable, "P1", :binary_not_allowed},
+      "7 planned tasks" => {:planned_tasks_out_of_range, "P1", 7},
+      "13 planned tasks" => {:planned_tasks_out_of_range, "P1", 13},
+      "circular dependency" => :phase_dependency_cycle,
+      "unknown dependency" => :unknown_dependency
+    }
+
+    defp bad_roadmap("no milestone command"),
+      do: roadmap([phase("P1", milestone: %{"criterion" => "it works"})])
+
+    defp bad_roadmap("chained milestone command"),
+      do:
+        roadmap([phase("P1", milestone: %{"criterion" => "c", "command" => "mix test && rm x"})])
+
+    defp bad_roadmap("unlisted binary"),
+      do: roadmap([phase("P1", milestone: %{"criterion" => "c", "command" => "curl http://x"})])
+
+    defp bad_roadmap("7 planned tasks"),
+      do: roadmap([phase("P1", tasks: Enum.map(1..7, &"t#{&1}"))])
+
+    defp bad_roadmap("13 planned tasks"),
+      do: roadmap([phase("P1", tasks: Enum.map(1..13, &"t#{&1}"))])
+
+    defp bad_roadmap("circular dependency"),
+      do: roadmap([phase("P1", depends_on: ["P2"]), phase("P2", depends_on: ["P1"])])
+
+    defp bad_roadmap("unknown dependency"), do: roadmap([phase("P1", depends_on: ["P9"])])
+
+    for {label, expected} <- @bad do
+      test "refuses #{label} without writing roadmap.json", %{root: root, name: name} do
+        label = unquote(label)
+
+        needle =
+          script(upstream() ++ [concept_answer(roadmap()), critic_answer(bad_roadmap(label))])
+
+        assert {:error, {"E", reason}} = conceive(name, root, needle)
+        assert reason == unquote(Macro.escape(expected))
+
+        project = project!(name)
+        dir = Conception.directory(project)
+        refute File.exists?(Path.join(dir, "roadmap.json"))
+        refute File.exists?(Path.join(dir, "CONCEPCAO.md"))
+        assert project.conception_state == "in_progress"
+        assert steps(project)["E"].status == "failed"
+      end
+    end
+
+    test "refuses malformed JSON without writing roadmap.json", %{root: root, name: name} do
+      needle =
+        script(
+          upstream() ++
+            [concept_answer(roadmap()), raw_critic_answer("```json\n{\"phases\": [\n```\n")]
+        )
+
+      assert {:error, {"E", {:invalid_json, _}}} = conceive(name, root, needle)
+      refute File.exists?(Path.join(Conception.directory(project!(name)), "roadmap.json"))
+    end
+
+    test "refuses an answer with no JSON block", %{root: root, name: name} do
+      needle =
+        script(upstream() ++ [concept_answer(roadmap()), raw_critic_answer("no block here")])
+
+      assert {:error, {"E", :response_without_json}} = conceive(name, root, needle)
+    end
+
+    test "validate/1 accepts 8 and 12 planned tasks (the bounds)" do
+      assert {:ok, _} = Roadmap.validate(roadmap([phase("P1", tasks: Enum.map(1..8, &"t#{&1}"))]))
+
+      assert {:ok, _} =
+               Roadmap.validate(roadmap([phase("P1", tasks: Enum.map(1..12, &"t#{&1}"))]))
+    end
+
+    test "a refused roadmap sends D back to pending, and the rerun tells it why", %{
+      root: root,
+      name: name
+    } do
+      {:error, {"E", _}} =
+        conceive(
+          name,
+          root,
+          script(
+            upstream() ++
+              [concept_answer(roadmap()), critic_answer(bad_roadmap("circular dependency"))]
+          )
+        )
+
+      assert steps(project!(name))["D"].status == "pending"
+
+      needle = script([critic_answer(roadmap())])
+      assert {:ok, %{state: "awaiting_approval"}} = conceive(name, root, needle)
+
+      assert [only] = Fake.seen(needle)
+      assert hd(only.messages).content =~ "REFUSED by the roadmap validator"
+      assert hd(only.messages).content =~ "phase_dependency_cycle"
+    end
+  end
+
+  # --- criterion 3: the gate ---------------------------------------------------------------
+
+  describe "the human gate" do
+    test "the project stays awaiting_approval and nothing is planned", %{root: root, name: name} do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+
+      assert project.conception_state == "awaiting_approval"
+
+      assert Conception.ensure_plannable(project) ==
+               {:error, {:conception_not_approved, "awaiting_approval"}}
+
+      assert Repo.aggregate(
+               from(t in Factory.Tasks.Task, where: t.project_id == ^project.id),
+               :count
+             ) == 0
+    end
+
+    test "Planner.plan and mix factory.plan refuse it before calling the provider", %{
+      root: root,
+      name: name
+    } do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      needle = script([])
+
+      assert {:error, {:conception_not_approved, "awaiting_approval"}} =
+               Planner.plan("build it", project, needle: needle)
+
+      assert {:error, {:conception_not_approved, "awaiting_approval"}} =
+               Plan.plan("build it", name, needle: needle)
+
+      assert Fake.seen(needle) == []
+    end
+
+    test "an unfinished conception also blocks planning", %{root: root, name: name} do
+      {:error, {"C", _}} = conceive(name, root, script(upstream()))
+      project = project!(name)
+      assert project.conception_state == "in_progress"
+
+      assert {:error, {:conception_not_approved, "in_progress"}} =
+               Conception.ensure_plannable(project)
+    end
+
+    test "approve/1 releases it, once, and only from awaiting_approval", %{root: root, name: name} do
+      {:error, _} = conceive(name, root, script(upstream()))
+      assert {:error, {:not_awaiting_approval, "in_progress"}} = Conception.approve(name)
+
+      {:ok, _} = conceive(name, root, script(Enum.take(full_script(), -2)))
+      assert {:ok, %Project{conception_state: "approved"} = project} = Conception.approve(name)
+      assert Conception.ensure_plannable(project) == :ok
+
+      assert {:error, {:not_awaiting_approval, "approved"}} = Conception.approve(name)
+      assert {:error, :already_approved} = conceive(name, root, script([]))
+    end
+
+    test "a project that never went through conception is unaffected", %{root: root} do
+      project =
+        Repo.insert!(
+          Project.changeset(%Project{}, %{
+            name: "plain-#{System.unique_integer([:positive])}",
+            path: root
+          })
+        )
+
+      assert Conception.ensure_plannable(project) == :ok
+      assert Conception.ensure_plannable(project.id) == :ok
+    end
+
+    test "the autopilot builds no round for a blocked project", %{root: root, name: name} do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      assert Server.build_round(project.id) == :no_work
+    end
+  end
+
+  # --- criterion 4: resume -----------------------------------------------------------------
+
+  describe "resuming" do
+    test "a failure in step C does not repeat A and B on the next run", %{root: root, name: name} do
+      first = script(upstream() ++ [{:error, {:quota, nil}}])
+      assert {:error, {"C", {:provider, {:quota, nil}}}} = conceive(name, root, first)
+      assert length(Fake.seen(first)) == 5
+
+      rows = steps(project!(name))
+
+      assert %{"A" => %{status: "done"}, "B" => %{status: "done"}, "C" => %{status: "failed"}} =
+               rows
+
+      assert rows["C"].error =~ "quota"
+
+      a_file = rows["A"].output_path
+      before = File.stat!(a_file).mtime
+
+      second = script([concept_answer(roadmap()), critic_answer(roadmap())])
+      assert {:ok, %{state: "awaiting_approval", project: project}} = conceive(name, root, second)
+
+      assert length(Fake.seen(second)) == 2
+      assert File.stat!(a_file).mtime == before
+
+      assert Map.new(steps(project), fn {key, step} -> {key, step.status} end) ==
+               %{
+                 "A" => "done",
+                 "B" => "done",
+                 "C" => "done",
+                 "D" => "done",
+                 "E" => "done",
+                 "F" => "pending"
+               }
+    end
+
+    test "the stored request is the one the rerun uses", %{root: root, name: name} do
+      {:error, _} =
+        conceive("the original request", name, root, script(upstream() ++ [{:error, :boom}]))
+
+      second = script([concept_answer(roadmap()), critic_answer(roadmap())])
+      {:ok, _} = conceive("another request", name, root, second)
+
+      [c | _] = Fake.seen(second)
+      assert Enum.map_join(c.prefix, & &1.text) =~ "the original request"
+    end
+
+    test "an invalid research answer fails step B and is retried alone", %{root: root, name: name} do
+      first = script([hd(upstream()), research_json("market"), text("no json")])
+      assert {:error, {"B", {:invalid_research, "platform"}}} = conceive(name, root, first)
+      assert steps(project!(name))["A"].status == "done"
+    end
+  end
+end

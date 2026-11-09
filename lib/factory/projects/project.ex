@@ -22,6 +22,7 @@ defmodule Factory.Projects.Project do
     field :type, :string
     field :stack, {:array, :string}, default: []
     field :stack_fixed, :boolean, default: false
+    field :conception_state, :string
 
     has_many :specialists, Specialist
     has_many :tasks, Task
@@ -29,7 +30,7 @@ defmodule Factory.Projects.Project do
     timestamps(type: :utc_datetime_usec)
   end
 
-  @fields [:name, :path, :domain, :type, :stack, :stack_fixed]
+  @fields [:name, :path, :domain, :type, :stack, :stack_fixed, :conception_state]
 
   @doc "Project changeset. `domain` is free text on purpose: domains are not a closed list."
   @spec changeset(t() | Ecto.Changeset.t(), map()) :: Ecto.Changeset.t()
