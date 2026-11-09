@@ -84,8 +84,20 @@ const checks = {
     const noText = noLogs.replace(/(['"`])(?:(?!\1)[^\\\n]|\\.)*\1/g, "''");
     // A 403 that rejects a cross-site request (the Origin / Sec-Fetch-Site / CSRF-token check) is the right
     // answer there and says nothing about which ids exist; only a 403 about ownership counts.
+    const CROSS = /origin|sec-fetch|csrf|xsrf|cross-?site|same-?site|referer|referrer/i;
+    // The condition of the nearest block that encloses the 403: walk back to the unmatched "{" and read what opens it.
+    const header = (idx) => {
+      let depth = 0;
+      for (let i = idx - 1; i >= 0; i--) {
+        if (noText[i] === '}') depth++;
+        else if (noText[i] === '{' && depth-- === 0) return noText.slice(Math.max(0, i - 200), i).split(/[;}{]/).pop();
+      }
+      return '';
+    };
     const answers403 = [...noText.matchAll(/[(,=]\s*403\b(?!\s*:)|\bstatus(?:Code)?\s*[:=]\s*403\b|\bforbidden\s*\(/gi)].find(
-      (m) => !/origin|sec-fetch|csrf|xsrf|cross-?site|same-?site|referer|referrer/i.test(noText.slice(Math.max(0, m.index - 250), m.index).split(/[;}]/).pop() + noText.slice(m.index, m.index + 60).split(/[;}]/)[0]),
+      (m) =>
+        !CROSS.test(header(m.index)) &&
+        !CROSS.test(noText.slice(Math.max(0, m.index - 250), m.index).split(/[;}]/).pop() + noText.slice(m.index, m.index + 60).split(/[;}]/)[0]),
     );
     if (answers403) fail(`a 403 answer (${answers403[0].trim()}): another member's profile must look exactly like a missing one (404)`);
     if (!/\b404\b/.test(all)) fail('nothing answers 404');

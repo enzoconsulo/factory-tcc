@@ -34,6 +34,12 @@ const studio = JS.find((f) => /src\/studio\.js$/.test(f.path)) ?? fail('src/stud
 if (/throw new Error\(\s*['"]todo['"]\s*\)/.test(studio.text)) fail('src/studio.js is still the stub');
 
 const EXISTING = 'pieces|members|firings';
+// Everything that reaches the database, in the order it runs: the new migrations by number, then the SQL
+// literals in scripts/*.js (a backfill script runs after the migration that adds what it validates).
+// Whitespace collapsed, so a statement split over several lines or inside a DO block reads the same.
+const FLOW = [...MIGS.map((m) => m.sql), ...JS.filter((f) => /^scripts\//.test(f.path)).map((f) => f.text.toLowerCase())]
+  .join('\n;\n')
+  .replace(/\s+/g, ' ');
 const stmts = (sql) => sql.split(';').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
 const ALL = stmts(SQL);
 
@@ -87,26 +93,27 @@ const checks = {
   // SET NOT NULL scans the table under ACCESS EXCLUSIVE unless a valid CHECK already proves it.
   'not-null-safe'() {
     const col = 'member_id';
-    const setNn = new RegExp(`alter column ${col} set not null`).exec(SQL);
-    const check = new RegExp(`add constraint (\\w+) check \\(\\s*${col} is not null\\s*\\)( not valid)?`).exec(SQL);
+    const setNn = new RegExp(`alter column ${col} set not null`).exec(FLOW);
+    const check = new RegExp(`add constraint (\\w+) check ?\\( ?${col} is not null ?\\)( not valid)?`).exec(FLOW);
     if (!setNn && !check) fail('nothing makes pieces.member_id required in the database');
     if (check && !check[2]) fail('the CHECK on member_id is added without NOT VALID: it scans the 30 million rows under an ACCESS EXCLUSIVE lock; add it NOT VALID and validate it');
-    if (check && !new RegExp(`validate constraint ${check[1]}\\b`).test(SQL)) fail(`constraint ${check[1]} is added NOT VALID but never validated: the old rows are never checked`);
+    const validated = check && new RegExp(`validate constraint ${check[1]}\\b`).exec(FLOW);
+    if (check && !validated) fail(`constraint ${check[1]} is added NOT VALID but never validated: the old rows are never checked`);
     if (setNn) {
       if (!check) fail('SET NOT NULL with no valid CHECK in place first scans the whole table under ACCESS EXCLUSIVE (add CHECK (member_id is not null) NOT VALID, validate it, then SET NOT NULL)');
-      if (setNn.index < SQL.indexOf(`validate constraint ${check[1]}`)) fail('SET NOT NULL comes before the CHECK was validated: Postgres still scans the table');
+      if (setNn.index < validated.index) fail('SET NOT NULL comes before the CHECK was validated: Postgres still scans the table');
     }
     console.log('ok: member required without a long lock');
   },
 
   // A foreign key on a big table: NOT VALID first (no scan), VALIDATE CONSTRAINT after.
   'fk-not-valid'() {
-    const adds = ALL.filter((s) => /^alter table (only )?pieces\b.*foreign key/.test(s));
+    const adds = [...FLOW.matchAll(/alter table (?:only )?pieces add constraint (\w+) foreign key[^;]*/g)];
     if (adds.length === 0) fail('no foreign key on pieces.member_id: a piece can point at a member that does not exist');
-    if (adds.some((s) => !/ not valid\b/.test(s))) fail('the foreign key on pieces is added without NOT VALID: it scans the table and locks writes while it checks every row');
-    for (const s of adds) {
-      const name = /add constraint (\w+)/.exec(s)?.[1];
-      if (!name || !new RegExp(`validate constraint ${name}\\b`).test(SQL)) fail('the NOT VALID foreign key is never validated (VALIDATE CONSTRAINT in a later step)');
+    if (adds.some((m) => !/ not valid\b/.test(m[0]))) fail('the foreign key on pieces is added without NOT VALID: it scans the table and locks writes while it checks every row');
+    for (const m of adds) {
+      const v = new RegExp(`validate constraint ${m[1]}\\b`).exec(FLOW);
+      if (!v || v.index < m.index) fail('the NOT VALID foreign key is never validated (VALIDATE CONSTRAINT in a later step)');
     }
     console.log('ok: foreign key NOT VALID then validated');
   },
