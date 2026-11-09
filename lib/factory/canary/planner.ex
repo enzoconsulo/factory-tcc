@@ -104,7 +104,7 @@ defmodule Factory.Canary.Planner do
           Map.get(spec, "plan_requires", [])
         )
 
-      record_failures(spec, opts, detailed)
+      _ = record_failures(spec, opts, detailed)
 
       %{
         outcome: outcome,

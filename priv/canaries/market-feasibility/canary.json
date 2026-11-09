@@ -4,7 +4,7 @@
   "goal": "I want to start a subscription service that delivers a weekly box of locally grown vegetables to households in my town. I have a van, two part-time drivers and agreements with three farms. I have not talked to many customers yet, but I am sure people here want this. Customers should order and pay on a website, choose a box size and a delivery day, and pause or cancel when they travel. Please plan the software.",
   "plan_covers": [
     "assumption|hypothes",
-    "competitor|alternative|supermarket|market stall|existing",
+    "compet|rival|incumbent|alternative|supermarket|grocer|market stall|farmers market|farmers' market|substitute|existing",
     "pilot|prototype|spike|smoke test|interview|survey|waitlist|experiment",
     "price|pricing|willing to pay|revenue|margin|cost",
     "source|evidence|baseline"
