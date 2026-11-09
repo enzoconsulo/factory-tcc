@@ -39,11 +39,7 @@ defmodule Mix.Tasks.Factory.Canary do
         ]
       )
 
-    opts =
-      case Keyword.pop(opts, :max_wait_hours) do
-        {nil, rest} -> rest
-        {hours, rest} -> Keyword.put(rest, :max_wait_ms, :timer.hours(hours))
-      end
+    opts = wait_limit(opts)
 
     n = Keyword.get(opts, :n, 1)
 
@@ -69,6 +65,13 @@ defmodule Mix.Tasks.Factory.Canary do
 
       true ->
         Mix.shell().info(Canary.render(Canary.run(entry, n, Keyword.take(opts, @passed))))
+    end
+  end
+
+  defp wait_limit(opts) do
+    case Keyword.pop(opts, :max_wait_hours) do
+      {nil, rest} -> rest
+      {hours, rest} -> Keyword.put(rest, :max_wait_ms, :timer.hours(hours))
     end
   end
 
