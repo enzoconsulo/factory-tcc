@@ -134,12 +134,24 @@ defmodule Factory.Planner do
 
     case converse(message(request, range), project, opts, range) do
       {:ok, plan, responses} ->
+        notify_response(opts, responses)
         write(request, project, plan, run_opts(responses, model))
 
       {:error, error, responses} ->
         notify_invalid(opts, error, responses)
         {:error, error}
     end
+  end
+
+  # `on_response: fn raw_text -> ... end` (used by the canary's `--keep`) sees the RAW answer that
+  # produced the accepted plan.
+  defp notify_response(opts, responses) do
+    with fun when is_function(fun, 1) <- Keyword.get(opts, :on_response),
+         [_ | _] <- responses do
+      fun.(response_text(List.last(responses).blocks))
+    end
+
+    :ok
   end
 
   # `on_invalid: fn raw_text, error -> ... end` (used by the canary) sees the RAW answer of the

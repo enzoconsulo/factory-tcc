@@ -392,6 +392,34 @@ command: #{criterion["command"]}
     _ = File.write(fail_path(spec, opts), block, [:append])
   end
 
+  @doc false
+  # The `--keep` directory of one run (`<dir>/canary-keep/<id>/<arm>-<n>/`), shared with the planner arm.
+  def keep_path(spec, opts) do
+    id = spec["dir"] |> to_string() |> Path.basename()
+    dir = Keyword.get(opts, :invalid_dir, System.tmp_dir!())
+    Path.join([dir, "canary-keep", id, "#{opts[:arm] || "run"}-#{opts[:run]}"])
+  end
+
+  @doc false
+  # Appends the block of a failed check of the planner arm, in the format of the builder's.
+  def record_check_failure(spec, opts, text, command, detail) do
+    dir = Keyword.get(opts, :invalid_dir, System.tmp_dir!())
+    _ = File.mkdir_p(dir)
+
+    block =
+      "=== run #{opts[:run]} ===
+criterion: #{text}
+command: #{command}
+" <>
+        "exit code: 1
+--- output ---
+#{String.trim_trailing(detail)}
+
+"
+
+    File.write(fail_path(spec, opts), block, [:append])
+  end
+
   defp fail_path(spec, opts) do
     id = spec["dir"] |> to_string() |> Path.basename()
     dir = Keyword.get(opts, :invalid_dir, System.tmp_dir!())
@@ -434,9 +462,7 @@ command: #{criterion["command"]}
 
   # `--keep`: the final tree of the run, at `<dir>/canary-keep/<id>/<arm>-<n>/`.
   defp keep_tree(root, spec, opts) do
-    id = spec["dir"] |> to_string() |> Path.basename()
-    dir = Keyword.get(opts, :invalid_dir, System.tmp_dir!())
-    dest = Path.join([dir, "canary-keep", id, "#{opts[:arm] || "run"}-#{opts[:run]}"])
+    dest = keep_path(spec, opts)
     _ = File.rm_rf(dest)
     copy_tree(root, dest)
     IO.puts("canary: run tree kept at #{dest}")

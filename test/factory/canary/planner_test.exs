@@ -132,6 +132,56 @@ defmodule Factory.Canary.PlannerTest do
     assert body =~ "{not json"
   end
 
+  test "--keep stores plan.json and raw.txt of each run and failed checks go to canary-fail" do
+    dir = Path.expand("canary-keep-#{System.unique_integer([:positive])}", System.tmp_dir!())
+    on_exit(fn -> File.rm_rf(dir) end)
+    # no command at all: "executable command" and "concrete criteria" must fail with a reason
+    bad = Enum.map(1..8, &task_json(&1, command: nil))
+    {:ok, needle} = Fake.start(script: [plan_response(full_plan()), plan_response(bad)])
+
+    ExUnit.CaptureIO.capture_io(fn ->
+      Canary.run("node-core", 1,
+        dir: @dir,
+        needle: needle,
+        catalog: "priv/specialists",
+        invalid_dir: dir,
+        keep: true
+      )
+    end)
+
+    for arm <- ~w(with without) do
+      tree = Path.join([dir, "canary-keep", "planner-scheduling", "#{arm}-1"])
+      plan = tree |> Path.join("plan.json") |> File.read!() |> Jason.decode!()
+      assert length(plan["tasks"]) == 8
+      assert %{"areas" => [_ | _], "criteria" => [%{"command" => _} | _]} = hd(plan["tasks"])
+      assert File.read!(Path.join(tree, "raw.txt")) =~ "\"tasks\""
+    end
+
+    fails = File.read!(Path.join(dir, "canary-fail-planner-scheduling-without.txt"))
+    assert fails =~ "=== run 1 ==="
+    assert fails =~ "criterion: tasks carry an executable (allowlisted) command criterion"
+    assert fails =~ "0/8 tasks have an allowlisted command"
+
+    refute File.exists?(Path.join(dir, "canary-fail-planner-scheduling-with.txt")) and
+             File.read!(Path.join(dir, "canary-fail-planner-scheduling-with.txt")) =~
+               "executable"
+  end
+
+  test "without --keep the planner arm keeps nothing" do
+    dir = Path.expand("canary-nokeep-#{System.unique_integer([:positive])}", System.tmp_dir!())
+    on_exit(fn -> File.rm_rf(dir) end)
+    {:ok, needle} = Fake.start(script: [plan_response(full_plan()), plan_response(full_plan())])
+
+    Canary.run("node-core", 1,
+      dir: @dir,
+      needle: needle,
+      catalog: "priv/specialists",
+      invalid_dir: dir
+    )
+
+    refute File.exists?(Path.join(dir, "canary-keep"))
+  end
+
   test "a provider error (no answer at all) is dumped too, with the full reason" do
     dir = Path.expand("canary-dump-#{System.unique_integer([:positive])}", System.tmp_dir!())
     on_exit(fn -> File.rm_rf(dir) end)

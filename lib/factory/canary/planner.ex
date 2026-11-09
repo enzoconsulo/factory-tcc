@@ -25,6 +25,7 @@ defmodule Factory.Canary.Planner do
   nothing in the database (it does need the database, like any `Factory.Planner` call).
   """
 
+  alias Factory.Canary
   alias Factory.Canary.QuotaWait
   alias Factory.Criteria.Allowlist
   alias Factory.Planner
@@ -72,10 +73,15 @@ defmodule Factory.Canary.Planner do
                        spec["goal"],
                        project,
                        plan_opts ++
-                         [on_invalid: fn raw, _reason -> Process.put(@raw_key, raw) end]
+                         [
+                           on_invalid: fn raw, _reason -> Process.put(@raw_key, raw) end,
+                           on_response: fn raw -> Process.put(@raw_key, raw) end
+                         ]
                      ) do
                   {:ok, %{tasks: tasks}} ->
-                    {:planned, Repo.preload(tasks, [:areas, :criteria, :dependencies])}
+                    tasks = Repo.preload(tasks, [:areas, :criteria, :dependencies])
+                    keep_plan(spec, opts, tasks, Process.get(@raw_key))
+                    {:planned, tasks}
 
                   {:error, {:provider, {:quota, reopens_at}}} ->
                     Repo.rollback({:quota_wall, reopens_at})
@@ -91,10 +97,18 @@ defmodule Factory.Canary.Planner do
           )
         )
 
+      detailed =
+        checks_detailed(
+          tasks,
+          Map.get(spec, "plan_covers", []),
+          Map.get(spec, "plan_requires", [])
+        )
+
+      record_failures(spec, opts, detailed)
+
       %{
         outcome: outcome,
-        criteria:
-          checks(tasks, Map.get(spec, "plan_covers", []), Map.get(spec, "plan_requires", [])),
+        criteria: Enum.map(detailed, fn {text, passed?, _why} -> {text, passed?} end),
         requested: [],
         hinted: [],
         input_tokens: 0,
@@ -103,6 +117,52 @@ defmodule Factory.Canary.Planner do
       }
     after
       File.rm_rf(root)
+    end
+  end
+
+  # `--keep` (FAB-707.17): the plan of the run as JSON and the model's raw answer, next to the trees
+  # of the builder arm: `<dir>/canary-keep/<id>/<arm>-<n>/plan.json` and `raw.txt`.
+  defp keep_plan(spec, opts, tasks, raw) do
+    if opts[:keep] do
+      dest = Canary.keep_path(spec, opts)
+      _ = File.rm_rf(dest)
+      File.mkdir_p!(dest)
+      File.write!(Path.join(dest, "plan.json"), Jason.encode!(plan_json(tasks), pretty: true))
+      File.write!(Path.join(dest, "raw.txt"), raw || "")
+      IO.puts("canary: run plan kept at #{dest}")
+    end
+  end
+
+  @doc false
+  def plan_json(tasks) do
+    %{
+      "tasks" =>
+        Enum.map(tasks, fn t ->
+          %{
+            "id" => t.id,
+            "title" => t.title,
+            "goal" => t.goal,
+            "context" => t.context,
+            "areas" => Enum.map(t.areas, & &1.path),
+            "criteria" => Enum.map(t.criteria, &%{"text" => &1.text, "command" => &1.command}),
+            "dependencies" => Enum.map(t.dependencies, & &1.depends_on_id)
+          }
+        end)
+    }
+  end
+
+  # Each failed check goes to `canary-fail-<id>-<arm>.txt`, with the reason, like the builder's.
+  # A refused plan (no tasks) is explained by the `canary-invalid-*` dump, so only the first check
+  # is written for it, not nine copies of the same cause.
+  defp record_failures(spec, opts, detailed) do
+    for {text, false, why} <- detailed do
+      Canary.record_check_failure(
+        spec,
+        opts,
+        text,
+        "(deterministic check, Factory.Canary.Planner)",
+        why
+      )
     end
   end
 
@@ -132,20 +192,65 @@ defmodule Factory.Canary.Planner do
 
   @doc "The checks of a plan (list of persisted tasks, preloaded) as `{text, passed?}`; `[]` fails all."
   @spec checks([map()], [String.t()], [String.t()]) :: [{String.t(), boolean()}]
-  def checks(tasks, covers, requires \\ []) do
-    planned? = tasks != []
+  def checks(tasks, covers, requires \\ []),
+    do: tasks |> checks_detailed(covers, requires) |> Enum.map(fn {t, p, _} -> {t, p} end)
 
-    [
-      {"the planner returned a valid plan", planned?},
-      {"every task has areas", planned? and Enum.all?(tasks, &(&1.areas != []))},
+  @doc "`checks/3` with the reason each one failed: `{text, passed?, why}` (`why` is empty when it passed)."
+  @spec checks_detailed([map()], [String.t()], [String.t()]) ::
+          [{String.t(), boolean(), String.t()}]
+  def checks_detailed(tasks, covers, requires \\ []) do
+    planned? = tasks != []
+    n = length(tasks)
+
+    base = [
+      {"the planner returned a valid plan", planned?,
+       "no plan was accepted (see canary-invalid-*)"},
+      {"every task has areas", planned? and Enum.all?(tasks, &(&1.areas != [])),
+       "tasks without areas: #{titles(Enum.filter(tasks, &(&1.areas == [])))}"},
       {"tasks carry an executable (allowlisted) command criterion",
-       planned? and fraction(tasks, &executable?/1) >= @min_fraction},
-      {"task count within 1..12", length(tasks) in @range},
-      {"dependencies exist and have no cycle", planned? and graph_ok?(tasks)}
-    ] ++
-      Enum.map(covers, &{"plan covers: #{&1}", planned? and covers?(tasks, &1)}) ++
-      Enum.map(requires, &{require_text(&1), planned? and requirement?(&1, tasks)})
+       planned? and fraction(tasks, &executable?/1) >= @min_fraction,
+       "#{Enum.count(tasks, &executable?/1)}/#{n} tasks have an allowlisted command (need 80%); " <>
+         "without: #{titles(Enum.reject(tasks, &executable?/1))}"},
+      {"task count within 1..12", n in @range, "#{n} tasks"},
+      {"dependencies exist and have no cycle", planned? and graph_ok?(tasks),
+       "a dependency points at a missing task or the graph has a cycle"}
+    ]
+
+    covered =
+      Enum.map(covers, fn alt ->
+        {"plan covers: #{alt}", planned? and covers?(tasks, alt),
+         "none of [#{alt}] appears in the text of the plan"}
+      end)
+
+    required =
+      Enum.map(requires, fn req ->
+        {require_text(req), planned? and requirement?(req, tasks), require_why(req, tasks)}
+      end)
+
+    Enum.map(base ++ covered ++ required, fn
+      {text, true, _} -> {text, true, ""}
+      {text, false, why} -> {text, false, why}
+    end)
   end
+
+  defp titles(tasks), do: Enum.map_join(tasks, "; ", &"#{&1.id}: #{&1.title}")
+
+  defp require_why("concrete_criteria", tasks) do
+    ok =
+      Enum.filter(tasks, fn t -> Enum.any?(t.criteria, &(command_ok?(&1) and concrete?(&1))) end)
+
+    rest = tasks -- ok
+
+    "#{length(ok)}/#{length(tasks)} tasks have an allowlisted command criterion with concrete data (need 60%). " <>
+      "Without: " <>
+      Enum.map_join(rest, " | ", fn t ->
+        "#{t.id}: " <>
+          Enum.map_join(t.criteria, " ; ", &"[#{&1.text}] `#{&1.command}`")
+      end)
+  end
+
+  defp require_why(req, tasks),
+    do: "requirement #{req} not met by any of #{length(tasks)} tasks: #{titles(tasks)}"
 
   # What a generic planner tends to skip, switched on per canary by `"plan_requires"`.
   defp require_text("concrete_criteria"),
