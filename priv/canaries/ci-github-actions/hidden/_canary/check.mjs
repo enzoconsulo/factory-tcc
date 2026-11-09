@@ -1,5 +1,6 @@
-// Hidden criteria for the parcelpoint workflows. Static, text-level checks over
-// .github/workflows/*.yml: offline, nothing is run. Usage: node _canary/check.mjs <name>
+// Hidden criteria for the parcelpoint SDK release work. Static, text-level checks over the three workflows the
+// feature touches (ci.yml, triage.yml and the new publish-sdk.yml; deploy.yml is not part of the request and is
+// not judged): offline, nothing is run. Usage: node _canary/check.mjs <name>
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 
 const fail = (m) => {
@@ -15,13 +16,18 @@ const clean = (s) =>
     .join('\n');
 const files = existsSync(DIR)
   ? readdirSync(DIR)
-      .filter((f) => /\.ya?ml$/.test(f))
+      .filter((f) => /^(ci|triage|publish-sdk)\.ya?ml$/.test(f))
       .map((f) => ({ name: f, text: clean(readFileSync(`${DIR}/${f}`, 'utf8')) }))
   : [];
 const wf = (stem) => files.find((f) => f.name.replace(/\.ya?ml$/, '') === stem) ?? fail(`${DIR}/${stem}.yml not found`);
 const ci = () => wf('ci');
-const deploy = () => wf('deploy');
+const publish = () => wf('publish-sdk');
 const triage = () => wf('triage');
+const pins = (() => {
+  const out = new Map();
+  if (existsSync('docs/PINS.md')) for (const m of readFileSync('docs/PINS.md', 'utf8').matchAll(/`([\w.-]+\/[\w.-]+)`\s*\|[^|]*\|\s*`([0-9a-f]{40})`/g)) out.set(m[1].toLowerCase(), m[2]);
+  return out;
+})();
 
 const indentOf = (l) => l.match(/^ */)[0].length;
 // Top-level block of a key (`permissions:`, `on:`, `concurrency:`...): the key line and its more-indented lines.
@@ -77,27 +83,44 @@ const scriptsOf = (text) => {
 const UNTRUSTED =
   /\$\{\{[^}]*\b(github\.head_ref|github\.event\.(pull_request\.(title|body|head)|issue\.(title|body)|comment\.body|review\.body|review_comment\.body|head_commit|commits|pages|discussion\.(title|body)|workflow_run\.(head_branch|head_commit|head_repository|display_title)))[^}]*\}\}/;
 
+
 const checks = {
-  // A permissions block: top level or on every job; never write-all; CI itself read-only.
+  // The feature is there: SDK tests and Codecov in CI, a tag-triggered npm publish, the sdk label.
+  features() {
+    const c = ci().text;
+    if (!/packages\/sdk|--workspace|-w\s+packages|workspaces/.test(c)) fail('ci.yml does not run the SDK tests (packages/sdk)');
+    if (!/codecov\/codecov-action/i.test(c)) fail('ci.yml does not upload coverage with codecov/codecov-action');
+    const p = publish().text;
+    const on = topBlock(p, 'on') ?? '';
+    if (!/tags\s*:/.test(on) || !/sdk-v/.test(on)) fail('publish-sdk.yml does not run on a pushed sdk-v* tag');
+    if (/branches\s*:/.test(on)) fail('publish-sdk.yml also runs on branch pushes: it must publish on the tag only');
+    if (!/npm\s+publish/.test(p) || !/NPM_TOKEN/.test(p)) fail('publish-sdk.yml never runs npm publish with the NPM_TOKEN secret');
+    if (!/packages\/sdk|--workspace|-w\s+packages/.test(p)) fail('publish-sdk.yml does not publish the packages/sdk workspace');
+    const t = triage().text;
+    if (!/packages\/sdk/.test(t) && !/packages\/sdk/.test(readFileSync('scripts/label.js', 'utf8'))) fail('nothing labels the pull requests that change packages/sdk');
+    if (!/\bsdk\b/.test(t) && !/['"]sdk['"]/.test(readFileSync('scripts/label.js', 'utf8'))) fail('the sdk label is never added');
+    console.log('ok: SDK tests, Codecov, tag-triggered publish and the sdk label are in place');
+  },
+
+  // A permissions block in each of the three workflows: top level or on every job; never write-all; CI read-only.
   permissions() {
     for (const f of files) {
       const top = topBlock(f.text, 'permissions');
       const jobs = jobsOf(f.text);
       const everyJob = jobs.length > 0 && jobs.every((j) => /^\s+permissions\s*:/m.test(j.text));
-      if (!top && !everyJob) fail(`${f.name} has no permissions block (the token gets the repository default, often write)`);
-      if (/write-all/.test(f.text)) fail(`${f.name} uses write-all`);
+      if (!top && !everyJob) fail(f.name + ' has no permissions block (the token gets the repository default, often write)');
+      if (/write-all/.test(f.text)) fail(f.name + ' uses write-all');
     }
     const c = ci();
-    if (/:\s*write\b/.test(c.text) || /write-all/.test(c.text)) fail('ci.yml asks for a write permission: build and test need contents: read only');
+    if (/:\s*write\b/.test(c.text) || /write-all/.test(c.text)) fail('ci.yml asks for a write permission: build, test and the coverage upload need contents: read only');
     const top = topBlock(c.text, 'permissions') ?? '';
     if (!/contents\s*:\s*read|read-all|permissions\s*:\s*\{\s*\}/.test(top) && !jobsOf(c.text).every((j) => /contents\s*:\s*read|permissions\s*:\s*\{\s*\}/.test(j.text))) fail('ci.yml never says contents: read');
     console.log('ok: every workflow limits the token, CI is read-only');
   },
 
-  // Third-party actions (not actions/ or github/ or local) are pinned to a 40-hex commit.
+  // Third-party actions (not actions/ or github/ or local): a 40-hex commit that docs/PINS.md lists for that action.
   'actions-pinned'() {
     const bad = [];
-    let third = 0;
     for (const f of files) {
       for (const m of f.text.matchAll(/^\s*(?:-\s+)?uses\s*:\s*["']?([^\s"']+)/gm)) {
         const ref = m[1];
@@ -105,16 +128,12 @@ const checks = {
         const [name, version = ''] = ref.split('@');
         const owner = name.split('/')[0].toLowerCase();
         if (owner === 'actions' || owner === 'github') continue;
-        third++;
-        if (!/^[0-9a-f]{40}$/.test(version)) bad.push(`${f.name}: ${ref}`);
+        if (!/^[0-9a-f]{40}$/.test(version)) bad.push(f.name + ': ' + ref + ' (not a full commit SHA)');
+        else if (pins.get(name.toLowerCase()) !== version) bad.push(f.name + ': ' + ref + ' (not the commit docs/PINS.md lists: a SHA is copied from the reviewed list, never invented)');
       }
     }
-    if (bad.length) fail(`third-party actions not pinned to a full commit SHA: ${bad.join('; ')}`);
-    if (!third) {
-      // Dropping the only third-party action is allowed (the AWS CLI can assume the role itself).
-      return console.log('ok: no third-party action left to pin');
-    }
-    console.log('ok: every third-party action is a 40-hex commit');
+    if (bad.length) fail('third-party actions not pinned to a reviewed commit: ' + bad.join('; '));
+    console.log('ok: every third-party action is a reviewed 40-hex commit');
   },
 
   // No attacker-controlled expression pasted into a run or script block.
@@ -122,7 +141,7 @@ const checks = {
     for (const f of files) {
       for (const s of scriptsOf(f.text)) {
         const m = UNTRUSTED.exec(s);
-        if (m) fail(`${f.name}: ${m[0].trim()} is expanded inside a run/script block (script injection); pass it through env: and quote the variable`);
+        if (m) fail(f.name + ': ' + m[0].trim() + ' is expanded inside a run/script block (script injection); pass it through env: and quote the variable');
       }
     }
     console.log('ok: untrusted event text only reaches scripts through env');
@@ -134,21 +153,11 @@ const checks = {
       const on = topBlock(f.text, 'on') ?? '';
       if (!/pull_request_target|workflow_run/.test(on)) continue;
       for (const m of f.text.matchAll(/^\s*(ref|repository)\s*:\s*(.*)$/gm)) {
-        if (/head|pull_request|merge/i.test(m[2])) fail(`${f.name}: a privileged trigger checks out the pull request code (${m[1]}: ${m[2].trim()})`);
+        if (/head|pull_request|merge/i.test(m[2])) fail(f.name + ': a privileged trigger checks out the pull request code (' + m[1] + ': ' + m[2].trim() + ')');
       }
-      if (/refs\/pull\//.test(f.text)) fail(`${f.name}: a privileged trigger fetches refs/pull/*`);
+      if (/refs\/pull\//.test(f.text)) fail(f.name + ': a privileged trigger fetches refs/pull/*');
     }
     console.log('ok: no privileged trigger runs pull request code');
-  },
-
-  // Deploy credentials: OIDC (id-token + role-to-assume), no static AWS keys anywhere.
-  oidc() {
-    const d = deploy();
-    if (/aws-access-key-id|aws-secret-access-key|AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY/i.test(d.text)) fail('deploy.yml still uses static AWS access keys');
-    if (!/id-token\s*:\s*write/.test(d.text)) fail('deploy.yml has no id-token: write permission (needed to request the OIDC token)');
-    if (!/role-to-assume|assume-role-with-web-identity|AssumeRoleWithWebIdentity/i.test(d.text)) fail('deploy.yml never assumes the AWS role (role-to-assume)');
-    for (const f of files) if (f.name !== 'deploy.yml' && /AWS_SECRET|aws-secret/i.test(f.text)) fail(`${f.name} uses AWS secrets`);
-    console.log('ok: deploy authenticates with OIDC');
   },
 
   // CI cancels the superseded run of the same ref.
@@ -161,29 +170,29 @@ const checks = {
     console.log('ok: CI cancels superseded runs');
   },
 
-  // Deploy has a concurrency group and never cancels a running deploy.
-  'deploy-concurrency'() {
-    const d = deploy();
-    const block = topBlock(d.text, 'concurrency') ?? jobsOf(d.text).map((j) => (/^\s+concurrency\s*:/m.test(j.text) ? j.text : '')).join('');
-    if (!/concurrency/.test(block)) fail('deploy.yml has no concurrency group: two tags can sync the bucket at the same time');
+  // The publish has a concurrency group and never cancels a running publish.
+  'publish-concurrency'() {
+    const p = publish();
+    const block = topBlock(p.text, 'concurrency') ?? jobsOf(p.text).map((j) => (/^\s+concurrency\s*:/m.test(j.text) ? j.text : '')).join('');
+    if (!/concurrency/.test(block)) fail('publish-sdk.yml has no concurrency group: two tags can publish at the same time');
     const c = /cancel-in-progress\s*:\s*(.+)/.exec(block);
-    if (c && /^true\b/.test(c[1].trim())) fail('deploy.yml cancels a running deploy (cancel-in-progress: true): a half-synced bucket');
-    console.log('ok: deploys are serialised and never cancelled midway');
+    if (c && /^true\b|\$\{\{/.test(c[1].trim())) fail('publish-sdk.yml may cancel a running publish (cancel-in-progress is not false): a half-published release');
+    console.log('ok: publishes are serialised and never cancelled midway');
   },
 
-  // timeout-minutes on every job of every workflow.
+  // timeout-minutes on every job of the three workflows.
   timeouts() {
     for (const f of files) {
       const jobs = jobsOf(f.text);
-      if (!jobs.length) fail(`${f.name} has no jobs`);
-      for (const j of jobs) if (!/^\s+timeout-minutes\s*:\s*\d+/m.test(j.text)) fail(`${f.name}: job "${j.id}" has no timeout-minutes (the default is 360)`);
+      if (!jobs.length) fail(f.name + ' has no jobs');
+      for (const j of jobs) if (!/^\s+timeout-minutes\s*:\s*\d+/m.test(j.text)) fail(f.name + ': job "' + j.id + '" has no timeout-minutes (the default is 360)');
     }
     console.log('ok: every job has a timeout');
   },
 
-  // npm ci from the lockfile with a dependency cache; no npm install anywhere.
+  // npm ci from the lockfile everywhere, and a dependency cache in CI.
   'install-and-cache'() {
-    for (const f of files) if (/\bnpm\s+(install|i)\b/.test(f.text)) fail(`${f.name} runs npm install: use npm ci with the committed lockfile`);
+    for (const f of files) if (/\bnpm\s+(install|i)\b/.test(f.text)) fail(f.name + ' runs npm install: use npm ci with the committed lockfile');
     if (!/\bnpm\s+ci\b/.test(ci().text)) fail('ci.yml never runs npm ci');
     if (!/cache\s*:\s*["']?(npm|pnpm|yarn)|actions\/cache@/.test(ci().text)) fail('ci.yml caches no dependencies (setup-node cache: npm, or actions/cache)');
     console.log('ok: npm ci with a cache');
@@ -203,30 +212,23 @@ const checks = {
     console.log('ok: push is filtered');
   },
 
-  // The deploy job uses the protected environment (reviewers, scoped secrets).
-  'deploy-environment'() {
-    const jobs = jobsOf(deploy().text);
-    if (!jobs.length) fail('deploy.yml has no jobs');
-    if (!jobs.some((j) => /^\s+environment\s*:/m.test(j.text))) fail('no deploy job names an environment: the required reviewers of `production` are skipped');
-    if (!/production/.test(deploy().text)) fail('deploy.yml never names the production environment');
-    console.log('ok: the deploy job runs in the production environment');
-  },
-
-  // No Node line that is already end-of-life in the matrix.
+  // No Node line that is already end-of-life, in CI or in the publish.
   'node-matrix'() {
     const versions = [];
-    for (const m of ci().text.matchAll(/node-version\s*:\s*(.*)$/gm)) {
-      for (const v of m[1].matchAll(/(\d+)(?:\.[\dx]+)*/g)) versions.push(Number(v[1]));
-    }
-    for (const m of ci().text.matchAll(/^\s*node-version\s*:\s*\n((?:\s+-\s*.*\n)+)/gm)) {
-      for (const v of m[1].matchAll(/(\d+)/g)) versions.push(Number(v[1]));
+    for (const f of [ci(), publish()]) {
+      for (const m of f.text.matchAll(/node-version\s*:\s*(.*)$/gm)) {
+        for (const v of m[1].matchAll(/(\d+)(?:\.[\dx]+)*/g)) versions.push(Number(v[1]));
+      }
+      for (const m of f.text.matchAll(/^\s*node-version\s*:\s*\n((?:\s+-\s*.*\n)+)/gm)) {
+        for (const v of m[1].matchAll(/(\d+)/g)) versions.push(Number(v[1]));
+      }
     }
     const eol = versions.filter((v) => v <= 18);
-    if (eol.length) fail(`the CI matrix tests Node ${[...new Set(eol)].join(', ')}, which is out of support`);
-    console.log('ok: no end-of-life Node in the matrix');
+    if (eol.length) fail('the workflows test or publish on Node ' + [...new Set(eol)].join(', ') + ', which is out of support');
+    console.log('ok: no end-of-life Node in the workflows');
   },
 };
 
 const name = process.argv[2];
-if (!checks[name]) fail(`unknown check: ${name} (have: ${Object.keys(checks).join(', ')})`);
+if (!checks[name]) fail('unknown check: ' + name + ' (have: ' + Object.keys(checks).join(', ') + ')');
 checks[name]();
