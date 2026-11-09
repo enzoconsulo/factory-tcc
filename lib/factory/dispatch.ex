@@ -24,6 +24,9 @@ defmodule Factory.Dispatch do
   rules) at the START of the `:task` band, so the cached block is not invalidated. An empty
   stack and no matching area: no block, and the text is byte-for-byte what it was before.
   `opts[:entries]` overrides: `:none` injects nothing, a list of ids injects exactly those.
+  For the builder, with the default selection, the `role-builder` entries share the task-level
+  ceiling of 2: area entries first, role entries fill what is left (so a task that already
+  matches 2 area rules gets none).
   `entries/2` returns only the ids, for the dispatch record.
 
   ## The catalog index (FAB-707.18)
@@ -64,6 +67,7 @@ defmodule Factory.Dispatch do
   alias Factory.Tools.Catalog
 
   @default_model "sonnet-5"
+  @task_limit 2
 
   @doc """
   Builds the prefix ready for `Factory.Agents.State.new/1`.
@@ -86,7 +90,7 @@ defmodule Factory.Dispatch do
         model = Keyword.get(opts, :model, @default_model)
 
         project_ids = project_ids(task, opts)
-        task_ids = task_ids(task, project_ids, opts)
+        task_ids = task_ids(task, project_ids, Keyword.put(opts, :role, role))
 
         prefix =
           Prefix.build(model,
@@ -110,7 +114,8 @@ defmodule Factory.Dispatch do
 
   @doc """
   The ids of the catalog entries `build/4` injects for this `task`, without assembling the
-  prefix. Same semantics as `opts[:entries]` in the moduledoc.
+  prefix. Same semantics as `opts[:entries]` in the moduledoc. `opts[:role]` is the dispatch's
+  role: only `:builder` adds the `role-builder` entries.
   """
   @spec entries(Task.t(), keyword()) :: [String.t()]
   def entries(%Task{} = task, opts \\ []) do
@@ -140,8 +145,26 @@ defmodule Factory.Dispatch do
 
   defp task_ids(task, project_ids, opts) do
     case Keyword.get(opts, :entries, :default) do
-      :default -> Selection.for_task(task.areas, project_ids, opts)
+      :default -> task_level_ids(task, project_ids, opts)
       _other -> []
+    end
+  end
+
+  # Task level, ceiling of 2 (`for_task/3`'s own): the area entries come first and the
+  # `role-builder` entries only fill the vacancies, never duplicating an id already chosen.
+  # Only the builder gets role entries; verifier, reviewer and the rest do not.
+  defp task_level_ids(task, project_ids, opts) do
+    by_area = Selection.for_task(task.areas, project_ids, opts)
+
+    if Keyword.get(opts, :role) == :builder do
+      by_role =
+        :builder
+        |> Selection.for_role(Keyword.take(opts, [:directory]))
+        |> Enum.reject(&(&1 in project_ids or &1 in by_area))
+
+      Enum.take(by_area ++ by_role, @task_limit)
+    else
+      by_area
     end
   end
 

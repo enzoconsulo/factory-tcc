@@ -505,7 +505,10 @@ defmodule Factory.Queue.Worker do
         task.areas,
         collector,
         catalog_log: catalog_log,
-        hints: %{injected: Dispatch.entries(task, gap: :none), stack: task.project.stack || []}
+        hints: %{
+          injected: Dispatch.entries(task, gap: :none, role: role),
+          stack: task.project.stack || []
+        }
       )
 
     tools
@@ -582,7 +585,7 @@ defmodule Factory.Queue.Worker do
         model: plan.model,
         turns: summary.turns,
         outcome: outcome,
-        injected_entries: Dispatch.entries(task),
+        injected_entries: Dispatch.entries(task, role: role),
         requested_entries: Map.get(summary, :requested_entries, []),
         started_at: started_at,
         finished_at: DateTime.utc_now()
