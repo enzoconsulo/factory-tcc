@@ -55,6 +55,11 @@ config :factory, :security_audit, enabled: true
 # every run of those arms, against 0 of 11 with the plain index. See `Factory.Catalog.Levers`.
 config :factory, :catalog_levers, [:l1, :l2, :l3]
 
+# Which catalog entries a dispatch injects when the caller passes no `opts[:entries]`:
+# `:default` (stack + area + role) or `:none` (nothing, no gap registered). The A/B experiment
+# (FAB-707.17) flips it to `:none` for its OFF arm.
+config :factory, :dispatch_entries, :default
+
 # Which `role-planner` catalog entries each planner phase receives (`Selection.for_role/2`, at
 # most 2, in this order; ids not in the catalog are skipped). `:plan` = `Planner.plan/3`,
 # `:replan` = `Planner.replan/3`. FAB-407.4 will add `:conception` with "market-feasibility"

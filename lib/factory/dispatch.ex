@@ -24,6 +24,8 @@ defmodule Factory.Dispatch do
   rules) at the START of the `:task` band, so the cached block is not invalidated. An empty
   stack and no matching area: no block, and the text is byte-for-byte what it was before.
   `opts[:entries]` overrides: `:none` injects nothing, a list of ids injects exactly those.
+  Without the option, `config :factory, :dispatch_entries` decides (`:default`, or `:none`
+  to run a whole project without the catalog: the OFF arm of the FAB-707.17 experiment).
   For the builder, with the default selection, the `role-builder` entries share the task-level
   ceiling of 2: area entries first, role entries fill what is left (so a task that already
   matches 2 area rules gets none).
@@ -123,8 +125,16 @@ defmodule Factory.Dispatch do
     project_ids ++ task_ids(task, project_ids, opts)
   end
 
+  # `opts[:entries]` wins; without it the `:dispatch_entries` config decides (default `:default`).
+  # The experiment arms (FAB-707.17) set it to `:none` to run a project without the catalog.
+  defp entries_mode(opts) do
+    Keyword.get_lazy(opts, :entries, fn ->
+      Application.get_env(:factory, :dispatch_entries, :default)
+    end)
+  end
+
   defp project_ids(task, opts) do
-    case Keyword.get(opts, :entries, :default) do
+    case entries_mode(opts) do
       :none ->
         []
 
@@ -144,7 +154,7 @@ defmodule Factory.Dispatch do
   end
 
   defp task_ids(task, project_ids, opts) do
-    case Keyword.get(opts, :entries, :default) do
+    case entries_mode(opts) do
       :default -> task_level_ids(task, project_ids, opts)
       _other -> []
     end
