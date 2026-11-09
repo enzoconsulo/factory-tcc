@@ -137,7 +137,12 @@ defmodule Factory.Security.AuditTest do
     # sometimes with several fences. The old single greedy fence regex read none of these.
     for {label, blocks} <- [
           {"prose with braces, then an unfenced answer",
-           [%{type: :text, text: ~s(Checking {the handler}. Final answer: {"findings": []} done.)}]},
+           [
+             %{
+               type: :text,
+               text: ~s(Checking {the handler}. Final answer: {"findings": []} done.)
+             }
+           ]},
           {"narration block, then the fenced answer",
            [
              %{type: :text, text: "Let me open the code.
