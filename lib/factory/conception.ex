@@ -52,10 +52,12 @@ defmodule Factory.Conception do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Factory.Catalog.Selection
   alias Factory.Conception.Capture
   alias Factory.Conception.Roadmap
   alias Factory.Conception.Step
   alias Factory.Cost.Pricing
+  alias Factory.Dispatch, as: PromptDispatch
   alias Factory.Projects.Project
   alias Factory.Provider
   alias Factory.Provider.Block
@@ -587,7 +589,22 @@ defmodule Factory.Conception do
         "\n\n"
       )
 
-    doctrine_prefix() ++ [%Block{text: context, cache_breakpoint: true}]
+    doctrine_prefix() ++ knowledge_blocks(ctx) ++ [%Block{text: context, cache_breakpoint: true}]
+  end
+
+  # The `:conception` entries of `config :factory, :planner_entries` (market-feasibility,
+  # user-personas), through the same `Selection.for_role/2` + `knowledge_block/2` the planner
+  # uses for `:plan`/`:replan`. Only C and D get them (A, B and F build their own prefix).
+  # `opts[:planner_entries]` overrides the config, for tests.
+  defp knowledge_blocks(ctx) do
+    role_opts = [phase: :conception] ++ Keyword.take(ctx.opts, [:planner_entries, :directory])
+
+    ids = Selection.for_role(:planner, role_opts)
+
+    case PromptDispatch.knowledge_block(ids, Keyword.take(ctx.opts, [:directory])) do
+      nil -> []
+      block -> [%Block{text: block, cache_breakpoint: false}]
+    end
   end
 
   defp chat(ctx, config, role, prefix, text, vocabulary \\ nil) do

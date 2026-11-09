@@ -62,13 +62,13 @@ config :factory, :dispatch_entries, :default
 
 # Which `role-planner` catalog entries each planner phase receives (`Selection.for_role/2`, at
 # most 2, in this order; ids not in the catalog are skipped). `:plan` = `Planner.plan/3`,
-# `:replan` = `Planner.replan/3`. FAB-407.4 will add `:conception` with "market-feasibility"
-# and "user-personas": the `market-feasibility` entry (assumptions-risk merged into it) is
-# already in the catalog with the `role-planner` label, measured by the canary's planner arm
-# (`entries: ["market-feasibility"]` injects it with no phase map), and waits here for Q11.
+# `:replan` = `Planner.replan/3`, `:conception` = steps C and D of `Factory.Conception`
+# (FAB-407.4; "market-feasibility" has assumptions-risk merged into it, measured by the canary's
+# planner arm).
 config :factory, :planner_entries, %{
   plan: ["product-capability", "requirements-stories"],
-  replan: ["requirements-stories", "user-personas"]
+  replan: ["requirements-stories", "user-personas"],
+  conception: ["market-feasibility", "user-personas"]
 }
 
 # Concrete model per role and ladder tier (`Factory.Rework.Ladder` says only base/reinforced).

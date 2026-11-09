@@ -258,6 +258,27 @@ defmodule Factory.ConceptionTest do
     end
   end
 
+  describe "catalog entries (FAB-407.4)" do
+    test "C and D carry market-feasibility and user-personas in one shared prefix; A, B, F do not",
+         %{root: root, name: name} do
+      needle = script(full_script())
+      {:ok, _} = conceive(name, root, needle)
+
+      [a, _b1, _b2, _b3, c, d, f] = Fake.seen(needle)
+      text = fn request -> Enum.map_join(request.prefix, "\n", & &1.text) end
+
+      for id <- ["market-feasibility", "user-personas"] do
+        body = Factory.Catalog.get(id).body
+        assert text.(c) =~ body
+        assert text.(d) =~ body
+        refute text.(a) =~ body
+        refute text.(f) =~ body
+      end
+
+      assert c.prefix == d.prefix
+    end
+  end
+
   describe "web access" do
     test "only the research requests carry the web tools, translated by the CLI adapter", %{
       root: root,
