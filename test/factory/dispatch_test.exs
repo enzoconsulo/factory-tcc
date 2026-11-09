@@ -341,9 +341,20 @@ defmodule Factory.DispatchTest do
     test "no stack and no matching area: no block and no entries", %{project: project} do
       task = project |> task!() |> reload()
 
-      assert {:ok, prefix} = build!(task, :builder, "role")
+      assert {:ok, prefix} = build!(task, :verifier, "role")
       refute prefix.text =~ "<knowledge>"
+      assert Dispatch.entries(task, role: :verifier) == []
       assert Dispatch.entries(task) == []
+    end
+
+    test "no stack and no matching area: the builder gets only its role entries", %{
+      project: project
+    } do
+      task = project |> task!() |> reload()
+
+      assert {:ok, prefix} = build!(task, :builder, "role")
+      assert prefix.text =~ ~s(<entry id="legacy-change-safety">)
+      assert Dispatch.entries(task, role: :builder) == ["legacy-change-safety"]
     end
 
     test "opts[:entries] overrides: :none injects nothing, a list injects exactly those", %{

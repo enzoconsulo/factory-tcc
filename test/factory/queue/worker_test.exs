@@ -566,7 +566,7 @@ defmodule Factory.Queue.WorkerTest do
 
       assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
       assert dispatch = Repo.get_by(Dispatch, cycle_id: cycle.id)
-      assert dispatch.injected_entries == ["elixir-phoenix"]
+      assert dispatch.injected_entries == ["elixir-phoenix", "legacy-change-safety"]
     end
 
     test "a finished dispatch records apart the entries the AGENT asked for", %{project: project} do
@@ -593,7 +593,8 @@ defmodule Factory.Queue.WorkerTest do
       assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
       assert dispatch = Repo.get_by(Dispatch, cycle_id: cycle.id)
       assert dispatch.requested_entries == ["node-core"]
-      assert dispatch.injected_entries == []
+      # Nothing matches by stack or area; the builder still gets its `role-builder` entry.
+      assert dispatch.injected_entries == ["legacy-change-safety"]
     end
 
     test "wires the REAL tools: a 'write' request really writes to disk",
