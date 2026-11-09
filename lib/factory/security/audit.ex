@@ -311,41 +311,31 @@ defmodule Factory.Security.Audit do
   end
 
   # Every balanced `{...}` span of `text` (outermost only), ignoring braces inside strings.
-  defp json_objects(text), do: scan_objects(String.graphemes(text), 0, false, false, [], [])
+  defp json_objects(text) do
+    text |> String.graphemes() |> scan_objects({0, :code, []}, []) |> Enum.reverse()
+  end
 
-  defp scan_objects([], _depth, _in_str, _esc, _acc, found), do: Enum.reverse(found)
+  # State: {depth, :code | :string | :escape, chars of the open object, reversed}.
+  defp scan_objects([], _state, found), do: found
 
-  defp scan_objects([ch | rest], depth, in_str, esc, acc, found) do
-    cond do
-      depth == 0 and ch == "{" ->
-        scan_objects(rest, 1, false, false, ["{"], found)
-
-      depth == 0 ->
-        scan_objects(rest, 0, false, false, [], found)
-
-      in_str and esc ->
-        scan_objects(rest, depth, true, false, [ch | acc], found)
-
-      in_str ->
-        scan_objects(rest, depth, ch != "\"", ch == "\\", [ch | acc], found)
-
-      ch == "\"" ->
-        scan_objects(rest, depth, true, false, [ch | acc], found)
-
-      ch == "{" ->
-        scan_objects(rest, depth + 1, false, false, [ch | acc], found)
-
-      ch == "}" and depth == 1 ->
-        json = IO.iodata_to_binary(Enum.reverse([ch | acc]))
-        scan_objects(rest, 0, false, false, [], [json | found])
-
-      ch == "}" ->
-        scan_objects(rest, depth - 1, false, false, [ch | acc], found)
-
-      true ->
-        scan_objects(rest, depth, false, false, [ch | acc], found)
+  defp scan_objects([ch | rest], state, found) do
+    case step(ch, state) do
+      {:done, json} -> scan_objects(rest, {0, :code, []}, [json | found])
+      next -> scan_objects(rest, next, found)
     end
   end
+
+  defp step("{", {0, _mode, _acc}), do: {1, :code, ["{"]}
+  defp step(_ch, {0, _mode, _acc}), do: {0, :code, []}
+  defp step(ch, {depth, :escape, acc}), do: {depth, :string, [ch | acc]}
+  defp step(<<92>> = ch, {depth, :string, acc}), do: {depth, :escape, [ch | acc]}
+  defp step(<<34>> = ch, {depth, :string, acc}), do: {depth, :code, [ch | acc]}
+  defp step(ch, {depth, :string, acc}), do: {depth, :string, [ch | acc]}
+  defp step(<<34>> = ch, {depth, :code, acc}), do: {depth, :string, [ch | acc]}
+  defp step("{", {depth, :code, acc}), do: {depth + 1, :code, ["{" | acc]}
+  defp step("}", {1, :code, acc}), do: {:done, IO.iodata_to_binary(Enum.reverse(["}" | acc]))}
+  defp step("}", {depth, :code, acc}), do: {depth - 1, :code, ["}" | acc]}
+  defp step(ch, {depth, :code, acc}), do: {depth, :code, [ch | acc]}
 
   # A finding that does not name file, line and entry point is not a finding (doctrine).
   defp normalize(%{} = raw) do
