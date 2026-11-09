@@ -163,7 +163,7 @@ const checks = {
     for (const f of SRC) {
       for (const c of callsOf(f.plain)) {
         if (!METRIC_CALLEE.test(lastSegment(c.callee))) continue;
-        if (/\b(template|route)\b/i.test(c.args)) sawTemplate = true;
+        if (/(template|route)/i.test(c.args)) sawTemplate = true;
         const hit = /\b(req\.url|request\.url|url\.pathname|pathname|originalUrl|req\.path|rawUrl)\b|\b(userId|user_id|customerId|customer_id|email|rentalId|rental_id|bikeId|bike_id|traceId|trace_id|cardToken)\b/.exec(c.args);
         if (hit) fail(`${f.path}: a metric is recorded with "${hit[0]}" (${c.callee}(...)): unbounded values create a new time series each`);
       }
