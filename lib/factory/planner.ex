@@ -732,7 +732,9 @@ defmodule Factory.Planner do
     level =
       cond do
         command != nil -> :executed
-        criterion["level"] in @valid_levels -> String.to_existing_atom(criterion["level"])
+        # `String.to_existing_atom/1` failed in a fresh `mix run` when `Criterion` (where the
+        # `:judged` atom lives) was not loaded yet; the whitelist keeps the conversion bounded.
+        criterion["level"] in @valid_levels -> String.to_atom(criterion["level"])
         true -> :inspected
       end
 

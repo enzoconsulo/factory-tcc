@@ -43,7 +43,7 @@ defmodule Factory.Projects.Clone do
       from c in Cycle,
         join: t in Task,
         on: t.id == c.task_id,
-        where: t.project_id == ^project.id
+        where: t.project_id == ^project.id and c.role != "plan"
     )
   end
 

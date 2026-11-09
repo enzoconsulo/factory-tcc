@@ -142,6 +142,16 @@ defmodule Factory.Projects.CloneTest do
     assert Repo.aggregate(Project, :count) == 1
   end
 
+  test "the planner's cost cycle (role plan) does not block the clone", %{
+    project: project,
+    base: base,
+    t1: t1
+  } do
+    %Cycle{} |> Cycle.changeset(%{task_id: t1.id, number: 1, role: "plan"}) |> Repo.insert!()
+
+    assert {:ok, _clone} = Clone.clone_plan(project, name(), Path.join(base, "copy"))
+  end
+
   test "a failure rolls back the rows and leaves no folder", %{project: project, base: base} do
     taken = %Project{} |> Project.changeset(%{name: "taken", path: "/x"}) |> Repo.insert!()
     new_path = Path.join(base, "copy")
