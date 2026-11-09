@@ -72,6 +72,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Agents.Tools, as: AgentTools
   alias Factory.Autopilot.History
   alias Factory.Catalog.Levers
+  alias Factory.Conception.Phases
   alias Factory.Cost.Usage, as: CostUsage
   alias Factory.Criteria
   alias Factory.Criteria.Suite
@@ -619,7 +620,7 @@ defmodule Factory.Queue.Worker do
         emit_stop(task, summary.outcome, summary)
 
       {:ok, _} ->
-        if to == :done, do: after_done(task)
+        _ = if to == :done, do: after_done(task)
         emit_stop(task, summary.outcome, summary)
 
       {:error, reason} ->
@@ -681,11 +682,14 @@ defmodule Factory.Queue.Worker do
         {:ok, _new_jobs} -> :ok
         :disabled -> :ok
       end
+
+      _ = Phases.maybe_enqueue(task)
+      :ok
     rescue
       exception ->
         Logger.warning(
-          "queue: task #{task.id} completed, but enqueuing the phase audit failed: " <>
-            Exception.message(exception)
+          "queue: task #{task.id} completed, but enqueuing the phase audit or the roadmap " <>
+            "failed: " <> Exception.message(exception)
         )
     end
   end
@@ -981,7 +985,9 @@ defmodule Factory.Queue.Worker do
   # Never raises: a crash in the planner must end as a block with a motive, not as a task
   # left half-way.
   defp replan(task, reason, planner_opts) do
-    Planner.replan(task, reason, planner_opts)
+    result = Planner.replan(task, reason, planner_opts)
+    _ = if match?({:ok, _}, result), do: Phases.maybe_enqueue_reassess(task.project_id)
+    result
   rescue
     exception -> {:error, {:crashed, Exception.message(exception)}}
   end

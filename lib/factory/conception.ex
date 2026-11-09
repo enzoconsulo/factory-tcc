@@ -54,6 +54,7 @@ defmodule Factory.Conception do
 
   alias Factory.Catalog.Selection
   alias Factory.Conception.Capture
+  alias Factory.Conception.Phases
   alias Factory.Conception.Roadmap
   alias Factory.Conception.Step
   alias Factory.Cost.Pricing
@@ -158,10 +159,14 @@ defmodule Factory.Conception do
     case Repo.get!(Project, project.id) do
       %Project{conception_state: "awaiting_approval"} = fresh ->
         with {:ok, tile} <- choose_tile(fresh, Keyword.get(opts, :tile)),
-             :ok <- write_approval(fresh, tile) do
-          fresh
-          |> Project.changeset(%{conception_state: "approved", conception_tile: tile})
-          |> Repo.update()
+             :ok <- write_approval(fresh, tile),
+             {:ok, approved} <-
+               fresh
+               |> Project.changeset(%{conception_state: "approved", conception_tile: tile})
+               |> Repo.update() do
+          # The actuator of the roadmap (FAB-407.5): approving releases the planner of phase 1.
+          _ = Phases.enqueue_first(approved, Keyword.take(opts, [:oban]))
+          {:ok, approved}
         end
 
       %Project{conception_state: state} ->
@@ -281,6 +286,7 @@ defmodule Factory.Conception do
   end
 
   defp guard(%Project{conception_state: "approved"}), do: {:error, :already_approved}
+  defp guard(%Project{conception_state: "delivery_ready"}), do: {:error, :already_approved}
 
   defp guard(%Project{id: id, name: name}) do
     if Repo.exists?(from(t in Task, where: t.project_id == ^id)),

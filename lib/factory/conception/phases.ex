@@ -1,0 +1,563 @@
+defmodule Factory.Conception.Phases do
+  @moduledoc """
+  The roadmap comes alive (FAB-407.5): the conception wrote `roadmap.json`, and this module is
+  the ACTUATOR that turns it into tasks, one phase at a time.
+
+  ## What fires what
+
+    * `Factory.Conception.approve/2` -> `enqueue_first/2`: the planner of phase 1 runs right
+      after the human approval.
+    * a task reaching `done` -> `maybe_enqueue/2` (called by `Factory.Queue.Worker` next to the
+      security audit): when that closes a phase (`Factory.Security.Audit.closed_phases/1`, the
+      SAME sensor), a job unique per `{project_id, phase_id}` is enqueued.
+    * that job (`Factory.Conception.Phases.Worker`) calls `close_phase/3`: it runs the milestone
+      of the roadmap entry (`milestone.command`, through `Factory.Criteria`); an approved
+      milestone marks the phase done and plans the NEXT phase of the roadmap, once; a failed one
+      only counts a failure and plans nothing.
+
+  ## The planner of a phase
+
+  `plan_phase/3` calls `Factory.Planner.plan/3` with a request made of the roadmap entry, the
+  approval (`APPROVAL.md`, the chosen tile), the project map (`MAPA.md`), the decisions, the
+  promoted lessons and what changed since the conception (finished tasks and phases). The model
+  comes from `config :factory, :phase_planner` (`first:` for the first phase, `rest:` for the
+  others). It asks the plan to declare ONE `phases` entry whose `version` is the roadmap id, so
+  `Factory.Security.Audit` and this module read the same phase.
+
+  ## The living roadmap
+
+  A phase with 2 replanned tasks or 2 failed milestones calls `reassess/4`: a critic (model
+  `config :factory, :phase_planner, critic:`) rewrites ONLY the phases not yet planned
+  (completed and in-progress phases are copied verbatim, then the whole roadmap is validated
+  again by `Factory.Conception.Roadmap`). If the critic says the scope changed, the human is
+  called: `scope_review` is set to `"pending"`, an event is emitted and nothing is planned until
+  `confirm_scope/1`.
+
+  ## The end
+
+  When the last phase of the roadmap is closed with an approved milestone no planner runs: the
+  project gets `conception_state: "delivery_ready"`, `delivery: "ready"` in the state file and
+  the `[:factory, :roadmap, :delivery_ready]` event. The delivery package (FAB-407.6) consumes it.
+
+  State lives in `<project>/_management/conception/roadmap-state.json`.
+  """
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Factory.Conception
+  alias Factory.Conception.Phases.Worker
+  alias Factory.Conception.Roadmap
+  alias Factory.Criteria
+  alias Factory.Events
+  alias Factory.JsonAnswer
+  alias Factory.Planner
+  alias Factory.Projects.Phase
+  alias Factory.Projects.Project
+  alias Factory.Provider
+  alias Factory.Provider.Block
+  alias Factory.Provider.Request
+  alias Factory.Repo
+  alias Factory.Security.Audit
+  alias Factory.Tasks.Task
+  alias Factory.Team.Lesson
+
+  @state_file "roadmap-state.json"
+  @defaults %{
+    first: "opus-5",
+    rest: "sonnet-5",
+    critic: "opus-5",
+    replan_limit: 2,
+    milestone_failure_limit: 2
+  }
+
+  @doc "The effective configuration (`config :factory, :phase_planner` over the defaults)."
+  @spec config() :: map()
+  def config do
+    Map.merge(@defaults, Map.new(Application.get_env(:factory, :phase_planner, %{})))
+  end
+
+  @doc "The planner model of a phase: `first:` for the first roadmap phase, `rest:` for the others."
+  @spec model_for(map(), String.t()) :: String.t()
+  def model_for(%{"phases" => phases}, phase_id) do
+    case phases do
+      [%{"id" => ^phase_id} | _] -> config().first
+      _ -> config().rest
+    end
+  end
+
+  # --- files ----------------------------------------------------------------------------
+
+  @doc "`{:ok, roadmap}` read from `roadmap.json`, or `{:error, :no_roadmap}`."
+  @spec roadmap(Project.t()) :: {:ok, map()} | {:error, term()}
+  def roadmap(%Project{} = project) do
+    with {:ok, text} <- File.read(file(project, "roadmap.json")),
+         {:ok, %{"phases" => [_ | _]} = map} <- Jason.decode(text) do
+      {:ok, map}
+    else
+      _ -> {:error, :no_roadmap}
+    end
+  end
+
+  @doc "The state of the roadmap (`%{\"phases\" => %{}}` when nothing happened yet)."
+  @spec state(Project.t()) :: map()
+  def state(%Project{} = project) do
+    with {:ok, text} <- File.read(file(project, @state_file)),
+         {:ok, %{} = map} <- Jason.decode(text) do
+      Map.put_new(map, "phases", %{})
+    else
+      _ -> %{"phases" => %{}}
+    end
+  end
+
+  defp save_state(project, state) do
+    File.mkdir_p!(Conception.directory(project))
+    File.write!(file(project, @state_file), Jason.encode!(state, pretty: true))
+    state
+  end
+
+  defp update_phase(project, phase_id, fun) do
+    state = state(project)
+    entry = fun.(Map.get(state["phases"], phase_id, %{}))
+    save_state(project, put_in(state, ["phases", phase_id], entry))
+  end
+
+  defp file(project, name), do: project |> Conception.directory() |> Path.join(name)
+
+  # --- triggers -------------------------------------------------------------------------
+
+  @doc """
+  After the approval: enqueues the planner of the first phase of the roadmap. `{:ok, jobs}`
+  (0 when the job already existed or there is no roadmap).
+  """
+  @spec enqueue_first(Project.t(), keyword()) :: {:ok, non_neg_integer()}
+  def enqueue_first(%Project{} = project, opts \\ []) do
+    case roadmap(project) do
+      {:ok, %{"phases" => [%{"id" => id} | _]}} -> insert(Worker.plan_job(project.id, id), opts)
+      _ -> {:ok, 0}
+    end
+  end
+
+  @doc """
+  After a task is `done`: enqueues the closing of every roadmap phase that completion has just
+  closed. Only phases whose `version` is an id of the roadmap count.
+  """
+  @spec maybe_enqueue(Task.t(), keyword()) :: {:ok, non_neg_integer()}
+  def maybe_enqueue(%Task{project_id: project_id} = task, opts \\ []) do
+    with %Project{conception_state: "approved"} = project <- Repo.get(Project, project_id),
+         {:ok, roadmap} <- roadmap(project) do
+      ids = Enum.map(roadmap["phases"], & &1["id"])
+
+      jobs =
+        task
+        |> Audit.closed_phases()
+        |> Enum.filter(&(&1.version in ids))
+        |> Enum.map(&insert(Worker.close_job(&1), opts))
+
+      {:ok, jobs |> Enum.map(&elem(&1, 1)) |> Enum.sum()}
+    else
+      _ -> {:ok, 0}
+    end
+  end
+
+  @doc """
+  After a replan: when a phase reached the replan limit and was not yet reassessed, enqueues
+  the reassessment job (unique per project and phase).
+  """
+  @spec maybe_enqueue_reassess(integer(), keyword()) :: {:ok, non_neg_integer()}
+  def maybe_enqueue_reassess(project_id, opts \\ []) do
+    with %Project{conception_state: "approved"} = project <- Repo.get(Project, project_id),
+         {id, _entry} <- Enum.find(state(project)["phases"], &needs_reassess?(project, &1)) do
+      insert(Worker.reassess_job(project_id, id), opts)
+    else
+      _ -> {:ok, 0}
+    end
+  end
+
+  defp needs_reassess?(project, {_id, %{"status" => "planned"} = entry}) do
+    not Map.get(entry, "reassessed", false) and replans(project, entry) >= config().replan_limit
+  end
+
+  defp needs_reassess?(_project, _other), do: false
+
+  defp insert(changeset, opts) do
+    case Oban.insert(Keyword.get(opts, :oban, Oban), changeset) do
+      {:ok, %Oban.Job{conflict?: false}} -> {:ok, 1}
+      _ -> {:ok, 0}
+    end
+  end
+
+  # --- planning a phase -----------------------------------------------------------------
+
+  @doc """
+  Plans ONE phase of the roadmap. Refused, writing nothing, when the phase is not in the
+  roadmap, was already planned (`{:error, :already_planned}`), a dependency is not done
+  (`{:error, {:dependency_not_done, id}}`) or a scope review is pending.
+
+  Options: `:needle` (the fake provider), `:model` (overrides the configured one).
+  Returns `{:ok, %{phase: id, model: model, tasks: [task]}}`.
+  """
+  @spec plan_phase(Project.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def plan_phase(%Project{} = project, phase_id, opts \\ []) do
+    project = Repo.get!(Project, project.id)
+    state = state(project)
+
+    with {:ok, roadmap} <- roadmap(project),
+         {:ok, entry} <- find_phase(roadmap, phase_id),
+         :ok <- not_planned(state, phase_id),
+         :ok <- no_scope_review(state),
+         :ok <- dependencies_done(state, entry) do
+      model = Keyword.get(opts, :model) || model_for(roadmap, phase_id)
+      plan_opts = Keyword.merge(Keyword.take(opts, [:needle, :root]), model: model)
+
+      with {:ok, %{tasks: tasks}} <-
+             Planner.plan(request(project, entry, state), project, plan_opts) do
+        record_planned(project, phase_id, model, tasks)
+        {:ok, %{phase: phase_id, model: model, tasks: tasks}}
+      end
+    end
+  end
+
+  defp record_planned(project, phase_id, model, tasks) do
+    update_phase(project, phase_id, fn _ ->
+      %{
+        "status" => "planned",
+        "model" => model,
+        "tasks" => Enum.map(tasks, & &1.code),
+        "milestone_failures" => 0
+      }
+    end)
+  end
+
+  defp find_phase(%{"phases" => phases}, id) do
+    case Enum.find(phases, &(&1["id"] == id)) do
+      nil -> {:error, {:unknown_phase, id}}
+      entry -> {:ok, entry}
+    end
+  end
+
+  defp not_planned(state, id) do
+    if Map.has_key?(state["phases"], id), do: {:error, :already_planned}, else: :ok
+  end
+
+  defp no_scope_review(%{"scope_review" => "pending"}), do: {:error, :scope_review_pending}
+  defp no_scope_review(_state), do: :ok
+
+  defp dependencies_done(state, entry) do
+    case Enum.find(entry["depends_on"], &(get_in(state, ["phases", &1, "status"]) != "done")) do
+      nil -> :ok
+      id -> {:error, {:dependency_not_done, id}}
+    end
+  end
+
+  defp request(project, entry, state) do
+    [
+      "Plan phase #{entry["id"]} of the project roadmap. Plan ONLY this phase.",
+      "<roadmap-phase>\n#{Jason.encode!(entry, pretty: true)}\n</roadmap-phase>",
+      section("approval", read(project, "APPROVAL.md")),
+      section("map", read_management(project, "MAPA.md")),
+      section("decisions", read_management(project, "DECISIONS.md")),
+      section("lessons", lessons(project)),
+      section("changes-since-conception", changes(project, state)),
+      closing(entry)
+    ]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n\n")
+  end
+
+  defp closing(entry) do
+    version = ~s("version": "#{entry["id"]}")
+
+    "In the JSON, declare ONE entry in `phases`: `#{version}`, title #{entry["title"]} and " <>
+      "one milestone per task that proves a deliverable (`task` is the local id of that " <>
+      "task). The phase milestone is: #{entry["milestone"]["criterion"]} " <>
+      "(`#{entry["milestone"]["command"]}`). Keep every screen consistent with the approved " <>
+      "visual direction."
+  end
+
+  defp section(_tag, nil), do: nil
+  defp section(_tag, ""), do: nil
+  defp section(tag, text), do: "<#{tag}>\n#{String.trim(text)}\n</#{tag}>"
+
+  defp read(project, name) do
+    case File.read(file(project, name)) do
+      {:ok, text} -> text
+      _ -> nil
+    end
+  end
+
+  defp read_management(project, name) do
+    case File.read(Path.join([project.path, "_management", name])) do
+      {:ok, text} -> text
+      _ -> nil
+    end
+  end
+
+  defp lessons(project) do
+    texts =
+      Repo.all(
+        from(l in Lesson,
+          where: l.project_id == ^project.id and l.state == :promoted,
+          order_by: l.id,
+          select: l.text
+        )
+      )
+
+    if texts == [], do: nil, else: Enum.map_join(texts, "\n", &"- #{&1}")
+  end
+
+  defp changes(project, state) do
+    done =
+      Repo.all(
+        from(t in Task,
+          where: t.project_id == ^project.id and t.status == :done,
+          order_by: t.code,
+          select: {t.code, t.title}
+        )
+      )
+
+    phases = for {id, %{"status" => "done"}} <- state["phases"], do: id
+
+    if done == [] do
+      nil
+    else
+      header = "Phases completed: #{phases |> Enum.sort() |> Enum.join(", ")}"
+      Enum.join([header | Enum.map(done, fn {code, title} -> "- #{code}: #{title}" end)], "\n")
+    end
+  end
+
+  # --- closing a phase ------------------------------------------------------------------
+
+  @doc """
+  Closes a phase: the milestone runs; approved -> the phase is `done` and the next one is
+  planned (or the project becomes `delivery_ready`); failed -> a failure is counted and, at the
+  limit, the remaining roadmap is reassessed.
+
+  Returns `{:ok, :planned, result}`, `{:ok, :delivery_ready}`, `{:ok, :milestone_failed}`,
+  `{:ok, :waiting}` (closed again, the next phase is already planned), `{:ok, :already_closed}` or `{:error, reason}`. Option `:milestone` (a function
+  `(project, entry) -> :passed | :failed`) replaces the command run, for tests.
+  """
+  @spec close_phase(Project.t(), Phase.t(), keyword()) ::
+          {:ok, atom()} | {:ok, atom(), map()} | {:error, term()}
+  def close_phase(%Project{} = project, %Phase{version: id}, opts \\ []) do
+    project = Repo.get!(Project, project.id)
+
+    with {:ok, roadmap} <- roadmap(project),
+         {:ok, entry} <- find_phase(roadmap, id) do
+      case get_in(state(project), ["phases", id, "status"]) do
+        "done" -> advance(project, roadmap, entry, opts)
+        _ -> judge(project, roadmap, entry, opts)
+      end
+    end
+  end
+
+  defp judge(project, roadmap, entry, opts) do
+    case milestone(project, entry, opts) do
+      :passed ->
+        update_phase(project, entry["id"], &Map.put(&1, "status", "done"))
+        advance(project, roadmap, entry, opts)
+
+      :failed ->
+        state =
+          update_phase(project, entry["id"], fn e ->
+            Map.update(e, "milestone_failures", 1, &(&1 + 1))
+          end)
+
+        failures = get_in(state, ["phases", entry["id"], "milestone_failures"])
+
+        _ =
+          if failures >= config().milestone_failure_limit do
+            reassess(project, entry["id"], "#{failures} failed milestones", opts)
+          end
+
+        {:ok, :milestone_failed}
+    end
+  end
+
+  defp milestone(project, entry, opts) do
+    case Keyword.get(opts, :milestone) do
+      fun when is_function(fun, 2) ->
+        fun.(project, entry)
+
+      nil ->
+        %{"criterion" => text, "command" => command} = entry["milestone"]
+
+        case Criteria.run([%{text: text, command: command, checked: false}], project.path) do
+          [%{state: :passed}] -> :passed
+          _ -> :failed
+        end
+    end
+  end
+
+  defp advance(project, roadmap, entry, opts) do
+    state = state(project)
+
+    next =
+      Enum.find(roadmap["phases"], fn phase ->
+        not Map.has_key?(state["phases"], phase["id"]) and
+          Enum.all?(phase["depends_on"], &(get_in(state, ["phases", &1, "status"]) == "done"))
+      end)
+
+    done? = &(get_in(state, ["phases", &1["id"], "status"]) == "done")
+
+    cond do
+      next != nil ->
+        with {:ok, result} <- plan_phase(project, next["id"], opts), do: {:ok, :planned, result}
+
+      Enum.all?(roadmap["phases"], done?) ->
+        if state["delivery"] == "ready", do: {:ok, :already_closed}, else: deliver(project, entry)
+
+      true ->
+        {:ok, :waiting}
+    end
+  end
+
+  defp deliver(project, entry) do
+    {:ok, project} =
+      project |> Project.changeset(%{conception_state: "delivery_ready"}) |> Repo.update()
+
+    save_state(project, Map.put(state(project), "delivery", "ready"))
+
+    Events.emit([:factory, :roadmap, :delivery_ready], %{}, %{
+      project_id: project.id,
+      last_phase: entry["id"]
+    })
+
+    {:ok, :delivery_ready}
+  end
+
+  @doc "Replanned tasks of a phase entry (cancelled tasks whose base code belongs to the phase)."
+  @spec replans(Project.t(), map()) :: non_neg_integer()
+  def replans(%Project{id: id}, entry) do
+    codes = Map.get(entry, "tasks", [])
+
+    from(t in Task, where: t.project_id == ^id and t.status == :cancelled, select: t.code)
+    |> Repo.all()
+    |> Enum.count(fn code -> Regex.replace(~r/[A-Za-z]+$/, code, "") in codes end)
+  end
+
+  # --- the living roadmap ---------------------------------------------------------------
+
+  @doc """
+  The critic (Opus) reassesses ONLY the phases not yet planned. Completed and in-progress
+  phases are kept verbatim; the merged roadmap is validated again before `roadmap.json` is
+  rewritten (the raw answer is kept in `roadmap-reassess-raw-<n>.txt`). Returns
+  `{:ok, %{scope_changed: boolean, phases: [id]}}`, `{:ok, :nothing_to_reassess}` or
+  `{:error, reason}`, writing nothing on error. Options: `:needle`, `:model`.
+  """
+  @spec reassess(Project.t(), String.t(), String.t(), keyword()) ::
+          {:ok, map() | atom()} | {:error, term()}
+  def reassess(%Project{} = project, phase_id, reason, opts \\ []) do
+    with {:ok, roadmap} <- roadmap(project) do
+      state = state(project)
+
+      {frozen, open} =
+        Enum.split_with(roadmap["phases"], &Map.has_key?(state["phases"], &1["id"]))
+
+      if open == [] do
+        mark_reassessed(project, phase_id)
+        {:ok, :nothing_to_reassess}
+      else
+        ask_critic(project, phase_id, reason, frozen, open, opts)
+      end
+    end
+  end
+
+  defp ask_critic(project, phase_id, reason, frozen, open, opts) do
+    message = """
+    Phase #{phase_id} of the roadmap is in trouble: #{reason}.
+
+    Completed or in-progress phases (FROZEN, do not repeat them):
+    #{Jason.encode!(frozen)}
+
+    Phases still to come (rewrite these, and only these):
+    #{Jason.encode!(open)}
+
+    Reassess whether the remaining phases still make sense. Answer with ONE json block:
+    {"phases": [<the remaining phases, same fields as above, 8 to 12 planned_tasks each>],
+     "scope_changed": false, "rationale": "..."}
+    Set "scope_changed" to true ONLY when the product scope (what the user gets) changes.
+    """
+
+    request = %Request{
+      model: Keyword.get(opts, :model, config().critic),
+      role: "planner",
+      prefix: [
+        %Block{
+          text: "You are the critic of a project roadmap. Be concrete and conservative.",
+          cache_breakpoint: true
+        }
+      ],
+      messages: [%{role: :user, content: message}],
+      tools: [],
+      max_turns: 10
+    }
+
+    with {:ok, response} <- chat(request, project, opts),
+         raw = answer_text(response),
+         :ok <- keep_raw(project, raw),
+         {:ok, %{"phases" => new} = answer} <- decode(raw),
+         {:ok, merged} <- Roadmap.validate(%{"phases" => frozen ++ new}),
+         :ok <- keeps_frozen(frozen, merged["phases"]) do
+      File.write!(file(project, "roadmap.json"), Jason.encode!(merged, pretty: true))
+      mark_reassessed(project, phase_id)
+      changed = answer["scope_changed"] == true
+      if changed, do: call_human(project, phase_id)
+      {:ok, %{scope_changed: changed, phases: Enum.map(new, & &1["id"])}}
+    end
+  end
+
+  defp chat(request, project, opts) do
+    provider_opts = opts |> Keyword.take([:needle]) |> Keyword.put(:root, project.path)
+
+    case Provider.chat(request, provider_opts) do
+      {:ok, response} -> {:ok, response}
+      {:error, reason} -> {:error, {:provider, reason}}
+    end
+  end
+
+  defp answer_text(response) do
+    response.blocks
+    |> Enum.filter(&(&1[:type] == :text))
+    |> Enum.map_join("\n", &(&1[:text] || ""))
+  end
+
+  defp keep_raw(project, raw) do
+    n = System.unique_integer([:positive, :monotonic])
+    File.mkdir_p!(Conception.directory(project))
+    File.write!(file(project, "roadmap-reassess-raw-#{n}.txt"), raw)
+    :ok
+  end
+
+  defp decode(raw) do
+    case JsonAnswer.decode(raw, "phases") do
+      {:ok, map} -> {:ok, map}
+      {:error, _reason} -> {:error, {:unreadable, :critic}}
+    end
+  end
+
+  defp keeps_frozen(frozen, merged) do
+    if Enum.take(merged, length(frozen)) == frozen,
+      do: :ok,
+      else: {:error, :frozen_phase_changed}
+  end
+
+  defp mark_reassessed(project, phase_id) do
+    update_phase(project, phase_id, &Map.put(&1, "reassessed", true))
+  end
+
+  defp call_human(project, phase_id) do
+    save_state(project, Map.put(state(project), "scope_review", "pending"))
+
+    Events.emit([:factory, :roadmap, :scope_review], %{}, %{
+      project_id: project.id,
+      phase: phase_id
+    })
+  end
+
+  @doc "The human confirms the changed scope; planning of the next phases resumes."
+  @spec confirm_scope(Project.t()) :: :ok
+  def confirm_scope(%Project{} = project) do
+    save_state(project, Map.delete(state(project), "scope_review"))
+    :ok
+  end
+end

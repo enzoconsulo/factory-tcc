@@ -1,0 +1,320 @@
+defmodule Factory.Conception.PhasesTest do
+  @moduledoc """
+  FAB-407.5: the roadmap becomes tasks, one phase at a time, with the fake provider (no spend).
+  Phase N closed with an approved milestone plans N+1 once; a failed milestone plans nothing; the
+  end of the roadmap marks the project ready for delivery; trouble reassesses ONLY the rest.
+
+  `async: false`: the Oban instance is global.
+  """
+
+  use Factory.DataCase, async: false
+  use Oban.Testing, repo: Factory.Repo
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Factory.Conception
+  alias Factory.Conception.Phases
+  alias Factory.Conception.Phases.Worker
+  alias Factory.Projects.Phase
+  alias Factory.Projects.Project
+  alias Factory.Provider.Fake
+  alias Factory.Tasks.Task
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "phases-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    on_exit(fn -> File.rm_rf(root) end)
+
+    project =
+      %Project{}
+      |> Project.changeset(%{
+        name: "phases-#{System.unique_integer([:positive])}",
+        path: root,
+        conception_state: "awaiting_approval"
+      })
+      |> Repo.insert!()
+
+    dir = Conception.directory(project)
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "roadmap.json"), Jason.encode!(roadmap(["P1", "P2"])))
+    %{project: project, dir: dir}
+  end
+
+  defp entry(id, depends_on) do
+    %{
+      "id" => id,
+      "title" => "phase #{id}",
+      "objective" => "what is true after #{id}",
+      "deliverables" => ["thing #{id}"],
+      "milestone" => %{"criterion" => "#{id} works", "command" => "mix test test/x_test.exs"},
+      "planned_tasks" => Enum.map(1..8, &"task #{id}.#{&1}"),
+      "depends_on" => depends_on
+    }
+  end
+
+  defp roadmap(ids) do
+    phases =
+      ids
+      |> Enum.with_index()
+      |> Enum.map(fn {id, i} -> entry(id, if(i == 0, do: [], else: [Enum.at(ids, i - 1)])) end)
+
+    %{"phases" => phases}
+  end
+
+  defp plan_answer(version) do
+    tasks =
+      for id <- 1..8 do
+        %{
+          "id" => id,
+          "title" => "#{version} task #{id}",
+          "goal" => "part #{id}",
+          "context" => "c",
+          "areas" => ["lib/#{String.downcase(version)}_#{id}.ex"],
+          "criteria" => [%{"text" => "ok", "command" => "mix test test/x_#{id}_test.exs"}],
+          "dependencies" => []
+        }
+      end
+
+    phases = [
+      %{
+        "version" => version,
+        "title" => "phase #{version}",
+        "milestones" => [%{"title" => "m", "task" => 1}]
+      }
+    ]
+
+    text = "```json\n#{Jason.encode!(%{"tasks" => tasks, "phases" => phases})}\n```"
+    Fake.response(blocks: [%{type: :text, text: text}])
+  end
+
+  defp critic(phases, scope_changed) do
+    body = Jason.encode!(%{"phases" => phases, "scope_changed" => scope_changed})
+    Fake.response(blocks: [%{type: :text, text: "```json\n#{body}\n```"}])
+  end
+
+  defp script(list) do
+    {:ok, needle} = Fake.start(script: list)
+    needle
+  end
+
+  defp approve!(project) do
+    {:ok, approved} = Conception.approve(project)
+    approved
+  end
+
+  defp tasks_of(project, prefix) do
+    Repo.all(from(t in Task, where: t.project_id == ^project.id and like(t.title, ^"#{prefix}%")))
+  end
+
+  # Marks the tasks of a phase done and returns its DB phase.
+  defp finish!(project, version) do
+    from(t in Task, where: t.project_id == ^project.id and like(t.title, ^"#{version} %"))
+    |> Repo.update_all(set: [status: :done])
+
+    Repo.get_by!(Phase, project_id: project.id, version: version)
+  end
+
+  defp passed(_project, _entry), do: :passed
+  defp failed(_project, _entry), do: :failed
+
+  # Forwards the roadmap events of this test to the test process.
+  defp listen(name) do
+    id = "phases-test-#{System.unique_integer([:positive])}"
+    pid = self()
+    :telemetry.attach(id, name, fn n, _m, meta, _c -> send(pid, {:event, n, meta}) end, nil)
+    on_exit(fn -> :telemetry.detach(id) end)
+  end
+
+  describe "approve releases phase 1" do
+    test "approving enqueues the planner of P1, once", %{project: project} do
+      approved = approve!(project)
+      assert approved.conception_state == "approved"
+      assert_enqueued(worker: Worker, args: %{project_id: project.id, plan: "P1"})
+      assert {:ok, 0} = Phases.enqueue_first(approved)
+      assert [_one] = all_enqueued(worker: Worker)
+    end
+
+    test "the P1 job plans the phase with the first-phase model", %{project: project} do
+      approved = approve!(project)
+      needle = script([plan_answer("P1")])
+
+      assert {:ok, %{phase: "P1", model: "opus-5", tasks: tasks}} =
+               Phases.plan_phase(approved, "P1", needle: needle)
+
+      assert length(tasks) == 8
+      assert [%{model: "opus-5"}] = Fake.seen(needle)
+      assert Phases.state(approved)["phases"]["P1"]["status"] == "planned"
+    end
+
+    test "the model per phase comes from the config" do
+      road = roadmap(["P1", "P2"])
+      assert Phases.model_for(road, "P1") == "opus-5"
+      assert Phases.model_for(road, "P2") == "sonnet-5"
+
+      original = Application.get_env(:factory, :phase_planner)
+      Application.put_env(:factory, :phase_planner, %{first: "a", rest: "b"})
+      on_exit(fn -> Application.put_env(:factory, :phase_planner, original) end)
+      assert Phases.model_for(road, "P1") == "a"
+      assert Phases.model_for(road, "P2") == "b"
+    end
+  end
+
+  describe "phase N closed plans N+1" do
+    setup %{project: project} do
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      %{project: approved, phase: finish!(approved, "P1")}
+    end
+
+    test "phase 2 nasce once and never duplicates", %{project: project, phase: phase} do
+      needle = script([plan_answer("P2"), plan_answer("P2")])
+
+      assert {:ok, :planned, %{phase: "P2", model: "sonnet-5"}} =
+               Phases.close_phase(project, phase, needle: needle, milestone: &passed/2)
+
+      assert length(tasks_of(project, "P2 ")) == 8
+      assert [%{model: "sonnet-5"}] = Fake.seen(needle)
+
+      assert {:ok, :waiting} =
+               Phases.close_phase(project, phase, needle: needle, milestone: &passed/2)
+
+      assert {:error, :already_planned} = Phases.plan_phase(project, "P2", needle: needle)
+      assert length(tasks_of(project, "P2 ")) == 8
+    end
+
+    test "the P2 planner receives the entry, the approval and what changed", %{
+      project: project,
+      phase: phase
+    } do
+      needle = script([plan_answer("P2")])
+
+      {:ok, :planned, _} =
+        Phases.close_phase(project, phase, needle: needle, milestone: &passed/2)
+
+      [request] = Fake.seen(needle)
+      text = inspect(request.messages, limit: :infinity, printable_limit: :infinity)
+      assert text =~ "roadmap-phase"
+      assert text =~ "what is true after P2"
+      assert text =~ "tile 1"
+      assert text =~ "P1 task 1"
+    end
+
+    test "the closing job is unique per phase", %{project: project, phase: phase} do
+      task = hd(tasks_of(project, "P1 "))
+      assert {:ok, 1} = Phases.maybe_enqueue(task)
+      assert {:ok, 0} = Phases.maybe_enqueue(task)
+      assert [_one] = all_enqueued(worker: Worker, args: %{phase_id: phase.id})
+    end
+
+    test "a failed milestone does not trigger the planner", %{project: project, phase: phase} do
+      needle = script([plan_answer("P2")])
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(project, phase, needle: needle, milestone: &failed/2)
+
+      assert tasks_of(project, "P2 ") == []
+      assert Fake.seen(needle) == []
+      assert Phases.state(project)["phases"]["P1"]["milestone_failures"] == 1
+    end
+  end
+
+  describe "the end of the roadmap" do
+    test "the last phase closed plans nothing and marks the project ready", %{project: project} do
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      p1 = finish!(approved, "P1")
+      needle = script([plan_answer("P2")])
+      {:ok, :planned, _} = Phases.close_phase(approved, p1, needle: needle, milestone: &passed/2)
+      p2 = finish!(approved, "P2")
+      listen([:factory, :roadmap, :delivery_ready])
+
+      idle = script([])
+
+      assert {:ok, :delivery_ready} =
+               Phases.close_phase(approved, p2, needle: idle, milestone: &passed/2)
+
+      assert Fake.seen(idle) == []
+      assert Repo.get!(Project, project.id).conception_state == "delivery_ready"
+      assert Phases.state(project)["delivery"] == "ready"
+      assert_received {:event, [:factory, :roadmap, :delivery_ready], _}
+    end
+  end
+
+  describe "the living roadmap" do
+    setup %{project: project, dir: dir} do
+      File.write!(Path.join(dir, "roadmap.json"), Jason.encode!(roadmap(["P1", "P2", "P3"])))
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      %{project: approved, phase: finish!(approved, "P1")}
+    end
+
+    test "2 failed milestones reassess ONLY the phases not yet planned", %{
+      project: project,
+      phase: phase,
+      dir: dir
+    } do
+      rewritten = Map.put(entry("P2", ["P1"]), "objective", "new objective")
+      needle = script([critic([rewritten, entry("P3", ["P2"])], false)])
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(project, phase, needle: needle, milestone: &failed/2)
+
+      assert Fake.seen(needle) == []
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(project, phase, needle: needle, milestone: &failed/2)
+
+      assert [%{model: "opus-5"}] = Fake.seen(needle)
+      {:ok, road} = Phases.roadmap(project)
+      assert Enum.map(road["phases"], & &1["id"]) == ["P1", "P2", "P3"]
+      assert Enum.find(road["phases"], &(&1["id"] == "P1")) == entry("P1", [])
+      assert Enum.find(road["phases"], &(&1["id"] == "P2"))["objective"] == "new objective"
+      assert Enum.any?(File.ls!(dir), &String.starts_with?(&1, "roadmap-reassess-raw-"))
+      refute Phases.state(project)["scope_review"]
+    end
+
+    test "a changed scope calls the human and blocks the next phase", %{
+      project: project,
+      phase: phase
+    } do
+      needle =
+        script([critic([entry("P2", ["P1"]), entry("P3", ["P2"])], true), plan_answer("P2")])
+
+      listen([:factory, :roadmap, :scope_review])
+
+      assert {:ok, %{scope_changed: true}} =
+               Phases.reassess(project, "P1", "test", needle: needle)
+
+      assert Phases.state(project)["scope_review"] == "pending"
+      assert_received {:event, [:factory, :roadmap, :scope_review], _}
+
+      assert {:error, :scope_review_pending} =
+               Phases.close_phase(project, phase, needle: needle, milestone: &passed/2)
+
+      :ok = Phases.confirm_scope(project)
+
+      assert {:ok, :planned, _} =
+               Phases.close_phase(project, phase, needle: needle, milestone: &passed/2)
+    end
+
+    test "a critic that rewrites a frozen phase is refused, nothing written", %{
+      project: project,
+      dir: dir
+    } do
+      before = File.read!(Path.join(dir, "roadmap.json"))
+      other = Map.put(entry("P1", []), "objective", "changed")
+      needle = script([critic([other, entry("P3", ["P1"])], false)])
+      assert {:error, _reason} = Phases.reassess(project, "P1", "test", needle: needle)
+      assert File.read!(Path.join(dir, "roadmap.json")) == before
+    end
+
+    test "2 replanned tasks of a phase enqueue the reassessment once", %{project: project} do
+      ids = project |> tasks_of("P1 ") |> Enum.take(2) |> Enum.map(& &1.id)
+      from(t in Task, where: t.id in ^ids) |> Repo.update_all(set: [status: :cancelled])
+
+      assert {:ok, 1} = Phases.maybe_enqueue_reassess(project.id)
+      assert {:ok, 0} = Phases.maybe_enqueue_reassess(project.id)
+      assert_enqueued(worker: Worker, args: %{project_id: project.id, reassess: "P1"})
+    end
+  end
+end

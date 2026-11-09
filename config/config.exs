@@ -44,7 +44,7 @@ config :factory, Oban,
   notifier: Oban.Notifiers.PG,
   peer: Oban.Peers.Global,
   plugins: [Factory.Queue.Rescue],
-  queues: [builder: max_builders, verifier: 1, reviewer: 1, security: 1]
+  queues: [builder: max_builders, verifier: 1, reviewer: 1, security: 1, planning: 1]
 
 # The security audit at each plan phase milestone (`Factory.Security.Audit`): a finder pass and a
 # refuter pass over the code of a finished phase. Set `enabled: false` to turn it off.
@@ -87,6 +87,18 @@ config :factory, :conception, %{
   research: %{model: "sonnet-5", effort: "medium", max_turns: 15},
   concept: %{model: "opus-5", effort: "high", max_turns: 10},
   critic: %{model: "opus-5", effort: "high", max_turns: 10}
+}
+
+# Planner of each roadmap phase (FAB-407.5, `Factory.Conception.Phases`): the first phase in
+# Opus, the others in Sonnet; the critic that rewrites the remaining phases in Opus. The living
+# roadmap is reassessed after `replan_limit` replans or `milestone_failure_limit` failed
+# milestones in the same phase.
+config :factory, :phase_planner, %{
+  first: "opus-5",
+  rest: "sonnet-5",
+  critic: "opus-5",
+  replan_limit: 2,
+  milestone_failure_limit: 2
 }
 
 # Configure LiveView
