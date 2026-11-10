@@ -130,14 +130,24 @@ defmodule Factory.Recovery do
     end
   end
 
-  defp recover_work(%Task{areas: areas}, _root) when areas in [nil, []], do: nil
+  defp recover_work(task, root),
+    do: preserve_work(task, root, "#{task.code}: recovery after crash — partial work preserved")
 
-  defp recover_work(task, root) do
+  @doc """
+  Commits whatever is uncommitted inside the task's `areas` (needs `:areas` preloaded) with
+  `message`. Returns the commit hash, or `nil` when there was nothing to commit or the commit
+  was refused. Used on an orphan (above) and before a replan cancels a task, so that its work
+  does not stay in the tree and block the substitutes' commits.
+  """
+  @spec preserve_work(Task.t(), Path.t(), String.t()) :: String.t() | nil
+  def preserve_work(%Task{areas: areas}, _root, _message) when areas in [nil, []], do: nil
+
+  def preserve_work(task, root, message) do
     paths = Enum.map(task.areas, & &1.path)
 
     with {:ok, %{code: 0, stdout: output}} <- areas_status(root, paths),
          true <- String.trim(output) != "" do
-      commit_recovery(task, root, paths)
+      commit_recovery(task, root, paths, message)
     else
       _ -> nil
     end
@@ -151,9 +161,7 @@ defmodule Factory.Recovery do
     )
   end
 
-  defp commit_recovery(task, root, paths) do
-    message = "#{task.code}: recovery after crash — partial work preserved"
-
+  defp commit_recovery(task, root, paths, message) do
     case Git.commit(root, paths, message) do
       {:ok, _} ->
         case Git.hash(root) do

@@ -2136,6 +2136,26 @@ defmodule Factory.Queue.WorkerTest do
       assert length(tasks_of(project)) == 1
     end
 
+    test "the original's uncommitted work in its areas is committed before the cancel" do
+      root = git_root!()
+      write(root, "README.md", "base")
+      {:ok, _} = git(root, ["add", "-A"])
+      {:ok, _} = git(root, ["commit", "-m", "init"])
+      project = project_at!(root)
+
+      {:ok, needle} = Fake.start(script: [plan_response(2)])
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{code: "T-080", status: :in_progress, attempts: 3})
+      area!(task, "lib/partial.ex")
+      write(root, "lib/partial.ex", "defmodule Partial, do: nil")
+
+      assert {:replanned, _} = Worker.exhausted(task, "too big")
+
+      assert last_commit_subject(root) == "T-080: partial work kept before the replan"
+      {:ok, %{stdout: status}} = git(root, ["status", "--porcelain", "--", "lib/partial.ex"])
+      assert String.trim(status) == ""
+    end
+
     test "exhausted/3 is the single decision, callable on any task", %{project: project} do
       {:ok, needle} = Fake.start(script: [plan_response(2)])
       Application.put_env(:factory, :test_needle, needle)

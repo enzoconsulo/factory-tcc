@@ -84,6 +84,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Planner
   alias Factory.Provider
   alias Factory.Publishing.Git
+  alias Factory.Recovery
   alias Factory.Repo
   alias Factory.Rework.Diagnosis
   alias Factory.Rework.Ladder
@@ -947,6 +948,7 @@ defmodule Factory.Queue.Worker do
   def exhausted(%Task{} = task, reason, opts \\ []) do
     if task.replanned_from_id in [nil, ""] do
       announce_replan(task, :requested)
+      _ = preserve_partial_work(task)
       before = History.task_spent(task.id)
       result = replan(task, reason, Keyword.get(opts, :planner, []))
       # The substitutes with nothing to wait for are `ready` BEFORE the autopilot is told the
@@ -972,6 +974,26 @@ defmodule Factory.Queue.Worker do
     else
       block(task, "#{reason}; it is already the result of a replan: once per lineage")
     end
+  end
+
+  # The original's uncommitted work inside its areas would stay in the tree after the cancel and
+  # make the substitutes' commits fail with `changes_outside_areas`: it is committed first
+  # (same code as the crash recovery). Never raises.
+  defp preserve_partial_work(task) do
+    task = Repo.preload(task, [:areas, :project])
+
+    Recovery.preserve_work(
+      task,
+      task.project.path,
+      "#{task.code}: partial work kept before the replan"
+    )
+  rescue
+    exception ->
+      Logger.warning(
+        "queue: partial work of #{task.code} not kept: #{Exception.message(exception)}"
+      )
+
+      nil
   end
 
   defp promote_substitutes({:ok, _written}, task), do: promote_dependents(task)
