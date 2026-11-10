@@ -173,6 +173,40 @@ defmodule Factory.Autopilot.DecisionTest do
     end
   end
 
+  describe "tasks in flight reserve their estimate (FAB-407.5)" do
+    # Default estimate: US$ 0.36 per task.
+    test "no room for another and something in flight: :hold" do
+      situation = base(%{spend_cap: 1.0, total_spent: 0.5, in_flight: 1})
+      assert Decision.decide(situation) == :hold
+    end
+
+    test "the same numbers with nothing in flight: {:stop, :budget}" do
+      situation = base(%{spend_cap: 1.0, total_spent: 0.7, in_flight: 0})
+      assert Decision.decide(situation) == {:stop, :budget}
+    end
+
+    test "the reservation is what makes it hold (without it 0.5 + 0.36 fits)" do
+      assert Decision.decide(base(%{spend_cap: 1.0, total_spent: 0.5, in_flight: 0})) == :continue
+      assert Decision.decide(base(%{spend_cap: 1.0, total_spent: 0.5, in_flight: 1})) == :hold
+    end
+
+    test "the spend cap already reached stops even with tasks in flight" do
+      situation = base(%{spend_cap: 1.0, total_spent: 1.0, in_flight: 2})
+      assert Decision.decide(situation) == {:stop, :spend_cap}
+    end
+
+    test "rounds_done + in_flight at the max: :hold with flight, {:stop, :max_rounds} without" do
+      assert Decision.decide(base(%{max_rounds: 4, rounds_done: 2, in_flight: 2})) == :hold
+
+      assert Decision.decide(base(%{max_rounds: 4, rounds_done: 4, in_flight: 0})) ==
+               {:stop, :max_rounds}
+    end
+
+    test "a missing in_flight is 0" do
+      assert Decision.decide(base()) == :continue
+    end
+  end
+
   describe "disabling does not cut the round in flight" do
     test "disabled stops the NEXT round, even when everything says continue" do
       assert Decision.decide(base(%{enabled?: false})) == {:stop, :disabled}

@@ -27,6 +27,9 @@ defmodule Factory.Budget do
 
   @default_task_fraction 0.3
 
+  # `fit_batch/4` with a zero estimate: nothing to divide by, so no budget limit.
+  @unbounded_batch 1_000_000
+
   # A task that already cost this many times the mean task is not worth another dispatch.
   @task_mean_multiple 10
 
@@ -115,6 +118,35 @@ defmodule Factory.Budget do
     else
       {:stop, :budget}
     end
+  end
+
+  @doc """
+  How many NEW tasks fit under the cap when `in_flight` tasks are already running, each of them
+  reserving one `estimate`: `max(floor((cap - spent - in_flight * estimate) / estimate), 0)`.
+  An estimate that is not positive reserves nothing and never limits (a very large number
+  while there is still room, 0 once the cap is reached).
+
+  ## Examples
+
+      iex> Factory.Budget.fit_batch(0.0, 1.0, 0.36, 0)
+      2
+
+      iex> Factory.Budget.fit_batch(0.0, 1.0, 0.36, 1)
+      1
+
+      iex> Factory.Budget.fit_batch(0.5, 1.0, 0.36, 1)
+      0
+
+      iex> Factory.Budget.fit_batch(2.0, 1.0, 0.36, 0)
+      0
+  """
+  @spec fit_batch(number(), number(), number(), non_neg_integer()) :: non_neg_integer()
+  def fit_batch(spent, cap, estimate, in_flight) when estimate > 0 do
+    max(floor((cap - spent - in_flight * estimate) / estimate), 0)
+  end
+
+  def fit_batch(spent, cap, _estimate, _in_flight) do
+    if spent < cap, do: @unbounded_batch, else: 0
   end
 
   @doc """

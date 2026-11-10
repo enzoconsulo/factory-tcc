@@ -20,10 +20,15 @@ defmodule Factory.Autopilot.Decision do
   4. **no ready task** — nothing left to do; end of work, not a failure.
   5. **two consecutive rounds without finishing anything** — spinning without output.
   6. **failure** — an error the round cannot absorb.
-  7. **spend cap reached** (the safety net: money already spent).
-  8. **the next task does not fit** (`Factory.Budget.check_round/3`), asked BEFORE launching
-     the round, estimated by the cascade round mean -> project history -> default.
-  9. **max rounds reached**.
+  7. **spend cap reached** (the safety net: money already spent) -> stop.
+  8. **no new task fits** (`Factory.Budget.fit_batch/4`), asked BEFORE launching, estimated by
+     the cascade round mean -> project history -> default. Every task in flight reserves one
+     estimate. Nothing in flight -> stop (`:budget`); something in flight -> `:hold`.
+  9. **max rounds reached** (`rounds_done + in_flight`): nothing in flight -> stop
+     (`:max_rounds`); something in flight -> `:hold`.
+
+  `:hold` means "launch nothing, wait": the tasks in flight are not cut, and the end of any of
+  them asks again, so a slot that opens is refilled without waiting for the whole batch.
   """
 
   alias Factory.Budget
@@ -39,8 +44,8 @@ defmodule Factory.Autopilot.Decision do
           | :budget
           | :max_rounds
 
-  @typedoc "Continue, sleep until a time (`nil` = unknown), or stop with a reason."
-  @type decision :: :continue | {:sleep, DateTime.t() | nil} | {:stop, stop_reason()}
+  @typedoc "Continue, hold (wait for what is in flight), sleep until a time, or stop."
+  @type decision :: :continue | :hold | {:sleep, DateTime.t() | nil} | {:stop, stop_reason()}
 
   @typedoc "What is known about the quota — same shape as `Factory.Quota.state/1`."
   @type quota :: %{hit?: boolean(), reopens_at: DateTime.t() | nil}
@@ -58,7 +63,8 @@ defmodule Factory.Autopilot.Decision do
           failed?: boolean(),
           quota: quota(),
           round_costs: [number()],
-          history_costs: [number()]
+          history_costs: [number()],
+          in_flight: non_neg_integer()
         }
 
   @stall_threshold 2
@@ -147,15 +153,33 @@ defmodule Factory.Autopilot.Decision do
   defp check_brakes(situation) do
     cond do
       situation.total_spent >= situation.spend_cap -> {:stop, :spend_cap}
-      budget_check(situation) != :ok -> {:stop, :budget}
-      situation.rounds_done >= situation.max_rounds -> {:stop, :max_rounds}
+      budget_room(situation) == 0 -> hold_or_stop(situation, :budget)
+      round_room(situation) == 0 -> hold_or_stop(situation, :max_rounds)
       true -> :continue
     end
   end
 
-  defp budget_check(situation) do
-    Budget.check_round(situation.total_spent, situation.spend_cap, estimate_costs(situation))
+  defp hold_or_stop(situation, reason) do
+    if in_flight(situation) > 0, do: :hold, else: {:stop, reason}
   end
+
+  @doc """
+  How many NEW builders the next launch may start: what fits in the budget (every task in
+  flight reserves an estimate) and in the round limit, whichever is smaller. 0 when none.
+  """
+  @spec batch_size(situation()) :: non_neg_integer()
+  def batch_size(situation), do: min(budget_room(situation), round_room(situation))
+
+  defp budget_room(situation) do
+    estimate = Budget.estimate_next_task(estimate_costs(situation))
+    Budget.fit_batch(situation.total_spent, situation.spend_cap, estimate, in_flight(situation))
+  end
+
+  defp round_room(situation) do
+    max(situation.max_rounds - situation.rounds_done - in_flight(situation), 0)
+  end
+
+  defp in_flight(situation), do: Map.get(situation, :in_flight, 0)
 
   defp estimate_costs(situation) do
     Budget.cascade(Map.get(situation, :round_costs, []), Map.get(situation, :history_costs, []))
