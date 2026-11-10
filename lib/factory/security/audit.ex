@@ -110,11 +110,14 @@ defmodule Factory.Security.Audit do
 
   @doc "The phases of the task's project whose milestones cite `task.code` and are all done."
   @spec closed_phases(Task.t()) :: [Phase.t()]
-  def closed_phases(%Task{code: code, project_id: project_id}) do
+  def closed_phases(%Task{project_id: project_id} = task) do
+    # A substitute of a replanned task closes the phase that cites the ORIGINAL's code.
+    codes = lineage_codes(task)
+
     from(p in Phase,
       join: m in Milestone,
       on: m.phase_id == p.id,
-      where: p.project_id == ^project_id and m.task_code == ^code,
+      where: p.project_id == ^project_id and m.task_code in ^codes,
       distinct: p.id,
       order_by: p.id
     )
@@ -122,24 +125,65 @@ defmodule Factory.Security.Audit do
     |> Enum.filter(&phase_done?/1)
   end
 
+  # The task's own code and the code of every ancestor it was replanned from.
+  defp lineage_codes(%Task{} = task), do: lineage_codes(task, [task.code], MapSet.new([task.id]))
+
+  defp lineage_codes(%Task{replanned_from_id: nil}, codes, _seen), do: codes
+
+  defp lineage_codes(%Task{replanned_from_id: parent_id}, codes, seen) do
+    with false <- MapSet.member?(seen, parent_id),
+         %Task{} = parent <- Repo.get(Task, parent_id) do
+      lineage_codes(parent, [parent.code | codes], MapSet.put(seen, parent_id))
+    else
+      _ -> codes
+    end
+  end
+
   @doc """
-  Is every task cited by the phase's milestones `done`? A phase that cites no task is never
-  complete, and neither is one that cites a code the project does not have.
+  Is every task cited by the phase's milestones finished? A cited code counts as finished when
+  its task is `done`, or when it was `cancelled` by a replan and ALL its substitutes
+  (`replanned_from_id`, any generation) are finished by this same rule. A phase that cites no
+  task is never complete, and neither is one that cites a code the project does not have.
   """
   @spec phase_done?(Phase.t()) :: boolean()
   def phase_done?(%Phase{} = phase) do
     codes = cited_codes(phase)
 
-    done =
-      Repo.aggregate(
+    tasks =
+      Repo.all(
         from(t in Task,
-          where: t.project_id == ^phase.project_id and t.code in ^codes and t.status == :done
-        ),
-        :count
+          where: t.project_id == ^phase.project_id,
+          select: %{
+            id: t.id,
+            code: t.code,
+            status: t.status,
+            replanned_from_id: t.replanned_from_id
+          }
+        )
       )
 
-    codes != [] and done == length(codes)
+    by_code = Enum.group_by(tasks, & &1.code)
+    children = Enum.group_by(tasks, & &1.replanned_from_id)
+
+    codes != [] and
+      Enum.all?(codes, fn code ->
+        case Map.get(by_code, code, []) do
+          [] -> false
+          found -> Enum.all?(found, &finished?(&1, children, []))
+        end
+      end)
   end
+
+  defp finished?(%{status: :done}, _children, _seen), do: true
+
+  defp finished?(%{status: :cancelled, id: id}, children, seen) do
+    subs = Map.get(children, id, [])
+
+    id not in seen and subs != [] and
+      Enum.all?(subs, &finished?(&1, children, [id | seen]))
+  end
+
+  defp finished?(_task, _children, _seen), do: false
 
   @doc "The path of the report of a phase."
   @spec report_path(Project.t(), Phase.t()) :: Path.t()

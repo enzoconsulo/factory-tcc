@@ -191,6 +191,55 @@ defmodule Factory.Security.AuditTest do
       refute_enqueued(worker: Worker)
     end
 
+    defp sub!(project, code, status, parent) do
+      project
+      |> task!(code, status)
+      |> Task.changeset(%{replanned_from_id: parent.id})
+      |> Repo.update!()
+    end
+
+    test "a replanned task: the phase closes when its substitutes are done", ctx do
+      task!(ctx.project, "T-002", :done)
+      original = task!(ctx.project, "T-001", :cancelled)
+      sub!(ctx.project, "T-001a", :done, original)
+      last = sub!(ctx.project, "T-001b", :done, original)
+
+      assert Audit.phase_done?(ctx.phase)
+      # the completion of a SUBSTITUTE finds the phase that cites the original's code
+      assert [%{id: id}] = Audit.closed_phases(last)
+      assert id == ctx.phase.id
+      assert {:ok, 1} = Audit.maybe_enqueue(last, enabled: true)
+    end
+
+    test "two generations of substitutes still close the phase", ctx do
+      task!(ctx.project, "T-002", :done)
+      original = task!(ctx.project, "T-001", :cancelled)
+      first = sub!(ctx.project, "T-001a", :cancelled, original)
+      sub!(ctx.project, "T-001b", :done, original)
+      last = sub!(ctx.project, "T-001aa", :done, first)
+
+      assert Audit.phase_done?(ctx.phase)
+      assert [_one] = Audit.closed_phases(last)
+    end
+
+    test "a pending substitute keeps the phase open", ctx do
+      task!(ctx.project, "T-002", :done)
+      original = task!(ctx.project, "T-001", :cancelled)
+      done = sub!(ctx.project, "T-001a", :done, original)
+      sub!(ctx.project, "T-001b", :backlog, original)
+
+      refute Audit.phase_done?(ctx.phase)
+      assert Audit.closed_phases(done) == []
+      assert {:ok, 0} = Audit.maybe_enqueue(done, enabled: true)
+    end
+
+    test "a cancelled task with no substitutes keeps the phase open", ctx do
+      task!(ctx.project, "T-002", :done)
+      task!(ctx.project, "T-001", :cancelled)
+
+      refute Audit.phase_done?(ctx.phase)
+    end
+
     test "a phase citing a task the project does not have does not fire", ctx do
       only = task!(ctx.project, "T-001", :done)
 
