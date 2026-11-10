@@ -3033,6 +3033,278 @@ defmodule Factory.Queue.WorkerTest do
     end
   end
 
+  describe "execute/3 — isolation: :worktree" do
+    alias Factory.Publishing.Worktree
+    alias Factory.Queue.Workspace
+
+    setup do
+      provider_before = Application.get_env(:factory, :provider)
+      Application.put_env(:factory, :provider, TestProvider)
+      Application.put_env(:factory, :test_controller, self())
+
+      on_exit(fn ->
+        case provider_before do
+          nil -> Application.delete_env(:factory, :provider)
+          module -> Application.put_env(:factory, :provider, module)
+        end
+
+        Application.delete_env(:factory, :test_controller)
+        Application.delete_env(:factory, :test_needle)
+      end)
+
+      base = Path.join(System.tmp_dir!(), "worker-wt-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(base)
+      on_exit(fn -> File.rm_rf(base) end)
+
+      root = git_root!()
+      write(root, "lib/config.txt", "fine")
+      write(root, "tools/touch.js", "")
+      {:ok, _} = git(root, ["add", "-A"])
+      {:ok, %{code: 0}} = git(root, ["commit", "-m", "initial"])
+      project = project_at!(root)
+
+      opts = [
+        isolation: :worktree,
+        worktree_base: base,
+        free_mb: fn _ -> {:ok, 100_000} end,
+        gate_attempts: 1,
+        gate_sleep_ms: 1
+      ]
+
+      %{root: root, project: project, opts: opts, base: base}
+    end
+
+    defp main_head(root), do: head(root, "HEAD")
+
+    defp head(root, ref) do
+      {:ok, %{code: 0, stdout: out}} = git(root, ["rev-parse", ref])
+      String.trim(out)
+    end
+
+    defp commit_subjects(root, ref) do
+      {:ok, %{code: 0, stdout: out}} = git(root, ["log", "--pretty=%s", ref])
+      String.split(out, ~r/\r?\n/, trim: true)
+    end
+
+    # What the builder leaves behind: a committed file in the task own worktree.
+    defp built!(project, task, opts, path, content) do
+      {:ok, %{root: tree}} = Workspace.for_task(%{task | project: project}, :builder, opts)
+      write(tree, path, content)
+      {:ok, _} = git(tree, ["add", "-A"])
+      {:ok, %{code: 0}} = git(tree, ["commit", "-m", "#{task.code}: #{task.title}"])
+      tree
+    end
+
+    defp wt_task!(project, attrs, area, command) do
+      task = task!(project, attrs)
+      area!(task, area)
+      if command, do: criterion_with_command!(task, "proof", command)
+      task
+    end
+
+    defp quiet_verifier do
+      {:ok, needle} = Fake.start(script: [Fake.response()])
+      Application.put_env(:factory, :test_needle, needle)
+    end
+
+    test "the builder writes in its own worktree: the file and the commit are not on the main",
+         %{root: root, project: project, opts: opts, base: base} do
+      task = wt_task!(project, %{status: :ready, code: "T-501", title: "add a"}, "lib/a.ex", nil)
+
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(
+              blocks: [
+                %{
+                  type: :tool_use,
+                  id: "1",
+                  name: "write",
+                  arguments: %{"path" => "lib/a.ex", "content" => "built"}
+                }
+              ],
+              stop_reason: :tool_use
+            ),
+            Fake.response()
+          ]
+        )
+
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :builder, opts)
+
+      tree = Worktree.path(project.id, "T-501", base: base)
+      assert File.exists?(Path.join(tree, "lib/a.ex"))
+      refute File.exists?(Path.join(root, "lib/a.ex"))
+      assert hd(commit_subjects(root, "task/T-501")) == "T-501: add a"
+      assert commit_subjects(root, "HEAD") == ["initial"]
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+    end
+
+    test "the verifier approves: the main advances by fast-forward and the report says so",
+         %{root: root, project: project, opts: opts} do
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-502", title: "add a"},
+          "lib/a.ex",
+          "ls lib/a.ex"
+        )
+
+      built!(project, task, opts, "lib/a.ex", "code")
+      quiet_verifier()
+
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_review
+      assert main_head(root) == head(root, "task/T-502")
+      assert File.exists?(Path.join(root, "lib/a.ex"))
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.report =~ "Integrated into"
+      assert cycle.report =~ main_head(root)
+    end
+
+    test "the verifier rejects: the main does not move and the task goes back to the builder",
+         %{root: root, project: project, opts: opts} do
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-503", title: "add a"},
+          "lib/a.ex",
+          "ls lib/missing.ex"
+        )
+
+      built!(project, task, opts, "lib/a.ex", "code")
+      before = main_head(root)
+      quiet_verifier()
+
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+      assert main_head(root) == before
+      refute File.exists?(Path.join(root, "lib/a.ex"))
+    end
+
+    test "two tasks built from the same main integrate one after the other, linear",
+         %{root: root, project: project, opts: opts} do
+      a =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-504", title: "add a"},
+          "lib/a.ex",
+          "ls lib/a.ex"
+        )
+
+      b =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-505", title: "add b"},
+          "lib/b.ex",
+          "ls lib/b.ex"
+        )
+
+      built!(project, a, opts, "lib/a.ex", "a")
+      built!(project, b, opts, "lib/b.ex", "b")
+      quiet_verifier()
+
+      assert :ok = Worker.execute(a.id, :verifier, opts)
+      assert :ok = Worker.execute(b.id, :verifier, opts)
+
+      assert Repo.get!(TaskSchema, a.id).status == :in_review
+      assert Repo.get!(TaskSchema, b.id).status == :in_review
+      assert commit_subjects(root, "HEAD") == ["T-505: add b", "T-504: add a", "initial"]
+      assert {:ok, %{stdout: merges}} = git(root, ["rev-list", "--merges", "HEAD"])
+      assert String.trim(merges) == ""
+      assert File.exists?(Path.join(root, "lib/a.ex"))
+      assert File.exists?(Path.join(root, "lib/b.ex"))
+    end
+
+    test "a task that passes alone but fails on top of the integrated one never reaches the main",
+         %{root: root, project: project, opts: opts} do
+      a =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-506", title: "break config"},
+          "lib/config.txt",
+          "ls lib/config.txt"
+        )
+
+      b =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-507", title: "add b"},
+          "lib/b.ex",
+          "grep -q fine lib/config.txt"
+        )
+
+      built!(project, a, opts, "lib/config.txt", "bad")
+      built!(project, b, opts, "lib/b.ex", "b")
+      quiet_verifier()
+
+      assert :ok = Worker.execute(a.id, :verifier, opts)
+      integrated = main_head(root)
+      assert :ok = Worker.execute(b.id, :verifier, opts)
+
+      assert Repo.get!(TaskSchema, b.id).status == :in_progress
+      assert main_head(root) == integrated
+      assert hd(commit_subjects(root, "HEAD")) == "T-506: break config"
+      refute File.exists?(Path.join(root, "lib/b.ex"))
+    end
+
+    test "management files saved on the main during the verification do not stop the integration",
+         %{root: root, project: project, opts: opts} do
+      loose = Path.join(root, "_management/tasks/T-099-loose.md")
+
+      write(
+        root,
+        "tools/touch.js",
+        "const fs = require('fs');\n" <>
+          "fs.mkdirSync(require('path').dirname(#{Jason.encode!(loose)}), {recursive: true});\n" <>
+          "fs.writeFileSync(#{Jason.encode!(loose)}, 'loose');\n"
+      )
+
+      {:ok, _} = git(root, ["add", "-A"])
+      {:ok, %{code: 0}} = git(root, ["commit", "-m", "the writer"])
+
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-508", title: "add a"},
+          "lib/a.ex",
+          "node tools/touch.js"
+        )
+
+      built!(project, task, opts, "lib/a.ex", "code")
+      quiet_verifier()
+
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_review
+      assert {:ok, %{code: 0}} = git(root, ["merge-base", "--is-ancestor", "task/T-508", "HEAD"])
+      assert File.exists?(Path.join(root, "lib/a.ex"))
+      assert File.exists?(loose)
+      assert "chore(management): sync" in commit_subjects(root, "HEAD")
+    end
+
+    test "the reviewer reads the diff of the task worktree, which the main does not have yet",
+         %{root: root, project: project, opts: opts} do
+      task =
+        wt_task!(project, %{status: :in_review, code: "T-509", title: "add a"}, "lib/a.ex", nil)
+
+      built!(project, task, opts, "lib/a.ex", "code the reviewer must see")
+      {:ok, needle} = Fake.start(script: approving_reviewer())
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :reviewer, opts)
+
+      assert [request | _] = Fake.seen(needle)
+      [message] = request.messages
+      assert message.content =~ "<diff commits="
+      assert message.content =~ "+code the reviewer must see"
+      refute File.exists?(Path.join(root, "lib/a.ex"))
+    end
+  end
+
   describe "dispatch/3 — enqueue and transition in the same transaction" do
     test "a transition to a state with a role writes the task AND the job together", %{
       project: project

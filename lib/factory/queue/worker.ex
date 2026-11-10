@@ -62,6 +62,13 @@ defmodule Factory.Queue.Worker do
   task leaves its state through the destination a failed judgement would use, the stop event is
   emitted, and the exception is re-raised so Oban still records it.
 
+  In `:worktree` isolation (`Factory.Queue.Workspace`) the dispatch runs in the task's own tree:
+  the agent, the mechanical pass, the commit and the reviewer's diff all see a copy of the task
+  whose `project.path` is that tree, while the verdict's consequences (promotion, memory, audit)
+  use the real project root. The project gate is not held for the dispatch. The verifier rebases
+  the branch on the main before the criteria and, only when it approves, fast-forwards the main to
+  it under the gate: a task never reaches `in_review` without being on the main.
+
   When a task completes, the `backlog` tasks of the same project whose dependencies are now
   satisfied are promoted to `ready` BEFORE the stop event, since the autopilot reacts to that
   event and queries the database.
@@ -92,7 +99,9 @@ defmodule Factory.Queue.Worker do
   alias Factory.Planner
   alias Factory.Provider
   alias Factory.Publishing.Git
+  alias Factory.Publishing.Worktree
   alias Factory.Queue.ProjectGate
+  alias Factory.Queue.Workspace
   alias Factory.Recovery
   alias Factory.Repo
   alias Factory.Rework.Diagnosis
@@ -136,6 +145,11 @@ defmodule Factory.Queue.Worker do
   # Safety net only: the loop has its own caps and `:on_crash` covers death; this `receive`
   # must just not wait forever if both fail at once.
   @agent_wait :timer.minutes(30)
+  # `:worktree` integration: how often the main may be caught up with before giving up, and the
+  # waits for a main that moved in a way that needs a new verification (a wall) or for git failing.
+  @integration_attempts 3
+  @integration_wall_seconds 5
+  @integration_error_wall_seconds 30
 
   @doc "The roles the queue knows — the same queues configured in `config :factory, Oban`."
   @spec roles() :: [atom()]
@@ -247,10 +261,41 @@ defmodule Factory.Queue.Worker do
         :ok
 
       {:ok, plan} ->
-        with_gate(task, role, opts, fn ->
-          _ = ensure_in_progress(task, role)
-          run_and_judge(task, role, plan, opts)
-        end)
+        with_gate(task, role, opts, fn -> in_workspace(task, role, plan, opts) end)
+    end
+  end
+
+  defp in_workspace(task, role, plan, opts) do
+    with_workspace(task, role, opts, fn work, work_opts ->
+      _ = ensure_in_progress(task, role)
+      run_and_judge(work, role, plan, work_opts)
+    end)
+  end
+
+  # Where this dispatch works (`Factory.Queue.Workspace`). `:shared`: the project tree, nothing
+  # changes. `:worktree`: the task's own tree; `fun` receives a copy of the task whose
+  # `project.path` is that tree (everything that RUNS the dispatch uses it), and the options carry
+  # `:main_root`, the real project root, for what concerns the main branch. A wait (low disk, busy
+  # gate) is a wall: no transition, no attempt, no dispatch event.
+  defp with_workspace(task, role, opts, fun) do
+    workspace_opts = Keyword.put_new(opts, :gate_opts, gate_opts(opts))
+
+    case Workspace.for_task(task, role, workspace_opts) do
+      {:ok, %{mode: :shared}} ->
+        fun.(task, opts)
+
+      {:ok, %{mode: :worktree, root: root}} ->
+        fun.(
+          put_in(task.project.path, root),
+          Keyword.put(workspace_opts, :main_root, task.project.path)
+        )
+
+      {:wait, reason, seconds} ->
+        Logger.info(
+          "queue: workspace of task #{task.id} (#{role}) not ready (#{reason}); waits #{seconds}s"
+        )
+
+        {:wall, seconds}
     end
   end
 
@@ -289,7 +334,7 @@ defmodule Factory.Queue.Worker do
   defp gate_mode(role, opts) do
     cond do
       Keyword.get(opts, :gate) == false -> nil
-      Application.get_env(:factory, :isolation, :shared) != :shared -> nil
+      Workspace.isolation(opts) != :shared -> nil
       role == :builder -> :shared
       role == :verifier -> :exclusive
       true -> nil
@@ -313,26 +358,20 @@ defmodule Factory.Queue.Worker do
     try do
       # The verifier's mechanical pass runs HERE, once, inside the same `try` as the agent: an
       # exception in it takes the same recovery path. `nil` for the other roles.
-      mechanical = mechanical_pass(task, role)
-
-      case run_or_skip(task, role, plan, mechanical, opts) do
-        {:finished, summary} ->
-          case classify_outcome(summary, task_id, role) do
-            :wall -> hold(task, role, summary)
-            :judge -> finish(task, role, summary, plan_for(plan, summary), started_at)
-          end
-
-        {:dead, reason} ->
-          # Death in flight: the task stays `in_progress` (already dispatchable), so returning
-          # to the queue needs no new transition, only the reason recorded.
+      case mechanical_pass(task, role, opts) do
+        {:wall, seconds} ->
+          # Git could not even rebase the worktree: nothing was judged (infrastructure).
           Events.dispatch_stop(%{
             task_id: task_id,
-            outcome: {:dead, reason},
+            outcome: {:wall, :integration},
             turns: 0,
             spent_usd: 0.0
           })
 
-          :ok
+          {:wall, seconds}
+
+        mechanical ->
+          dispatch_and_judge(task, role, plan, mechanical, opts, started_at)
       end
     rescue
       # An exception BEFORE the agent answered (building the message, starting the agent) runs
@@ -344,16 +383,163 @@ defmodule Factory.Queue.Worker do
     end
   end
 
+  defp dispatch_and_judge(task, role, plan, mechanical, opts, started_at) do
+    case run_or_skip(task, role, plan, mechanical, opts) do
+      {:finished, summary} ->
+        case classify_outcome(summary, task.id, role) do
+          :wall -> hold(task, role, summary)
+          :judge -> finish(task, role, summary, plan_for(plan, summary), started_at, opts)
+        end
+
+      {:dead, reason} ->
+        # Death in flight: the task stays `in_progress` (already dispatchable), so returning
+        # to the queue needs no new transition, only the reason recorded.
+        Events.dispatch_stop(%{
+          task_id: task.id,
+          outcome: {:dead, reason},
+          turns: 0,
+          spent_usd: 0.0
+        })
+
+        :ok
+    end
+  end
+
   # The mechanical pass of the verifier gate (criteria + the project suite), run ONCE per
-  # execution BEFORE any session; the judgement reuses these same results.
-  defp mechanical_pass(task, :verifier) do
+  # execution BEFORE any session; the judgement reuses these same results. In `:worktree` mode it
+  # starts by putting the task's branch on top of the main: a conflict is ONE failed implicit
+  # criterion (the others would run on an old base), git failing is a wall.
+  defp mechanical_pass(task, :verifier, opts) do
+    case rebase_on_main(task, opts) do
+      :ok -> run_criteria(task)
+      {:conflict, result} -> [result]
+      {:wall, seconds} -> {:wall, seconds}
+    end
+  end
+
+  defp mechanical_pass(_task, _role, _opts), do: nil
+
+  defp run_criteria(task) do
     task.criteria
     |> Enum.map(&%{text: &1.text, command: &1.command, checked: false, implicit: false})
     |> Suite.append(task.project.path, detect: false)
     |> Criteria.run(task.project.path)
   end
 
-  defp mechanical_pass(_task, _role), do: nil
+  defp rebase_on_main(task, opts) do
+    case Keyword.fetch(opts, :main_root) do
+      :error ->
+        :ok
+
+      {:ok, main_root} ->
+        wt_opts = Workspace.worktree_opts(opts)
+
+        case Worktree.rebase(main_root, task.project_id, task.code, wt_opts) do
+          {:ok, _rebased} ->
+            :ok
+
+          {:error, {:conflict, files}} ->
+            {:conflict,
+             integration_failure(
+               main_root,
+               "conflict with the main in: " <> Enum.join(files, ", ")
+             )}
+
+          {:error, :dirty} ->
+            {:conflict,
+             integration_failure(main_root, "the task worktree has uncommitted changes")}
+
+          {:error, reason} ->
+            Logger.warning(
+              "queue: task #{task.id} - the rebase on the main failed: #{inspect(reason)}"
+            )
+
+            {:wall, @integration_wall_seconds}
+        end
+    end
+  end
+
+  defp integration_failure(main_root, output) do
+    %{
+      text: "integrates with the main branch",
+      command: "git rebase " <> main_name(main_root),
+      state: :failed,
+      refusal: nil,
+      class: :delivery,
+      rerun: false,
+      implicit: true,
+      output: output,
+      exit_status: 1,
+      mirror: false
+    }
+  end
+
+  defp main_name(main_root) do
+    case Worktree.main_branch(main_root) do
+      {:ok, name} -> name
+      _ -> "main"
+    end
+  end
+
+  # An approved verification is only approved once the task is ON the main: with the gate in
+  # exclusive mode, the loose management files are committed and the main fast-forwards to the
+  # task's branch (already rebased and verified). The main may have moved since the rebase, but
+  # only by management commits (the verifier queue is 1-wide): then the branch is rebased again
+  # and the fast-forward retried without verifying again. Anything else is a wall.
+  defp integrate(task, opts) do
+    {:ok, main_root} = Keyword.fetch(opts, :main_root)
+
+    result =
+      Workspace.exclusively(task.project_id, opts, fn ->
+        with :ok <- Workspace.sync_management(main_root) do
+          fast_forward(main_root, task, Workspace.worktree_opts(opts), @integration_attempts)
+        end
+      end)
+
+    case result do
+      {:ok, hash} ->
+        {:ok, "Integrated into #{main_name(main_root)}: `#{hash}`"}
+
+      {:wait, :gate_busy, seconds} ->
+        {:wall, seconds}
+
+      {:wall, seconds} ->
+        {:wall, seconds}
+
+      {:error, reason} ->
+        Logger.warning("queue: task #{task.id} - the integration failed: #{inspect(reason)}")
+
+        {:wall, @integration_error_wall_seconds}
+    end
+  end
+
+  defp fast_forward(main_root, task, wt_opts, attempts) do
+    case Worktree.fast_forward(main_root, task.code) do
+      {:ok, hash} ->
+        {:ok, hash}
+
+      {:error, :not_fast_forward} when attempts > 0 ->
+        catch_up(main_root, task, wt_opts, attempts)
+
+      {:error, :not_fast_forward} ->
+        {:wall, @integration_wall_seconds}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp catch_up(main_root, task, wt_opts, attempts) do
+    with {:ok, paths} <- Worktree.ahead_paths(main_root, task.code),
+         true <- Enum.all?(paths, &String.starts_with?(&1, "_management/")),
+         {:ok, _} <- Worktree.rebase(main_root, task.project_id, task.code, wt_opts) do
+      fast_forward(main_root, task, wt_opts, attempts - 1)
+    else
+      # The main moved in more than management files: only a new verification can tell.
+      false -> {:wall, @integration_wall_seconds}
+      error -> error
+    end
+  end
 
   # Runs the agent, or, when the machine alone decides the verifier gate, skips the session and
   # answers with an empty summary (no turns, no usage, no spend): the cycle and the dispatch are
@@ -784,7 +970,7 @@ defmodule Factory.Queue.Worker do
     |> File.read!()
   end
 
-  defp finish(task, role, summary, plan, started_at) do
+  defp finish(task, role, summary, plan, started_at, opts) do
     case judge(role, task, summary) do
       {:retry_environment, motive} ->
         retry_environment(task, role, summary, motive)
@@ -793,14 +979,15 @@ defmodule Factory.Queue.Worker do
         retry_reviewer(task, role, summary, motive)
 
       {to, gate_reason, gate_report} ->
-        finish_settled(
-          task,
-          role,
-          summary,
-          plan,
-          started_at,
-          {to, gate_reason, gate_report, false}
-        )
+        case integrate_if_approved(task, role, to, opts) do
+          {:ok, note} ->
+            verdict = {to, gate_reason, join_reports(gate_report, note), false}
+            finish_settled(task, role, summary, plan, started_at, verdict, opts)
+
+          {:wall, seconds} ->
+            emit_stop(task, {:wall, :integration}, summary)
+            {:wall, seconds}
+        end
 
       # The fourth element says the stop is a defect of the PLAN (a broken criterion), so the
       # gate's own report is the motive `exhausted/3` receives.
@@ -811,20 +998,43 @@ defmodule Factory.Queue.Worker do
           summary,
           plan,
           started_at,
-          {to, gate_reason, gate_report, true}
+          {to, gate_reason, gate_report, true},
+          opts
         )
     end
   end
 
-  defp finish_settled(task, role, summary, plan, started_at, verdict) do
-    forget_environment_walls(task.id, role)
-    forget_reviewer_walls(task.id, role)
-    settle(task, role, summary, plan, started_at, verdict)
+  # Only an approved verification in `:worktree` mode integrates (see `integrate/2`); every other
+  # verdict, and every verdict in `:shared` mode, goes straight on.
+  defp integrate_if_approved(task, :verifier, :in_review, opts) do
+    if Keyword.has_key?(opts, :main_root), do: integrate(task, opts), else: {:ok, nil}
   end
 
-  defp settle(task, role, summary, plan, started_at, {to, gate_reason, gate_report, plan_defect?}) do
+  defp integrate_if_approved(_task, _role, _to, _opts), do: {:ok, nil}
+
+  defp join_reports(report, nil), do: report
+  defp join_reports(nil, note), do: note
+  defp join_reports(report, note), do: report <> "
+
+" <> note
+
+  defp finish_settled(task, role, summary, plan, started_at, verdict, opts) do
+    forget_environment_walls(task.id, role)
+    forget_reviewer_walls(task.id, role)
+    settle(task, role, summary, plan, started_at, verdict, opts)
+  end
+
+  defp settle(
+         task,
+         role,
+         summary,
+         plan,
+         started_at,
+         {to, gate_reason, gate_report, plan_defect?},
+         opts
+       ) do
     # Only the builder commits, BEFORE `dispatch/3` applies the transition below.
-    {commit_report, commit_status} = commit_for(role, task)
+    {commit_report, commit_status} = commit_for(role, task, opts)
     leaked? = commit_status == :leaked
 
     # A secret in the work BLOCKS the task (never the testing queue): a human must remove it,
@@ -869,11 +1079,17 @@ defmodule Factory.Queue.Worker do
       # the gate's motive as the reason (first in its lineage: replanned, so the planner rewrites
       # the criterion; already replanned: `blocked`).
       {:ok, %Task{status: :blocked} = blocked} ->
-        _ = exhausted(blocked, stop_reason(gate_reason, gate_report, plan_defect?))
+        _ =
+          exhausted(
+            blocked,
+            stop_reason(gate_reason, gate_report, plan_defect?),
+            preserve_opts(task, opts)
+          )
+
         emit_stop(task, summary.outcome, summary)
 
       {:ok, _} ->
-        _ = if to == :done, do: after_done(task)
+        _ = if to == :done, do: after_done(main_task(task, opts))
         emit_stop(task, summary.outcome, summary)
 
       {:error, reason} ->
@@ -889,6 +1105,20 @@ defmodule Factory.Queue.Worker do
     end
 
     :ok
+  end
+
+  # What follows a verdict on the whole project (promotion, memory, audit, phases) reads the
+  # project's real root, not the task's worktree.
+  defp main_task(task, opts) do
+    if Keyword.has_key?(opts, :main_root),
+      do: Repo.preload(task, :project, force: true),
+      else: task
+  end
+
+  # In `:worktree` mode the partial work of an exhausted task is kept on ITS branch, inside its
+  # worktree (the root the dispatch ran in), never on the main tree.
+  defp preserve_opts(task, opts) do
+    if Keyword.has_key?(opts, :main_root), do: [preserve_root: task.project.path], else: []
   end
 
   # Where an exception takes the task is the same destination a failed judgement uses for the
@@ -1321,7 +1551,7 @@ defmodule Factory.Queue.Worker do
   def exhausted(%Task{} = task, reason, opts \\ []) do
     if task.replanned_from_id in [nil, ""] do
       announce_replan(task, :requested)
-      _ = preserve_partial_work(task)
+      _ = preserve_partial_work(task, Keyword.get(opts, :preserve_root))
       before = History.task_spent(task.id)
       result = replan(task, reason, Keyword.get(opts, :planner, []))
       # The substitutes with nothing to wait for are `ready` BEFORE the autopilot is told the
@@ -1352,12 +1582,12 @@ defmodule Factory.Queue.Worker do
   # The original's uncommitted work inside its areas would stay in the tree after the cancel and
   # make the substitutes' commits fail with `changes_outside_areas`: it is committed first
   # (same code as the crash recovery). Never raises.
-  defp preserve_partial_work(task) do
+  defp preserve_partial_work(task, root) do
     task = Repo.preload(task, [:areas, :project])
 
     Recovery.preserve_work(
       task,
-      task.project.path,
+      root || task.project.path,
       "#{task.code}: partial work kept before the replan"
     )
   rescue
@@ -1464,6 +1694,11 @@ defmodule Factory.Queue.Worker do
     )
   end
 
+  # In `:worktree` mode the tree holds only the task's own work: nothing is tolerated.
+  defp tolerated(task, opts) do
+    if Keyword.has_key?(opts, :main_root), do: [], else: sibling_areas(task)
+  end
+
   defp commit_paths(task) do
     Enum.map(task.areas, & &1.path) ++ task_markdown(task) ++ security_reports(task)
   end
@@ -1494,10 +1729,12 @@ defmodule Factory.Queue.Worker do
   # there is nothing to say. Failures only warn: it is the commit infrastructure that was
   # unavailable, not the task's work that failed. The `rescue` covers `Command.run/4` raising
   # when the working directory does not exist.
-  defp commit_areas(task) do
+  defp commit_areas(task, opts) do
     message = Git.message(task.code, task.title)
 
-    case Git.commit(task.project.path, commit_paths(task), message, tolerate: sibling_areas(task)) do
+    case Git.commit(task.project.path, commit_paths(task), message,
+           tolerate: tolerated(task, opts)
+         ) do
       {:ok, _output} ->
         commit_text(task)
 
@@ -1533,15 +1770,15 @@ defmodule Factory.Queue.Worker do
       nil
   end
 
-  defp commit_for(:builder, task) do
-    case commit_areas(task) do
+  defp commit_for(:builder, task, opts) do
+    case commit_areas(task, opts) do
       {:secrets, text} -> {text, :leaked}
       {:refused, text} -> {text, :refused}
       text -> {text, :ok}
     end
   end
 
-  defp commit_for(_role, _task), do: {nil, :ok}
+  defp commit_for(_role, _task, _opts), do: {nil, :ok}
 
   # Where and which kind — never the value, which must not reach the database or the logs.
   defp secrets_text(task, findings) do
