@@ -3286,6 +3286,65 @@ defmodule Factory.Queue.WorkerTest do
       assert "chore(management): sync" in commit_subjects(root, "HEAD")
     end
 
+    test "by-products of the first verification do not fail the second one for integration",
+         %{root: root, project: project, opts: opts} do
+      write(
+        root,
+        "tools/dirty.js",
+        "const fs = require('fs');\n" <>
+          "fs.appendFileSync('lib/config.txt', 'rewritten\\n');\n" <>
+          "fs.writeFileSync('cache.bin', 'x');\n" <>
+          "process.exit(1);\n"
+      )
+
+      {:ok, _} = git(root, ["add", "-A"])
+      {:ok, %{code: 0}} = git(root, ["commit", "-m", "the dirtier"])
+
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-510", title: "add a"},
+          "lib/a.ex",
+          "node tools/dirty.js"
+        )
+
+      built!(project, task, opts, "lib/a.ex", "code")
+      quiet_verifier()
+
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+
+      task |> Ecto.Changeset.change(status: :in_testing, attempts: 2) |> Repo.update!()
+      quiet_verifier()
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+
+      cycles = Repo.all(from(c in Cycle, where: c.task_id == ^task.id, order_by: c.id))
+      assert [first, second] = Enum.take(cycles, -2)
+      assert first.report =~ "node tools/dirty.js"
+      assert second.report =~ "node tools/dirty.js"
+      refute second.report =~ "integrates with the main branch"
+    end
+
+    test "in worktree mode the builder's message indexes the task's own tree",
+         %{project: project, opts: opts} do
+      task =
+        wt_task!(
+          project,
+          %{status: :in_progress, attempts: 2, code: "T-512", title: "add novo"},
+          "lib/a.ex",
+          nil
+        )
+
+      built!(project, task, opts, "lib/novo.ex", "defmodule Novo do\n  def hello, do: 1\nend\n")
+      {:ok, needle} = Fake.start(script: [Fake.response()])
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :builder, opts)
+
+      assert [request | _] = Fake.seen(needle)
+      assert request |> Map.fetch!(:messages) |> hd() |> Map.fetch!(:content) =~ "lib/novo.ex"
+    end
+
     test "the reviewer reads the diff of the task worktree, which the main does not have yet",
          %{root: root, project: project, opts: opts} do
       task =

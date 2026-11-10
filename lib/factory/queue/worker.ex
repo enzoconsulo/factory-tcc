@@ -268,8 +268,16 @@ defmodule Factory.Queue.Worker do
   defp in_workspace(task, role, plan, opts) do
     with_workspace(task, role, opts, fn work, work_opts ->
       _ = ensure_in_progress(task, role)
-      run_and_judge(work, role, plan, work_opts)
+      run_and_judge(work, role, plan_in(plan, task, work), work_opts)
     end)
+  end
+
+  # In `:worktree` the message was built from the main root: rebuild it from the task's own tree
+  # (what the task already created there). `:shared` keeps the plan as it is, byte for byte.
+  defp plan_in(plan, task, work) do
+    if work.project.path == task.project.path,
+      do: plan,
+      else: %{plan | message: plan.message_for.(work)}
   end
 
   # Where this dispatch works (`Factory.Queue.Workspace`). `:shared`: the project tree, nothing
@@ -680,10 +688,13 @@ defmodule Factory.Queue.Worker do
   defp first_plan(task, role) do
     model = model_for(role, :base)
 
+    message_for = &initial_message(&1, role, model)
+
     %{
       model: model,
       max_turns: @max_turns,
-      message: initial_message(task, role, model),
+      message: message_for.(task),
+      message_for: message_for,
       note: nil
     }
   end
@@ -697,17 +708,21 @@ defmodule Factory.Queue.Worker do
     resolution = resolve_specialist(task, decision)
     model = model_for(:builder, decision.model)
 
+    message_for = fn t ->
+      [
+        Policy.for_dispatch(policy),
+        rejection_block(gate_cycle),
+        initial_message(t, :builder, model)
+      ]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.join("\n\n")
+    end
+
     %{
       model: model,
       max_turns: policy.turns,
-      message:
-        [
-          Policy.for_dispatch(policy),
-          rejection_block(gate_cycle),
-          initial_message(task, :builder, model)
-        ]
-        |> Enum.reject(&is_nil/1)
-        |> Enum.join("\n\n"),
+      message: message_for.(task),
+      message_for: message_for,
       note: "Ladder: #{decision.step} (#{decision.reason}). #{describe(resolution)}"
     }
   end
