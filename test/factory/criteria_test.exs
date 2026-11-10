@@ -481,4 +481,58 @@ defmodule Factory.CriteriaTest do
       refute function_exported?(Criteria, :approved?, 1)
     end
   end
+
+  describe "failed_from_report/1 — the inverse of report/1 (FAB-405.5)" do
+    test "round trip: only the failed criteria come back, with command and output" do
+      results =
+        Criteria.run(
+          [
+            criterion("it is a repo", "git rev-parse --git-dir"),
+            criterion("the object exists", "git cat-file -t 0000000000"),
+            criterion("a judged one"),
+            Map.put(
+              criterion("the suite stays green", "git cat-file -t 1111111111"),
+              :implicit,
+              true
+            )
+          ],
+          @root
+        )
+
+      assert [first, second] = results |> Criteria.report() |> Criteria.failed_from_report()
+
+      assert first.text == "the object exists"
+      assert first.command == "git cat-file -t 0000000000"
+      assert first.output =~ "0000000000"
+
+      assert second.text == "the suite stays green"
+      assert second.command == "git cat-file -t 1111111111"
+      assert second.output =~ "1111111111"
+    end
+
+    test "a report with no failure, or no report at all, gives an empty list" do
+      passed = Criteria.run([criterion("ok", "git rev-parse --git-dir")], @root)
+
+      assert Criteria.failed_from_report(Criteria.report(passed)) == []
+      assert Criteria.failed_from_report("") == []
+      assert Criteria.failed_from_report(nil) == []
+    end
+
+    test "it reads the report even when it is embedded in a longer cycle report" do
+      report =
+        Criteria.report(Criteria.run([criterion("fails", "git cat-file -t 2222222222")], @root))
+
+      text = "Role verifier: decided
+
+---
+
+" <> report <> "
+
+---
+
+more text"
+
+      assert [%{text: "fails"}] = Criteria.failed_from_report(text)
+    end
+  end
 end

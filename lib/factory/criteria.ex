@@ -451,10 +451,6 @@ defmodule Factory.Criteria do
     Enum.filter(results, &(&1.class == :broken_tool))
   end
 
-  @doc "How many criteria needed a second run because of the machine."
-  @spec reruns([result()]) :: non_neg_integer()
-  def reruns(results), do: Enum.count(results, & &1.rerun)
-
   @doc """
   The criteria commands a builder may rehearse with the `run` tool: exactly what the verifier
   will run, as long as it is one plain command (no quotes, pipes, `;`, `&`, redirection or
@@ -472,10 +468,50 @@ defmodule Factory.Criteria do
   @shell_syntax ["\"", "'", "`", "$", ";", "&", "|", "<", ">", "(", ")", "\\"]
   defp plain_command?(command), do: not String.contains?(command, @shell_syntax)
 
+  @failed_line ~r/^- \[executed\](?: \[implicit\])? (.*?) — `([^`]*)` → \*\*FAILED\*\*/u
+
   @doc """
-  How many of the task's cycles this pass spent: 1 only if some criterion failed by DELIVERY,
-  otherwise 0.
+  The inverse of `report/1`: the criteria that FAILED, read back from the report text (or from a
+  longer cycle report that embeds it). Each is `%{text, command, output}`; `output` is `""` for a
+  mirror, which does not repeat it. Keeping the reader beside the writer means a change of
+  format breaks one module's tests, not a parser elsewhere.
+
+  ## Examples
+
+      iex> Factory.Criteria.failed_from_report("")
+      []
   """
-  @spec cycles_spent([result()]) :: 0 | 1
-  def cycles_spent(results), do: if(failed?(results), do: 1, else: 0)
+  @spec failed_from_report(String.t() | nil) :: [
+          %{text: String.t(), command: String.t(), output: String.t()}
+        ]
+  def failed_from_report(report) when is_binary(report) do
+    report |> String.split("\n") |> collect_failed([])
+  end
+
+  def failed_from_report(_report), do: []
+
+  defp collect_failed([], acc), do: Enum.reverse(acc)
+
+  defp collect_failed([line | rest], acc) do
+    case Regex.run(@failed_line, line) do
+      [_whole, text, command] ->
+        {output, remaining} = take_output(rest)
+        collect_failed(remaining, [%{text: text, command: command, output: output} | acc])
+
+      nil ->
+        collect_failed(rest, acc)
+    end
+  end
+
+  # `output_of/1` writes `["", "```", output, "```", ""]` right after the criterion line.
+  defp take_output(["", "```" | rest]) do
+    {lines, remaining} = until_closing_fence(rest, [])
+    {Enum.join(lines, "\n"), remaining}
+  end
+
+  defp take_output(rest), do: {"", rest}
+
+  defp until_closing_fence([], acc), do: {Enum.reverse(acc), []}
+  defp until_closing_fence(["```", "" | rest], acc), do: {Enum.reverse(acc), rest}
+  defp until_closing_fence([line | rest], acc), do: until_closing_fence(rest, [line | acc])
 end

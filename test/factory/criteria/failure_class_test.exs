@@ -278,7 +278,7 @@ defmodule Factory.Criteria.FailureClassTest do
       assert result.state == :inconclusive
       assert result.class == :broken_tool
       refute Criteria.failed?(results)
-      assert Criteria.cycles_spent(results) == 0
+      refute FailureClass.counts_cycle?(result.class)
       assert [_] = Criteria.broken_criteria(results)
     end
 
@@ -295,17 +295,15 @@ defmodule Factory.Criteria.FailureClassTest do
       assert result.state == :inconclusive
       assert result.class == :environment
       assert result.rerun
-      assert Criteria.reruns(results) == 1
 
       refute Criteria.failed?(results)
-      assert Criteria.cycles_spent(results) == 0
+      refute FailureClass.counts_cycle?(result.class)
     end
 
     test "a passing command neither reruns nor becomes inconclusive" do
       results = Criteria.run([criterion("repo", "git rev-parse --git-dir")], @root)
 
       assert [%{state: :passed, rerun: false, class: nil}] = results
-      assert Criteria.reruns(results) == 0
       assert Criteria.inconclusive(results) == []
     end
 
@@ -314,10 +312,10 @@ defmodule Factory.Criteria.FailureClassTest do
 
       assert [%{state: :failed, class: :delivery}] = results
       assert Criteria.failed?(results)
-      assert Criteria.cycles_spent(results) == 1
+      assert FailureClass.counts_cycle?(:delivery)
     end
 
-    test "the whole pass spends at most ONE cycle, even with several failures" do
+    test "several failures in one pass are all failures by delivery" do
       results =
         Criteria.run(
           [
@@ -328,7 +326,7 @@ defmodule Factory.Criteria.FailureClassTest do
         )
 
       assert Enum.all?(results, &(&1.state == :failed))
-      assert Criteria.cycles_spent(results) == 1
+      assert Criteria.failed?(results)
     end
   end
 

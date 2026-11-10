@@ -2142,6 +2142,136 @@ defmodule Factory.Queue.WorkerTest do
     end
   end
 
+  describe "FAB-405.5 — the rework reads why it was rejected; a verdict that is not the delivery's fault spends no attempt" do
+    setup do
+      provider_before = Application.get_env(:factory, :provider)
+      Application.put_env(:factory, :provider, TestProvider)
+      Application.put_env(:factory, :test_controller, self())
+      Application.put_env(:factory, :test_mode, :respond)
+
+      on_exit(fn ->
+        case provider_before do
+          nil -> Application.delete_env(:factory, :provider)
+          module -> Application.put_env(:factory, :provider, module)
+        end
+
+        Application.delete_env(:factory, :test_controller)
+        Application.delete_env(:factory, :test_mode)
+        Application.delete_env(:factory, :test_needle)
+      end)
+
+      :ok
+    end
+
+    defp builder_message do
+      assert_receive {:requested, request}, 2_000
+      [%{content: message}] = request.messages
+      message
+    end
+
+    defp set_attempts!(task, attempts) do
+      task |> Ecto.Changeset.change(attempts: attempts) |> Repo.update!()
+    end
+
+    defp cycles_of(task),
+      do: Repo.all(from(c in Cycle, where: c.task_id == ^task.id, order_by: c.id))
+
+    test "after a verifier rejection the builder reads the failed command and its output" do
+      {task, root} = verifier_task!([{"it runs", "node bad.js"}])
+
+      write(
+        root,
+        "bad.js",
+        "console.error('ASSERTION-MISMATCH expected 3 got 4'); process.exit(1)"
+      )
+
+      set_attempts!(task, 1)
+
+      assert :ok = Worker.execute(task.id, :verifier)
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+
+      assert :ok = Worker.execute(task.id, :builder)
+      message = builder_message()
+
+      assert message =~ ~s(<last-rejection gate="verifier" cycle=)
+      assert message =~ "node bad.js"
+      assert message =~ "ASSERTION-MISMATCH expected 3 got 4"
+      assert message =~ "FAILED CRITERION: it runs"
+      refute message =~ "No named findings"
+    end
+
+    test "after a reviewer rejection the block carries the findings", %{project: project} do
+      task =
+        failed_task!(project, 1, "[high] lib/a.ex:10 — off by one\n[low] lib/b.ex:2 — naming")
+
+      assert :ok = Worker.execute(task.id, :builder)
+      message = builder_message()
+
+      assert message =~ ~s(<last-rejection gate="reviewer" cycle="1">)
+      assert message =~ "[high] lib/a.ex:10 — off by one"
+      assert message =~ "[low] lib/b.ex:2 — naming"
+    end
+
+    test "a blocker the builder declared in its last cycle reaches the diagnosis", %{
+      project: project
+    } do
+      task = failed_task!(project, 1, "[high] lib/a.ex:10 — x")
+
+      Repo.insert!(%Cycle{
+        task_id: task.id,
+        number: 1,
+        role: "builder",
+        outcome: "end_turn",
+        report: "## summary\nstuck\n\n## blocker\nthe API key is missing\n\n---\n\nmore"
+      })
+
+      assert :ok = Worker.execute(task.id, :builder)
+      message = builder_message()
+
+      assert message =~ "Nature of the failure: blocker"
+      assert message =~ "DECLARED BLOCKER: the API key is missing"
+    end
+
+    test "a huge stored report becomes a bounded block" do
+      {task, _root} = verifier_task!([{"it runs", "node bad.js"}])
+      Repo.update_all(from(t in TaskSchema, where: t.id == ^task.id), set: [status: :in_progress])
+      set_attempts!(task, 2)
+
+      huge =
+        Factory.Criteria.report(
+          for n <- 1..3 do
+            %{
+              text: "criterion #{n}",
+              command: "node bad.js",
+              state: :failed,
+              refusal: nil,
+              class: :delivery,
+              rerun: false,
+              implicit: false,
+              output: String.duplicate("noise ", 5_000) <> "TAIL-#{n}",
+              exit_status: 1,
+              mirror: false
+            }
+          end
+        )
+
+      Repo.insert!(%Cycle{
+        task_id: task.id,
+        number: 1,
+        role: "verifier",
+        outcome: "criterion_failed",
+        report: huge
+      })
+
+      assert :ok = Worker.execute(task.id, :builder)
+      message = builder_message()
+
+      [_, block] = Regex.run(~r/(<last-rejection.*<\/last-rejection>)/s, message)
+      assert byte_size(block) <= 6_300
+      for n <- 1..3, do: assert(block =~ "TAIL-#{n}")
+    end
+  end
+
   describe "exhausted/3 — replan once per lineage when the cycles run out" do
     setup do
       provider_before = Application.get_env(:factory, :provider)

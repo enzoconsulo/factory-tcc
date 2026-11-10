@@ -94,6 +94,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Rework.Diagnosis
   alias Factory.Rework.Ladder
   alias Factory.Rework.Policy
+  alias Factory.Rework.Rejection
   alias Factory.Security.Audit
   alias Factory.Tasks.Cycle
   alias Factory.Tasks.Dispatch, as: DispatchRow
@@ -462,17 +463,33 @@ defmodule Factory.Queue.Worker do
   end
 
   defp rework_plan(task, decision, finished) do
-    policy = Diagnosis.diagnose(last_failure(task), Keyword.put([], :attempts, finished))
+    gate_cycle = last_gate_cycle(task)
+
+    policy =
+      Diagnosis.diagnose(last_failure(task, gate_cycle), Keyword.put([], :attempts, finished))
+
     resolution = resolve_specialist(task, decision)
     model = model_for(:builder, decision.model)
 
     %{
       model: model,
       max_turns: policy.turns,
-      message: Policy.for_dispatch(policy) <> "\n\n" <> initial_message(task, :builder, model),
+      message:
+        [
+          Policy.for_dispatch(policy),
+          rejection_block(gate_cycle),
+          initial_message(task, :builder, model)
+        ]
+        |> Enum.reject(&is_nil/1)
+        |> Enum.join("\n\n"),
       note: "Ladder: #{decision.step} (#{decision.reason}). #{describe(resolution)}"
     }
   end
+
+  defp rejection_block(nil), do: nil
+
+  defp rejection_block(cycle),
+    do: Rejection.block(gate_of(cycle), cycle.number, cycle.report)
 
   # `attempts` counts builder HAND-OFFS: it already includes the run in flight (a rework
   # transition into `in_progress` spends it). The ladder reasons about runs that FINISHED and
@@ -528,23 +545,62 @@ defmodule Factory.Queue.Worker do
     List.duplicate(identifier, finished)
   end
 
-  # The failure of the last gate (verifier or reviewer), read from its recorded report.
-  defp last_failure(task) do
-    cycle =
-      Repo.one(
-        from c in Cycle,
-          where: c.task_id == ^task.id and c.role in ["verifier", "reviewer"],
-          order_by: [desc: c.id],
-          limit: 1
-      )
+  # The gate cycle that rejected the task last (verifier or reviewer): an approval is not a
+  # rejection, and a builder cycle is not a gate.
+  defp last_gate_cycle(task) do
+    Repo.one(
+      from c in Cycle,
+        where:
+          c.task_id == ^task.id and c.role in ["verifier", "reviewer"] and c.outcome != "approved",
+        order_by: [desc: c.id],
+        limit: 1
+    )
+  end
 
+  defp gate_of(%Cycle{role: "verifier"}), do: :verifier
+  defp gate_of(%Cycle{role: "reviewer"}), do: :reviewer
+
+  # The failure of the last gate, read from its recorded report: the findings and conformance
+  # the reviewer wrote, the criteria the verifier's command pass failed, and the blocker the
+  # builder declared in its own last cycle.
+  defp last_failure(task, cycle) do
     report = if cycle, do: cycle.report || "", else: ""
 
     %{
       findings: Reviewer.parse_findings(report),
       conformance: Reviewer.parse_conformance(report),
+      failed_criteria: failed_criteria(cycle, report),
+      blocker: declared_blocker(task),
       goal: task.goal || task.title
     }
+  end
+
+  defp failed_criteria(%Cycle{role: "verifier"}, report) do
+    report |> Criteria.failed_from_report() |> Enum.map(&"#{&1.text} (`#{&1.command}`)")
+  end
+
+  defp failed_criteria(_cycle, _report), do: []
+
+  # `## blocker` is the section `ReportResult` writes into the builder's cycle report.
+  @blocker_section ~r/^## blocker\n(.*?)(?:\n\n## |\n\n---|\z)/ms
+
+  defp declared_blocker(task) do
+    report =
+      Repo.one(
+        from c in Cycle,
+          where: c.task_id == ^task.id and c.role == "builder",
+          order_by: [desc: c.id],
+          limit: 1,
+          select: c.report
+      )
+
+    with true <- is_binary(report),
+         [_whole, text] <- Regex.run(@blocker_section, report),
+         trimmed when trimmed != "" <- String.trim(text) do
+      trimmed
+    else
+      _no_blocker -> nil
+    end
   end
 
   defp load(task_id) do
