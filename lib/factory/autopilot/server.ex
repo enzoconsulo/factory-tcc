@@ -4,23 +4,26 @@ defmodule Factory.Autopilot.Server do
   `Factory.Autopilot.Decision`, persist the state and schedule the wake-up. The decision itself
   lives in `Decision`, which is pure; this module is the I/O around it.
 
-  ## `build_round/1` is the same path as the "Work" button
+  ## `build_round/2` is the same path as the "Work" button
 
-  `build_round/1` composes `Factory.Queue.Exclusion.batch/2` (builder cap, disjoint `areas`,
-  verifier only on a quiet project), which picks WHICH step to dispatch, with
+  `build_round/2` composes `Factory.Queue.Exclusion.batch/2` (builder cap, disjoint `areas`,
+  verifier only on a quiet project), which picks WHICH steps to dispatch, with
   `Factory.Queue.Worker.dispatch/3`, which records `ready -> in_progress` on the durable queue.
-  There is no second scheduling algorithm here. It is public and callable outside any process;
-  the server calls the same function when the decision is to continue. Later steps
-  (`in_testing`/`in_review`) are enqueued by the transitions themselves.
+  It dispatches the WHOLE parallel batch (every ready builder step the scheduler returns, up to
+  `:limit`), not just the first. There is no second scheduling algorithm here. It is public and
+  callable outside any process; the server calls the same function when the decision is to
+  continue. Later steps (`in_testing`/`in_review`) are enqueued by the transitions themselves.
 
   ## End of round: the `[:factory, :dispatch, :stop]` event
 
-  The server subscribes to `Factory.Events`, but only ADVANCES its own round (`rounds_done`,
-  `rounds_without_progress`, `in_flight_task_id`, the next decision) on the stop event of the
-  task IT dispatched (`in_flight_task_id`). Outcome `:end_turn` counts as finished; a `{:wall, _}`
+  The server subscribes to `Factory.Events`, and tracks a SET of tasks in flight (`in_flight`).
+  A round is one builder dispatch started by the autopilot; several run at once. It ADVANCES
+  (`rounds_done`, `rounds_without_progress`, the next decision) on the stop event of any task
+  of the set, which leaves the set, and it re-decides even if others are still running: that is
+  what refills the slot that opened. Outcome `:end_turn` counts as finished; a `{:wall, _}`
   outcome (quota hit before any work) does not count as a round without progress; anything
   else does. `round_finished/2` is the same entry point for callers that report the result
-  directly.
+  directly. `Decision` can answer `:hold`: launch nothing, wait for what is in flight.
 
   ## Replanning stops the autopilot (FAB-405.3)
 
@@ -46,7 +49,7 @@ defmodule Factory.Autopilot.Server do
   the first round of each task. So a stop event for ANY other task of the SAME project (checked
   in the database, since the event carries only `task_id`) adds just its `spent_usd` to
   `total_spent` and persists, without touching `rounds_done` or re-deciding. Events of other
-  projects, or of a task that no longer exists, add nothing.
+  projects, or of a task that no longer exists, add nothing (and do not enter `task_spend`).
 
   ## Waking up after a quota hit, without a hot loop
 
@@ -113,9 +116,12 @@ defmodule Factory.Autopilot.Server do
             stop_reason: nil,
             stop_detail: nil,
             task_spend: %{},
-            in_flight_task_id: nil,
+            in_flight: MapSet.new(),
             replanning: [],
-            wall_attempts: 0
+            wall_attempts: 0,
+            # Test seams: the function that builds a round and the delay of the `:retry`.
+            build_fun: &__MODULE__.build_round/2,
+            retry_ms: @mutex_wait_ms
 
   ## Public API
 
@@ -172,24 +178,51 @@ defmodule Factory.Autopilot.Server do
   end
 
   @doc """
-  Builds one round — see `@moduledoc`. `:no_work` means nothing is dispatchable NOW: either no
-  ready task, or the `areas`/quiet-verifier lock is holding the next builder for now.
+  Builds one round — see `@moduledoc`: dispatches every ready builder step of the parallel
+  batch, in the scheduler's order, at most `opts[:limit]` of them (an integer >= 1; default all).
+  Tasks already `in_progress` still count toward the builder cap and the areas, so only the free
+  slots are filled. `:no_work` means nothing is dispatchable NOW: either no ready task, or the
+  `areas`/quiet-verifier lock is holding the next builder for now. If a dispatch fails after
+  others succeeded, the ones that succeeded are returned and a warning is logged.
   """
-  @spec build_round(term()) :: {:ok, Task.t()} | :no_work | {:error, term()}
-  def build_round(project_id) do
+  @spec build_round(term(), keyword()) :: {:ok, [Task.t(), ...]} | :no_work | {:error, term()}
+  def build_round(project_id, opts \\ []) do
     with :ok <- Factory.Conception.ensure_plannable(project_id),
-         %{} = step <- next_dispatch(project_id) do
-      Worker.dispatch(step.task.id, :in_progress)
+         [_ | _] = steps <- next_dispatches(project_id, Keyword.get(opts, :limit)) do
+      dispatch_all(steps, [])
     else
       _no_work -> :no_work
     end
   end
 
-  defp next_dispatch(project_id) do
-    project_id
-    |> load_tasks()
-    |> Exclusion.batch()
-    |> Enum.find(&(&1.role == :builder and &1.task.status == :ready))
+  defp next_dispatches(project_id, limit) do
+    steps =
+      project_id
+      |> load_tasks()
+      |> Exclusion.batch()
+      |> Enum.filter(&(&1.role == :builder and &1.task.status == :ready))
+
+    if limit, do: Enum.take(steps, limit), else: steps
+  end
+
+  defp dispatch_all([], done), do: {:ok, Enum.reverse(done)}
+
+  defp dispatch_all([step | rest], done) do
+    case Worker.dispatch(step.task.id, :in_progress) do
+      {:ok, task} ->
+        dispatch_all(rest, [task | done])
+
+      {:error, reason} when done == [] ->
+        {:error, reason}
+
+      {:error, reason} ->
+        Logger.warning(
+          "autopilot: dispatch of #{step.task.id} failed after #{length(done)} succeeded: " <>
+            inspect(reason)
+        )
+
+        {:ok, Enum.reverse(done)}
+    end
   end
 
   defp load_tasks(project_id) do
@@ -216,7 +249,9 @@ defmodule Factory.Autopilot.Server do
       %__MODULE__{
         project_id: project_id,
         directory: directory,
-        min_rewake_ms: min_rewake_ms
+        min_rewake_ms: min_rewake_ms,
+        build_fun: Keyword.get(opts, :build_fun, &__MODULE__.build_round/2),
+        retry_ms: Keyword.get(opts, :retry_ms, @mutex_wait_ms)
       }
       |> load_persisted()
 
@@ -224,11 +259,12 @@ defmodule Factory.Autopilot.Server do
   end
 
   @impl GenServer
-  # A persisted `in_flight_task_id` means the previous round had not ended when the process
-  # died. `decide/1` is only valid BETWEEN rounds, so do not decide blindly here.
-  def handle_continue(:resume, %{enabled?: true, in_flight_task_id: id} = state)
-      when not is_nil(id) do
-    {:noreply, resume_with_round_in_flight(state, id)}
+  # A persisted `in_flight` means rounds had not ended when the process died. Only the tasks
+  # still `in_progress` stay in the set; if any, do not decide blindly (their real stop event
+  # moves the autopilot on), otherwise evaluate.
+  def handle_continue(:resume, %{enabled?: true, in_flight: in_flight} = state)
+      when in_flight != %MapSet{} do
+    {:noreply, resume_with_rounds_in_flight(state)}
   end
 
   # A persisted sleep: keep sleeping until then WITHOUT re-reading the live quota, which is
@@ -244,12 +280,18 @@ defmodule Factory.Autopilot.Server do
 
   def handle_continue(:resume, state), do: {:noreply, state}
 
-  # Still `in_progress`: the round is genuinely in flight; only its real stop event moves the
-  # autopilot on.
-  defp resume_with_round_in_flight(state, task_id) do
-    case Repo.get(Task, task_id) do
-      %Task{status: :in_progress} -> state
-      _other_status_or_gone -> evaluate_and_act(%{state | in_flight_task_id: nil})
+  defp resume_with_rounds_in_flight(state) do
+    ids = MapSet.to_list(state.in_flight)
+
+    still =
+      from(t in Task, where: t.id in ^ids and t.status == :in_progress, select: t.id)
+      |> Repo.all()
+      |> MapSet.new()
+
+    if MapSet.size(still) == 0 do
+      evaluate_and_act(%{state | in_flight: still})
+    else
+      %{state | in_flight: still}
     end
   end
 
@@ -309,14 +351,16 @@ defmodule Factory.Autopilot.Server do
   @impl GenServer
   def handle_info({:factory, [:factory, :dispatch, :stop], _measurements, metadata}, state) do
     task_id = Map.get(metadata, :task_id)
-    state = record_task_spend(state, task_id, metadata)
 
     cond do
-      not is_nil(state.in_flight_task_id) and task_id == state.in_flight_task_id ->
-        {:noreply, apply_round_finished(state, result_from_event(metadata))}
+      MapSet.member?(state.in_flight, task_id) ->
+        state = record_task_spend(state, task_id, metadata)
+        result = Map.put(result_from_event(metadata), :task_id, task_id)
+        {:noreply, apply_round_finished(state, result)}
 
-      state.enabled? ->
-        {:noreply, add_project_spend(state, task_id, metadata)}
+      state.enabled? and same_project_task?(state, task_id) ->
+        state = record_task_spend(state, task_id, metadata)
+        {:noreply, add_project_spend(state, metadata)}
 
       true ->
         {:noreply, state}
@@ -368,7 +412,7 @@ defmodule Factory.Autopilot.Server do
   defp track_replanning(state, task_id, :requested) do
     state = %{state | replanning: Enum.uniq([task_id | state.replanning])}
 
-    if state.enabled? and is_nil(state.in_flight_task_id) and is_nil(state.sleeping_until) do
+    if state.enabled? and MapSet.size(state.in_flight) == 0 and is_nil(state.sleeping_until) do
       evaluate_and_act(state)
     else
       state
@@ -405,13 +449,9 @@ defmodule Factory.Autopilot.Server do
 
   # Spend of a dispatch the autopilot did not start (rework re-enqueued by the queue) still
   # counts toward the cap, as long as it belongs to this project.
-  defp add_project_spend(state, task_id, metadata) do
-    if same_project_task?(state, task_id) do
-      spent = Map.get(metadata, :spent_usd, 0)
-      persist(%{state | total_spent: state.total_spent + spent})
-    else
-      state
-    end
+  defp add_project_spend(state, metadata) do
+    spent = Map.get(metadata, :spent_usd, 0)
+    persist(%{state | total_spent: state.total_spent + spent})
   end
 
   defp same_project_task?(state, task_id) do
@@ -439,16 +479,26 @@ defmodule Factory.Autopilot.Server do
       | total_spent: state.total_spent + Map.get(result, :spent, 0),
         rounds_done: state.rounds_done + 1,
         rounds_without_progress: without_progress,
-        in_flight_task_id: nil
+        in_flight: drop_in_flight(state.in_flight, Map.get(result, :task_id))
     }
     |> evaluate_and_act(result)
   end
+
+  # A report with no task id (`round_finished/2` called directly) closes the oldest slot.
+  defp drop_in_flight(in_flight, nil) do
+    if MapSet.size(in_flight) == 0,
+      do: in_flight,
+      else: MapSet.delete(in_flight, Enum.min(in_flight))
+  end
+
+  defp drop_in_flight(in_flight, task_id), do: MapSet.delete(in_flight, task_id)
 
   defp evaluate_and_act(state, result \\ %{}) do
     situation = build_situation(state, result)
 
     case Decision.decide(situation) do
-      :continue -> start_round(state)
+      :continue -> start_round(state, Decision.batch_size(situation))
+      :hold -> persist(state)
       {:sleep, time} -> sleep(state, time)
       {:stop, :budget} -> stop(state, :budget, Decision.budget_message(situation))
       {:stop, reason} -> stop(state, reason)
@@ -468,7 +518,8 @@ defmodule Factory.Autopilot.Server do
       failed?: Map.get(result, :failed?, false),
       quota: quota_now(),
       round_costs: History.done_costs_of(Map.to_list(state.task_spend)),
-      history_costs: History.done_task_costs(state.project_id)
+      history_costs: History.done_task_costs(state.project_id),
+      in_flight: MapSet.size(state.in_flight)
     }
   end
 
@@ -479,20 +530,36 @@ defmodule Factory.Autopilot.Server do
     end
   end
 
-  defp start_round(state) do
-    case build_round(state.project_id) do
-      {:ok, task} ->
-        persist(%{state | in_flight_task_id: task.id, sleeping_until: nil})
+  defp start_round(state, size) do
+    case state.build_fun.(state.project_id, limit: size) do
+      {:ok, tasks} ->
+        ids = Enum.map(tasks, & &1.id)
+
+        persist(%{
+          state
+          | in_flight: MapSet.union(state.in_flight, MapSet.new(ids)),
+            sleeping_until: nil
+        })
 
       :no_work ->
-        # There is work pending (otherwise Decision would have stopped); only the
-        # areas/quiet-verifier lock is holding the next builder. Retry soon, not a round.
-        Process.send_after(self(), :retry, @mutex_wait_ms)
-        persist(state)
+        no_work(state)
 
-      {:error, _reason} ->
-        state
+      {:error, reason} ->
+        # Not "stay enabled and frozen": treat as no work now and try again.
+        Logger.warning("autopilot: build_round failed, will retry: #{inspect(reason)}")
+        no_work(state)
     end
+  end
+
+  # There is work pending (otherwise Decision would have stopped); only the areas/quiet-verifier
+  # lock is holding the next builder. With nothing in flight, retry soon (not a round); with
+  # something in flight, the stop event of one of them re-evaluates.
+  defp no_work(state) do
+    if MapSet.size(state.in_flight) == 0 do
+      Process.send_after(self(), :retry, state.retry_ms)
+    end
+
+    persist(state)
   end
 
   defp sleep(state, time) do
@@ -521,7 +588,7 @@ defmodule Factory.Autopilot.Server do
         stop_reason: reason,
         stop_detail: detail,
         sleeping_until: nil,
-        in_flight_task_id: nil
+        in_flight: MapSet.new()
     })
   end
 
@@ -580,7 +647,7 @@ defmodule Factory.Autopilot.Server do
       sleeping_until: state.sleeping_until && DateTime.to_iso8601(state.sleeping_until),
       stop_reason: state.stop_reason,
       stop_detail: state.stop_detail,
-      in_flight_task_id: state.in_flight_task_id
+      in_flight: state.in_flight |> MapSet.to_list() |> Enum.sort()
     }
   end
 
@@ -605,9 +672,14 @@ defmodule Factory.Autopilot.Server do
         sleeping_until: data |> Map.get("sleeping_until") |> parse_datetime(),
         stop_reason: data |> Map.get("stop_reason") |> parse_reason(),
         stop_detail: Map.get(data, "stop_detail"),
-        in_flight_task_id: Map.get(data, "in_flight_task_id")
+        in_flight: persisted_in_flight(data)
     }
   end
+
+  # `"in_flight"` is a list; an older file has a single `"in_flight_task_id"`.
+  defp persisted_in_flight(%{"in_flight" => ids}) when is_list(ids), do: MapSet.new(ids)
+  defp persisted_in_flight(%{"in_flight_task_id" => id}) when not is_nil(id), do: MapSet.new([id])
+  defp persisted_in_flight(_data), do: MapSet.new()
 
   defp parse_datetime(nil), do: nil
 

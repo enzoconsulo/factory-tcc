@@ -10,6 +10,8 @@ defmodule Factory.Autopilot.ServerTest do
   use Factory.DataCase, async: false
   use Oban.Testing, repo: Factory.Repo
 
+  import Ecto.Query, only: [from: 2]
+
   alias Factory.Autopilot.Server
   alias Factory.Projects.Project
   alias Factory.Quota
@@ -68,14 +70,21 @@ defmodule Factory.Autopilot.ServerTest do
     |> Repo.insert!()
   end
 
+  # A ready task with its own area, so batches of these are disjoint.
+  defp ready!(project, n, attrs \\ %{}) do
+    task = task!(project, Map.merge(%{status: :ready, code: "T-7#{n}"}, attrs))
+    area!(task, "lib/batch_#{n}.ex")
+    task
+  end
+
   defp finish!(task), do: task |> Task.changeset(%{status: :done}) |> Repo.update!()
 
-  describe "build_round/1 — the same path as the Work button" do
+  describe "build_round/2 — the same path as the Work button" do
     test "dispatches the ready task to in_progress through Factory.Queue.Worker",
          %{project: project} do
       task = task!(project, %{status: :ready})
 
-      assert {:ok, moved} = Server.build_round(project.id)
+      assert {:ok, [moved]} = Server.build_round(project.id)
       assert moved.id == task.id
       assert moved.status == :in_progress
       assert Repo.get!(Task, task.id).status == :in_progress
@@ -100,7 +109,7 @@ defmodule Factory.Autopilot.ServerTest do
         refute_enqueued(worker: Factory.Queue.Worker)
 
         project |> Project.changeset(%{conception_state: "approved"}) |> Repo.update!()
-        assert {:ok, moved} = Server.build_round(project.id)
+        assert {:ok, [moved]} = Server.build_round(project.id)
         assert moved.id == task.id
         assert moved.status == :in_progress
       end
@@ -117,14 +126,219 @@ defmodule Factory.Autopilot.ServerTest do
       _first = task!(project, %{status: :ready, code: "T-200", priority: :high})
       second = task!(project, %{status: :ready, code: "T-201", priority: :low})
 
-      assert {:ok, moved} = Server.build_round(project.id)
+      assert {:ok, [moved]} = Server.build_round(project.id)
       assert moved.code == "T-200"
       assert Repo.get!(Task, second.id).status == :ready
     end
   end
 
+  describe "build_round/2 dispatches the whole parallel batch (FAB-407.5)" do
+    test "two ready tasks with disjoint areas: both go, each with a builder job",
+         %{project: project} do
+      a = ready!(project, 10)
+      b = ready!(project, 11)
+
+      assert {:ok, tasks} = Server.build_round(project.id)
+      assert Enum.sort(Enum.map(tasks, & &1.id)) == Enum.sort([a.id, b.id])
+
+      for t <- [a, b] do
+        assert Repo.get!(Task, t.id).status == :in_progress
+        assert_enqueued(worker: Factory.Queue.Worker, args: %{task_id: t.id, role: "builder"})
+      end
+    end
+
+    test "areas that cross: only one goes", %{project: project} do
+      project |> task!(%{status: :ready, code: "T-720"}) |> area!("lib/same.ex")
+      project |> task!(%{status: :ready, code: "T-721"}) |> area!("lib/same.ex")
+
+      assert {:ok, [_one]} = Server.build_round(project.id)
+    end
+
+    test "four disjoint tasks: :limit 1 sends one, then the cap (3) leaves room for 2",
+         %{project: p} do
+      for n <- 30..33, do: ready!(p, n)
+
+      assert {:ok, [_]} = Server.build_round(p.id, limit: 1)
+      assert {:ok, tasks} = Server.build_round(p.id)
+      assert length(tasks) == 2
+    end
+
+    test "four disjoint tasks without :limit: 3 (the default cap)", %{project: p} do
+      for n <- 40..43, do: ready!(p, n)
+
+      assert {:ok, tasks} = Server.build_round(p.id)
+      assert length(tasks) == 3
+    end
+
+    test "one already in progress counts toward the cap: only 2 of 3 ready go", %{project: p} do
+      p |> task!(%{status: :in_progress, code: "T-750"}) |> area!("lib/busy.ex")
+      for n <- 51..53, do: ready!(p, n)
+
+      assert {:ok, tasks} = Server.build_round(p.id)
+      assert length(tasks) == 2
+    end
+
+    test "nothing dispatchable: :no_work", %{project: project} do
+      assert Server.build_round(project.id, limit: 2) == :no_work
+    end
+  end
+
+  describe "the server follows a SET in flight (FAB-407.5)" do
+    test "enabling takes the whole batch; one stop frees only its own slot and refills it",
+         %{project: project, directory: directory} do
+      a = ready!(project, 60)
+      b = ready!(project, 61)
+
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      assert :sys.get_state(pid).in_flight == MapSet.new([a.id, b.id])
+
+      c = ready!(project, 62)
+      finish!(a)
+
+      Factory.Events.dispatch_stop(%{
+        task_id: a.id,
+        outcome: :end_turn,
+        turns: 1,
+        spent_usd: 0.1
+      })
+
+      state = :sys.get_state(pid)
+      assert Server.state(pid).rounds_done == 1
+      assert state.in_flight == MapSet.new([b.id, c.id])
+      assert Repo.get!(Task, c.id).status == :in_progress
+    end
+
+    test "max_rounds counts what is in flight: 2 of 3 ready", %{
+      project: project,
+      directory: directory
+    } do
+      for n <- 70..72, do: ready!(project, n)
+
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 2)
+
+      assert MapSet.size(:sys.get_state(pid).in_flight) == 2
+      assert Repo.aggregate(from(t in Task, where: t.status == :in_progress), :count) == 2
+    end
+
+    test "budget: the cap fits one estimate; with it in flight the decision holds, then stops",
+         %{project: project, directory: directory} do
+      ready!(project, 80)
+      ready!(project, 81)
+
+      pid = autopilot!(project, directory)
+      {:ok, public} = Server.enable(pid, 0.5, 10)
+      assert public.enabled?
+      assert MapSet.size(:sys.get_state(pid).in_flight) == 1
+      first = Repo.one!(from(t in Task, where: t.status == :in_progress))
+
+      send(pid, :retry)
+      held = Server.state(pid)
+      assert held.enabled?
+      refute held.stop_reason
+      assert MapSet.size(:sys.get_state(pid).in_flight) == 1
+
+      finish!(first)
+
+      Factory.Events.dispatch_stop(%{
+        task_id: first.id,
+        outcome: :end_turn,
+        turns: 1,
+        spent_usd: 0.3
+      })
+
+      done = Server.state(pid)
+      refute done.enabled?
+      assert done.stop_reason == :budget
+    end
+
+    test "persists in_flight as a list and reads the old in_flight_task_id", %{
+      project: project,
+      directory: directory
+    } do
+      a = ready!(project, 90)
+      b = ready!(project, 91)
+
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+
+      saved = directory |> Path.join("#{project.id}.json") |> File.read!() |> Jason.decode!()
+      assert Enum.sort(saved["in_flight"]) == Enum.sort([a.id, b.id])
+      refute Map.has_key?(saved, "in_flight_task_id")
+      GenServer.stop(pid)
+
+      # Restart with `a` out of in_progress: it leaves the set, `b` stays.
+      finish!(a)
+      pid2 = autopilot!(project, directory)
+      assert :sys.get_state(pid2).in_flight == MapSet.new([b.id])
+      GenServer.stop(pid2)
+
+      old = %{
+        "enabled?" => true,
+        "spend_cap" => 50.0,
+        "max_rounds" => 10,
+        "in_flight_task_id" => b.id
+      }
+
+      File.write!(Path.join(directory, "#{project.id}.json"), Jason.encode!(old))
+      pid3 = autopilot!(project, directory)
+      assert :sys.get_state(pid3).in_flight == MapSet.new([b.id])
+    end
+
+    test "W6: the spend of a task of ANOTHER project does not enter task_spend", %{
+      project: project,
+      directory: directory
+    } do
+      ready!(project, 95)
+
+      other =
+        %Project{}
+        |> Project.changeset(%{
+          name: "w6-#{System.unique_integer([:positive])}",
+          path: "C:/tmp/w6"
+        })
+        |> Repo.insert!()
+
+      foreign = task!(other, %{status: :in_progress, code: "T-796"})
+
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+
+      Factory.Events.dispatch_stop(%{
+        task_id: foreign.id,
+        outcome: :end_turn,
+        turns: 1,
+        spent_usd: 9.0
+      })
+
+      assert :sys.get_state(pid).task_spend == %{}
+    end
+
+    @tag :capture_log
+    test "W8: a build_round that fails schedules a new attempt instead of freezing", %{
+      project: project,
+      directory: directory
+    } do
+      ready!(project, 97)
+      test_pid = self()
+
+      build_fun = fn _id, _opts ->
+        send(test_pid, :built)
+        {:error, :boom}
+      end
+
+      pid = autopilot!(project, directory, build_fun: build_fun, retry_ms: 20)
+      {:ok, public} = Server.enable(pid, 50.0, 10)
+
+      assert public.enabled?
+      assert_receive :built
+      assert_receive :built, 500
+    end
+  end
+
   describe "the autopilot and the button call the SAME path" do
-    test "dispatching manually (build_round/1) and through the enabled autopilot has the same effect",
+    test "dispatching manually (build_round/2) and through the enabled autopilot has the same effect",
          %{project: project, directory: directory} do
       manual = task!(project, %{status: :ready, code: "T-300"})
       automatic = task!(project, %{status: :ready, code: "T-999", priority: :low})
@@ -132,8 +346,8 @@ defmodule Factory.Autopilot.ServerTest do
       area!(manual, "lib/one.ex")
       area!(automatic, "lib/two.ex")
 
-      # "Click the button": call build_round/1 directly, no autopilot running.
-      assert {:ok, %{status: :in_progress}} = Server.build_round(project.id)
+      # "Click the button": call build_round/2 directly, no autopilot running.
+      assert {:ok, [%{status: :in_progress}]} = Server.build_round(project.id, limit: 1)
       assert Repo.get!(Task, manual.id).status == :in_progress
 
       assert_enqueued(
