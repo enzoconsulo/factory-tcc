@@ -3396,6 +3396,31 @@ defmodule Factory.Queue.WorkerTest do
       assert message.content =~ "+code the reviewer must see"
       refute File.exists?(Path.join(root, "lib/a.ex"))
     end
+
+    test "when the task completes its worktree is swept; a stopped task's is too",
+         %{root: root, project: project, opts: opts, base: base} do
+      done =
+        wt_task!(project, %{status: :in_review, code: "T-510", title: "add a"}, "lib/a.ex", nil)
+
+      stopped =
+        wt_task!(project, %{status: :in_progress, code: "T-511", title: "add b"}, "lib/b.ex", nil)
+
+      built!(project, done, opts, "lib/a.ex", "code")
+      stopped_tree = built!(project, stopped, opts, "lib/b.ex", "code")
+      write(stopped_tree, "lib/b.ex", "half done")
+      Repo.update!(Ecto.Changeset.change(stopped, status: :cancelled))
+      {:ok, needle} = Fake.start(script: approving_reviewer())
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(done.id, :reviewer, opts)
+
+      assert Repo.get!(TaskSchema, done.id).status == :done
+      refute File.dir?(Worktree.path(project.id, "T-510", base: base))
+      refute File.dir?(stopped_tree)
+      assert {:ok, %{code: 0, stdout: branches}} = git(root, ["branch", "--list", "task/*"])
+      refute branches =~ "T-510"
+      assert branches =~ "T-511"
+    end
   end
 
   describe "dispatch/3 — enqueue and transition in the same transaction" do

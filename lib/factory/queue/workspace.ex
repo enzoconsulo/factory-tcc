@@ -25,7 +25,11 @@ defmodule Factory.Queue.Workspace do
 
   The result is `{:wait, reason, seconds}` for what is not the work's fault (low disk, busy gate,
   git unavailable): the worker turns it into a wall, with no transition and no attempt.
-  `release/1` and the cleanup of finished tasks belong to a later step.
+  A project may declare a stage named `setup` in `_management/ci.json` (e.g. `uv sync`): it runs
+  once, when the worktree is CREATED (not when it is reused), with a 10 minute limit; a failure
+  only warns. It is not part of the verification battery.
+
+  `sweep/2` is the other end of the life of a worktree: it removes the ones whose task stopped.
   """
 
   require Logger
@@ -33,6 +37,9 @@ defmodule Factory.Queue.Workspace do
   alias Factory.Publishing.Git
   alias Factory.Publishing.Worktree
   alias Factory.Queue.ProjectGate
+  alias Factory.Recovery
+  alias Factory.Repo
+  alias Factory.Tasks.Task
   alias Factory.Tools.Command
 
   @type workspace :: %{root: Path.t(), mode: :shared | :worktree}
@@ -41,6 +48,8 @@ defmodule Factory.Queue.Workspace do
   @git_wait_seconds 30
   @default_gate_attempts 20
   @default_gate_sleep_ms 500
+  @setup_timeout_ms 600_000
+  @stopped [:done, :cancelled, :blocked]
 
   @doc "The isolation mode of this dispatch: `opts[:isolation]`, else the config."
   @spec isolation(keyword()) :: :shared | :worktree
@@ -81,12 +90,35 @@ defmodule Factory.Queue.Workspace do
     id = task.project.id
     wt_opts = worktree_opts(opts)
 
+    fresh? = not File.dir?(Worktree.path(id, task.code, wt_opts))
+
     with :ok <- sync_management(root),
          {:ok, tree} <- Worktree.ensure(root, id, task.code, wt_opts),
          :ok <- start_on_main(role, root, id, task.code, wt_opts) do
+      if fresh?, do: run_setup(root, tree, task.code)
       {:ok, %{root: tree, mode: :worktree}}
     else
       {:error, reason} -> wait_for(reason, task)
+    end
+  end
+
+  # The project's `setup` stage (dependency installer), once per created worktree. It never fails
+  # the dispatch: the builder can run the installer itself.
+  defp run_setup(root, tree, code) do
+    with {:ok, text} <- File.read(Path.join(root, "_management/ci.json")),
+         {:ok, %{"stages" => stages}} when is_list(stages) <- Jason.decode(text),
+         %{"command" => command} when is_binary(command) <-
+           Enum.find(stages, &match?(%{"name" => "setup"}, &1)),
+         [program | args] <- String.split(command, " ", trim: true) do
+      case Command.run(tree, program, args, timeout: @setup_timeout_ms) do
+        {:ok, %{code: 0}} ->
+          :ok
+
+        other ->
+          Logger.warning("workspace: setup of #{code} failed (#{command}): #{inspect(other)}")
+      end
+    else
+      _not_declared -> :ok
     end
   end
 
@@ -119,12 +151,30 @@ defmodule Factory.Queue.Workspace do
   def restart(root, project_id, code, wt_opts) do
     branch = Worktree.branch(code)
 
+    # What was not committed is kept on the branch that is about to be put aside.
+    keep_loose(
+      Worktree.path(project_id, code, wt_opts),
+      "#{code}: work kept before restarting from the main"
+    )
+
     with :ok <- Worktree.remove(root, project_id, code, wt_opts),
          {:ok, kept} <- free_branch_name(root, branch, 1),
          {:ok, _} <- git(root, ["branch", "-m", branch, kept]),
          {:ok, _tree} <- Worktree.ensure(root, project_id, code, wt_opts) do
       Logger.warning("workspace: #{code} conflicted with the main; old work kept in #{kept}")
       :ok
+    end
+  end
+
+  # Commits whatever is loose in `tree` (the tree's own .gitignore applies). Best effort.
+  defp keep_loose(tree, message) do
+    with true <- File.dir?(tree),
+         {:ok, status} when status != "" <- git(tree, ["status", "--porcelain"]),
+         {:ok, _} <- git(tree, ["add", "-A"]),
+         {:ok, _} <- git(tree, ["commit", "-m", message]) do
+      :ok
+    else
+      _nothing_or_failed -> :ok
     end
   end
 
@@ -136,6 +186,136 @@ defmodule Factory.Queue.Workspace do
       {:error, {:git_failed, _}} -> {:ok, candidate}
       error -> error
     end
+  end
+
+  @doc """
+  Removes the worktrees whose task stopped (`done`, `cancelled`, `blocked`, or no longer exists).
+  Idempotent; never raises (a git error becomes a warning); in `:shared` it is a no-op.
+
+  For each one: loose work in the task's areas is committed on ITS OWN branch (nothing is ever
+  lost: if that commit is refused the worktree stays); the directory is removed; the branch is
+  deleted only when the task is `done` (already on the main). `cancelled`, `blocked` and unknown
+  tasks keep it, readable, and `Worktree.ensure/4` reuses it if the task comes back. Ends with
+  `Worktree.prune/1`. Takes the project gate (a busy gate skips the sweep). A worktree of a live
+  task is untouched. `opts` are those of `for_task/3`.
+
+  Returns what it did, one `%{code:, status:, preserved:, branch:}` per removed worktree.
+  """
+  @spec sweep(map(), keyword()) :: [map()]
+  def sweep(project, opts \\ []) do
+    case isolation(opts) do
+      :worktree -> sweep_exclusively(project, opts)
+      :shared -> []
+    end
+  rescue
+    exception ->
+      Logger.warning("workspace: sweep failed: #{Exception.message(exception)}")
+      []
+  end
+
+  defp sweep_exclusively(project, opts) do
+    case exclusively(project.id, opts, fn -> sweep_all(project, opts) end) do
+      {:wait, :gate_busy, _seconds} -> []
+      done -> done
+    end
+  end
+
+  defp sweep_all(project, opts) do
+    wt_opts = worktree_opts(opts)
+
+    done =
+      case Worktree.list(project.path) do
+        {:ok, entries} ->
+          entries
+          |> Enum.flat_map(&task_entry(&1, project, wt_opts))
+          |> Enum.flat_map(&sweep_entry(&1, project, wt_opts))
+
+        {:error, reason} ->
+          Logger.warning("workspace: sweep could not list the worktrees: #{inspect(reason)}")
+          []
+      end
+
+    _ = Worktree.prune(project.path)
+    done
+  end
+
+  # Only the worktrees this system made: `task/<code>` at the path `Worktree.path/3` gives.
+  defp task_entry(%{branch: "task/" <> code, path: path}, project, wt_opts) do
+    expected = Worktree.path(project.id, code, wt_opts)
+
+    if Path.expand(path) == Path.expand(expected),
+      do: [%{code: code, tree: path}],
+      else: []
+  end
+
+  defp task_entry(_entry, _project, _wt_opts), do: []
+
+  defp sweep_entry(%{code: code, tree: tree}, project, wt_opts) do
+    task = Task |> Repo.get_by(project_id: project.id, code: code) |> Repo.preload(:areas)
+    status = if task, do: task.status, else: :gone
+
+    if status in [:gone | @stopped],
+      do: remove_stopped(task, status, code, tree, project, wt_opts),
+      else: []
+  end
+
+  defp remove_stopped(task, status, code, tree, project, wt_opts) do
+    preserved =
+      if task && File.dir?(tree),
+        do:
+          Recovery.preserve_work(task, tree, "#{code}: work kept before the worktree was removed")
+
+    if unsaved?(task, tree) do
+      Logger.warning("workspace: #{code} keeps its worktree: loose work could not be committed")
+      []
+    else
+      delete? = status == :done
+      _ = Worktree.remove(project.path, project.id, code, [{:delete_branch, delete?} | wt_opts])
+
+      [
+        %{
+          code: code,
+          status: status,
+          preserved: preserved,
+          branch: if(delete?, do: :deleted, else: :kept)
+        }
+      ]
+    end
+  end
+
+  # With no task to name the areas (gone), anything loose counts: the directory is not thrown away.
+  defp unsaved?(task, tree) do
+    cond do
+      not File.dir?(tree) -> false
+      task == nil -> match?({:ok, status} when status != "", git(tree, ["status", "--porcelain"]))
+      true -> match?({:ok, [_ | _]}, Git.uncommitted(tree, Enum.map(task.areas, & &1.path)))
+    end
+  end
+
+  @doc """
+  The tasks of `project` with a live worktree: `%{code:, branch:, role:}`, where `role` is the
+  agent in flight on it (from `in_flight`, the entries of `Factory.Agents.Supervisor.list/0` with
+  their `:task` loaded) or `nil`. Read-only; a git failure is an empty list.
+  """
+  @spec live(map(), [map()]) :: [%{code: String.t(), branch: String.t(), role: atom() | nil}]
+  def live(project, in_flight \\ []) do
+    case Worktree.list(project.path) do
+      {:ok, entries} ->
+        for %{branch: "task/" <> code = branch, path: path} <- entries,
+            Path.expand(path) != Path.expand(project.path) do
+          %{code: code, branch: branch, role: role_in_flight(in_flight, project, code)}
+        end
+
+      {:error, _reason} ->
+        []
+    end
+  end
+
+  defp role_in_flight(in_flight, project, code) do
+    Enum.find_value(in_flight, fn
+      %{role: role, task: %{code: ^code, project_id: id}} when id == project.id -> role
+      _other -> nil
+    end)
   end
 
   @doc """

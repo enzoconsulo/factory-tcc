@@ -1061,7 +1061,7 @@ defmodule Factory.Queue.Worker do
 
     outcome = to_string(gate_reason)
 
-    opts = [
+    dispatch_opts = [
       role: Atom.to_string(role),
       outcome: outcome,
       report: cycle_report(role, summary, gate_report, commit_report, plan),
@@ -1080,7 +1080,7 @@ defmodule Factory.Queue.Worker do
 
     requeue = Map.get(Scheduler.role_by_status(), to) == role
 
-    case dispatch(task.id, to, [{:requeue, requeue} | opts]) do
+    case dispatch(task.id, to, [{:requeue, requeue} | dispatch_opts]) do
       {:ok, %Task{status: :blocked}} when leaked? ->
         Logger.warning("queue: task #{task.code} blocked: secret found in the work")
         emit_stop(task, summary.outcome, summary)
@@ -1100,7 +1100,7 @@ defmodule Factory.Queue.Worker do
         emit_stop(task, summary.outcome, summary)
 
       {:ok, _} ->
-        _ = if to == :done, do: after_done(main_task(task, opts))
+        _ = if to == :done, do: after_done(main_task(task, opts), opts)
         emit_stop(task, summary.outcome, summary)
 
       {:error, reason} ->
@@ -1129,7 +1129,12 @@ defmodule Factory.Queue.Worker do
   # In `:worktree` mode the partial work of an exhausted task is kept on ITS branch, inside its
   # worktree (the root the dispatch ran in), never on the main tree.
   defp preserve_opts(task, opts) do
-    if Keyword.has_key?(opts, :main_root), do: [preserve_root: task.project.path], else: []
+    sweep =
+      Keyword.take(opts, [:isolation, :worktree_base, :gate_opts, :gate_attempts, :gate_sleep_ms])
+
+    if Keyword.has_key?(opts, :main_root),
+      do: [{:preserve_root, task.project.path} | sweep],
+      else: sweep
   end
 
   # Where an exception takes the task is the same destination a failed judgement uses for the
@@ -1167,7 +1172,7 @@ defmodule Factory.Queue.Worker do
 
   # Everything that follows a completion. The phase security audit is enqueued last and may
   # never undo or delay the completion: a failure to enqueue only warns.
-  defp after_done(task) do
+  defp after_done(task, opts) do
     promote_dependents(task)
     feed_memory(task)
 
@@ -1186,6 +1191,26 @@ defmodule Factory.Queue.Worker do
             "failed: " <> Exception.message(exception)
         )
     end
+
+    sweep_worktrees(task, opts)
+  end
+
+  # Every worktree whose task stopped goes away (`Workspace.sweep/2`; a no-op in `:shared`). It
+  # reads the project from the database: the task in hand may carry its worktree as `project.path`.
+  # Never raises.
+  defp sweep_worktrees(task, opts) do
+    project = Repo.preload(task, :project, force: true).project
+
+    sweep_opts =
+      Keyword.take(opts, [:isolation, :worktree_base, :gate_opts, :gate_attempts, :gate_sleep_ms])
+
+    _ = Workspace.sweep(project, sweep_opts)
+    :ok
+  rescue
+    exception ->
+      Logger.warning(
+        "queue: worktree sweep after task #{task.id} failed: #{Exception.message(exception)}"
+      )
   end
 
   # A finished task is new history (its notes, verification and review): ingest the project's
@@ -1317,6 +1342,7 @@ defmodule Factory.Queue.Worker do
     else
       forget_environment_walls(task.id, role)
       _ = block(task, motive)
+      sweep_worktrees(task, [])
       emit_stop(task, summary.outcome, summary)
       :ok
     end
@@ -1347,6 +1373,7 @@ defmodule Factory.Queue.Worker do
     else
       forget_reviewer_walls(task.id, role)
       _ = block(task, motive)
+      sweep_worktrees(task, [])
       emit_stop(task, summary.outcome, summary)
       :ok
     end
@@ -1560,9 +1587,15 @@ defmodule Factory.Queue.Worker do
   @spec exhausted(Task.t(), String.t(), keyword()) ::
           {:replanned, [Task.t()]} | {:blocked, String.t()}
   def exhausted(%Task{} = task, reason, opts \\ []) do
+    result = do_exhausted(task, reason, opts)
+    sweep_worktrees(task, opts)
+    result
+  end
+
+  defp do_exhausted(task, reason, opts) do
     if task.replanned_from_id in [nil, ""] do
       announce_replan(task, :requested)
-      _ = preserve_partial_work(task, Keyword.get(opts, :preserve_root))
+      _ = preserve_partial_work(task, Keyword.get(opts, :preserve_root), opts)
       before = History.task_spent(task.id)
       result = replan(task, reason, Keyword.get(opts, :planner, []))
       # The substitutes with nothing to wait for are `ready` BEFORE the autopilot is told the
@@ -1593,7 +1626,17 @@ defmodule Factory.Queue.Worker do
   # The original's uncommitted work inside its areas would stay in the tree after the cancel and
   # make the substitutes' commits fail with `changes_outside_areas`: it is committed first
   # (same code as the crash recovery). Never raises.
-  defp preserve_partial_work(task, root) do
+  #
+  # In `:worktree` the work lives on the task's own branch, inside its worktree: with no
+  # `preserve_root` (a path that never entered the worktree) nothing is committed in the main tree
+  # — `Workspace.sweep/2` keeps it there once the task stops.
+  defp preserve_partial_work(task, nil, opts) do
+    if Workspace.isolation(opts) == :worktree, do: nil, else: commit_partial_work(task, nil)
+  end
+
+  defp preserve_partial_work(task, root, _opts), do: commit_partial_work(task, root)
+
+  defp commit_partial_work(task, root) do
     task = Repo.preload(task, [:areas, :project])
 
     Recovery.preserve_work(

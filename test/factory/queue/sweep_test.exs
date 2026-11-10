@@ -1,0 +1,173 @@
+defmodule Factory.Queue.SweepTest do
+  @moduledoc """
+  `Factory.Queue.Workspace.sweep/2`: every task worktree has an owner and none outlives it.
+  A task that stopped (`done`, `cancelled`, `blocked`, or gone) loses its directory; its loose
+  work is committed on ITS OWN branch first; the branch goes away only when the task is `done`.
+  """
+
+  use Factory.DataCase, async: false
+
+  alias Factory.Projects.Project
+  alias Factory.Publishing.Worktree
+  alias Factory.Queue.Workspace
+  alias Factory.Tasks.Area
+  alias Factory.Tasks.Task, as: TaskSchema
+  alias Factory.Tools.Command
+
+  setup do
+    base = Path.join(System.tmp_dir!(), "sweep-#{System.unique_integer([:positive])}")
+    root = Path.join(base, "repo")
+    wt = Path.join(base, "wt")
+    File.mkdir_p!(root)
+    File.mkdir_p!(wt)
+
+    git!(root, ["init", "-b", "main"])
+    git!(root, ["config", "user.email", "factory@test.local"])
+    git!(root, ["config", "user.name", "Factory Test"])
+    write(root, "README.md", "hello\n")
+    git!(root, ["add", "-A"])
+    git!(root, ["commit", "-m", "initial"])
+    on_exit(fn -> File.rm_rf(base) end)
+
+    project =
+      %Project{}
+      |> Project.changeset(%{name: "sweep-#{System.unique_integer([:positive])}", path: root})
+      |> Repo.insert!()
+
+    opts = [
+      isolation: :worktree,
+      worktree_base: wt,
+      free_mb: fn _ -> {:ok, 100_000} end,
+      gate_attempts: 2,
+      gate_sleep_ms: 5
+    ]
+
+    %{root: root, wt: wt, project: project, opts: opts}
+  end
+
+  defp git!(dir, args) do
+    {:ok, %{code: 0, stdout: out}} = Command.run(dir, "git", args)
+    String.trim(out)
+  end
+
+  defp write(root, path, content) do
+    absolute = Path.join(root, path)
+    File.mkdir_p!(Path.dirname(absolute))
+    File.write!(absolute, content)
+  end
+
+  defp task!(project, code, status, area \\ "lib/loose.ex") do
+    task =
+      Repo.insert!(%TaskSchema{project_id: project.id, code: code, title: "t", status: status})
+
+    %Area{} |> Area.changeset(%{task_id: task.id, path: area}) |> Repo.insert!()
+    task
+  end
+
+  defp tree_of(project, task, opts) do
+    {:ok, %{root: tree}} =
+      Workspace.for_task(%{code: task.code, project: project}, :builder, opts)
+
+    tree
+  end
+
+  defp branches(root), do: git!(root, ["branch", "--list", "task/*"])
+  defp only_main?(root), do: match?({:ok, [_]}, Worktree.list(root))
+
+  test "done: the directory and the branch go away", ctx do
+    %{root: root, project: project, opts: opts} = ctx
+    task = task!(project, "T-1", :in_progress)
+    tree = tree_of(project, task, opts)
+    refute only_main?(root)
+
+    Repo.update!(Ecto.Changeset.change(task, status: :done))
+    Workspace.sweep(project, opts)
+
+    refute File.dir?(tree)
+    assert branches(root) == ""
+    assert only_main?(root)
+  end
+
+  test "cancelled with loose work: committed on its branch, directory gone, branch kept", ctx do
+    %{root: root, project: project, opts: opts} = ctx
+    task = task!(project, "T-2", :in_progress)
+    tree = tree_of(project, task, opts)
+    write(tree, "lib/loose.ex", "loose\n")
+
+    Repo.update!(Ecto.Changeset.change(task, status: :cancelled))
+    Workspace.sweep(project, opts)
+
+    refute File.dir?(tree)
+    assert branches(root) =~ "task/T-2"
+    assert git!(root, ["show", "task/T-2:lib/loose.ex"]) == "loose"
+    assert git!(root, ["log", "-1", "--pretty=%s", "task/T-2"]) =~ "T-2"
+  end
+
+  test "blocked: the same as cancelled", ctx do
+    %{root: root, project: project, opts: opts} = ctx
+    task = task!(project, "T-3", :in_progress, "lib/half.ex")
+    tree = tree_of(project, task, opts)
+    write(tree, "lib/half.ex", "half\n")
+
+    Repo.update!(Ecto.Changeset.change(task, status: :blocked))
+    Workspace.sweep(project, opts)
+
+    refute File.dir?(tree)
+    assert git!(root, ["show", "task/T-3:lib/half.ex"]) == "half"
+  end
+
+  test "a live task keeps its worktree untouched", ctx do
+    %{root: root, project: project, opts: opts} = ctx
+    task = task!(project, "T-4", :in_progress)
+    tree = tree_of(project, task, opts)
+    write(tree, "lib/wip.ex", "wip\n")
+
+    Workspace.sweep(project, opts)
+
+    assert File.read!(Path.join(tree, "lib/wip.ex")) == "wip\n"
+    assert branches(root) =~ "task/T-4"
+    refute only_main?(root)
+  end
+
+  test "a task that no longer exists: the directory goes, the branch stays", ctx do
+    %{root: root, project: project, opts: opts} = ctx
+    tree = tree_of(project, %{code: "T-9"}, opts)
+
+    Workspace.sweep(project, opts)
+
+    refute File.dir?(tree)
+    assert branches(root) =~ "task/T-9"
+  end
+
+  test "a directory deleted from outside is pruned", ctx do
+    %{root: root, project: project, opts: opts} = ctx
+    task = task!(project, "T-5", :in_progress)
+    tree = tree_of(project, task, opts)
+    File.rm_rf!(tree)
+
+    Repo.update!(Ecto.Changeset.change(task, status: :done))
+    Workspace.sweep(project, opts)
+
+    assert only_main?(root)
+    assert branches(root) == ""
+  end
+
+  test "running twice changes nothing more", ctx do
+    %{project: project, opts: opts} = ctx
+    task = task!(project, "T-6", :in_progress)
+    tree_of(project, task, opts)
+    Repo.update!(Ecto.Changeset.change(task, status: :cancelled))
+
+    assert [_] = Workspace.sweep(project, opts)
+    assert [] = Workspace.sweep(project, opts)
+  end
+
+  test "shared: a no-op that does not even call git", %{project: project} do
+    broken = %{
+      project
+      | path: Path.join(System.tmp_dir!(), "does-not-exist-#{:rand.uniform(99)}")
+    }
+
+    assert [] = Workspace.sweep(broken, isolation: :shared)
+  end
+end

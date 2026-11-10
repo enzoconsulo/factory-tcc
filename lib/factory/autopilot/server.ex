@@ -75,8 +75,10 @@ defmodule Factory.Autopilot.Server do
   alias Factory.Autopilot.Decision
   alias Factory.Autopilot.History
   alias Factory.Events
+  alias Factory.Projects.Project
   alias Factory.Queue.Exclusion
   alias Factory.Queue.Worker
+  alias Factory.Queue.Workspace
   alias Factory.Repo
   alias Factory.Tasks.Task
 
@@ -188,11 +190,23 @@ defmodule Factory.Autopilot.Server do
   @spec build_round(term(), keyword()) :: {:ok, [Task.t(), ...]} | :no_work | {:error, term()}
   def build_round(project_id, opts \\ []) do
     with :ok <- Factory.Conception.ensure_plannable(project_id),
+         :ok <- sweep_worktrees(project_id, opts),
          [_ | _] = steps <- next_dispatches(project_id, Keyword.get(opts, :limit)) do
       dispatch_all(steps, [])
     else
       _no_work -> :no_work
     end
+  end
+
+  # Before a batch is built, the worktrees of tasks that stopped are gone (a no-op in `:shared`).
+  # `opts[:sweep]` carries the `Workspace.sweep/2` options. Never stops the round.
+  defp sweep_worktrees(project_id, opts) do
+    case Repo.get(Project, project_id) do
+      nil -> :ok
+      project -> Workspace.sweep(project, Keyword.get(opts, :sweep, []))
+    end
+
+    :ok
   end
 
   defp next_dispatches(project_id, limit) do

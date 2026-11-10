@@ -7,6 +7,8 @@ defmodule Factory.Queue.WorkspaceTest do
 
   use ExUnit.Case, async: true
 
+  alias Factory.CI
+  alias Factory.Criteria.Suite
   alias Factory.Publishing.Worktree
   alias Factory.Queue.ProjectGate
   alias Factory.Queue.Workspace
@@ -130,5 +132,75 @@ defmodule Factory.Queue.WorkspaceTest do
     assert seconds > 0
 
     send(holder, :release)
+  end
+
+  describe "restart/4 keeps the loose work" do
+    test "an uncommitted file is in the last commit of the kept branch", ctx do
+      %{task: task, root: root, opts: opts} = ctx
+      {:ok, %{root: tree}} = Workspace.for_task(task, :builder, opts)
+      write(tree, "unsaved.txt", "not committed\n")
+
+      assert :ok =
+               Workspace.restart(root, task.project.id, "T-001", Workspace.worktree_opts(opts))
+
+      kept = "task/T-001-conflict-1"
+      assert git!(root, ["show", "#{kept}:unsaved.txt"]) == "not committed"
+
+      assert git!(root, ["log", "-1", "--pretty=%s", kept]) ==
+               "T-001: work kept before restarting from the main"
+
+      {:ok, fresh} =
+        Worktree.ensure(root, task.project.id, "T-001", Workspace.worktree_opts(opts))
+
+      refute File.exists?(Path.join(fresh, "unsaved.txt"))
+    end
+  end
+
+  describe "the setup stage" do
+    defp declare_setup(root, command) do
+      stages = [
+        %{name: "setup", command: command},
+        %{name: "tests", command: "git status"}
+      ]
+
+      write(root, "_management/ci.json", Jason.encode!(%{stages: stages}))
+      git!(root, ["add", "-A"])
+      git!(root, ["commit", "-m", "declare ci"])
+    end
+
+    defp runs(root), do: root |> git!(["config", "--get-all", "setup.ran"]) |> String.split("\n")
+
+    test "runs once, when the worktree is created, not when it is reused", ctx do
+      %{task: task, root: root, opts: opts} = ctx
+      declare_setup(root, "git config --add setup.ran yes")
+
+      assert {:ok, _} = Workspace.for_task(task, :builder, opts)
+      assert {:ok, _} = Workspace.for_task(task, :verifier, opts)
+      assert {:ok, _} = Workspace.for_task(task, :builder, opts)
+
+      assert runs(root) == ["yes"]
+    end
+
+    test "a failing setup only warns: the dispatch goes on", ctx do
+      %{task: task, root: root, opts: opts} = ctx
+      declare_setup(root, "git definitely-not-a-command")
+
+      assert {:ok, %{root: tree, mode: :worktree}} = Workspace.for_task(task, :builder, opts)
+      assert File.dir?(tree)
+    end
+
+    test "no setup declared: nothing runs", %{task: task, opts: opts} do
+      assert {:ok, _} = Workspace.for_task(task, :builder, opts)
+    end
+
+    test "the stage is not part of the battery", %{root: root} do
+      declare_setup(root, "git config --add setup.ran yes")
+      path = Path.join(root, "_management/ci.json")
+
+      assert {:ok, stages} = CI.stages(path: path)
+      assert Enum.map(stages, & &1.name) == ["tests"]
+
+      assert {:ok, "git status", _origin} = Suite.command(root, detect: false)
+    end
   end
 end

@@ -34,7 +34,7 @@ defmodule Factory.CI do
 
     with {:ok, raw} <- File.read(path),
          {:ok, %{"stages" => list}} <- Jason.decode(raw) do
-      {:ok, Enum.map(list, &normalize/1)}
+      {:ok, list |> Enum.reject(&(&1["name"] == "setup")) |> Enum.map(&normalize/1)}
     else
       {:error, :enoent} -> {:error, {:ci_json_missing, path}}
       {:ok, _without_stages} -> {:error, :ci_json_without_stages}
