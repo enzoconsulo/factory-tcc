@@ -12,6 +12,10 @@ defmodule Factory.Criteria.FailureClass do
   | `:environment` | the machine got in the way | rerun ONCE; no cycle spent |
   | `:delivery` | it ran and the result is wrong | spends a cycle; back to the builder |
 
+  The tool-error phrases (`unknown option`, `command not found`, `Missing script`...) only count
+  in the first non-empty lines of the output and on a non-zero exit: a suite that fails and
+  prints them inside a test name is a failing delivery.
+
   The hard case is "target not found", which looks identical in both directions. The
   discriminator is the disk, not the message: a target that exists and does not load is a tool
   problem; a target that does not exist is a real failure (the task should have created it).
@@ -131,7 +135,8 @@ defmodule Factory.Criteria.FailureClass do
   end
 
   defp missing_binary?(context) do
-    context.code == "ENOENT" or matches_any?(context.output, @missing_binary_signals)
+    context.code == "ENOENT" or
+      (nonzero?(context.code) and matches_any?(head(context.output), @missing_binary_signals))
   end
 
   defp misuse?(%{code: code} = context) when is_integer(code) do
@@ -139,12 +144,30 @@ defmodule Factory.Criteria.FailureClass do
 
     code in Map.get(@misuse, "*", []) or
       (code in Map.get(@misuse, binary, []) and
-         matches_any?(context.output, @invalid_option_signals))
+         matches_any?(head(context.output), @invalid_option_signals))
   end
 
   defp misuse?(_context), do: false
 
-  defp invalid_option?(context), do: matches_any?(context.output, @invalid_option_signals)
+  defp invalid_option?(context) do
+    nonzero?(context.code) and matches_any?(head(context.output), @invalid_option_signals)
+  end
+
+  # A tool that does not understand its request says so FIRST and briefly. The same words in the
+  # middle of a long output are the suite's own text (a test named "rejects unknown option"), so
+  # the tool-error phrases only read the first non-empty lines — which is the whole output when
+  # it is short — and only on a non-zero exit.
+  @head_lines 5
+
+  defp head(output) do
+    (output || "")
+    |> String.split(~r/\r?\n/)
+    |> Enum.reject(&(String.trim(&1) == ""))
+    |> Enum.take(@head_lines)
+    |> Enum.join("\n")
+  end
+
+  defp nonzero?(code), do: code != 0
 
   defp resource_exhausted?(context), do: matches_any?(context.output, @environment_signals)
 
