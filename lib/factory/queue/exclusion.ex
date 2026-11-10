@@ -10,11 +10,14 @@ defmodule Factory.Queue.Exclusion do
   `batch/2` delegates the scheduling rule ("up to N builders with disjoint areas, the verifier
   only on a quiet project, the reviewer alongside anything") to
   `Factory.Tasks.Scheduler.next_steps/2`, the single source of truth, and then re-checks the
-  three guarantees on the result, raising if any is broken. A future scheduler bug that broke
+  three guarantees on the result, raising if any is broken. The verifier-alone guarantee holds
+  only in `:shared` isolation; in `:worktree` the verifier goes with the builders (each task has
+  its own tree). A future scheduler bug that broke
   the mutex shows up as an immediate crash instead of two builders silently editing the same
   file.
   """
 
+  alias Factory.Publishing.Worktree
   alias Factory.Tasks.Area
   alias Factory.Tasks.Scheduler
   alias Factory.Tasks.Scheduler.Step
@@ -29,7 +32,7 @@ defmodule Factory.Queue.Exclusion do
   with the `areas` mutex re-checked.
 
   Accepts the same options as `Scheduler.next_steps/2` (`:max_builders`, defaulting to
-  `Scheduler.default_max_builders/0`).
+  `Scheduler.default_max_builders/0`; `:isolation`, defaulting to the config).
   """
   @spec batch([Task.t()], keyword()) :: [Step.t()]
   def batch(tasks, opts \\ []) do
@@ -37,7 +40,7 @@ defmodule Factory.Queue.Exclusion do
     steps = Scheduler.next_steps(tasks, opts)
 
     :ok = check_disjoint_areas(steps)
-    :ok = check_verifier_alone(steps)
+    :ok = check_verifier_alone(steps, Keyword.get(opts, :isolation) || Worktree.isolation())
     :ok = check_cap(steps, max)
 
     steps
@@ -93,7 +96,9 @@ defmodule Factory.Queue.Exclusion do
     |> Enum.all?()
   end
 
-  defp check_verifier_alone(steps) do
+  defp check_verifier_alone(_steps, :worktree), do: :ok
+
+  defp check_verifier_alone(steps, :shared) do
     verifier? = Enum.any?(steps, &(&1.role == :verifier))
     builder? = Enum.any?(steps, &(&1.role == :builder))
 

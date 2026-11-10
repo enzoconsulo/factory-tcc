@@ -22,6 +22,7 @@ defmodule Factory.Tasks.Scheduler do
   a task that unblocks others behind them. Only declared dependencies are seen.
   """
 
+  alias Factory.Publishing.Worktree
   alias Factory.Tasks.Task
 
   defmodule Step do
@@ -145,12 +146,15 @@ defmodule Factory.Tasks.Scheduler do
   @doc """
   The next dispatchable steps, with the three parallelism rules applied:
 
-  1. A verifier needs a quiet project: it goes alone, accompanied only by reviewers.
+  1. A verifier needs a quiet project: it goes alone, accompanied only by reviewers. Only in
+     `:shared` isolation: in `:worktree` every task has its own tree and the verifier integrates
+     under the project gate, so a pending verifier does not hold the builders back.
   2. Up to N builders in parallel, with disjoint `areas`. A task without declared `areas`
      may touch anything, so it runs alone among builders.
   3. Reviewers read the committed diff and run alongside anything.
 
-  Accepts `:max_builders`; defaults to `default_max_builders/0`.
+  Accepts `:max_builders` (defaults to `default_max_builders/0`) and `:isolation` (`:shared` or
+  `:worktree`; defaults to `config :factory, :isolation`).
   """
   @spec next_steps([Task.t()], keyword()) :: [Step.t()]
   def next_steps(tasks, opts \\ []) do
@@ -160,9 +164,10 @@ defmodule Factory.Tasks.Scheduler do
     reviewers = Enum.filter(candidates, &(&1.role == :reviewer))
     verifiers = Enum.filter(candidates, &(&1.role == :verifier))
 
-    case verifiers do
-      [first | _] -> reviewers ++ [first]
-      [] -> reviewers ++ builders(candidates, max)
+    case {verifiers, Keyword.get(opts, :isolation) || Worktree.isolation()} do
+      {[first | _], :shared} -> reviewers ++ [first]
+      {[first | _], :worktree} -> reviewers ++ [first] ++ builders(candidates, max)
+      {[], _isolation} -> reviewers ++ builders(candidates, max)
     end
   end
 

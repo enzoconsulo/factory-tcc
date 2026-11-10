@@ -53,6 +53,19 @@ defmodule Factory.Queue.ExclusionTest do
       assert [%{role: :verifier, task: %{code: "T-002"}}] = steps
     end
 
+    test "isolation: a pending verifier goes with the builders in :worktree, alone in :shared" do
+      tasks = [
+        task("T-001", :ready, ["lib/a.ex"]),
+        task("T-002", :ready, ["lib/b.ex"]),
+        task("T-003", :in_testing, ["lib/c.ex"])
+      ]
+
+      assert [:verifier] = tasks |> Exclusion.batch(isolation: :shared) |> Enum.map(& &1.role)
+
+      assert [:verifier, :builder, :builder] =
+               tasks |> Exclusion.batch(isolation: :worktree) |> Enum.map(& &1.role)
+    end
+
     test "by default, at most 3 builders run together when areas are disjoint" do
       tasks =
         for n <- 1..5, do: task("T-00#{n}", :ready, ["lib/#{n}.ex"])

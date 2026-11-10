@@ -268,6 +268,30 @@ defmodule Factory.Tasks.SchedulerTest do
       assert [%Step{role: :verifier, task: %{code: "T-002"}}] = Scheduler.next_steps(tasks)
     end
 
+    test "isolation: the verifier alone only in :shared; in :worktree the builders go with it" do
+      tasks = [
+        task("T-001", status: :ready, areas: ["a.ex"]),
+        task("T-002", status: :ready, areas: ["b.ex"]),
+        task("T-003", status: :in_testing)
+      ]
+
+      assert [%Step{role: :verifier}] = Scheduler.next_steps(tasks, isolation: :shared)
+
+      steps = Scheduler.next_steps(tasks, isolation: :worktree)
+
+      assert Enum.map(steps, &{&1.role, &1.task.code}) ==
+               [verifier: "T-003", builder: "T-001", builder: "T-002"]
+
+      overlapping = [
+        task("T-001", status: :ready, areas: ["a.ex"]),
+        task("T-002", status: :ready, areas: ["a.ex"]),
+        task("T-003", status: :in_testing)
+      ]
+
+      assert [:verifier, :builder] =
+               overlapping |> Scheduler.next_steps(isolation: :worktree) |> Enum.map(& &1.role)
+    end
+
     test "one verifier at a time, even with two tasks in testing" do
       tasks = [
         task("T-001", status: :in_testing),
