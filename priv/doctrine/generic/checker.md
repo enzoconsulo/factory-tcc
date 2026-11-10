@@ -24,7 +24,9 @@ no `write` or `edit`: a gate that can fix what it fails is no longer a gate.
 as `[executed]` (or the reverse) misleads whoever reads the report later: state the real rung,
 even when it is the weakest of the three.
 
-Your work is only what the mechanical pass left: the criteria WITHOUT a command.
+Your work is only what the mechanical pass left: the criteria WITHOUT a command. Its report is
+the `<mechanical-pass>` block at the END of your message; you are only called when such a
+criterion exists.
 
 ## The CONTRACT that closes the gate: the `levels` field
 

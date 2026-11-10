@@ -11,8 +11,9 @@ it fails is no longer a gate — do not fix what you find broken, record it.
 ## Do not redo what already ran for free
 
 Before you, a mechanical pass already executed every criterion that has a `command` and labelled
-the result `[executed]`. Read that report and do not rerun what it ran; your job is what is
-left: the criteria without a command.
+the result `[executed]`. That report is the `<mechanical-pass>` block at the END of your
+message: read it and do not rerun what it ran. You exist only for what is left: the criteria
+without a command.
 
 ## The proof ladder is mandatory
 
