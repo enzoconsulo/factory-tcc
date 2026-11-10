@@ -17,6 +17,8 @@ defmodule Factory.Gates.Reviewer do
   rework policy, so free-prose findings would not be classifiable.
   """
 
+  require Logger
+
   alias Factory.Tools.Catalog
 
   @role "reviewer"
@@ -128,6 +130,8 @@ defmodule Factory.Gates.Reviewer do
       "[high] lib/a.ex:42 — division without a zero guard"
   """
   @spec format(finding()) :: String.t()
+  def format(%{file: ""} = finding), do: "[#{finding.severity}] #{finding.problem}"
+
   def format(%{line: nil} = finding) do
     "[#{finding.severity}] #{finding.file} — #{finding.problem}"
   end
@@ -137,8 +141,15 @@ defmodule Factory.Gates.Reviewer do
   end
 
   @doc """
-  Parses findings from text, one per line. Tolerant: non-matching lines are ignored. Both the
-  em dash and the hyphen are accepted as separator.
+  Parses findings from text, one per line. Tolerant: lines without a severity mark are ignored.
+  Both the em dash and the hyphen are accepted as separator.
+
+  Besides the canonical `[severity] file:line — problem`, it reads a line range
+  (`a.ex:12-18`), a column (`a.ex:12:5`), a bold (`**[high]**`) or numbered (`1. [high]`) prefix
+  and a path in backticks (`` `lib/a b.ex`:4 ``). A line that carries a KNOWN severity mark but
+  still does not fit is never dropped in silence: it becomes a finding with the severity read
+  and the raw text as the problem (and a warning in the log), because dropping it would turn a
+  real defect into an approval.
   """
   @spec parse_findings(String.t() | nil) :: [finding()]
   def parse_findings(text) do
@@ -148,19 +159,53 @@ defmodule Factory.Gates.Reviewer do
     |> Enum.flat_map(&finding_from_line/1)
   end
 
-  @pattern ~r/^\s*[-*]?\s*\[(critical|high|medium|low)\]\s+([^\s:]+?)(?::(\d+))?\s+[—-]\s+(.+?)\s*$/iu
+  @prefix ~S"^\s*(?:[-*\x{2022}]\s+|\d+[.)]\s+)?\**\[(?<severity>critical|high|medium|low)\]\**:?"
+  @pattern Regex.compile!(
+             @prefix <>
+               ~S"\s+(?:`(?<quoted>[^`]+)`|(?<file>[^\s`]+?))(?::(?<line>\d+)(?:[-:,]\d+)*)?" <>
+               ~S"\s+[\x{2014}\x{2013}-]\s+(?<problem>.+?)\s*$",
+             "iu"
+           )
+  @marked Regex.compile!(@prefix <> ~S"\s*(?<raw>.*?)\s*$", "iu")
+  @inline_line ~r/^(.+?):(\d+)(?:[-:,]\d+)*$/
 
   defp finding_from_line(line) do
-    case Regex.run(@pattern, line) do
-      [_whole, severity, file, "", problem] ->
-        [build(severity, file, nil, problem)]
+    case Regex.named_captures(@pattern, line) do
+      %{} = found ->
+        [from_captures(found)]
 
-      [_whole, severity, file, file_line, problem] ->
-        [build(severity, file, String.to_integer(file_line), problem)]
-
-      _not_a_finding ->
-        []
+      nil ->
+        case Regex.named_captures(@marked, line) do
+          %{"raw" => raw} = found when raw != "" -> [unplaced(found)]
+          _not_a_finding -> []
+        end
     end
+  end
+
+  defp from_captures(%{"quoted" => quoted, "line" => line} = found) when quoted != "" do
+    {file, number} =
+      case {line, Regex.run(@inline_line, quoted)} do
+        {"", [_whole, path, inline]} -> {path, String.to_integer(inline)}
+        {"", nil} -> {quoted, nil}
+        {given, _} -> {quoted, String.to_integer(given)}
+      end
+
+    build(found["severity"], file, number, found["problem"])
+  end
+
+  defp from_captures(%{"line" => ""} = found),
+    do: build(found["severity"], found["file"], nil, found["problem"])
+
+  defp from_captures(found) do
+    build(found["severity"], found["file"], String.to_integer(found["line"]), found["problem"])
+  end
+
+  defp unplaced(%{"severity" => severity, "raw" => raw}) do
+    Logger.warning(
+      "reviewer: a finding line did not fit `[sev] file:line - text`; kept raw: #{raw}"
+    )
+
+    build(severity, "", nil, raw)
   end
 
   defp build(severity, file, line, problem) do
@@ -170,6 +215,18 @@ defmodule Factory.Gates.Reviewer do
       line: line,
       problem: problem
     }
+  end
+
+  @doc """
+  Did the text declare a conformance verdict (`[conformance] conforming` or `nonconforming —
+  reason`)? A review that declared none is a review that may never have happened.
+  """
+  @spec conformance_declared?(String.t() | nil) :: boolean()
+  def conformance_declared?(text) do
+    text
+    |> to_string()
+    |> String.split(~r/\r?\n/)
+    |> Enum.any?(&(conformance_from_line(&1) != nil))
   end
 
   @doc """
