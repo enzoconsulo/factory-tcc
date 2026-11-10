@@ -50,6 +50,11 @@ config :factory, Oban,
 # shared and the verifier exclusive (`Factory.Queue.ProjectGate`). `:worktree` arrives later; any
 # value other than `:shared` makes builder and verifier skip the gate.
 config :factory, :isolation, :shared
+# Where `:worktree` builds each task (`Factory.Publishing.Worktree`): nil means a short path by
+# platform ("C:/wt" on Windows, `<tmp>/factory-wt` elsewhere). Creation is refused below the free
+# megabytes of `:worktree_min_free_mb`.
+config :factory, :worktree_root, nil
+config :factory, :worktree_min_free_mb, 1024
 # Seconds a job refused by the project gate waits before trying again.
 config :factory, :gate_retry_seconds, 10
 
