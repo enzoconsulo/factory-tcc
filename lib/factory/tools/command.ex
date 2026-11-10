@@ -49,7 +49,8 @@ defmodule Factory.Tools.Command do
     timeout = Keyword.get(opts, :timeout, @default_timeout)
 
     with {:ok, dir} <- Confinement.resolve(root, Keyword.get(opts, :dir, ".")),
-         {:ok, executable} <- locate(program) do
+         path = activated_path(root, opts),
+         {:ok, executable} <- locate(program, path) do
       start = System.monotonic_time(:millisecond)
       {executable, args} = batch_through_cmd(executable, args)
 
@@ -60,13 +61,55 @@ defmodule Factory.Tools.Command do
           :hide,
           :stderr_to_stdout,
           args: args,
-          cd: dir
+          cd: dir,
+          env: env_for(path)
         ])
 
       pid = os_pid(port)
       collect(port, pid, timeout, start, [])
     end
   end
+
+  @doc """
+  The directories that hold the project's own tools: `.venv/Scripts` (Windows) or `.venv/bin`,
+  and `node_modules/.bin`, each only when it exists under `root`.
+  """
+  @spec project_tool_dirs(Path.t()) :: [Path.t()]
+  def project_tool_dirs(root) do
+    venv = if match?({:win32, _}, :os.type()), do: ".venv/Scripts", else: ".venv/bin"
+
+    [venv, "node_modules/.bin"]
+    |> Enum.map(&Path.join(root, &1))
+    |> Enum.filter(&File.dir?/1)
+  end
+
+  # `activate: true` prefixes the project tool dirs to the PATH of the CHILD only (the command
+  # itself is never rewritten); `nil` keeps the inherited PATH untouched.
+  defp activated_path(root, opts) do
+    case Keyword.get(opts, :activate, false) && project_tool_dirs(root) do
+      dirs when dirs in [false, []] ->
+        nil
+
+      dirs ->
+        separator = if match?({:win32, _}, :os.type()), do: ";", else: ":"
+        Enum.join(Enum.map(dirs, &native/1) ++ [inherited_path()], separator)
+    end
+  end
+
+  # PATH only (never a credential): read through `:os` because the E2 invariant reserves
+  # `System.get_env` to the network adapter.
+  defp inherited_path do
+    case :os.getenv(~c"PATH") do
+      false -> ""
+      value -> List.to_string(value)
+    end
+  end
+
+  defp native(dir),
+    do: if(match?({:win32, _}, :os.type()), do: String.replace(dir, "/", "\\"), else: dir)
+
+  defp env_for(nil), do: []
+  defp env_for(path), do: [{~c"PATH", String.to_charlist(path)}]
 
   @typedoc """
   Where the command's `stdin` comes from. `:empty` (the default) keeps `< nul` /
@@ -251,10 +294,20 @@ defmodule Factory.Tools.Command do
     end
   end
 
-  defp locate(program) do
-    case System.find_executable(program) do
+  defp locate(program, path \\ nil) do
+    found =
+      if path do
+        case :os.find_executable(String.to_charlist(program), String.to_charlist(path)) do
+          false -> nil
+          charlist -> List.to_string(charlist)
+        end
+      else
+        System.find_executable(program)
+      end
+
+    case found do
       nil -> {:error, {:executable_missing, program}}
-      path -> {:ok, path}
+      executable -> {:ok, executable}
     end
   end
 

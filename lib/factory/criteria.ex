@@ -49,6 +49,7 @@ defmodule Factory.Criteria do
           rerun: boolean(),
           implicit: boolean(),
           output: String.t(),
+          exit_status: integer() | nil,
           mirror: boolean()
         }
 
@@ -201,7 +202,9 @@ defmodule Factory.Criteria do
   defp single_run(criterion, [program | args] = argv, root, opts) do
     timeout = Keyword.get(opts, :timeout, Command.default_timeout())
 
-    case Command.run(root, program, args, timeout: timeout) do
+    # `activate: true`: the project's own tools (.venv, node_modules/.bin) come first in the
+    # child's PATH; an already qualified command (`uv run ...`) is unaffected.
+    case Command.run(root, program, args, timeout: timeout, activate: true) do
       {:ok, %{code: 0, reason: :normal} = output} ->
         {result(criterion, :passed, output), 0}
 
@@ -236,7 +239,12 @@ defmodule Factory.Criteria do
   end
 
   defp result(criterion, state, output) do
-    %{base(criterion) | state: state, output: truncate(output.stdout <> output.stderr)}
+    %{
+      base(criterion)
+      | state: state,
+        output: truncate(output.stdout <> output.stderr),
+        exit_status: output.code
+    }
   end
 
   defp base(criterion) do
@@ -249,6 +257,7 @@ defmodule Factory.Criteria do
       rerun: false,
       implicit: Map.get(criterion, :implicit, false),
       output: "",
+      exit_status: nil,
       mirror: false
     }
   end

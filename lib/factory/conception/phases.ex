@@ -371,10 +371,12 @@ defmodule Factory.Conception.Phases do
         update_phase(project, entry["id"], &Map.put(&1, "status", "done"))
         advance(project, roadmap, entry, opts)
 
-      :failed ->
+      failure ->
         state =
           update_phase(project, entry["id"], fn e ->
-            Map.update(e, "milestone_failures", 1, &(&1 + 1))
+            e
+            |> Map.update("milestone_failures", 1, &(&1 + 1))
+            |> Map.put("last_milestone_failure", failure_record(entry, failure))
           end)
 
         failures = get_in(state, ["phases", entry["id"], "milestone_failures"])
@@ -398,9 +400,38 @@ defmodule Factory.Conception.Phases do
 
         case Criteria.run([%{text: text, command: command, checked: false}], project.path) do
           [%{state: :passed}] -> :passed
+          [result] -> {:failed, result}
           _ -> :failed
         end
     end
+  end
+
+  @tail_lines 40
+
+  # What the next reader needs to know WHY the milestone failed: the state file used to show
+  # only the counter.
+  defp failure_record(_entry, {:failed, result}) do
+    output =
+      case result.refusal do
+        nil -> result.output
+        reason -> "command refused by the allowlist: #{reason}"
+      end
+
+    %{
+      "command" => result.command,
+      "exit_status" => result.exit_status,
+      "output_tail" => output |> String.split("\n") |> Enum.take(-@tail_lines) |> Enum.join("\n"),
+      "at" => DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+    }
+  end
+
+  defp failure_record(entry, _failed) do
+    %{
+      "command" => get_in(entry, ["milestone", "command"]),
+      "exit_status" => nil,
+      "output_tail" => "",
+      "at" => DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+    }
   end
 
   defp advance(project, roadmap, entry, opts) do

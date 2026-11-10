@@ -312,6 +312,89 @@ defmodule Factory.Conception.PhasesTest do
     end
   end
 
+  describe "the real milestone command (FAB-407.5)" do
+    setup %{project: project, dir: dir} do
+      win? = match?({:win32, _}, :os.type())
+      bin = Path.join(project.path, if(win?, do: ".venv/Scripts", else: ".venv/bin"))
+      File.mkdir_p!(bin)
+
+      if win? do
+        File.write!(Path.join(bin, "pytest.cmd"), "@echo off\r\necho fake-ok\r\nexit /b 0\r\n")
+      else
+        exe = Path.join(bin, "pytest")
+        File.write!(exe, "#!/bin/sh\necho fake-ok\nexit 0\n")
+        File.chmod!(exe, 0o755)
+      end
+
+      roadmap = roadmap(["P1", "P2"])
+
+      roadmap =
+        update_in(roadmap, ["phases", Access.at(0), "milestone", "command"], fn _ ->
+          "pytest fake-ok"
+        end)
+
+      File.write!(Path.join(dir, "roadmap.json"), Jason.encode!(roadmap))
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      %{approved: approved, phase: finish!(approved, "P1")}
+    end
+
+    test "a tool that lives only in the project's .venv passes the milestone", ctx do
+      needle = script([plan_answer("P2")])
+
+      assert {:ok, :planned, _} =
+               Phases.close_phase(ctx.approved, ctx.phase, needle: needle)
+    end
+
+    test "a failed milestone records command, exit status and output tail", ctx do
+      File.write!(
+        Path.join(ctx.dir, "roadmap.json"),
+        Jason.encode!(
+          update_in(
+            roadmap(["P1", "P2"]),
+            ["phases", Access.at(0), "milestone", "command"],
+            fn _ ->
+              "pytest --not-a-real-flag"
+            end
+          )
+        )
+      )
+
+      File.rm_rf!(Path.join(ctx.approved.path, ".venv"))
+      needle = script([plan_answer("P2")])
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.approved, ctx.phase, needle: needle)
+
+      record = Phases.state(ctx.approved)["phases"]["P1"]["last_milestone_failure"]
+      assert record["command"] == "pytest --not-a-real-flag"
+      assert is_binary(record["output_tail"]) and record["output_tail"] != ""
+      assert Map.has_key?(record, "exit_status")
+      assert record["at"] =~ ~r/^\d{4}-\d\d-\d\dT/
+    end
+
+    test "a command refused by the allowlist is recorded with the reason", ctx do
+      File.write!(
+        Path.join(ctx.dir, "roadmap.json"),
+        Jason.encode!(
+          update_in(
+            roadmap(["P1", "P2"]),
+            ["phases", Access.at(0), "milestone", "command"],
+            fn _ ->
+              "curl http://example"
+            end
+          )
+        )
+      )
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.approved, ctx.phase, needle: script([]))
+
+      record = Phases.state(ctx.approved)["phases"]["P1"]["last_milestone_failure"]
+      assert record["output_tail"] =~ "binary_not_allowed"
+    end
+  end
+
   describe "the end of the roadmap" do
     test "the last phase closed plans nothing and marks the project ready", %{project: project} do
       approved = approve!(project)
