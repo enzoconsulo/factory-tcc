@@ -9,6 +9,7 @@ defmodule Factory.Queue.SweepTest do
 
   alias Factory.Projects.Project
   alias Factory.Publishing.Worktree
+  alias Factory.Queue.ProjectGate
   alias Factory.Queue.Workspace
   alias Factory.Tasks.Area
   alias Factory.Tasks.Task, as: TaskSchema
@@ -160,6 +161,94 @@ defmodule Factory.Queue.SweepTest do
 
     assert [_] = Workspace.sweep(project, opts)
     assert [] = Workspace.sweep(project, opts)
+  end
+
+  describe "the portão exclusivo é de segundos" do
+    test "a removed directory leaves no *.removing-* behind, and orphans are swept", ctx do
+      %{root: root, project: project, opts: opts, wt: wt} = ctx
+      task = task!(project, "T-20", :in_progress)
+      tree = tree_of(project, task, opts)
+      write(tree, "node_modules/a/b/c.js", "x
+")
+
+      orphan = Path.join([wt, to_string(project.id), "T-7.removing-9"])
+      write(orphan, "node_modules/z.js", "z
+")
+
+      Repo.update!(Ecto.Changeset.change(task, status: :done))
+      assert [_] = Workspace.sweep(project, opts)
+
+      refute File.exists?(tree)
+      assert only_main?(root)
+      refute File.exists?(orphan)
+      siblings = wt |> Path.join(to_string(project.id)) |> File.ls!()
+      assert Enum.filter(siblings, &String.contains?(&1, ".removing-")) == []
+    end
+
+    test "a sweep does not wait for a busy gate", ctx do
+      %{root: root, project: project, opts: opts} = ctx
+      start_supervised!({ProjectGate, name: :sweep_gate})
+      task = task!(project, "T-21", :in_progress)
+      tree = tree_of(project, task, opts)
+      Repo.update!(Ecto.Changeset.change(task, status: :done))
+
+      test = self()
+
+      holder =
+        spawn_link(fn ->
+          :ok = ProjectGate.enter(project.id, :exclusive, server: :sweep_gate)
+          send(test, :held)
+
+          receive do
+            :release -> :ok
+          end
+        end)
+
+      assert_receive :held
+
+      busy =
+        opts
+        |> Keyword.drop([:gate_attempts, :gate_sleep_ms])
+        |> Keyword.put(:gate_opts, server: :sweep_gate)
+
+      {micros, result} = :timer.tc(fn -> Workspace.sweep(project, busy) end)
+
+      assert result == []
+      assert micros < 1_000_000
+      assert File.dir?(tree)
+      refute only_main?(root)
+      send(holder, :release)
+    end
+
+    test "a done task whose branch is not in the main keeps the branch", ctx do
+      %{root: root, project: project, opts: opts} = ctx
+      task = task!(project, "T-22", :in_progress)
+      tree = tree_of(project, task, opts)
+      write(tree, "lib/unmerged.ex", "unmerged
+")
+      git!(tree, ["add", "-A"])
+      git!(tree, ["commit", "-m", "work not integrated"])
+      head = git!(tree, ["rev-parse", "HEAD"])
+
+      Repo.update!(Ecto.Changeset.change(task, status: :done))
+      assert [%{code: "T-22", branch: :kept}] = Workspace.sweep(project, opts)
+
+      refute File.dir?(tree)
+      assert branches(root) =~ "task/T-22"
+      assert git!(root, ["rev-parse", "task/T-22"]) == head
+    end
+
+    test "a task gone from the database: loose work is committed on its branch", ctx do
+      %{root: root, project: project, opts: opts} = ctx
+      tree = tree_of(project, %{code: "T-23"}, opts)
+      write(tree, "anything.txt", "loose
+")
+
+      Workspace.sweep(project, opts)
+
+      refute File.dir?(tree)
+      assert git!(root, ["show", "task/T-23:anything.txt"]) == "loose"
+    end
   end
 
   test "shared: a no-op that does not even call git", %{project: project} do

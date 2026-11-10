@@ -3418,7 +3418,9 @@ defmodule Factory.Queue.WorkerTest do
       refute File.dir?(Worktree.path(project.id, "T-510", base: base))
       refute File.dir?(stopped_tree)
       assert {:ok, %{code: 0, stdout: branches}} = git(root, ["branch", "--list", "task/*"])
-      refute branches =~ "T-510"
+      # Done but never integrated into the main here: the branch is kept (the sweep deletes only
+      # a branch the main already has; see `Factory.Queue.SweepTest`).
+      assert branches =~ "T-510"
       assert branches =~ "T-511"
     end
   end

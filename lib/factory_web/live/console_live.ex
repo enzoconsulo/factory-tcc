@@ -88,16 +88,32 @@ defmodule FactoryWeb.ConsoleLive do
   end
 
   # `nil` in `:shared` (there are no worktrees to show); otherwise one row per task with a live
-  # worktree, in every project, refreshed on the same ticks and transitions as the in-flight list.
+  # worktree, refreshed on the same ticks and transitions as the in-flight list. Only the projects
+  # with a task in flight (and a directory on disk) are asked: a stopped project costs no `git`.
   defp refresh_worktrees(socket, in_flight) do
     worktrees =
       if Worktree.isolation() == :worktree do
-        for project <- Repo.all(from(p in Project, order_by: p.name)),
+        for project <- active_projects(),
             item <- Workspace.live(project, in_flight),
             do: Map.put(item, :project, project.name)
       end
 
     assign(socket, worktrees: worktrees)
+  end
+
+  defp active_projects do
+    ids =
+      Repo.all(
+        from(t in Task,
+          where: t.status in [:in_progress, :in_testing, :in_review],
+          distinct: true,
+          select: t.project_id
+        )
+      )
+
+    from(p in Project, where: p.id in ^ids, order_by: p.name)
+    |> Repo.all()
+    |> Enum.filter(&File.dir?(&1.path))
   end
 
   defp with_task(%{task_id: task_id} = agent) do

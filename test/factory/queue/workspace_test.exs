@@ -181,6 +181,45 @@ defmodule Factory.Queue.WorkspaceTest do
       assert runs(root) == ["yes"]
     end
 
+    test "the setup runs after the gate is released and the result says the tree was created",
+         ctx do
+      %{task: task, root: root, opts: opts, wt: wt} = ctx
+      start_supervised!({ProjectGate, name: :setup_gate})
+      opts = Keyword.put(opts, :gate_opts, server: :setup_gate)
+
+      started = Path.join(wt, "setup-started")
+      release = Path.join(wt, "setup-release")
+      script = Path.join(wt, "slow_setup.exs")
+
+      File.write!(script, """
+      File.write!(#{inspect(started)}, "x")
+      wait = fn wait -> if File.exists?(#{inspect(release)}), do: :ok, else: (Process.sleep(20); wait.(wait)) end
+      wait.(wait)
+      """)
+
+      on_exit(fn -> File.write(release, "go") end)
+      declare_setup(root, "elixir #{script}")
+
+      job = Elixir.Task.async(fn -> Workspace.for_task(task, :builder, opts) end)
+      assert wait_until(fn -> File.exists?(started) end), "the setup never started"
+
+      assert :ok = ProjectGate.enter(task.project.id, :exclusive, server: :setup_gate)
+      ProjectGate.leave(task.project.id, server: :setup_gate)
+
+      File.write!(release, "go")
+      assert {:ok, %{created?: true, mode: :worktree}} = Elixir.Task.await(job, 30_000)
+
+      assert {:ok, %{created?: false}} = Workspace.for_task(task, :builder, opts)
+    end
+
+    defp wait_until(fun, tries \\ 300) do
+      cond do
+        fun.() -> true
+        tries == 0 -> false
+        true -> Process.sleep(50) && wait_until(fun, tries - 1)
+      end
+    end
+
     test "a failing setup only warns: the dispatch goes on", ctx do
       %{task: task, root: root, opts: opts} = ctx
       declare_setup(root, "git definitely-not-a-command")

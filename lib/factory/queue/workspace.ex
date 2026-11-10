@@ -26,7 +26,8 @@ defmodule Factory.Queue.Workspace do
   The result is `{:wait, reason, seconds}` for what is not the work's fault (low disk, busy gate,
   git unavailable): the worker turns it into a wall, with no transition and no attempt.
   A project may declare a stage named `setup` in `_management/ci.json` (e.g. `uv sync`): it runs
-  once, when the worktree is CREATED (not when it is reused), with a 10 minute limit; a failure
+  once, when the worktree is CREATED (not when it is reused), AFTER the gate is released (the
+  result carries `created?: true`), with a 10 minute limit; a failure
   only warns. It is not part of the verification battery.
 
   `sweep/2` is the other end of the life of a worktree: it removes the ones whose task stopped.
@@ -42,7 +43,11 @@ defmodule Factory.Queue.Workspace do
   alias Factory.Tasks.Task
   alias Factory.Tools.Command
 
-  @type workspace :: %{root: Path.t(), mode: :shared | :worktree}
+  @type workspace :: %{
+          required(:root) => Path.t(),
+          required(:mode) => :shared | :worktree,
+          optional(:created?) => boolean()
+        }
 
   @low_disk_wait_seconds 300
   @git_wait_seconds 30
@@ -81,8 +86,17 @@ defmodule Factory.Queue.Workspace do
     end
   end
 
+  # The gate is held for the git work only; the `setup` (minutes, in the worst case) runs after it
+  # is released, once per created worktree.
   defp in_worktree(task, role, opts) do
-    exclusively(task.project.id, opts, fn -> prepare(task, role, opts) end)
+    case exclusively(task.project.id, opts, fn -> prepare(task, role, opts) end) do
+      {:ok, %{created?: true, root: tree}} = ready ->
+        run_setup(task.project.path, tree, task.code)
+        ready
+
+      other ->
+        other
+    end
   end
 
   defp prepare(task, role, opts) do
@@ -95,8 +109,7 @@ defmodule Factory.Queue.Workspace do
     with :ok <- sync_management(root),
          {:ok, tree} <- Worktree.ensure(root, id, task.code, wt_opts),
          :ok <- start_on_main(role, root, id, task.code, wt_opts) do
-      if fresh?, do: run_setup(root, tree, task.code)
-      {:ok, %{root: tree, mode: :worktree}}
+      {:ok, %{root: tree, mode: :worktree, created?: fresh?}}
     else
       {:error, reason} -> wait_for(reason, task)
     end
@@ -213,10 +226,19 @@ defmodule Factory.Queue.Workspace do
       []
   end
 
+  # One attempt at the gate: sweeping is opportunistic, a busy gate means "next time". The removal
+  # of the directories (slow) happens after the gate is released.
   defp sweep_exclusively(project, opts) do
+    opts = Keyword.put_new(opts, :gate_attempts, 1)
+
     case exclusively(project.id, opts, fn -> sweep_all(project, opts) end) do
-      {:wait, :gate_busy, _seconds} -> []
-      done -> done
+      {:wait, :gate_busy, _seconds} ->
+        []
+
+      done ->
+        Enum.each(done, &Worktree.discard(&1.pending))
+        Worktree.discard_leftovers(project.id, worktree_opts(opts))
+        Enum.map(done, &Map.delete(&1, :pending))
     end
   end
 
@@ -260,26 +282,40 @@ defmodule Factory.Queue.Workspace do
   end
 
   defp remove_stopped(task, status, code, tree, project, wt_opts) do
+    message = "#{code}: work kept before the worktree was removed"
+
+    # With no task there are no areas to name: everything loose goes to the branch.
     preserved =
-      if task && File.dir?(tree),
-        do:
-          Recovery.preserve_work(task, tree, "#{code}: work kept before the worktree was removed")
+      if task do
+        if File.dir?(tree), do: Recovery.preserve_work(task, tree, message)
+      else
+        keep_loose(tree, message)
+        nil
+      end
 
     if unsaved?(task, tree) do
       Logger.warning("workspace: #{code} keeps its worktree: loose work could not be committed")
       []
     else
-      delete? = status == :done
-      _ = Worktree.remove(project.path, project.id, code, [{:delete_branch, delete?} | wt_opts])
+      pending =
+        case Worktree.detach(project.path, project.id, code, wt_opts) do
+          {:ok, aside} -> aside
+          _failed -> nil
+        end
 
-      [
-        %{
-          code: code,
-          status: status,
-          preserved: preserved,
-          branch: if(delete?, do: :deleted, else: :kept)
-        }
-      ]
+      branch = if status == :done, do: delete_if_merged(project, code), else: :kept
+      [%{code: code, status: status, preserved: preserved, branch: branch, pending: pending}]
+    end
+  end
+
+  defp delete_if_merged(project, code) do
+    case Worktree.delete_branch_if_merged(project.path, code) do
+      :kept ->
+        Logger.warning("workspace: #{code} is done but its branch has work the main lacks: kept")
+        :kept
+
+      :deleted ->
+        :deleted
     end
   end
 

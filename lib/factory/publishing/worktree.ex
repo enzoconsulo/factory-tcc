@@ -147,6 +147,88 @@ defmodule Factory.Publishing.Worktree do
     end
   end
 
+  @doc """
+  First half of a removal that does not hold the caller for long: the directory of the worktree
+  is RENAMED to `<path>.removing-<n>` and git forgets it (`worktree prune`). Returns the renamed
+  path, which `discard/1` deletes later (outside whatever lock the caller holds), or `nil` when
+  nothing is left to delete. If the rename fails (a file open), it removes as `remove/4` does.
+  """
+  @spec detach(root(), term(), code(), keyword()) :: {:ok, Path.t() | nil} | {:error, term()}
+  def detach(root, project_key, code, opts \\ []) do
+    target = path(project_key, code, opts)
+    aside = "#{target}.removing-#{System.unique_integer([:positive])}"
+
+    pending =
+      cond do
+        not File.exists?(target) ->
+          nil
+
+        File.rename(target, aside) == :ok ->
+          aside
+
+        true ->
+          _ = git(root, ["worktree", "remove", "--force", target])
+          _ = File.rm_rf(target)
+          nil
+      end
+
+    with :ok <- prune(root), do: {:ok, pending}
+  end
+
+  @doc "Second half of `detach/4`: deletes the renamed directory. `nil` is nothing to do."
+  @spec discard(Path.t() | nil) :: :ok
+  def discard(nil), do: :ok
+
+  def discard(pending) do
+    _ = File.rm_rf(pending)
+    :ok
+  end
+
+  @doc "Deletes the leftovers `*.removing-<n>` of the project's worktrees directory."
+  @spec discard_leftovers(term(), keyword()) :: :ok
+  def discard_leftovers(project_key, opts \\ []) do
+    dir = Path.dirname(path(project_key, "x", opts))
+
+    case File.ls(dir) do
+      {:ok, names} ->
+        for name <- names, Regex.match?(~r/\.removing-\d+$/, name) do
+          discard(Path.join(dir, name))
+        end
+
+        :ok
+
+      {:error, _} ->
+        :ok
+    end
+  end
+
+  @doc """
+  Deletes `task/<code>` only when it is an ancestor of the main branch (its work is integrated).
+  Returns `:deleted` (also when there was no branch) or `:kept`: a branch with a commit the main
+  does not have stays, so that nothing is lost.
+  """
+  @spec delete_branch_if_merged(root(), code()) :: :deleted | :kept
+  def delete_branch_if_merged(root, code) do
+    branch = branch(code)
+
+    with {:ok, main} <- main_branch(root),
+         {:ok, _} <- git(root, ["rev-parse", "--verify", "--quiet", "refs/heads/" <> branch]) do
+      remove_if_ancestor(root, branch, main)
+    else
+      {:error, {:git_failed, _}} -> :deleted
+      _error -> :kept
+    end
+  end
+
+  defp remove_if_ancestor(root, branch, main) do
+    with {:ok, _} <- git(root, ["merge-base", "--is-ancestor", branch, main]),
+         :ok <- delete_branch(root, branch) do
+      :deleted
+    else
+      _not_merged_or_failed -> :kept
+    end
+  end
+
   @doc "The worktrees of the repository (the main tree included), from `worktree list --porcelain`."
   @spec list(root()) :: {:ok, [entry()]} | {:error, term()}
   def list(root) do

@@ -274,5 +274,19 @@ defmodule FactoryWeb.ConsoleLiveTest do
       refute has_element?(view, "#worktrees")
       refute has_element?(view, "#worktrees-empty")
     end
+
+    test "a project with no task in flight is not asked about its worktrees",
+         %{conn: conn, project: project, root: root, base: base} do
+      Application.put_env(:factory, :isolation, :worktree)
+      wt = Path.join(base, "wt")
+      task_fixture(project, %{code: "T-901", status: :done})
+      {:ok, _} = Worktree.ensure(root, project.id, "T-901", base: wt)
+
+      {:ok, view, _html} = live(conn, ~p"/console")
+      send(view.pid, :refresh_in_flight)
+
+      refute has_element?(view, "#worktree-T-901")
+      assert has_element?(view, "#worktrees-empty")
+    end
   end
 end
