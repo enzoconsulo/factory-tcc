@@ -1005,6 +1005,55 @@ defmodule Factory.Queue.WorkerTest do
       assert count_usages(task.id) == 0
     end
 
+    defp approving_reviewer do
+      [
+        Fake.response(
+          blocks: [
+            %{
+              type: :tool_use,
+              id: "1",
+              name: "report_result",
+              arguments: %{"summary" => "[conformance] conforming"}
+            }
+          ],
+          stop_reason: :tool_use
+        ),
+        Fake.response()
+      ]
+    end
+
+    test "the reviewer's message carries the task's committed diff; without commits, no block" do
+      root = git_root!()
+      write(root, "lib/a.ex", "code the reviewer must see
+")
+      assert {:ok, %{code: 0}} = git(root, ["add", "--", "lib/a.ex"])
+      assert {:ok, %{code: 0}} = git(root, ["commit", "-m", "T-300: add module a"])
+
+      project = project_at!(root)
+      task = task!(project, %{status: :in_review, code: "T-300", title: "add module a"})
+      area!(task, "lib/a.ex")
+      {:ok, needle} = Fake.start(script: approving_reviewer())
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert [request | _] = Fake.seen(needle)
+      [message] = request.messages
+      assert message.content =~ "<diff commits="
+      assert message.content =~ "+code the reviewer must see"
+
+      bare = task!(project, %{status: :in_review, code: "T-301", title: "no commits"})
+      area!(bare, "lib/a.ex")
+      {:ok, needle2} = Fake.start(script: approving_reviewer())
+      Application.put_env(:factory, :test_needle, needle2)
+
+      assert :ok = Worker.execute(bare.id, :reviewer)
+
+      assert [request2 | _] = Fake.seen(needle2)
+      [message2] = request2.messages
+      refute message2.content =~ "<diff commits="
+    end
+
     test "the reviewer really fails when the agent declares nonconformance",
          %{project: project} do
       {:ok, needle} =

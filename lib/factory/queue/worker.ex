@@ -374,7 +374,47 @@ defmodule Factory.Queue.Worker do
     end
   end
 
+  defp run_or_skip(task, :reviewer, plan, _mechanical, _opts) do
+    run_agent(task, :reviewer, %{plan | message: plan.message <> diff_block(task)})
+  end
+
   defp run_or_skip(task, role, plan, _mechanical, _opts), do: run_agent(task, role, plan)
+
+  # The reviewer's message ends with the task's committed diff (after the cached prefix, like the
+  # verifier's `<mechanical-pass>`): what the machine knows for free is not hunted with turns.
+  # No commit, or git failing: no block (a warning in the log), the dispatch goes on.
+  defp diff_block(task) do
+    case Git.task_diff(task.project.path, task.code, Enum.map(task.areas, & &1.path)) do
+      {:ok, %{commits: []}} ->
+        ""
+
+      {:ok, diff} ->
+        render_diff(diff)
+
+      {:error, reason} ->
+        Logger.warning(
+          "queue: task #{task.id} - the reviewer's diff could not be built: #{inspect(reason)}"
+        )
+
+        ""
+    end
+  end
+
+  defp render_diff(diff) do
+    commits = Enum.join(diff.commits, " ")
+
+    note =
+      if diff.truncated? do
+        "\n\n[patch truncated: these files are NOT shown, read them with `read`: " <>
+          Enum.join(diff.omitted, ", ") <> "]"
+      else
+        ""
+      end
+
+    "\n\n" <>
+      ~s(<diff commits="#{commits}" truncated="#{diff.truncated?}">\n) <>
+      diff.stat <> "\n\n" <> diff.patch <> note <> "\n</diff>"
+  end
 
   defp verifier_agent_mode(opts) do
     Keyword.get_lazy(opts, :verifier_agent, fn ->

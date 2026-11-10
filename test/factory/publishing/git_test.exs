@@ -50,6 +50,94 @@ defmodule Factory.Publishing.GitTest do
     end
   end
 
+  describe "task_diff/4" do
+    defp commit!(root, paths, message) do
+      {:ok, %{code: 0}} = git(root, ["add", "--"] ++ paths)
+      {:ok, %{code: 0}} = git(root, ["commit", "-m", message])
+      :ok
+    end
+
+    test "only the task's commits, stat and patch limited to the paths; root commit works",
+         %{root: root} do
+      write(root, "lib/a.ex", "alpha one
+")
+      write(root, "lib/b.ex", "bravo one
+")
+      commit!(root, ["lib/a.ex", "lib/b.ex"], "T-001: first")
+      write(root, "lib/b.ex", "bravo two
+")
+      commit!(root, ["lib/b.ex"], "T-002: other task")
+      write(root, "lib/a.ex", "alpha two
+")
+      commit!(root, ["lib/a.ex"], "T-001: second")
+
+      assert {:ok, diff} = Git.task_diff(root, "T-001", ["lib/a.ex"])
+
+      assert [first, second] = diff.commits
+      assert first != second
+      assert diff.truncated? == false
+      assert diff.stat =~ "lib/a.ex"
+      refute diff.stat =~ "lib/b.ex"
+      assert diff.patch =~ "+alpha two"
+      refute diff.patch =~ "alpha one"
+      refute diff.patch =~ "bravo"
+    end
+
+    test "a patch above max_bytes is cut at a file boundary and the omitted files are listed",
+         %{root: root} do
+      write(
+        root,
+        "lib/a.ex",
+        String.duplicate(
+          "a line
+",
+          40
+        )
+      )
+
+      write(
+        root,
+        "lib/b.ex",
+        String.duplicate(
+          "b line
+",
+          40
+        )
+      )
+
+      commit!(root, ["lib/a.ex", "lib/b.ex"], "T-003: two files")
+
+      assert {:ok, diff} =
+               Git.task_diff(root, "T-003", ["lib/a.ex", "lib/b.ex"], max_bytes: 500)
+
+      assert diff.truncated? == true
+      assert diff.patch =~ "lib/a.ex"
+      refute diff.patch =~ "lib/b.ex"
+      assert diff.patch =~ "a line"
+      assert byte_size(diff.patch) <= 500
+      assert diff.omitted == ["lib/b.ex"]
+      assert diff.stat =~ "lib/b.ex"
+    end
+
+    test "a task with no commit gives the empty map", %{root: root} do
+      write(root, "lib/a.ex", "x
+")
+      commit!(root, ["lib/a.ex"], "T-009: something")
+
+      assert {:ok, %{stat: "", patch: "", commits: [], truncated?: false, omitted: []}} =
+               Git.task_diff(root, "T-004", ["lib/a.ex"])
+    end
+
+    test "the code is anchored: T-01 does not match the commits of T-010", %{root: root} do
+      write(root, "lib/a.ex", "x
+")
+      commit!(root, ["lib/a.ex"], "T-010: ten")
+
+      assert {:ok, %{commits: []}} = Git.task_diff(root, "T-01", ["lib/a.ex"])
+      assert {:ok, %{commits: [_]}} = Git.task_diff(root, "T-010", ["lib/a.ex"])
+    end
+  end
+
   describe "changes_outside/2" do
     test "empty when only the declared areas changed", %{root: root} do
       write(root, "lib/a.ex", "content a")

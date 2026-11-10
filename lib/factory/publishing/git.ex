@@ -214,6 +214,145 @@ defmodule Factory.Publishing.Git do
     end
   end
 
+  @default_max_bytes 24_000
+
+  @doc """
+  The committed diff of a task: its commits (subject starting with `"<code>: "`, the format of
+  `message/2`), oldest first, and the stat and patch of the range they span, restricted to `paths`.
+
+  `opts[:max_bytes]` (default #{@default_max_bytes}) caps the patch: above it the patch is cut at
+  the boundary of a whole file (never inside a hunk), `truncated?` is `true` and `omitted` lists
+  the files left out. No commit of the task gives the empty result.
+  """
+  @spec task_diff(Path.t(), String.t(), [path()], keyword()) ::
+          {:ok,
+           %{
+             stat: String.t(),
+             patch: String.t(),
+             commits: [String.t()],
+             truncated?: boolean(),
+             omitted: [path()]
+           }}
+          | {:error, term()}
+  def task_diff(root, code, paths, opts \\ []) do
+    max_bytes = Keyword.get(opts, :max_bytes, @default_max_bytes)
+
+    with {:ok, commits} <- task_commits(root, code) do
+      case commits do
+        [] -> {:ok, %{stat: "", patch: "", commits: [], truncated?: false, omitted: []}}
+        _ -> range_diff(root, commits, Enum.map(paths, &normalize/1), max_bytes)
+      end
+    end
+  end
+
+  defp task_commits(root, code) do
+    prefix = code <> ": "
+    pattern = "^" <> Regex.replace(~r/[.*\[\]\\^$]/, code, "\\\\\\0") <> ": "
+
+    case Command.run(root, "git", ["log", "--format=%H %s", "--grep=" <> pattern, "--reverse"]) do
+      {:ok, %{code: 0, stdout: output}} ->
+        commits =
+          output
+          |> String.split(~r/\r?\n/, trim: true)
+          |> Enum.map(&String.split(&1, " ", parts: 2))
+          |> Enum.filter(fn [_hash, subject] -> String.starts_with?(subject, prefix) end)
+          |> Enum.map(fn [hash, _subject] -> hash end)
+
+        {:ok, commits}
+
+      {:ok, %{stdout: ""}} ->
+        # `git log` fails on a repository with no commit at all: nothing to show.
+        {:ok, []}
+
+      {:ok, result} ->
+        {:error, {:git_failed, result}}
+
+      error ->
+        error
+    end
+  end
+
+  defp range_diff(root, commits, paths, max_bytes) do
+    first = List.first(commits)
+    last = List.last(commits)
+    pathspec = if paths == [], do: [], else: ["--" | paths]
+
+    with {:ok, base} <- base_of(root, first),
+         {:ok, stat} <- run_diff(root, ["--stat", base, last] ++ pathspec),
+         {:ok, patch} <- run_diff(root, ["--unified=3", base, last] ++ pathspec) do
+      {patch, omitted} = cut(patch, max_bytes)
+
+      {:ok,
+       %{
+         stat: String.trim_trailing(stat),
+         patch: patch,
+         commits: commits,
+         truncated?: omitted != [],
+         omitted: omitted
+       }}
+    end
+  end
+
+  defp base_of(root, commit) do
+    case Command.run(root, "git", ["rev-parse", "--verify", "--quiet", commit <> "^"]) do
+      {:ok, %{code: 0, stdout: output}} -> {:ok, String.trim(output)}
+      {:ok, %{code: 1}} -> empty_tree(root)
+      {:ok, result} -> {:error, {:git_failed, result}}
+      error -> error
+    end
+  end
+
+  # The empty tree is the "parent" of a root commit. Git knows its hash but the object only
+  # exists in the repository once written, so it is written from an empty file.
+  defp empty_tree(root) do
+    file = Path.join(System.tmp_dir!(), "empty-tree-#{System.unique_integer([:positive])}")
+    File.write!(file, "")
+
+    try do
+      case Command.run(root, "git", ["hash-object", "-t", "tree", "-w", file]) do
+        {:ok, %{code: 0, stdout: output}} -> {:ok, String.trim(output)}
+        {:ok, result} -> {:error, {:git_failed, result}}
+        error -> error
+      end
+    after
+      File.rm(file)
+    end
+  end
+
+  defp run_diff(root, args) do
+    case Command.run(root, "git", ["diff", "--no-color", "--no-ext-diff"] ++ args) do
+      {:ok, %{code: 0, stdout: output}} -> {:ok, output}
+      {:ok, result} -> {:error, {:git_failed, result}}
+      error -> error
+    end
+  end
+
+  # Keeps whole files while they fit; the first file that does not fit, and every one after it,
+  # is left out (a patch is never cut inside a hunk).
+  defp cut(patch, max_bytes) when byte_size(patch) <= max_bytes, do: {patch, []}
+
+  defp cut(patch, max_bytes) do
+    files = Regex.split(~r/(?=^diff --git )/m, patch, trim: true)
+
+    {kept, _size, left_out} =
+      Enum.reduce(files, {[], 0, []}, fn file, {kept, size, left_out} ->
+        if left_out == [] and size + byte_size(file) <= max_bytes do
+          {[file | kept], size + byte_size(file), left_out}
+        else
+          {kept, size, [file | left_out]}
+        end
+      end)
+
+    {kept |> Enum.reverse() |> Enum.join(), left_out |> Enum.reverse() |> Enum.map(&file_name/1)}
+  end
+
+  defp file_name(chunk) do
+    case Regex.run(~r/^diff --git a\/.+? b\/(.+)$/m, chunk) do
+      [_, name] -> String.trim(name)
+      _ -> "?"
+    end
+  end
+
   @doc "The short hash of the latest commit in `root`."
   @spec hash(Path.t()) :: {:ok, String.t()} | {:error, term()}
   def hash(root) do
