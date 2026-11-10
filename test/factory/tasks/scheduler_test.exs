@@ -299,14 +299,16 @@ defmodule Factory.Tasks.SchedulerTest do
                ["T-001", "T-002", "T-003"]
     end
 
-    test "without configuration, the default is 2 builders" do
+    test "without configuration, the default is 3 builders" do
       tasks = [
         task("T-001", status: :ready, areas: ["a.ex"]),
         task("T-002", status: :ready, areas: ["b.ex"]),
         task("T-003", status: :ready, areas: ["c.ex"])
       ]
 
-      assert step_codes(Scheduler.next_steps(tasks)) == ["T-001", "T-002"]
+      tasks = tasks ++ [task("T-004", status: :ready, areas: ["d.ex"])]
+
+      assert step_codes(Scheduler.next_steps(tasks)) == ["T-001", "T-002", "T-003"]
     end
 
     test "shared areas: the second stays out, and the third goes in" do

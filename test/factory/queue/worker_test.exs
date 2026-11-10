@@ -2704,12 +2704,12 @@ defmodule Factory.Queue.WorkerTest do
     end
   end
 
-  describe "queue config (verifier 1-wide, builder 2 by default)" do
-    test "by default the queues start with builder: 2, verifier: 1, reviewer: 1" do
+  describe "queue config (verifier 1-wide, builder 3 by default)" do
+    test "by default the queues start with builder: 3, verifier: 1, reviewer: 1" do
       queues = Application.fetch_env!(:factory, Oban)[:queues]
 
       assert queues[:verifier] == 1
-      assert queues[:builder] == 2
+      assert queues[:builder] == 3
       assert queues[:reviewer] == 1
     end
   end

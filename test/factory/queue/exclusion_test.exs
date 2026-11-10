@@ -53,13 +53,13 @@ defmodule Factory.Queue.ExclusionTest do
       assert [%{role: :verifier, task: %{code: "T-002"}}] = steps
     end
 
-    test "by default, at most 2 builders run together when areas are disjoint" do
+    test "by default, at most 3 builders run together when areas are disjoint" do
       tasks =
         for n <- 1..5, do: task("T-00#{n}", :ready, ["lib/#{n}.ex"])
 
       steps = Exclusion.batch(tasks)
 
-      assert length(steps) == 2
+      assert length(steps) == 3
       assert Enum.all?(steps, &(&1.role == :builder))
     end
 
@@ -75,21 +75,21 @@ defmodule Factory.Queue.ExclusionTest do
     test "by default, Scheduler and Exclusion use the same value as the Oban queue" do
       queues = Application.fetch_env!(:factory, Oban)[:queues]
 
-      assert Scheduler.default_max_builders() == 2
+      assert Scheduler.default_max_builders() == 3
       assert Scheduler.default_max_builders() == Application.fetch_env!(:factory, :max_builders)
       assert queues[:builder] == Application.fetch_env!(:factory, :max_builders)
     end
 
-    test "configuring :max_builders to 3 makes Scheduler and Exclusion run 3 together" do
+    test "configuring :max_builders to 2 makes Scheduler and Exclusion run 2 together (the 8 GB profile)" do
       previous = Application.get_env(:factory, :max_builders)
       on_exit(fn -> Application.put_env(:factory, :max_builders, previous) end)
 
-      Application.put_env(:factory, :max_builders, 3)
+      Application.put_env(:factory, :max_builders, 2)
 
-      assert Scheduler.default_max_builders() == 3
+      assert Scheduler.default_max_builders() == 2
 
       tasks = for n <- 1..5, do: task("T-00#{n}", :ready, ["lib/#{n}.ex"])
-      assert length(Exclusion.batch(tasks)) == 3
+      assert length(Exclusion.batch(tasks)) == 2
     end
   end
 

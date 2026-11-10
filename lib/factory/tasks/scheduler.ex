@@ -58,7 +58,7 @@ defmodule Factory.Tasks.Scheduler do
   source shared by `next_steps/2` and `Factory.Queue.Exclusion.batch/2`.
   """
   @spec default_max_builders() :: pos_integer()
-  def default_max_builders, do: Application.get_env(:factory, :max_builders, 2)
+  def default_max_builders, do: Application.get_env(:factory, :max_builders, 3)
 
   @doc """
   Which `backlog` tasks can become `ready`, and why the others cannot.

@@ -34,9 +34,9 @@ config :factory, FactoryWeb.Endpoint,
 #
 # `max_builders` is the single source of the builder concurrency limit: it sizes the Oban queue
 # here and is read at runtime by `Factory.Tasks.Scheduler.default_max_builders/0` (and,
-# through it, by `Factory.Queue.Exclusion`). The default targets an 8 GB machine; change only
-# this number on a larger one.
-max_builders = 2
+# through it, by `Factory.Queue.Exclusion`). The default is 3; the 8 GB profile runs with
+# `FACTORY_MAX_BUILDERS=2` (config/runtime.exs overrides both this and the Oban queue).
+max_builders = 3
 config :factory, :max_builders, max_builders
 
 config :factory, Oban,

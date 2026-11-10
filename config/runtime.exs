@@ -29,6 +29,22 @@ if System.get_env("FACTORY_PROVIDER") == "claude_cli" do
   config :factory, :provider, Factory.Provider.ClaudeCLI
 end
 
+# The builder cap. `config.exs` sets the default (3); `FACTORY_MAX_BUILDERS` (1 to 8) overrides
+# BOTH the scheduler/exclusion limit and the Oban `builder` queue, which have to move together
+# (the 8 GB profile runs with 2). An invalid value is ignored, with a warning.
+with value when is_binary(value) <- System.get_env("FACTORY_MAX_BUILDERS") do
+  case Integer.parse(value) do
+    {builders, ""} when builders in 1..8 ->
+      config :factory, :max_builders, builders
+
+      # Config deep-merges keyword lists, so only `builder` changes in the other queues' list.
+      config :factory, Oban, queues: [builder: builders]
+
+    _invalid ->
+      IO.warn("FACTORY_MAX_BUILDERS=#{inspect(value)} ignored: expected an integer from 1 to 8")
+  end
+end
+
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
   config :factory, FactoryWeb.Endpoint,
