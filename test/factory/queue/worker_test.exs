@@ -3325,6 +3325,40 @@ defmodule Factory.Queue.WorkerTest do
       refute second.report =~ "integrates with the main branch"
     end
 
+    test "a rebase conflict in the verifier rejects with the files; the next builder restarts",
+         %{root: root, project: project, opts: opts} do
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-511", title: "edit config"},
+          "lib/config.txt",
+          "ls lib/config.txt"
+        )
+
+      built!(project, task, opts, "lib/config.txt", "mine")
+      write(root, "lib/config.txt", "theirs")
+      {:ok, _} = git(root, ["add", "-A"])
+      {:ok, %{code: 0}} = git(root, ["commit", "-m", "main edits config"])
+      before = main_head(root)
+      quiet_verifier()
+
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+      assert main_head(root) == before
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.report =~ "integrates with the main branch"
+      assert cycle.report =~ "lib/config.txt"
+      refute cycle.report =~ "ls lib/config.txt"
+
+      {:ok, needle} = Fake.start(script: [Fake.response()])
+      Application.put_env(:factory, :test_needle, needle)
+      assert :ok = Worker.execute(task.id, :builder, opts)
+
+      assert {:ok, %{code: 0}} =
+               git(root, ["rev-parse", "--verify", "refs/heads/task/T-511-conflict-1"])
+    end
+
     test "in worktree mode the builder's message indexes the task's own tree",
          %{project: project, opts: opts} do
       task =
