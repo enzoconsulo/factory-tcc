@@ -28,6 +28,7 @@ defmodule Factory.Criteria do
   @typedoc "A criterion read from the task file. `command` is `nil` for judgement criteria."
   @type criterion :: %{
           optional(:implicit) => boolean(),
+          optional(:timeout) => pos_integer(),
           text: String.t(),
           command: String.t() | nil,
           checked: boolean()
@@ -113,7 +114,8 @@ defmodule Factory.Criteria do
   @doc """
   Runs the mechanical pass over the criteria inside `root`.
 
-  Accepts `:timeout` (default: `Factory.Tools.Command.default_timeout/0`). Never raises.
+  Accepts `:timeout` (default: `Factory.Tools.Command.default_timeout/0`); a criterion carrying its
+  own `:timeout` (ms; see `Factory.Criteria.Suite`) wins over it. Never raises.
   """
   @spec run([criterion()], Path.t(), keyword()) :: [result()]
   def run(criteria, root, opts \\ []) do
@@ -200,7 +202,8 @@ defmodule Factory.Criteria do
   end
 
   defp single_run(criterion, [program | args] = argv, root, opts) do
-    timeout = Keyword.get(opts, :timeout, Command.default_timeout())
+    timeout =
+      Map.get(criterion, :timeout) || Keyword.get(opts, :timeout, Command.default_timeout())
 
     # `activate: true`: the project's own tools (.venv, node_modules/.bin) come first in the
     # child's PATH; an already qualified command (`uv run ...`) is unaffected.

@@ -27,10 +27,25 @@ defmodule Factory.Criteria.Suite do
   `includes_suite`, and `append/2` skips the implicit criterion when any criterion matches one
   of them by the same `Factory.Criteria.command_key/1`. A missing field, broken JSON or a field
   of the wrong shape becomes an empty list (the previous behaviour) and never raises.
+
+  ## The suite's own timeout
+
+  A whole suite is not a quick criterion: compile plus every test takes longer than the 120 s a
+  task criterion gets. The implicit criterion runs with 600 000 ms (10 min) by default, and a
+  `ci.json` stage may declare `"timeout_ms"` (a positive integer) to set its own. The value also
+  applies to a task criterion whose command is EXACTLY a stage's command that declares one (or
+  the suite's own command), so a task that spells the suite out does not get the shorter limit.
+  Any other task criterion keeps the default of `Factory.Tools.Command`.
   """
 
   alias Factory.Criteria
   alias Factory.Ecosystems
+
+  @suite_timeout_ms 600_000
+
+  @doc "The default timeout of the implicit suite criterion, in milliseconds (ten minutes)."
+  @spec default_timeout() :: pos_integer()
+  def default_timeout, do: @suite_timeout_ms
 
   @typedoc "Where the suite command came from."
   @type origin :: :declared | {:detected, atom()}
@@ -100,9 +115,63 @@ defmodule Factory.Criteria.Suite do
           text: "The project suite passes (#{explain_origin(origin)}).",
           command: command,
           checked: false,
-          implicit: true
+          implicit: true,
+          timeout: suite_timeout(root)
         }
     end
+  end
+
+  # The `tests` stage's `timeout_ms`, or the ten-minute default.
+  defp suite_timeout(root) do
+    with stage when is_map(stage) <- stage(root, @tests_stage),
+         ms when is_integer(ms) and ms > 0 <- Map.get(stage, "timeout_ms") do
+      ms
+    else
+      _not_declared -> @suite_timeout_ms
+    end
+  end
+
+  # Tolerant, like `declared/1`: every stage with a usable `timeout_ms`, keyed by command.
+  defp stage_timeouts(root) do
+    with {:ok, text} <- File.read(Path.join(root, @ci_file)),
+         {:ok, %{"stages" => stages}} when is_list(stages) <- Jason.decode(text) do
+      for %{"command" => command, "timeout_ms" => ms} <- stages,
+          is_binary(command) and is_integer(ms) and ms > 0,
+          key = key(command),
+          into: %{},
+          do: {key, ms}
+    else
+      _not_declared -> %{}
+    end
+  end
+
+  defp stage(root, name) do
+    with {:ok, text} <- File.read(Path.join(root, @ci_file)),
+         {:ok, %{"stages" => stages}} when is_list(stages) <- Jason.decode(text) do
+      Enum.find(stages, &match?(%{"name" => ^name}, &1))
+    else
+      _not_declared -> nil
+    end
+  end
+
+  # A task criterion that IS a stage's command with a declared timeout, or the suite's command,
+  # takes that timeout. Everything else is left exactly as it was.
+  defp with_stage_timeouts(criteria, root) do
+    timeouts =
+      case command(root, detect: false) do
+        {:ok, command, _origin} ->
+          Map.put_new(stage_timeouts(root), key(command), suite_timeout(root))
+
+        _none ->
+          stage_timeouts(root)
+      end
+
+    Enum.map(criteria, fn criterion ->
+      case Map.fetch(timeouts, key(Map.get(criterion, :command))) do
+        {:ok, ms} when not is_map_key(criterion, :timeout) -> Map.put(criterion, :timeout, ms)
+        _other -> criterion
+      end
+    end)
   end
 
   defp explain_origin(:declared), do: "declared in #{@ci_file}"
@@ -122,6 +191,8 @@ defmodule Factory.Criteria.Suite do
   """
   @spec append([map()], Path.t(), keyword()) :: [map()]
   def append(criteria, root, opts \\ []) do
+    criteria = with_stage_timeouts(criteria, root)
+
     if already_includes_suite?(criteria, root) do
       criteria
     else
