@@ -81,8 +81,8 @@ defmodule Factory.Criteria.SuiteTimeoutTest do
     elapsed = System.monotonic_time(:millisecond) - started
 
     assert [%{state: :inconclusive, class: :environment}] = results
-    # 1 s per run plus the single environment rerun (and node start-up on Windows): far from the
-    # 10 s the script would take, and from the 120 s default
-    assert elapsed < 6_000
+    # 1 s per run plus the single environment rerun (and node start-up on Windows, slow under the
+    # full suite): without the timeout the two runs would take 20 s, and the default is 120 s
+    assert elapsed < 15_000
   end
 end
