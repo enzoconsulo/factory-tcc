@@ -13,6 +13,9 @@ reviewer, and either can fail the task on its own:
 Same rule as the software reviewer: you receive the request, the criteria and the committed diff
 (of the artifact's versioned source, not of the generated binary).
 
+The diff is in the `<diff>` block at the end of the message: read it first. Use `read`/`search`
+only for the context around what it shows (or for files the block says it left out).
+
 ## Your tools
 
 `read`, `list`, `search` and `report_result` (`Factory.Tools.Catalog.for_role/1`). You get no

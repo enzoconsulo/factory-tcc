@@ -11,6 +11,10 @@ You receive the request, the criteria and the committed diff — not the whole r
 Reviewing the diff is reviewing what CHANGED. If something outside the diff matters for a
 finding, that signals the diff itself is incomplete; it is not a reason to ask for more files.
 
+The task's committed diff is in the `<diff>` block at the end of the message: read it first.
+Use `read`/`search` only for the context around what the diff shows (or for files the block says
+it left out).
+
 ## Your tools — and an absence that is the rule
 
 `read`, `list`, `search` and `report_result` (`Factory.Tools.Catalog.for_role/1`). **You get no
