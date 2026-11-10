@@ -18,6 +18,8 @@ defmodule Factory.Application do
       # Quota wall as system state. Starts after Oban because hitting the wall pauses its
       # queues and rearming resumes them.
       Factory.Quota,
+      # In-memory readers-writer lock per project: the verifier only runs on a quiet project.
+      Factory.Queue.ProjectGate,
       {DNSCluster, query: Application.get_env(:factory, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Factory.PubSub},
       # The Registry must start before the Supervisor: agents register during `init/1`.

@@ -2469,6 +2469,140 @@ defmodule Factory.Queue.WorkerTest do
     end
   end
 
+  describe "execute/3 — the project gate" do
+    alias Factory.Queue.ProjectGate
+
+    # Same provider double and cleanup as the glue tests above.
+    setup do
+      provider_before = Application.get_env(:factory, :provider)
+      Application.put_env(:factory, :provider, TestProvider)
+      Application.put_env(:factory, :test_controller, self())
+
+      on_exit(fn ->
+        # The quota-wall modes mark the GLOBAL `Factory.Quota` as hit and pause the Oban
+        # queues; rearm so the wall does not leak into later test files. No-op when not hit.
+        if Process.whereis(Factory.Quota), do: :ok = Quota.rearm(Factory.Quota)
+
+        case provider_before do
+          nil -> Application.delete_env(:factory, :provider)
+          module -> Application.put_env(:factory, :provider, module)
+        end
+
+        Application.delete_env(:factory, :test_controller)
+        Application.delete_env(:factory, :test_mode)
+        Application.delete_env(:factory, :test_needle)
+        Application.delete_env(:factory, :hang_after_needle)
+        Application.delete_env(:factory, :test_reopens_at)
+      end)
+
+      :ok
+    end
+
+    # Takes a slot on the GLOBAL gate from another process, until the test ends.
+    defp hold_gate!(project_id, mode) do
+      test = self()
+
+      pid =
+        spawn_link(fn ->
+          send(test, {:held, ProjectGate.enter(project_id, mode)})
+
+          receive do
+            :release -> :ok
+          end
+        end)
+
+      assert_receive {:held, :ok}
+      on_exit(fn -> if Process.alive?(pid), do: send(pid, :release) end)
+      pid
+    end
+
+    defp gate_empty?(project_id) do
+      match?(%{writer: nil, readers: [], writer_waiting?: false}, ProjectGate.state(project_id))
+    end
+
+    test "a builder is refused while an outside writer holds the project: wall, no attempt, no request",
+         %{project: project} do
+      {:ok, needle} = Fake.start(script: [Fake.response()])
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{status: :ready})
+      hold_gate!(project.id, :exclusive)
+
+      assert {:wall, seconds} = Worker.execute(task.id, :builder)
+      assert seconds > 0
+
+      reloaded = Repo.get!(TaskSchema, task.id)
+      assert reloaded.status == :ready
+      assert reloaded.attempts == 0
+      assert Fake.seen(needle) == []
+    end
+
+    test "the verifier is refused while an outside reader holds the project: wall, no cycle",
+         %{project: project} do
+      {:ok, needle} = Fake.start(script: [Fake.response()])
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{status: :in_testing})
+      hold_gate!(project.id, :shared)
+
+      assert {:wall, _} = Worker.execute(task.id, :verifier)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+      assert Repo.aggregate(Cycle, :count) == 0
+      assert Fake.seen(needle) == []
+    end
+
+    test "the reviewer runs even with the gate taken", %{project: project} do
+      approve = [
+        Fake.response(
+          blocks: [
+            %{
+              type: :tool_use,
+              id: "1",
+              name: "report_result",
+              arguments: %{"summary" => "[conformance] conforming"}
+            }
+          ],
+          stop_reason: :tool_use
+        ),
+        Fake.response()
+      ]
+
+      {:ok, needle} = Fake.start(script: approve)
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{status: :in_review})
+      hold_gate!(project.id, :exclusive)
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+      assert Fake.seen(needle) != []
+    end
+
+    test "the gate is empty after execute/3 — on success and on an exception", %{project: project} do
+      Application.put_env(:factory, :test_mode, :respond)
+      task = task!(project, %{status: :ready})
+
+      assert :ok = Worker.execute(task.id, :builder)
+      assert gate_empty?(project.id)
+
+      ghost = task!(project, %{status: :ready})
+
+      {:ok, _ghost} =
+        AgentSupervisor.start_agent(ghost.id, :ghost, fn -> Process.sleep(:infinity) end)
+
+      on_exit(fn -> AgentSupervisor.stop_agent(ghost.id) end)
+
+      assert_raise MatchError, fn -> Worker.execute(ghost.id, :builder) end
+      assert gate_empty?(project.id)
+    end
+
+    test "the gate is empty after a quota wall", %{project: project} do
+      Application.put_env(:factory, :test_mode, :quota_wall)
+      Application.put_env(:factory, :test_reopens_at, nil)
+      task = task!(project, %{status: :ready})
+
+      assert {:wall, _} = Worker.execute(task.id, :builder)
+      assert gate_empty?(project.id)
+    end
+  end
+
   describe "dispatch/3 — enqueue and transition in the same transaction" do
     test "a transition to a state with a role writes the task AND the job together", %{
       project: project

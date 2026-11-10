@@ -88,6 +88,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Planner
   alias Factory.Provider
   alias Factory.Publishing.Git
+  alias Factory.Queue.ProjectGate
   alias Factory.Recovery
   alias Factory.Repo
   alias Factory.Rework.Diagnosis
@@ -241,8 +242,59 @@ defmodule Factory.Queue.Worker do
         :ok
 
       {:ok, plan} ->
-        _ = ensure_in_progress(task, role)
-        run_and_judge(task, role, plan, opts)
+        with_gate(task, role, opts, fn ->
+          _ = ensure_in_progress(task, role)
+          run_and_judge(task, role, plan, opts)
+        end)
+    end
+  end
+
+  # The project gate: builders share the tree, the verifier needs it quiet (exclusive), the
+  # reviewer reads the committed diff and does not take it. A refusal is a wall: no transition,
+  # no dispatch event, no attempt spent; `perform/1` snoozes the job. The slot is released in
+  # `after`, whatever happens inside (exception, quota wall).
+  defp with_gate(task, role, opts, fun) do
+    case gate_mode(role, opts) do
+      nil ->
+        fun.()
+
+      mode ->
+        gate_opts = gate_opts(opts)
+
+        case ProjectGate.enter(task.project_id, mode, gate_opts) do
+          :ok ->
+            try do
+              fun.()
+            after
+              ProjectGate.leave(task.project_id, gate_opts)
+            end
+
+          {:busy, reason} ->
+            seconds = ProjectGate.retry_seconds()
+
+            Logger.info(
+              "queue: project #{task.project_id} busy (#{reason}); #{role} of task #{task.id} waits #{seconds}s"
+            )
+
+            {:wall, seconds}
+        end
+    end
+  end
+
+  defp gate_mode(role, opts) do
+    cond do
+      Keyword.get(opts, :gate) == false -> nil
+      Application.get_env(:factory, :isolation, :shared) != :shared -> nil
+      role == :builder -> :shared
+      role == :verifier -> :exclusive
+      true -> nil
+    end
+  end
+
+  defp gate_opts(opts) do
+    case Keyword.get(opts, :gate) do
+      name when is_atom(name) and name not in [nil, true, false] -> [server: name]
+      _ -> []
     end
   end
 

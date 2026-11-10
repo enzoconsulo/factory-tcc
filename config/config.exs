@@ -46,6 +46,13 @@ config :factory, Oban,
   plugins: [Factory.Queue.Rescue],
   queues: [builder: max_builders, verifier: 1, reviewer: 1, security: 1, planning: 1]
 
+# How agents share a project's tree. `:shared` is the single tree: builders enter the project gate
+# shared and the verifier exclusive (`Factory.Queue.ProjectGate`). `:worktree` arrives later; any
+# value other than `:shared` makes builder and verifier skip the gate.
+config :factory, :isolation, :shared
+# Seconds a job refused by the project gate waits before trying again.
+config :factory, :gate_retry_seconds, 10
+
 # The security audit at each plan phase milestone (`Factory.Security.Audit`): a finder pass and a
 # refuter pass over the code of a finished phase. Set `enabled: false` to turn it off.
 config :factory, :security_audit, enabled: true
