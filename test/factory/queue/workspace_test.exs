@@ -1,0 +1,134 @@
+defmodule Factory.Queue.WorkspaceTest do
+  @moduledoc """
+  `Factory.Queue.Workspace`: where each dispatch works. `:shared` is the project tree itself;
+  `:worktree` is the task's own tree, created under the gate, with the loose management files
+  committed first and the builder rebased onto the main.
+  """
+
+  use ExUnit.Case, async: true
+
+  alias Factory.Publishing.Worktree
+  alias Factory.Queue.ProjectGate
+  alias Factory.Queue.Workspace
+  alias Factory.Tools.Command
+
+  setup do
+    base = Path.join(System.tmp_dir!(), "ws-#{System.unique_integer([:positive])}")
+    root = Path.join(base, "repo")
+    wt = Path.join(base, "wt")
+    File.mkdir_p!(root)
+    File.mkdir_p!(wt)
+
+    git!(root, ["init", "-b", "main"])
+    git!(root, ["config", "user.email", "factory@test.local"])
+    git!(root, ["config", "user.name", "Factory Test"])
+    write(root, "README.md", "hello\n")
+    git!(root, ["add", "-A"])
+    git!(root, ["commit", "-m", "initial"])
+
+    on_exit(fn -> File.rm_rf(base) end)
+
+    task = %{code: "T-001", project: %{id: System.unique_integer([:positive]), path: root}}
+
+    opts = [
+      isolation: :worktree,
+      worktree_base: wt,
+      free_mb: fn _ -> {:ok, 100_000} end,
+      gate_attempts: 2,
+      gate_sleep_ms: 5
+    ]
+
+    %{root: root, wt: wt, task: task, opts: opts}
+  end
+
+  defp git!(dir, args) do
+    {:ok, %{code: 0, stdout: out}} = Command.run(dir, "git", args)
+    String.trim(out)
+  end
+
+  # git may check files out with CRLF on Windows.
+  defp read(root, path), do: root |> Path.join(path) |> File.read!() |> String.trim()
+
+  defp write(root, path, content) do
+    absolute = Path.join(root, path)
+    File.mkdir_p!(Path.dirname(absolute))
+    File.write!(absolute, content)
+  end
+
+  test "shared: the project's own root, nothing created", %{task: task, wt: wt, root: root} do
+    assert {:ok, %{root: ^root, mode: :shared}} =
+             Workspace.for_task(task, :builder, isolation: :shared, worktree_base: wt)
+
+    assert File.ls!(wt) == []
+    assert git!(root, ["branch", "--list", "task/*"]) == ""
+  end
+
+  test "worktree: creates the tree; a loose management file is committed first and present there",
+       %{task: task, root: root, opts: opts} do
+    write(root, "_management/tasks/T-001-x.md", "# T-001\n")
+
+    assert {:ok, %{root: tree, mode: :worktree}} = Workspace.for_task(task, :builder, opts)
+
+    assert tree == Worktree.path(task.project.id, "T-001", base: opts[:worktree_base])
+    assert read(tree, "_management/tasks/T-001-x.md") == "# T-001"
+    assert git!(root, ["log", "-1", "--pretty=%s"]) == "chore(management): sync"
+    assert git!(root, ["status", "--porcelain"]) == ""
+
+    assert {:ok, %{root: ^tree}} = Workspace.for_task(task, :verifier, opts)
+    assert {:ok, %{root: ^tree}} = Workspace.for_task(task, :builder, opts)
+  end
+
+  test "builder: a main that moved on is merged in; a conflict keeps the old branch aside",
+       %{task: task, root: root, opts: opts} do
+    {:ok, %{root: tree}} = Workspace.for_task(task, :builder, opts)
+    write(tree, "mine.txt", "mine\n")
+    write(tree, "README.md", "task version\n")
+    git!(tree, ["add", "-A"])
+    git!(tree, ["commit", "-m", "T-001: work"])
+
+    write(root, "other.txt", "other\n")
+    git!(root, ["add", "-A"])
+    git!(root, ["commit", "-m", "main moves"])
+
+    assert {:ok, %{root: ^tree}} = Workspace.for_task(task, :builder, opts)
+    assert File.exists?(Path.join(tree, "other.txt"))
+    assert File.exists?(Path.join(tree, "mine.txt"))
+
+    write(root, "README.md", "main version\n")
+    git!(root, ["add", "-A"])
+    git!(root, ["commit", "-m", "main edits the same file"])
+
+    assert {:ok, %{root: ^tree}} = Workspace.for_task(task, :builder, opts)
+    assert git!(root, ["rev-parse", "task/T-001-conflict-1"]) != ""
+    assert git!(tree, ["rev-parse", "HEAD"]) == git!(root, ["rev-parse", "main"])
+    assert read(tree, "README.md") == "main version"
+    refute File.exists?(Path.join(tree, "mine.txt"))
+  end
+
+  test "low disk is a wait; a gate held by someone else is a wait",
+       %{task: task, opts: opts} do
+    low = Keyword.merge(opts, free_mb: fn _ -> {:ok, 10} end, min_free_mb: 1024)
+    assert {:wait, :low_disk, 300} = Workspace.for_task(task, :builder, low)
+
+    start_supervised!({ProjectGate, name: :ws_gate})
+    test = self()
+
+    holder =
+      spawn_link(fn ->
+        :ok = ProjectGate.enter(task.project.id, :shared, server: :ws_gate)
+        send(test, :held)
+
+        receive do
+          :release -> :ok
+        end
+      end)
+
+    assert_receive :held
+    busy = Keyword.put(opts, :gate_opts, server: :ws_gate)
+
+    assert {:wait, :gate_busy, seconds} = Workspace.for_task(task, :builder, busy)
+    assert seconds > 0
+
+    send(holder, :release)
+  end
+end
