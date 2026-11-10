@@ -45,7 +45,10 @@ defmodule Factory.Queue.Worker do
       back to `in_progress`. With no session the dispatch is recorded with model `"none"`.
     * `reviewer` — conformance from the structured reports
       (`Factory.Gates.Reviewer.parse_conformance/1`); findings from both the reports and the
-      agent's message text, deduplicated; judged by `Factory.Gates.Reviewer.judge/2`.
+      agent's FINAL message (never the narration of every turn), deduplicated; judged by
+      `Factory.Gates.Reviewer.judge/2`. A session that ends with no verdict declared (no report,
+      no conformance line) or by turn cap / error is never an approval: the same job runs again
+      (up to 2 times in a row), the 3rd blocks the task with "the reviewer produced no report".
 
   The builder's dispatch asks `Factory.Rework.Ladder.next_step/1` when `attempts >= 1`: the
   reinforced model (id from `config :factory, :models`), no specialist on `:switch_specialist`,
@@ -746,13 +749,40 @@ defmodule Factory.Queue.Worker do
       {:retry_environment, motive} ->
         retry_environment(task, role, summary, motive)
 
+      {:retry_reviewer, motive} ->
+        retry_reviewer(task, role, summary, motive)
+
       {to, gate_reason, gate_report} ->
-        forget_environment_walls(task.id, role)
-        settle(task, role, summary, plan, started_at, {to, gate_reason, gate_report})
+        finish_settled(
+          task,
+          role,
+          summary,
+          plan,
+          started_at,
+          {to, gate_reason, gate_report, false}
+        )
+
+      # The fourth element says the stop is a defect of the PLAN (a broken criterion), so the
+      # gate's own report is the motive `exhausted/3` receives.
+      {to, gate_reason, gate_report, :plan_defect} ->
+        finish_settled(
+          task,
+          role,
+          summary,
+          plan,
+          started_at,
+          {to, gate_reason, gate_report, true}
+        )
     end
   end
 
-  defp settle(task, role, summary, plan, started_at, {to, gate_reason, gate_report}) do
+  defp finish_settled(task, role, summary, plan, started_at, verdict) do
+    forget_environment_walls(task.id, role)
+    forget_reviewer_walls(task.id, role)
+    settle(task, role, summary, plan, started_at, verdict)
+  end
+
+  defp settle(task, role, summary, plan, started_at, {to, gate_reason, gate_report, plan_defect?}) do
     # Only the builder commits, BEFORE `dispatch/3` applies the transition below.
     {commit_report, commit_status} = commit_for(role, task)
     leaked? = commit_status == :leaked
@@ -799,7 +829,7 @@ defmodule Factory.Queue.Worker do
       # the gate's motive as the reason (first in its lineage: replanned, so the planner rewrites
       # the criterion; already replanned: `blocked`).
       {:ok, %Task{status: :blocked} = blocked} ->
-        _ = exhausted(blocked, stop_reason(gate_reason, gate_report))
+        _ = exhausted(blocked, stop_reason(gate_reason, gate_report, plan_defect?))
         emit_stop(task, summary.outcome, summary)
 
       {:ok, _} ->
@@ -1011,6 +1041,43 @@ defmodule Factory.Queue.Worker do
     end
   end
 
+  # A reviewer that closed its session with no verdict at all (no report, no conformance line, or
+  # a turn cap / error) reviewed nothing, and "nothing found" is not approval. The same job
+  # runs again — no transition, no attempt of the builder — up to `@reviewer_retries` times in a
+  # row for the same `{task_id, role}`; the next one blocks the task with a motive. A review
+  # that DID declare a verdict resets the streak (`finish_settled/6`). The streak has its own
+  # key: `classify_outcome/3` erases the unreadable-output one on every normal outcome.
+  @reviewer_retries 2
+
+  defp retry_reviewer(task, role, summary, motive) do
+    key = reviewer_key(task.id, role)
+    streak = :persistent_term.get(key, 0) + 1
+
+    if streak <= @reviewer_retries do
+      :persistent_term.put(key, streak)
+
+      Logger.warning(
+        "queue: task #{task.id} (#{role}) produced no review " <>
+          "(#{streak}/#{@reviewer_retries}); the job runs again without judgement"
+      )
+
+      emit_stop(task, {:wall, :no_report}, summary)
+      {:wall, wait_seconds(:no_report)}
+    else
+      forget_reviewer_walls(task.id, role)
+      block(task, motive)
+      emit_stop(task, summary.outcome, summary)
+      :ok
+    end
+  end
+
+  defp forget_reviewer_walls(task_id, role) do
+    _ = :persistent_term.erase(reviewer_key(task_id, role))
+    :ok
+  end
+
+  defp reviewer_key(task_id, role), do: {__MODULE__, :reviewer_walls, task_id, role}
+
   defp forget_environment_walls(task_id, role) do
     _ = :persistent_term.erase(environment_key(task_id, role))
     :ok
@@ -1043,6 +1110,7 @@ defmodule Factory.Queue.Worker do
 
   defp wait_seconds(:unreadable_output), do: @wait_after_unreadable_output_seconds
   defp wait_seconds(:environment), do: @wait_after_unreadable_output_seconds
+  defp wait_seconds(:no_report), do: @wait_after_unreadable_output_seconds
   defp wait_seconds(_other), do: @default_wait_after_wall_seconds
 
   defp judge(:builder, _task, _summary), do: {:in_testing, :end_turn, nil}
@@ -1063,21 +1131,31 @@ defmodule Factory.Queue.Worker do
     verifier_outcome(verdict, task)
   end
 
-  # The same formatted reports feed conformance and findings; `Enum.uniq/1` makes a finding
-  # repeated in both sources count once.
+  # Findings and the conformance line come from the structured reports and the agent's FINAL
+  # message only: a draft retracted two turns earlier, or a finding quoted from a previous
+  # cycle, is narration and never a finding. A review with no verdict declared anywhere, or one
+  # that ended by turn cap / error and would approve, approves nothing (`retry_reviewer/4`).
   defp judge(:reviewer, task, summary) do
     reports = ReportResult.format_reports(Map.get(summary, :reports, []))
-    conformance = Reviewer.parse_conformance(reports)
+    final = final_message(summary)
+    conformance = Reviewer.parse_conformance(reports <> "\n" <> final)
 
-    findings =
-      Enum.uniq(
-        Reviewer.parse_findings(agent_report(summary)) ++ Reviewer.parse_findings(reports)
-      )
-
+    findings = Enum.uniq(Reviewer.parse_findings(final) ++ Reviewer.parse_findings(reports))
     verdict = Reviewer.judge(conformance, findings)
 
-    # Approval only closes a task whose work is committed: HEAD holds it, or there was nothing
-    # left to commit. Work still loose in the areas goes back to the builder.
+    declared? = Reviewer.conformance_declared?(reports) or Reviewer.conformance_declared?(final)
+    complete? = declared? and summary.outcome == :end_turn
+
+    if verdict.approved and not complete? do
+      {:retry_reviewer, "the reviewer produced no report"}
+    else
+      judged_review(task, verdict)
+    end
+  end
+
+  # Approval only closes a task whose work is committed: HEAD holds it, or there was nothing
+  # left to commit. Work still loose in the areas goes back to the builder.
+  defp judged_review(task, verdict) do
     case if(verdict.approved, do: uncommitted_areas(task), else: []) do
       [] ->
         {if_approved(verdict.approved, :done, task), verdict.reason, warnings_text(verdict)}
@@ -1101,7 +1179,7 @@ defmodule Factory.Queue.Worker do
   # `:criterion_unrunnable` stops the task at once (reworking cannot fix a criterion; the worker
   # then asks `exhausted/3` what to do), with the motive as the cycle report.
   defp verifier_outcome(%{reason: :criterion_unrunnable} = verdict, _task) do
-    {:blocked, :criterion_unrunnable, Verifier.unrunnable_motive(verdict.results)}
+    {:blocked, :criterion_unrunnable, Verifier.unrunnable_motive(verdict.results), :plan_defect}
   end
 
   # A command that proved nothing is not always the delivery's fault (FAB-405.5). Who has to act
@@ -1118,13 +1196,13 @@ defmodule Factory.Queue.Worker do
         {:retry_environment, Verifier.no_proof_motive(results, class)}
 
       true ->
-        {:blocked, :no_proof, Verifier.no_proof_motive(results, class)}
+        {:blocked, :no_proof, Verifier.no_proof_motive(results, class), :plan_defect}
     end
   end
 
   # No rubric for a judged criterion is a defect of the plan: no rework can write it.
   defp verifier_outcome(%{reason: :missing_rubric} = verdict, _task) do
-    {:blocked, :missing_rubric, Verifier.missing_rubric_motive(verdict.results)}
+    {:blocked, :missing_rubric, Verifier.missing_rubric_motive(verdict.results), :plan_defect}
   end
 
   # The label is the checker's to give; the builder cannot fix its absence. Kept with the
@@ -1176,18 +1254,10 @@ defmodule Factory.Queue.Worker do
   defp money(nil), do: "?"
   defp money(number), do: :erlang.float_to_binary(number / 1, decimals: 2)
 
-  # The gate's own report is the motive when the stop is a defect of the plan.
-  defp stop_reason(reason, gate_report)
-       when reason in [:criterion_unrunnable, :missing_rubric],
-       do: gate_report
-
-  defp stop_reason(:no_proof, gate_report) when is_binary(gate_report) do
-    if String.contains?(gate_report, "criterion needs fixing"),
-      do: gate_report,
-      else: exhaustion_reason()
-  end
-
-  defp stop_reason(_gate_reason, _gate_report), do: exhaustion_reason()
+  # The gate's own report is the motive when the stop is a defect of the plan: the verdict says
+  # so explicitly (`:plan_defect`), never by searching its text.
+  defp stop_reason(_gate_reason, gate_report, true), do: gate_report
+  defp stop_reason(_gate_reason, _gate_report, false), do: exhaustion_reason()
 
   defp exhaustion_reason, do: "exhausted the #{Ladder.max_attempts()} cycles"
 
@@ -1324,7 +1394,7 @@ defmodule Factory.Queue.Worker do
     from_text =
       if role == :reviewer do
         summary
-        |> agent_report()
+        |> final_message()
         |> Reviewer.parse_findings()
         |> Enum.map(&Reviewer.format/1)
         |> Enum.reject(&String.contains?(base, &1))
@@ -1463,6 +1533,26 @@ defmodule Factory.Queue.Worker do
     end
 
     nil
+  end
+
+  # What the agent CONCLUDED: the text of the message that ended its session. A session that
+  # ended with no message (turn cap, error) has none, and then the last assistant text on the
+  # way is the best there is. Never the narration of every turn.
+  defp final_message(%{final_text: text}) when is_binary(text), do: text
+
+  defp final_message(summary) do
+    summary.messages
+    |> Enum.filter(&(&1.role == :assistant))
+    |> Enum.map(&message_text/1)
+    |> Enum.reject(&(&1 == ""))
+    |> List.last("")
+  end
+
+  defp message_text(%{content: blocks}) do
+    blocks
+    |> List.wrap()
+    |> Enum.filter(&(&1[:type] == :text))
+    |> Enum.map_join("\n", &(&1[:text] || ""))
   end
 
   defp agent_report(summary) do

@@ -27,6 +27,7 @@ defmodule Factory.Agents.State do
           usages: [Usage.t()],
           outcome: outcome(),
           error_reason: term(),
+          final_text: String.t() | nil,
           needle: pid() | nil,
           tools: map(),
           run_prefixes: [String.t()],
@@ -48,6 +49,7 @@ defmodule Factory.Agents.State do
             usages: [],
             outcome: nil,
             error_reason: nil,
+            final_text: nil,
             needle: nil,
             tools: %{},
             run_prefixes: [],
@@ -73,6 +75,21 @@ defmodule Factory.Agents.State do
     ]
 
     %{state | messages: state.messages ++ turns}
+  end
+
+  @doc """
+  Keeps the text of the model's LAST message, the one that ends the loop (`nil` when the loop
+  stopped without one: turn cap, error). It is NOT appended to `messages`, whose history only
+  holds turns that asked for tools; the gates read the agent's conclusion from here.
+  """
+  @spec put_final(t(), [map()]) :: t()
+  def put_final(state, model_blocks) do
+    text =
+      model_blocks
+      |> Enum.filter(&(&1[:type] == :text))
+      |> Enum.map_join("\n", &(&1[:text] || ""))
+
+    %{state | final_text: text}
   end
 
   @doc """
@@ -118,6 +135,7 @@ defmodule Factory.Agents.State do
     %{
       outcome: state.outcome,
       error_reason: state.error_reason,
+      final_text: state.final_text,
       turns: state.turns,
       spent_usd: Float.round(state.spent_usd, 6),
       usages: state.usages,

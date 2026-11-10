@@ -1644,15 +1644,120 @@ defmodule Factory.Queue.WorkerTest do
       assert Repo.get!(TaskSchema, task.id).status == :in_review
     end
 
-    test "an error that IS the work's (:timeout) is not a wall: it is judged as usual",
+    # FAB-404.6 — a reviewer that closes with no verdict reviewed nothing.
+    defp reviewer_script(first_blocks, final_text) do
+      [
+        Fake.response(blocks: first_blocks, stop_reason: :tool_use),
+        Fake.response(blocks: [%{type: :text, text: final_text}])
+      ]
+    end
+
+    defp conformance_report(text \\ "[conformance] conforming") do
+      %{type: :tool_use, id: "1", name: "report_result", arguments: %{"summary" => text}}
+    end
+
+    @tag :capture_log
+    test "a reviewer that hits an error with no report is a wall, not an approval; the 3rd in a row blocks",
          %{project: project} do
       Application.put_env(:factory, :test_mode, :timeout)
       task = task!(project, %{status: :in_review, attempts: 1})
 
+      for _ <- 1..2 do
+        assert {:wall, seconds} = Worker.execute(task.id, :reviewer)
+        assert seconds > 0
+        reloaded = Repo.get!(TaskSchema, task.id)
+        assert reloaded.status == :in_review
+        assert reloaded.attempts == 1
+        assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
+      end
+
       assert :ok = Worker.execute(task.id, :reviewer)
 
-      # Unlike the wall: the gate really judged and recorded a cycle.
-      assert [_cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      blocked = Repo.get!(TaskSchema, task.id)
+      assert blocked.status == :blocked
+      assert blocked.attempts == 1
+      assert [ladder] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert ladder.report == "the reviewer produced no report"
+      refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    @tag :capture_log
+    test "a reviewer that ends its turn with prose and no conformance line is also a wall",
+         %{project: project} do
+      {:ok, needle} = Fake.start(script: [Fake.response()])
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{status: :in_review, attempts: 1})
+
+      assert {:wall, _} = Worker.execute(task.id, :reviewer)
+      assert Repo.get!(TaskSchema, task.id).status == :in_review
+    end
+
+    @tag :capture_log
+    test "a declared review in the middle resets the streak of reviews with no report",
+         %{project: project} do
+      Application.put_env(:factory, :test_mode, :timeout)
+      task = task!(project, %{status: :in_review, attempts: 1})
+      assert {:wall, _} = Worker.execute(task.id, :reviewer)
+      assert {:wall, _} = Worker.execute(task.id, :reviewer)
+
+      {:ok, needle} = Fake.start(script: reviewer_script([conformance_report()], "all good"))
+      Application.put_env(:factory, :test_needle, needle)
+      assert :ok = Worker.execute(task.id, :reviewer)
+      assert Repo.get!(TaskSchema, task.id).status == :done
+
+      Application.delete_env(:factory, :test_needle)
+      Repo.update_all(from(t in TaskSchema, where: t.id == ^task.id), set: [status: :in_review])
+      assert {:wall, _} = Worker.execute(task.id, :reviewer)
+      assert {:wall, _} = Worker.execute(task.id, :reviewer)
+      assert Repo.get!(TaskSchema, task.id).status == :in_review
+    end
+
+    test "a finding drafted in an intermediate turn and absent from the final message and the reports approves",
+         %{project: project} do
+      script = [
+        Fake.response(
+          blocks: [
+            %{type: :text, text: "[high] lib/a.ex:3 — a draft I retract"},
+            conformance_report()
+          ],
+          stop_reason: :tool_use
+        ),
+        Fake.response(blocks: [%{type: :text, text: "On reflection there is nothing to report."}])
+      ]
+
+      {:ok, needle} = Fake.start(script: script)
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{status: :in_review, attempts: 1})
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert Repo.get!(TaskSchema, task.id).status == :done
+    end
+
+    test "a finding written only in the final message rejects", %{project: project} do
+      final = "[high] lib/a.ex:3 — a real defect, in the end"
+      {:ok, needle} = Fake.start(script: reviewer_script([conformance_report()], final))
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{status: :in_review, attempts: 1})
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.outcome == "defects"
+      assert cycle.report =~ final
+    end
+
+    test "a finding in a format the old parser dropped (line range, bold, quoted path) rejects",
+         %{project: project} do
+      final = "**[high]** `lib/a.ex`:12-18 — no guard"
+      {:ok, needle} = Fake.start(script: reviewer_script([conformance_report()], final))
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{status: :in_review, attempts: 1})
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
     end
 
     test "VERIFIER in a generic project: a report without levels for a command-less criterion fails with missing_label" do
@@ -2011,7 +2116,8 @@ defmodule Factory.Queue.WorkerTest do
 
     test "the verifier and the reviewer keep their own model in a rework", %{project: project} do
       task = failed_task!(project, 1, "x", %{status: :in_review})
-      assert :ok = Worker.execute(task.id, :reviewer)
+      # the default answer declares no verdict, so the reviewer runs again (a wall)
+      assert {:wall, _} = Worker.execute(task.id, :reviewer)
       assert_receive {:requested, %{model: "sonnet-5"}}, 2_000
     end
 
@@ -2331,6 +2437,29 @@ defmodule Factory.Queue.WorkerTest do
       assert ladder.report =~ "already the result of a replan"
       assert ladder.report =~ "node --no-such-flag-xyz"
       refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    test "the stop reason is decided by the verdict, not by words in its report" do
+      {task, _root} = verifier_task!([{"it fails", "node bad.js"}])
+      origin = task!(Repo.get!(Project, task.project_id), %{status: :cancelled})
+
+      task
+      |> Ecto.Changeset.change(attempts: 3, replanned_from_id: origin.id)
+      |> Repo.update!()
+
+      # a delivery failure whose own output mentions the old marker phrase
+      write(
+        Repo.get!(Project, task.project_id).path,
+        "bad.js",
+        "console.error('the criterion needs fixing'); process.exit(1)"
+      )
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert Repo.get!(TaskSchema, task.id).status == :blocked
+      assert [_gate, ladder] = cycles_of(task)
+      assert ladder.report =~ "exhausted the 3 cycles"
+      refute ladder.report =~ "needs fixing"
     end
 
     test "a broken tool in a task with no origin goes to the planner" do
@@ -3050,16 +3179,18 @@ defmodule Factory.Queue.WorkerTest do
     end
   end
 
-  # Runs the real reviewer and returns `{target status, cycle outcome}`. The blocks go in the
-  # turn that REQUESTS a tool, so the text reaches `summary.messages`.
+  # Runs the real reviewer and returns `{target status, cycle outcome}`. Tool requests go in the
+  # first turn; the text blocks are the FINAL message (what the agent concluded).
   defp review!(project, blocks) do
-    {:ok, needle} =
-      Fake.start(
-        script: [
-          Fake.response(blocks: blocks, stop_reason: :tool_use),
-          Fake.response()
-        ]
-      )
+    {tools, texts} = Enum.split_with(blocks, &(&1.type == :tool_use))
+    final = Fake.response(blocks: if(texts == [], do: [text("done")], else: texts))
+
+    script =
+      if tools == [],
+        do: [final],
+        else: [Fake.response(blocks: tools, stop_reason: :tool_use), final]
+
+    {:ok, needle} = Fake.start(script: script)
 
     Application.put_env(:factory, :test_needle, needle)
     task = task!(project, %{status: :in_review})
