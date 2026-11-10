@@ -15,9 +15,18 @@ defmodule Factory.Tools.Catalog do
   @type power :: :read | :write | :execute | :report
 
   @tools %{
-    "read" => %{power: :read, description: "reads a project file"},
-    "list" => %{power: :read, description: "lists the project files"},
-    "search" => %{power: :read, description: "searches for text in the project files"},
+    "read" => %{
+      power: :read,
+      description: "reads a project file; optional offset and limit (lines) read a window"
+    },
+    "list" => %{
+      power: :read,
+      description: "lists the project files, skipping build and dependency directories"
+    },
+    "search" => %{
+      power: :read,
+      description: "searches for text in the text files of the project, skipping dependencies"
+    },
     "write" => %{power: :write, description: "writes a project file"},
     "edit" => %{power: :write, description: "replaces one exact occurrence in a file"},
     "catalog" => %{

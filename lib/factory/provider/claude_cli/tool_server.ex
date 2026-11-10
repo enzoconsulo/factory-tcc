@@ -34,6 +34,9 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   which `Factory.Tools.Command` does not have.
   """
 
+  alias Factory.Tools.Command
+  alias Factory.Tools.Refusal
+
   @server_name "factory"
   @protocol_versions ~w(2025-11-25 2025-06-18 2025-03-26 2024-11-05)
   # Calibrated, not guessed: 605 real dispatches (Sep–Oct 2026 job logs) used, in file actions,
@@ -52,17 +55,25 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
       required: ["program"]
     },
     "read" => %{
-      description: "Reads a project file. `path` is relative to the project root.",
-      schema: %{"path" => "string"},
+      description:
+        "Reads a project file. `path` is relative to the project root. Long files come back " <>
+          "in windows of 800 lines: `offset` (first line, 1-based) and `limit` (number of " <>
+          "lines) read any part, and the last line says which offset continues.",
+      schema: %{"path" => "string", "offset" => "integer", "limit" => "integer"},
       required: ["path"]
     },
     "list" => %{
-      description: "Lists project files matching a glob (default `**/*`).",
+      description:
+        "Lists project files matching a glob (default `**/*`). Build and dependency " <>
+          "directories (`deps`, `_build`, `node_modules`, ...) are skipped unless the glob " <>
+          "names them; at most 400 paths.",
       schema: %{"pattern" => "string"},
       required: []
     },
     "search" => %{
-      description: "Searches literal text in project files; optional glob `pattern`.",
+      description:
+        "Searches literal text in project text files (binaries and dependency directories " <>
+          "are skipped); optional glob `pattern`. Long lines are cut.",
       schema: %{"text" => "string", "pattern" => "string", "limit" => "integer"},
       required: ["text"]
     },
@@ -324,26 +335,36 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   end
 
   defp run(name, arguments, state) do
-    state.tools |> Map.fetch!(name) |> apply([arguments, state.root]) |> text()
+    state.tools |> Map.fetch!(name) |> apply([arguments, state.root]) |> text(state.root)
   end
 
   # Bound tools return `{:ok, _}` / `{:error, reason}`; `report_result` returns its reply map,
   # `run` a `Factory.Tools.Command` result (an error when it fails or does not end normally).
-  defp text({:ok, %{code: code, stdout: stdout, reason: reason}}),
-    do: {code != 0 or reason != :normal, "exit #{code} (#{reason})
-#{stdout}"}
+  # Refusal reasons become sentences through `Factory.Tools.Refusal`.
+  defp text({:ok, %{reason: :timeout}}, _root),
+    do: {true, "killed after #{div(Command.default_timeout(), 1000)} s; run a narrower command"}
 
-  defp text({:ok, content}) when is_binary(content), do: {false, content}
-  defp text({:ok, items}) when is_list(items), do: {false, Enum.map_join(items, "
-", &line/1)}
-  defp text({:ok, other}), do: {false, inspect(other)}
-  defp text({:error, reason}), do: {true, "refused: #{inspect(reason)}"}
+  defp text({:ok, %{code: code, stdout: stdout, reason: reason}}, _root),
+    do: {code != 0 or reason != :normal, "exit #{code} (#{reason})\n#{readable(stdout)}"}
 
-  defp text(%{recorded: true, warnings: warnings}),
-    do: {false, Enum.join(["recorded" | warnings], "
-")}
+  defp text({:ok, content}, _root) when is_binary(content) do
+    if String.valid?(content),
+      do: {false, content},
+      else: {true, "binary content, #{byte_size(content)} bytes; not shown"}
+  end
 
-  defp text(other), do: {false, inspect(other)}
+  defp text({:ok, items}, _root) when is_list(items),
+    do: {false, Enum.map_join(items, "\n", &line/1)}
+
+  defp text({:ok, other}, _root), do: {false, inspect(other)}
+  defp text({:error, reason}, root), do: {true, "refused: " <> Refusal.message(reason, root)}
+
+  defp text(%{recorded: true, warnings: warnings}, _root),
+    do: {false, Enum.join(["recorded" | warnings], "\n")}
+
+  defp text(other, _root), do: {false, inspect(other)}
+
+  defp readable(output), do: String.replace_invalid(output, "")
 
   defp line({path, number, text}), do: "#{path}:#{number}: #{text}"
   defp line(item) when is_binary(item), do: item
@@ -395,10 +416,24 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
     defp answer(conn, nil), do: send_resp(conn, 202, "")
     defp answer(conn, []), do: send_resp(conn, 202, "")
 
+    # An answer that cannot be encoded (invalid bytes) never becomes an HTTP 500: it is
+    # scrubbed and sent, so the model sees text instead of a dead transport.
     defp answer(conn, reply) do
       conn
       |> put_resp_content_type("application/json")
-      |> send_resp(200, Jason.encode!(reply))
+      |> send_resp(200, encode(reply))
     end
+
+    defp encode(reply) do
+      case Jason.encode(reply) do
+        {:ok, json} -> json
+        {:error, _} -> reply |> scrub() |> Jason.encode!()
+      end
+    end
+
+    defp scrub(binary) when is_binary(binary), do: String.replace_invalid(binary, "")
+    defp scrub(list) when is_list(list), do: Enum.map(list, &scrub/1)
+    defp scrub(map) when is_map(map), do: Map.new(map, fn {k, v} -> {k, scrub(v)} end)
+    defp scrub(other), do: other
   end
 end

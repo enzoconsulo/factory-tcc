@@ -236,7 +236,7 @@ defmodule Factory.Agents.ToolsTest do
       areas = [%Area{path: "lib/allowed.ex"}]
       {:ok, tools} = Tools.build("builder", root, areas, collector)
 
-      assert {:error, :outside_areas} =
+      assert {:error, {:outside_areas, ["lib/allowed.ex"]}} =
                tools["write"].(
                  %{"path" => "lib/outside.ex", "content" => "should not"},
                  root
@@ -250,13 +250,58 @@ defmodule Factory.Agents.ToolsTest do
       areas = [%Area{path: "lib/allowed.ex"}]
       {:ok, tools} = Tools.build("builder", root, areas, collector)
 
-      assert {:error, :outside_areas} =
+      assert {:error, {:outside_areas, ["lib/allowed.ex"]}} =
                tools["edit"].(
                  %{"path" => "lib/outside.ex", "target" => "old", "new" => "new"},
                  root
                )
 
       assert File.read!(Path.join(root, "lib/outside.ex")) == "old"
+    end
+  end
+
+  describe "run output cap, read window and refusals" do
+    test "a 100 KB output reaches the model as head + marker + tail", %{
+      root: root,
+      collector: collector
+    } do
+      {:ok, tools} = Tools.build("builder", root, [], collector)
+
+      assert {:ok, %{stdout: stdout}} =
+               tools["run"].(
+                 %{
+                   "program" => "elixir",
+                   "args" => ["-e", ~s|IO.write(String.duplicate("x", 100_000))|]
+                 },
+                 root
+               )
+
+      assert byte_size(stdout) <= 17_000
+      assert stdout =~ ~r/\[\.\.\. \d+ bytes omitted \.\.\.\]/
+    end
+
+    test "a short output is intact", %{root: root, collector: collector} do
+      {:ok, tools} = Tools.build("builder", root, [], collector)
+
+      assert {:ok, %{stdout: stdout}} =
+               tools["run"].(
+                 %{"program" => "elixir", "args" => ["-e", ~s|IO.write("short")|]},
+                 root
+               )
+
+      assert stdout == "short"
+    end
+
+    test "read passes offset and limit", %{root: root, collector: collector} do
+      File.write!(Path.join(root, "lib/big.txt"), Enum.map_join(1..2000, "
+", &"line #{&1}"))
+      {:ok, tools} = Tools.build("builder", root, [], collector)
+
+      assert {:ok, text} =
+               tools["read"].(%{"path" => "lib/big.txt", "offset" => 801, "limit" => 100}, root)
+
+      assert String.starts_with?(text, "line 801
+")
     end
   end
 end

@@ -31,6 +31,7 @@ defmodule Factory.Agents.Tools do
   alias Factory.Tools.Command
   alias Factory.Tools.Files
   alias Factory.Tools.Guards
+  alias Factory.Tools.Output
   alias Factory.Tools.ReportResult
 
   @typedoc "A tool ready for `Factory.Agents.Loop.run(tools: ...)`."
@@ -77,7 +78,12 @@ defmodule Factory.Agents.Tools do
   end
 
   defp build_tool("read", root, _areas, _collector, _opts) do
-    fn args, _root -> Files.read(root, fetch(args, "path")) end
+    fn args, _root ->
+      Files.read(root, fetch(args, "path"),
+        offset: fetch(args, "offset"),
+        limit: fetch(args, "limit")
+      )
+    end
   end
 
   defp build_tool("list", root, _areas, _collector, _opts) do
@@ -130,7 +136,7 @@ defmodule Factory.Agents.Tools do
       argv = fetch(args, "args", [])
 
       case Guards.check_git(program, argv) do
-        :allowed -> Command.run(root, program, argv)
+        :allowed -> root |> Command.run(program, argv) |> for_model()
         {:refused, _reason, explanation} -> {:error, "refused: " <> explanation}
       end
     end
@@ -139,6 +145,12 @@ defmodule Factory.Agents.Tools do
   defp build_tool("report_result", _root, _areas, collector, _opts) do
     fn args, _root -> ReportResult.append(collector, args) end
   end
+
+  # Only what goes back to the model is capped; `Command.run/4` itself is untouched.
+  defp for_model({:ok, %{stdout: stdout} = result}),
+    do: {:ok, %{result | stdout: Output.for_model(stdout)}}
+
+  defp for_model(other), do: other
 
   defp fetch(args, key, default \\ nil)
 

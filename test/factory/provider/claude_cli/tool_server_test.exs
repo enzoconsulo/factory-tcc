@@ -433,4 +433,91 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
       assert opts[:tools] == tools
     end
   end
+
+  describe "answers that name what to do" do
+    defp session_with(root, tools, opts \\ []) do
+      {:ok, session} = ToolServer.open([root: root, tools: tools] ++ opts)
+      on_exit(fn -> ToolServer.close(session) end)
+      session
+    end
+
+    test "a write outside the areas lists the areas", %{root: root} do
+      areas = [%Factory.Tasks.Area{path: "lib/allowed.ex"}]
+
+      session =
+        session_with(root, %{
+          "write" => fn args, _ ->
+            Files.write(root, args["path"], args["content"], areas)
+          end
+        })
+
+      assert %{"isError" => true, "content" => [%{"text" => text}]} =
+               call(session, "write", %{"path" => "lib/x.ex", "content" => "x"})
+
+      assert text == "refused: path is not one of this task's areas: lib/allowed.ex"
+    end
+
+    test "an ambiguous edit says how many times the target appears", %{root: root} do
+      File.write!(Path.join(root, "x.ex"), "a a a")
+
+      session =
+        session_with(root, %{
+          "edit" => fn args, _ -> Files.edit(root, "x.ex", args["target"], "b", []) end
+        })
+
+      assert %{"content" => [%{"text" => text}]} = call(session, "edit", %{"target" => "a"})
+      assert text =~ "appears 3 times; include surrounding lines"
+
+      assert %{"content" => [%{"text" => missing}]} = call(session, "edit", %{"target" => "zzz"})
+      assert missing =~ "not found; read the file again, it may have changed"
+    end
+
+    test "a path outside the root names the root", %{session: session, root: root} do
+      assert %{"content" => [%{"text" => text}]} =
+               call(session, "write", %{"path" => "../o.txt", "content" => "x"})
+
+      assert text =~ root
+    end
+
+    test "invalid bytes in a result are an error result, never an HTTP 500", %{root: root} do
+      session = session_with(root, %{"read" => fn _, _ -> {:ok, <<255, 254, 253>>} end})
+
+      assert %{"isError" => true, "content" => [%{"text" => text}]} =
+               call(session, "read", %{"path" => "x"})
+
+      assert text =~ "binary content, 3 bytes; not shown"
+    end
+
+    test "invalid bytes in a command output are scrubbed, never an HTTP 500", %{root: root} do
+      ran = fn _, _ ->
+        {:ok,
+         %{code: 0, stdout: <<"ok ", 255, 254>>, stderr: "", duration_ms: 1, reason: :normal}}
+      end
+
+      session = session_with(root, %{"run" => ran}, run_prefixes: ["echo"])
+
+      assert %{"content" => [%{"text" => text}]} = call(session, "run", %{"program" => "echo"})
+      assert text =~ "ok "
+    end
+
+    test "a timeout is a sentence", %{root: root} do
+      ran = fn _, _ ->
+        {:ok, %{code: nil, stdout: "", stderr: "", duration_ms: 1, reason: :timeout}}
+      end
+
+      session = session_with(root, %{"run" => ran}, run_prefixes: ["echo"])
+
+      assert %{"isError" => true, "content" => [%{"text" => text}]} =
+               call(session, "run", %{"program" => "echo"})
+
+      assert text == "killed after 120 s; run a narrower command"
+    end
+
+    test "read announces offset and limit in its schema", %{session: session} do
+      body = post(session, %{"jsonrpc" => "2.0", "id" => 9, "method" => "tools/list"}).body
+      read = Enum.find(body["result"]["tools"], &(&1["name"] == "read"))
+
+      assert %{"offset" => _, "limit" => _} = read["inputSchema"]["properties"]
+    end
+  end
 end
