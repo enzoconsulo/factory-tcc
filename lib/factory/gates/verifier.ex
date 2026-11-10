@@ -135,6 +135,46 @@ defmodule Factory.Gates.Verifier do
   end
 
   @doc """
+  The readable motive for a `:no_proof` verdict that is not the delivery's fault, naming the
+  commands and the class (`:broken_tool` or `:environment`). It says in plain words that it is
+  NOT a defect of the delivery; for a broken tool it carries the phrase the worker looks for to
+  send the task down the plan-defect road.
+  """
+  @spec no_proof_motive([Criteria.result()], :broken_tool | :environment) :: String.t()
+  def no_proof_motive(results, class) do
+    commands =
+      results
+      |> Criteria.inconclusive()
+      |> Enum.filter(&(&1.class == class))
+      |> Enum.map_join("; ", &"`#{&1.command}`")
+
+    case class do
+      :broken_tool ->
+        "no proof: the command could not evaluate anything (#{commands}) — the criterion " <>
+          "needs fixing; this is NOT a defect of the delivery"
+
+      :environment ->
+        "no proof: the machine got in the way of #{commands} (environment: timeout, locked " <>
+          "file or exhausted resource) in 3 runs in a row; this is NOT a defect of the delivery"
+    end
+  end
+
+  @doc """
+  The readable motive for `:missing_rubric`: judged criteria with no `## Rubric` to judge them
+  against. A defect of the plan.
+  """
+  @spec missing_rubric_motive([Criteria.result()]) :: String.t()
+  def missing_rubric_motive(results) do
+    texts =
+      results
+      |> Enum.filter(&is_nil(&1.command))
+      |> Enum.map_join("; ", & &1.text)
+
+    "no rubric: the judged criteria (#{texts}) have no `## Rubric` with binary items in the " <>
+      "task; the plan must declare one — this is NOT a defect of the delivery"
+  end
+
+  @doc """
   Judges the task on the GENERIC track: merges the mechanical pass with the `levels` the
   checker reported (via `report_result`) and approves only when `ProofLevel.close/2` closes.
 

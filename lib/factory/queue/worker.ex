@@ -79,6 +79,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Conception.Phases
   alias Factory.Cost.Usage, as: CostUsage
   alias Factory.Criteria
+  alias Factory.Criteria.FailureClass
   alias Factory.Criteria.Suite
   alias Factory.Dispatch
   alias Factory.Events
@@ -741,8 +742,17 @@ defmodule Factory.Queue.Worker do
   end
 
   defp finish(task, role, summary, plan, started_at) do
-    {to, gate_reason, gate_report} = judge(role, task, summary)
+    case judge(role, task, summary) do
+      {:retry_environment, motive} ->
+        retry_environment(task, role, summary, motive)
 
+      {to, gate_reason, gate_report} ->
+        forget_environment_walls(task.id, role)
+        settle(task, role, summary, plan, started_at, {to, gate_reason, gate_report})
+    end
+  end
+
+  defp settle(task, role, summary, plan, started_at, {to, gate_reason, gate_report}) do
     # Only the builder commits, BEFORE `dispatch/3` applies the transition below.
     {commit_report, commit_status} = commit_for(role, task)
     leaked? = commit_status == :leaked
@@ -971,6 +981,43 @@ defmodule Factory.Queue.Worker do
 
   defp walls_key(task_id, role), do: {__MODULE__, :unreadable_output_walls, task_id, role}
 
+  # The verifier's command came back inconclusive because of the MACHINE (FAB-405.5): the same
+  # job runs again — no transition, no cycle, no attempt — up to `@environment_retries` times in
+  # a row for the same `{task_id, role}`; the next one blocks the task with a motive, straight,
+  # without the planner (replanning does not fix an environment). Any other outcome resets the
+  # streak (`finish/5`). The stop event still goes out, in the shape of a wall, so the autopilot
+  # keeps counting the turn.
+  @environment_retries 2
+
+  defp retry_environment(task, role, summary, motive) do
+    key = environment_key(task.id, role)
+    streak = :persistent_term.get(key, 0) + 1
+
+    if streak <= @environment_retries do
+      :persistent_term.put(key, streak)
+
+      Logger.warning(
+        "queue: task #{task.id} (#{role}) proved nothing because of the environment " <>
+          "(#{streak}/#{@environment_retries}); the job runs again without judgement"
+      )
+
+      emit_stop(task, {:wall, :environment}, summary)
+      {:wall, wait_seconds(:environment)}
+    else
+      forget_environment_walls(task.id, role)
+      block(task, motive)
+      emit_stop(task, summary.outcome, summary)
+      :ok
+    end
+  end
+
+  defp forget_environment_walls(task_id, role) do
+    _ = :persistent_term.erase(environment_key(task_id, role))
+    :ok
+  end
+
+  defp environment_key(task_id, role), do: {__MODULE__, :environment_walls, task_id, role}
+
   # No transition, no judgement, no cycle: only the stop event, so the turn's spend is not
   # lost, and `{:wall, seconds}` for `perform/1` to snooze.
   defp hold(task, role, summary) do
@@ -995,6 +1042,7 @@ defmodule Factory.Queue.Worker do
   end
 
   defp wait_seconds(:unreadable_output), do: @wait_after_unreadable_output_seconds
+  defp wait_seconds(:environment), do: @wait_after_unreadable_output_seconds
   defp wait_seconds(_other), do: @default_wait_after_wall_seconds
 
   defp judge(:builder, _task, _summary), do: {:in_testing, :end_turn, nil}
@@ -1056,8 +1104,47 @@ defmodule Factory.Queue.Worker do
     {:blocked, :criterion_unrunnable, Verifier.unrunnable_motive(verdict.results)}
   end
 
+  # A command that proved nothing is not always the delivery's fault (FAB-405.5). Who has to act
+  # decides the road: the builder (it spends an attempt), the machine (the same verifier job
+  # runs again, spending nothing) or the plan (the single exit `exhausted/3`).
+  defp verifier_outcome(%{reason: :no_proof, results: results} = verdict, task) do
+    class = no_proof_class(results)
+
+    cond do
+      Criteria.failed?(results) or FailureClass.counts_cycle?(class) ->
+        {if_approved(false, :in_progress, task), :no_proof, verdict.report}
+
+      FailureClass.fixer(class) == :machine ->
+        {:retry_environment, Verifier.no_proof_motive(results, class)}
+
+      true ->
+        {:blocked, :no_proof, Verifier.no_proof_motive(results, class)}
+    end
+  end
+
+  # No rubric for a judged criterion is a defect of the plan: no rework can write it.
+  defp verifier_outcome(%{reason: :missing_rubric} = verdict, _task) do
+    {:blocked, :missing_rubric, Verifier.missing_rubric_motive(verdict.results)}
+  end
+
+  # The label is the checker's to give; the builder cannot fix its absence. Kept with the
+  # builder for now (the checker's side is tightened elsewhere), but the report says whose it is.
+  defp verifier_outcome(%{reason: :missing_label} = verdict, task) do
+    note =
+      "\n\nNote: a criterion has no proof level because the checker did not report one — " <>
+        "this is not a defect of the delivery."
+
+    {if_approved(false, :in_progress, task), :missing_label, verdict.report <> note}
+  end
+
   defp verifier_outcome(verdict, task) do
     {if_approved(verdict.approved, :in_review, task), verdict.reason, verdict.report}
+  end
+
+  # What the inconclusive criteria say as a whole: one broken tool is enough to make it the
+  # criterion's problem; otherwise the machine got in the way.
+  defp no_proof_class(results) do
+    if Criteria.broken_criteria(results) != [], do: :broken_tool, else: :environment
   end
 
   # A `low` finding does not reject (`Reviewer.judge/2`): it rides in the cycle report as a
@@ -1089,7 +1176,17 @@ defmodule Factory.Queue.Worker do
   defp money(nil), do: "?"
   defp money(number), do: :erlang.float_to_binary(number / 1, decimals: 2)
 
-  defp stop_reason(:criterion_unrunnable, gate_report), do: gate_report
+  # The gate's own report is the motive when the stop is a defect of the plan.
+  defp stop_reason(reason, gate_report)
+       when reason in [:criterion_unrunnable, :missing_rubric],
+       do: gate_report
+
+  defp stop_reason(:no_proof, gate_report) when is_binary(gate_report) do
+    if String.contains?(gate_report, "criterion needs fixing"),
+      do: gate_report,
+      else: exhaustion_reason()
+  end
+
   defp stop_reason(_gate_reason, _gate_report), do: exhaustion_reason()
 
   defp exhaustion_reason, do: "exhausted the #{Ladder.max_attempts()} cycles"

@@ -2270,6 +2270,128 @@ defmodule Factory.Queue.WorkerTest do
       assert byte_size(block) <= 6_300
       for n <- 1..3, do: assert(block =~ "TAIL-#{n}")
     end
+
+    test "an environment-inconclusive command is retried as a wall, with no cycle and no attempt" do
+      {task, root} = verifier_task!([{"it runs", "node env.js"}])
+      write(root, "env.js", "console.error('EBUSY: resource busy'); process.exit(1)")
+
+      for _ <- 1..2 do
+        assert {:wall, seconds} = Worker.execute(task.id, :verifier)
+        assert seconds > 0
+        reloaded = Repo.get!(TaskSchema, task.id)
+        assert reloaded.status == :in_testing
+        assert reloaded.attempts == 0
+        assert cycles_of(task) == []
+      end
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      blocked = Repo.get!(TaskSchema, task.id)
+      assert blocked.status == :blocked
+      assert blocked.attempts == 0
+      assert [ladder] = cycles_of(task)
+      assert ladder.role == "ladder"
+      assert ladder.report =~ "node env.js"
+      assert ladder.report =~ "environment"
+      assert ladder.report =~ "NOT a defect of the delivery"
+      refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    test "a normal outcome in the middle resets the environment streak" do
+      {task, root} = verifier_task!([{"it runs", "node env.js"}])
+      write(root, "env.js", "console.error('EBUSY'); process.exit(1)")
+
+      assert {:wall, _} = Worker.execute(task.id, :verifier)
+
+      write(root, "env.js", "process.exit(0)")
+      assert :ok = Worker.execute(task.id, :verifier)
+      assert Repo.get!(TaskSchema, task.id).status == :in_review
+
+      write(root, "env.js", "console.error('EBUSY'); process.exit(1)")
+      Repo.update_all(from(t in TaskSchema, where: t.id == ^task.id), set: [status: :in_testing])
+
+      # without the reset the streak would be at 2 and this would already block
+      assert {:wall, _} = Worker.execute(task.id, :verifier)
+      assert {:wall, _} = Worker.execute(task.id, :verifier)
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+    end
+
+    test "a broken tool is the plan's defect: it takes the exhausted path, no attempt spent" do
+      {task, _root} = verifier_task!([{"it runs", "node --no-such-flag-xyz"}])
+      origin = task!(Repo.get!(Project, task.project_id), %{status: :cancelled})
+      task |> Ecto.Changeset.change(replanned_from_id: origin.id) |> Repo.update!()
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      blocked = Repo.get!(TaskSchema, task.id)
+      assert blocked.status == :blocked
+      assert blocked.attempts == 0
+      assert [gate, ladder] = cycles_of(task)
+      assert gate.outcome == "no_proof"
+      assert ladder.report =~ "already the result of a replan"
+      assert ladder.report =~ "node --no-such-flag-xyz"
+      refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    test "a broken tool in a task with no origin goes to the planner" do
+      {task, _root} = verifier_task!([{"it runs", "node --no-such-flag-xyz"}])
+      {:ok, needle} = Fake.start(script: [plan_response(2)])
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      cancelled = Repo.get!(TaskSchema, task.id)
+      assert cancelled.status == :cancelled
+      assert cancelled.attempts == 0
+    end
+
+    test "missing_rubric (generic track) is the plan's defect too: exhausted, no attempt spent" do
+      project = generic_project!()
+      origin = task!(project, %{status: :cancelled})
+
+      task =
+        task!(project, %{status: :in_testing, attempts: 0, replanned_from_id: origin.id})
+
+      criterion_without_command!(task, "it looks right")
+
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(
+              blocks: [report_levels("looked", [level("it looks right", "judged", true)])],
+              stop_reason: :tool_use
+            ),
+            Fake.response()
+          ]
+        )
+
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      blocked = Repo.get!(TaskSchema, task.id)
+      assert blocked.status == :blocked
+      assert blocked.attempts == 0
+      assert [gate, ladder] = cycles_of(task)
+      assert gate.outcome == "missing_rubric"
+      assert ladder.report =~ "rubric"
+      refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    test "missing_label stays with the builder, but the report says it is the checker's omission" do
+      project = generic_project!()
+      task = task!(project, %{status: :in_testing})
+      criterion_without_command!(task, "it looks right")
+      {:ok, needle} = Fake.start(script: [Fake.response()])
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+      assert [cycle] = cycles_of(task)
+      assert cycle.outcome == "missing_label"
+      assert cycle.report =~ "not a defect of the delivery"
+    end
   end
 
   describe "exhausted/3 — replan once per lineage when the cycles run out" do
