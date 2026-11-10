@@ -49,6 +49,47 @@ defmodule Factory.Gates.Verifier do
   def tools, do: Catalog.for_role(@role)
 
   @doc """
+  Does this verification need a model session at all? Pure: the worker asks it right after the
+  mechanical pass, BEFORE spending anything.
+
+    * `mode == :always` — yes (the old behaviour, kept for comparison);
+    * the machine already decided a rejection (a refused command, a failed one, an inconclusive
+      one) — no, on both tracks: no label from an agent turns that into approval;
+    * a criterion WITHOUT a command is left — yes, on both tracks: that is all the agent is for;
+    * otherwise (every criterion has a command that passed) — no: the machine approves alone.
+  """
+  @spec agent_needed?(:software | :generic, [Criteria.result()], :always | :when_needed) ::
+          boolean()
+  def agent_needed?(_track, _results, :always), do: true
+
+  def agent_needed?(_track, results, _mode) do
+    cond do
+      machine_rejected?(results) -> false
+      Enum.any?(results, &is_nil(&1.command)) -> true
+      true -> false
+    end
+  end
+
+  defp machine_rejected?(results) do
+    Criteria.refused(results) != [] or Criteria.failed?(results) or
+      Criteria.inconclusive(results) != [] or
+      Enum.any?(results, fn
+        %{command: command, state: state} when is_binary(command) ->
+          state not in [:passed, :failed]
+
+        _result ->
+          false
+      end)
+  end
+
+  @doc """
+  The `<mechanical-pass>` block appended to the END of the verifier's message, so the agent reads
+  what already ran instead of running it again. The end keeps the cacheable prefix untouched.
+  """
+  @spec mechanical_block(String.t()) :: String.t()
+  def mechanical_block(report), do: "<mechanical-pass>\n#{report}\n</mechanical-pass>"
+
+  @doc """
   Judges the task from the mechanical-pass results.
 
   Never approves while a criterion WITH a command could not run (`:criterion_unrunnable`, checked
@@ -56,13 +97,18 @@ defmodule Factory.Gates.Verifier do
   does not approve while an `:inconclusive` criterion is pending. Criteria without a command
   (`:not_run`, refusal `:no_command`) do not block approval here — the verifier judges them
   itself and reports them as `:inspected`.
+
+  `reports` (the agent's `report_result` list) matters in one way only: a command-less criterion
+  the agent labelled `"passed" => false` fails with `:criterion_failed`. An ABSENT label never
+  rejects here (no failure by omission); the generic track is the one that demands labels.
   """
-  @spec judge([Criteria.result()]) :: verdict()
-  def judge(results) do
+  @spec judge([Criteria.result()], [map()]) :: verdict()
+  def judge(results, reports \\ []) do
     reason =
       cond do
         Criteria.refused(results) != [] -> :criterion_unrunnable
         Criteria.failed?(results) -> :criterion_failed
+        any_failed_by_agent?(results, labels_from_agent(reports)) -> :criterion_failed
         Criteria.inconclusive(results) != [] -> :no_proof
         true -> :approved
       end
@@ -109,6 +155,11 @@ defmodule Factory.Gates.Verifier do
     cond do
       Criteria.refused(mechanical_results) != [] ->
         generic_verdict(:criterion_unrunnable, mechanical_results, labels)
+
+      # The machine already rejected: its motive wins over a label the agent may not even have
+      # been asked for (`agent_needed?/3` skips the session in this case).
+      Criteria.failed?(mechanical_results) and not no_mechanical_proof?(mechanical_results) ->
+        generic_verdict(:criterion_failed, mechanical_results, labels)
 
       no_mechanical_proof?(mechanical_results) ->
         generic_verdict(:no_proof, mechanical_results, labels)

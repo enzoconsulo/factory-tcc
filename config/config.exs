@@ -55,6 +55,11 @@ config :factory, :security_audit, enabled: true
 # every run of those arms, against 0 of 11 with the plain index. See `Factory.Catalog.Levers`.
 config :factory, :catalog_levers, [:l1, :l2, :l3]
 
+# The verifier runs the mechanical pass FIRST and opens a model session only when a criterion
+# has no command (`:when_needed`); `:always` is the old behaviour, kept for comparison. The
+# session was pure spend whenever the machine decided alone (FAB-404.4).
+config :factory, :verifier_agent, :when_needed
+
 # Which catalog entries a dispatch injects when the caller passes no `opts[:entries]`:
 # `:default` (stack + area + role) or `:none` (nothing, no gap registered). The A/B experiment
 # (FAB-707.17) flips it to `:none` for its OFF arm.

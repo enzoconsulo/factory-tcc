@@ -188,12 +188,13 @@ defmodule Factory.Queue.WorkerTest do
     String.trim(output)
   end
 
-  defp project_at!(root) do
+  defp project_at!(root, domain \\ nil) do
     %Project{}
     |> Project.changeset(%{
       name: "project-git-#{System.unique_integer([:positive])}",
       path: root
     })
+    |> then(&if domain, do: Ecto.Changeset.put_change(&1, :domain, domain), else: &1)
     |> Repo.insert!()
   end
 
@@ -510,7 +511,9 @@ defmodule Factory.Queue.WorkerTest do
 
         on_exit(fn -> AgentSupervisor.stop_agent(task.id) end)
 
-        assert_raise MatchError, fn -> Worker.execute(task.id, @exception_role) end
+        assert_raise MatchError, fn ->
+          Worker.execute(task.id, @exception_role, verifier_agent: :always)
+        end
 
         assert Repo.get!(TaskSchema, task.id).status == @exception_expected
 
@@ -1262,6 +1265,192 @@ defmodule Factory.Queue.WorkerTest do
       assert_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
     end
 
+    # FAB-404.4: the mechanical pass runs BEFORE any session, and the model only comes in for
+    # what no command can decide.
+    defp verifier_dispatch(task) do
+      Repo.one!(
+        from(d in Dispatch,
+          join: c in Cycle,
+          on: c.id == d.cycle_id,
+          where: c.task_id == ^task.id and c.role == "verifier"
+        )
+      )
+    end
+
+    defp verifier_task!(criteria, attrs \\ %{}) do
+      root = git_root!()
+      write(root, "ok.js", "process.exit(0)")
+      write(root, "bad.js", "process.exit(1)")
+
+      write(
+        root,
+        "count.js",
+        "require('fs').appendFileSync('count.txt', 'x\\n'); process.exit(0)"
+      )
+
+      write(
+        root,
+        "suite.js",
+        "require('fs').appendFileSync('suite.txt', 'x\\n'); process.exit(0)"
+      )
+
+      project =
+        case attrs[:domain] do
+          nil -> project_at!(root)
+          domain -> project_at!(root, domain)
+        end
+
+      task = task!(project, %{status: :in_testing, attempts: 0})
+
+      for {text, command} <- criteria do
+        if command,
+          do: criterion_with_command!(task, text, command),
+          else: criterion_without_command!(task, text)
+      end
+
+      {task, root}
+    end
+
+    defp script!(blocks_then_end) do
+      {:ok, needle} = Fake.start(script: blocks_then_end)
+      Application.put_env(:factory, :test_needle, needle)
+      needle
+    end
+
+    test "VERIFIER (software): every criterion with a passing command is decided with NO model session" do
+      {task, _root} = verifier_task!([{"it runs", "node ok.js"}])
+      needle = script!([Fake.response()])
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_review
+      assert Fake.seen(needle) == []
+
+      dispatch = verifier_dispatch(task)
+      assert dispatch.model == "none"
+      assert dispatch.turns == 0
+
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.outcome == "approved"
+      assert cycle.report =~ "decided by the mechanical pass, no model session"
+      assert cycle.report =~ "it runs"
+    end
+
+    test "VERIFIER (software): a failing command rejects with NO model session" do
+      {task, _root} = verifier_task!([{"it runs", "node bad.js"}])
+      needle = script!([Fake.response()])
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+      assert Fake.seen(needle) == []
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.outcome == "criterion_failed"
+    end
+
+    test "VERIFIER (software): a criterion without a command calls the agent ONCE, with the mechanical pass in the message" do
+      {task, _root} = verifier_task!([{"it runs", "node ok.js"}, {"it reads well", nil}])
+      needle = script!([Fake.response()])
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert [request] = Fake.seen(needle)
+      [%{content: message}] = request.messages
+      assert message =~ "<mechanical-pass>"
+      assert message =~ "</mechanical-pass>"
+      assert message =~ "node ok.js"
+      # at the END, after the cacheable prefix
+      assert String.ends_with?(String.trim_trailing(message), "</mechanical-pass>")
+
+      # a missing label does not reject on the software track
+      assert Repo.get!(TaskSchema, task.id).status == :in_review
+    end
+
+    test "VERIFIER (software): the agent labelling the command-less criterion passed: false rejects" do
+      {task, _root} = verifier_task!([{"it runs", "node ok.js"}, {"it reads well", nil}])
+
+      script!([
+        Fake.response(
+          blocks: [
+            report_levels("read it", [level("it reads well", "inspected", false)])
+          ],
+          stop_reason: :tool_use
+        ),
+        Fake.response()
+      ])
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.outcome == "criterion_failed"
+    end
+
+    test "VERIFIER (generic): a command-less criterion calls the agent, with the block in the message" do
+      {task, _root} =
+        verifier_task!([{"it runs", "node ok.js"}, {"it looks right", nil}],
+          domain: "presentation"
+        )
+
+      needle = script!([Fake.response()])
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert [request] = Fake.seen(needle)
+      [%{content: message}] = request.messages
+      assert message =~ "<mechanical-pass>"
+      # the generic track still needs a label: absent here
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.outcome == "missing_label"
+    end
+
+    test "VERIFIER (generic): a failing command is decided by the machine, with its own motive and NO agent" do
+      {task, _root} =
+        verifier_task!([{"it runs", "node bad.js"}, {"it looks right", nil}],
+          domain: "presentation"
+        )
+
+      needle = script!([Fake.response()])
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert Fake.seen(needle) == []
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.outcome == "criterion_failed"
+    end
+
+    test "VERIFIER: `verifier_agent: :always` calls the agent even when the machine decides alone" do
+      {task, _root} = verifier_task!([{"it runs", "node ok.js"}])
+      needle = script!([Fake.response()])
+
+      assert :ok = Worker.execute(task.id, :verifier, verifier_agent: :always)
+
+      assert [request] = Fake.seen(needle)
+      assert [%{content: message}] = request.messages
+      assert message =~ "<mechanical-pass>"
+      assert verifier_dispatch(task).model == "sonnet-5"
+      assert Repo.get!(TaskSchema, task.id).status == :in_review
+    end
+
+    test "VERIFIER: the criterion commands and the project suite run ONCE per verification" do
+      {task, root} = verifier_task!([{"counts", "node count.js"}, {"it reads well", nil}])
+
+      write(
+        root,
+        "_management/ci.json",
+        Jason.encode!(%{"stages" => [%{"name" => "tests", "command" => "node suite.js"}]})
+      )
+
+      write(root, "package.json", "{}")
+      script!([Fake.response()])
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert File.read!(Path.join(root, "count.txt")) == "x\n"
+      assert File.read!(Path.join(root, "suite.txt")) == "x\n"
+    end
+
     test "a REVIEWER failing on conformance with attempts: 3 -> blocked, no new builder enqueued",
          %{project: project} do
       {:ok, needle} =
@@ -1341,7 +1530,7 @@ defmodule Factory.Queue.WorkerTest do
       Application.put_env(:factory, :test_reopens_at, nil)
       task = task!(project, %{status: :in_testing, attempts: 1})
 
-      assert {:wall, seconds} = Worker.execute(task.id, :verifier)
+      assert {:wall, seconds} = Worker.execute(task.id, :verifier, verifier_agent: :always)
       assert is_integer(seconds) and seconds > 0
 
       task_after = Repo.get!(TaskSchema, task.id)
@@ -1379,7 +1568,7 @@ defmodule Factory.Queue.WorkerTest do
         Application.put_env(:factory, :test_mode, :sandbox_unavailable)
         task = task!(project, %{status: @status_before})
 
-        assert {:wall, seconds} = Worker.execute(task.id, @role)
+        assert {:wall, seconds} = Worker.execute(task.id, @role, verifier_agent: :always)
         assert is_integer(seconds) and seconds > 0
 
         task_after = Repo.get!(TaskSchema, task.id)
@@ -1394,7 +1583,7 @@ defmodule Factory.Queue.WorkerTest do
       :ok = Events.subscribe()
       task = task!(project, %{status: :in_testing, attempts: 1})
 
-      assert {:wall, seconds} = Worker.execute(task.id, :verifier)
+      assert {:wall, seconds} = Worker.execute(task.id, :verifier, verifier_agent: :always)
       assert is_integer(seconds) and seconds > 0
 
       task_after = Repo.get!(TaskSchema, task.id)
@@ -1415,16 +1604,16 @@ defmodule Factory.Queue.WorkerTest do
 
       # The streak counter is keyed by `{task_id, role}`, so three `execute/2` calls in series
       # on the same task reproduce what one job would see, with no real job and no forged meta.
-      assert {:wall, _} = Worker.execute(task.id, :verifier)
+      assert {:wall, _} = Worker.execute(task.id, :verifier, verifier_agent: :always)
       assert Repo.get!(TaskSchema, task.id).status == :in_testing
 
-      assert {:wall, _} = Worker.execute(task.id, :verifier)
+      assert {:wall, _} = Worker.execute(task.id, :verifier, verifier_agent: :always)
       assert Repo.get!(TaskSchema, task.id).status == :in_testing
       assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
 
       # The 3rd consecutive wall for the same reason is no longer a wall: it judges (a task with
       # no criteria approves vacuously; what matters is that it recorded a cycle and moved on).
-      assert :ok = Worker.execute(task.id, :verifier)
+      assert :ok = Worker.execute(task.id, :verifier, verifier_agent: :always)
       assert [_cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
       assert Repo.get!(TaskSchema, task.id).status == :in_review
     end
@@ -1438,19 +1627,19 @@ defmodule Factory.Queue.WorkerTest do
       # unreadable-output walls.
       Application.put_env(:factory, :test_mode, :quota_wall)
       Application.put_env(:factory, :test_reopens_at, nil)
-      assert {:wall, _} = Worker.execute(task.id, :verifier)
-      assert {:wall, _} = Worker.execute(task.id, :verifier)
+      assert {:wall, _} = Worker.execute(task.id, :verifier, verifier_agent: :always)
+      assert {:wall, _} = Worker.execute(task.id, :verifier, verifier_agent: :always)
 
       # Only NOW the first unreadable output: the next two are walls, not judgement.
       Application.put_env(:factory, :test_mode, :unreadable_output)
-      assert {:wall, _} = Worker.execute(task.id, :verifier)
-      assert {:wall, _} = Worker.execute(task.id, :verifier)
+      assert {:wall, _} = Worker.execute(task.id, :verifier, verifier_agent: :always)
+      assert {:wall, _} = Worker.execute(task.id, :verifier, verifier_agent: :always)
 
       assert Repo.get!(TaskSchema, task.id).status == :in_testing
       assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
 
       # The 3rd CONSECUTIVE one falls into judgement.
-      assert :ok = Worker.execute(task.id, :verifier)
+      assert :ok = Worker.execute(task.id, :verifier, verifier_agent: :always)
       assert [_cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
       assert Repo.get!(TaskSchema, task.id).status == :in_review
     end
@@ -2075,7 +2264,9 @@ defmodule Factory.Queue.WorkerTest do
       task = task!(project, %{code: "T-060", status: :in_testing, attempts: 0})
       criterion_with_command!(task, "it checks", "python -c \"a; b\"")
 
-      {:ok, needle} = Fake.start(script: [Fake.response(), plan_response(2)])
+      # FAB-404.4: the refused command is decided by the machine, so the verifier opens no
+      # session and the first (only) request is the planner's.
+      {:ok, needle} = Fake.start(script: [plan_response(2)])
       Application.put_env(:factory, :test_needle, needle)
 
       assert :ok = Worker.execute(task.id, :verifier)
@@ -2092,7 +2283,7 @@ defmodule Factory.Queue.WorkerTest do
                )
 
       # the planner received the motive of the refused command
-      [_verifier, planner_request] = Fake.seen(needle)
+      [planner_request] = Fake.seen(needle)
       assert inspect(planner_request.messages) =~ "criterion command could not run"
     end
 

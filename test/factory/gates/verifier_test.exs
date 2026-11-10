@@ -236,5 +236,84 @@ defmodule Factory.Gates.VerifierTest do
       refute verdict.approved
       assert verdict.reason == :no_proof
     end
+
+    test "a command-less criterion the agent labelled passed: false fails with :criterion_failed" do
+      results = [executed("mix test passes", :passed), no_command("the page is readable")]
+      reports = [report([level("the page is readable", "inspected", false, "it is not")])]
+
+      verdict = Verifier.judge(results, reports)
+
+      refute verdict.approved
+      assert verdict.reason == :criterion_failed
+    end
+
+    test "an absent label does NOT fail on the software track (no failure by omission)" do
+      results = [executed("mix test passes", :passed), no_command("the page is readable")]
+
+      assert Verifier.judge(results, []).approved
+      assert Verifier.judge(results, [report([])]).approved
+
+      assert Verifier.judge(results, [report([level("the page is readable", "inspected", true)])]).approved
+    end
+
+    test "the agent never overrides a criterion that has a command" do
+      results = [executed("mix test passes", :passed)]
+      reports = [report([level("mix test passes", "inspected", false)])]
+
+      assert Verifier.judge(results, reports).approved
+    end
+  end
+
+  describe "judge_generic/3 — machine decision with a command-less criterion left over" do
+    test "a failed command is :criterion_failed even when no label was reported" do
+      results = [executed("mix test passes", :failed), no_command("the screen opens")]
+
+      verdict = Verifier.judge_generic(results, [], "")
+
+      refute verdict.approved
+      assert verdict.reason == :criterion_failed
+    end
+  end
+
+  describe "agent_needed?/3" do
+    defp passed, do: executed("it runs", :passed)
+    defp failed, do: executed("it runs", :failed)
+
+    for track <- [:software, :generic] do
+      @track track
+
+      test "#{track}: :always always needs the agent" do
+        assert Verifier.agent_needed?(@track, [passed()], :always)
+        assert Verifier.agent_needed?(@track, [failed()], :always)
+        assert Verifier.agent_needed?(@track, [], :always)
+      end
+
+      test "#{track}: a machine-decided rejection never needs the agent" do
+        refute Verifier.agent_needed?(@track, [failed(), no_command("x")], :when_needed)
+        refute Verifier.agent_needed?(@track, [refused("x"), no_command("y")], :when_needed)
+        refute Verifier.agent_needed?(@track, [inconclusive("x"), no_command("y")], :when_needed)
+      end
+
+      test "#{track}: a command-less criterion left over needs the agent" do
+        assert Verifier.agent_needed?(@track, [passed(), no_command("x")], :when_needed)
+      end
+
+      test "#{track}: every criterion with a command that passed is decided by the machine" do
+        refute Verifier.agent_needed?(
+                 @track,
+                 [passed(), executed("other", :passed)],
+                 :when_needed
+               )
+
+        refute Verifier.agent_needed?(@track, [], :when_needed)
+      end
+    end
+  end
+
+  describe "mechanical_block/1" do
+    test "wraps the report in the <mechanical-pass> tags" do
+      assert Verifier.mechanical_block("REPORT") ==
+               "<mechanical-pass>\nREPORT\n</mechanical-pass>"
+    end
   end
 end

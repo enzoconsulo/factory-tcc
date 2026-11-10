@@ -35,10 +35,14 @@ defmodule Factory.Queue.Worker do
 
     * `builder` — not judged; before the transition the system commits the task's `areas` plus
       its markdown file, and the task moves on to `in_testing`.
-    * `verifier` — the mechanical pass (`Factory.Criteria`) judged by
-      `Factory.Gates.Verifier.judge/1` (software track) or `judge_generic/3` (generic track,
+    * `verifier` — the mechanical pass (`Factory.Criteria`) runs FIRST, once, and the model is
+      called only when `Factory.Gates.Verifier.agent_needed?/3` says a criterion without a
+      command is left (option `:verifier_agent`, else `config :factory, :verifier_agent`,
+      `:when_needed | :always`); its report rides at the end of the message in a
+      `<mechanical-pass>` block. The same results are judged by
+      `Factory.Gates.Verifier.judge/2` (software track) or `judge_generic/3` (generic track,
       merged with the proof levels the checker reported); approved goes to `in_review`, failed
-      back to `in_progress`.
+      back to `in_progress`. With no session the dispatch is recorded with model `"none"`.
     * `reviewer` — conformance from the structured reports
       (`Factory.Gates.Reviewer.parse_conformance/1`); findings from both the reports and the
       agent's message text, deduplicated; judged by `Factory.Gates.Reviewer.judge/2`.
@@ -238,11 +242,11 @@ defmodule Factory.Queue.Worker do
 
       {:ok, plan} ->
         _ = ensure_in_progress(task, role)
-        run_and_judge(task, role, plan)
+        run_and_judge(task, role, plan, opts)
     end
   end
 
-  defp run_and_judge(task, role, plan) do
+  defp run_and_judge(task, role, plan, opts) do
     task_id = task.id
 
     Events.dispatch_start(%{task_id: task_id, role: role, model: plan.model})
@@ -250,11 +254,15 @@ defmodule Factory.Queue.Worker do
     started_at = DateTime.utc_now()
 
     try do
-      case run_agent(task, role, plan) do
+      # The verifier's mechanical pass runs HERE, once, inside the same `try` as the agent: an
+      # exception in it takes the same recovery path. `nil` for the other roles.
+      mechanical = mechanical_pass(task, role)
+
+      case run_or_skip(task, role, plan, mechanical, opts) do
         {:finished, summary} ->
           case classify_outcome(summary, task_id, role) do
             :wall -> hold(task, role, summary)
-            :judge -> finish(task, role, summary, plan, started_at)
+            :judge -> finish(task, role, summary, plan_for(plan, summary), started_at)
           end
 
         {:dead, reason} ->
@@ -278,6 +286,62 @@ defmodule Factory.Queue.Worker do
         reraise exception, __STACKTRACE__
     end
   end
+
+  # The mechanical pass of the verifier gate (criteria + the project suite), run ONCE per
+  # execution BEFORE any session; the judgement reuses these same results.
+  defp mechanical_pass(task, :verifier) do
+    task.criteria
+    |> Enum.map(&%{text: &1.text, command: &1.command, checked: false, implicit: false})
+    |> Suite.append(task.project.path, detect: false)
+    |> Criteria.run(task.project.path)
+  end
+
+  defp mechanical_pass(_task, _role), do: nil
+
+  # Runs the agent, or, when the machine alone decides the verifier gate, skips the session and
+  # answers with an empty summary (no turns, no usage, no spend): the cycle and the dispatch are
+  # still recorded and the stop event still fires.
+  defp run_or_skip(task, :verifier, plan, results, opts) do
+    track = Tracks.for_domain(task.project.domain)
+
+    if Verifier.agent_needed?(track, results, verifier_agent_mode(opts)) do
+      message =
+        plan.message <> "\n\n" <> Verifier.mechanical_block(Criteria.report(results))
+
+      case run_agent(task, :verifier, %{plan | message: message}) do
+        {:finished, summary} -> {:finished, Map.put(summary, :mechanical, results)}
+        other -> other
+      end
+    else
+      {:finished, no_session_summary(results)}
+    end
+  end
+
+  defp run_or_skip(task, role, plan, _mechanical, _opts), do: run_agent(task, role, plan)
+
+  defp verifier_agent_mode(opts) do
+    Keyword.get_lazy(opts, :verifier_agent, fn ->
+      Application.get_env(:factory, :verifier_agent, :when_needed)
+    end)
+  end
+
+  defp no_session_summary(results) do
+    %{
+      outcome: :end_turn,
+      turns: 0,
+      spent_usd: 0.0,
+      usages: [],
+      messages: [],
+      reports: [],
+      requested_entries: [],
+      mechanical: results,
+      no_session: true
+    }
+  end
+
+  # The dispatch of a verification with no session records model "none".
+  defp plan_for(plan, %{no_session: true}), do: %{plan | model: "none"}
+  defp plan_for(plan, _summary), do: plan
 
   # How this dispatch runs: model, turn cap, message and a note for the cycle report. Only the
   # builder asks the ladder; a first run (`attempts == 0`) gets the base model and the whole
@@ -831,19 +895,13 @@ defmodule Factory.Queue.Worker do
   # levels the checker reported, and keeps the gate report (its `Proof levels:` line is the only
   # written proof of which level closed each criterion).
   defp judge(:verifier, task, summary) do
-    results =
-      task.criteria
-      |> Enum.map(&%{text: &1.text, command: &1.command, checked: false, implicit: false})
-      |> Suite.append(task.project.path, detect: false)
-      |> Criteria.run(task.project.path)
+    results = Map.fetch!(summary, :mechanical)
+    reports = Map.get(summary, :reports, [])
 
     verdict =
       case Tracks.for_domain(task.project.domain) do
-        :software ->
-          Verifier.judge(results)
-
-        :generic ->
-          Verifier.judge_generic(results, Map.get(summary, :reports, []), task_text(task))
+        :software -> Verifier.judge(results, reports)
+        :generic -> Verifier.judge_generic(results, reports, task_text(task))
       end
 
     verifier_outcome(verdict, task)
@@ -1042,9 +1100,13 @@ defmodule Factory.Queue.Worker do
   # gate report and the commit report when there are any.
   defp cycle_report(role, summary, gate_report, commit_report, plan) do
     system =
-      "Role #{role}: loop ended with #{summary.outcome} after #{summary.turns} turn(s); " <>
-        "estimated spend US$ #{summary.spent_usd}. Model: #{plan.model}." <>
-        if(plan.note, do: " " <> plan.note, else: "")
+      if Map.get(summary, :no_session, false) do
+        "Role #{role}: decided by the mechanical pass, no model session."
+      else
+        "Role #{role}: loop ended with #{summary.outcome} after #{summary.turns} turn(s); " <>
+          "estimated spend US$ #{summary.spent_usd}. Model: #{plan.model}." <>
+          if(plan.note, do: " " <> plan.note, else: "")
+      end
 
     base =
       case ReportResult.format_reports(Map.get(summary, :reports, [])) do
