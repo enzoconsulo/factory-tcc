@@ -25,6 +25,9 @@ defmodule FactoryWeb.ConsoleLive do
 
   alias Factory.Agents.Supervisor, as: AgentSupervisor
   alias Factory.Events
+  alias Factory.Projects.Project
+  alias Factory.Publishing.Worktree
+  alias Factory.Queue.Workspace
   alias Factory.Quota
   alias Factory.Repo
   alias Factory.Tasks.Task
@@ -81,7 +84,20 @@ defmodule FactoryWeb.ConsoleLive do
 
   defp refresh_in_flight(socket) do
     in_flight = AgentSupervisor.list() |> Enum.map(&with_task/1)
-    assign(socket, in_flight: in_flight)
+    socket |> assign(in_flight: in_flight) |> refresh_worktrees(in_flight)
+  end
+
+  # `nil` in `:shared` (there are no worktrees to show); otherwise one row per task with a live
+  # worktree, in every project, refreshed on the same ticks and transitions as the in-flight list.
+  defp refresh_worktrees(socket, in_flight) do
+    worktrees =
+      if Worktree.isolation() == :worktree do
+        for project <- Repo.all(from(p in Project, order_by: p.name)),
+            item <- Workspace.live(project, in_flight),
+            do: Map.put(item, :project, project.name)
+      end
+
+    assign(socket, worktrees: worktrees)
   end
 
   defp with_task(%{task_id: task_id} = agent) do
@@ -235,6 +251,26 @@ defmodule FactoryWeb.ConsoleLive do
                     {if agent.task, do: agent.task.title, else: "unknown task"} · {agent.role}
                   </div>
                 </button>
+              </li>
+            </ul>
+          </div>
+
+          <div
+            :if={@worktrees != nil}
+            id="worktrees"
+            class="rounded-lg border border-base-300 bg-base-100 p-4 lg:col-span-3"
+          >
+            <h3 class="mb-3 text-sm font-semibold uppercase tracking-wide">Live worktrees</h3>
+            <p :if={@worktrees == []} id="worktrees-empty" class="text-xs text-base-content/50">
+              No task has a worktree right now.
+            </p>
+            <ul class="flex flex-col gap-1">
+              <li
+                :for={item <- @worktrees}
+                id={"worktree-#{item.code}"}
+                class="font-mono text-xs"
+              >
+                {item.project} · {item.code} · {item.branch} · {item.role || "idle"}
               </li>
             </ul>
           </div>

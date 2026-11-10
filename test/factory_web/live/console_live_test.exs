@@ -214,4 +214,65 @@ defmodule FactoryWeb.ConsoleLiveTest do
       send(pid, :finish_normally)
     end
   end
+
+  describe "live worktrees" do
+    alias Factory.Publishing.Worktree
+    alias Factory.Tools.Command
+
+    setup do
+      before = Application.get_env(:factory, :isolation)
+      on_exit(fn -> Application.put_env(:factory, :isolation, before || :shared) end)
+
+      base = Path.join(System.tmp_dir!(), "console-wt-#{System.unique_integer([:positive])}")
+      root = Path.join(base, "repo")
+      File.mkdir_p!(root)
+      on_exit(fn -> File.rm_rf(base) end)
+
+      for args <- [
+            ["init", "-b", "main"],
+            ["config", "user.email", "t@t.local"],
+            ["config", "user.name", "T"],
+            ["commit", "--allow-empty", "-m", "initial"]
+          ] do
+        {:ok, %{code: 0}} = Command.run(root, "git", args)
+      end
+
+      project =
+        %Project{}
+        |> Project.changeset(%{name: "WT #{System.unique_integer([:positive])}", path: root})
+        |> Repo.insert!()
+
+      %{project: project, root: root, base: base}
+    end
+
+    test "lists the tasks with a live worktree, with branch and role in flight",
+         %{conn: conn, project: project, root: root, base: base} do
+      Application.put_env(:factory, :isolation, :worktree)
+      task = task_fixture(project, %{code: "T-900"})
+      {:ok, _tree} = Worktree.ensure(root, project.id, "T-900", base: Path.join(base, "wt"))
+      {:ok, pid} = AgentSupervisor.start_agent(task.id, :builder, wait_for_order())
+
+      {:ok, view, _html} = live(conn, ~p"/console")
+      send(view.pid, :refresh_in_flight)
+
+      assert has_element?(view, "#worktrees")
+      assert has_element?(view, "#worktree-T-900", "task/T-900")
+      assert has_element?(view, "#worktree-T-900", "builder")
+      refute has_element?(view, "#worktrees-empty")
+
+      send(pid, :finish_normally)
+    end
+
+    test "worktree mode without any: the empty state; shared mode: no block at all",
+         %{conn: conn} do
+      Application.put_env(:factory, :isolation, :worktree)
+      {:ok, view, _html} = live(conn, ~p"/console")
+      assert has_element?(view, "#worktrees-empty")
+
+      Application.put_env(:factory, :isolation, :shared)
+      {:ok, view, _html} = live(conn, ~p"/console")
+      refute has_element?(view, "#worktrees")
+      refute has_element?(view, "#worktrees-empty")
+    end
+  end
 end
