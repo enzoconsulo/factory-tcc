@@ -106,11 +106,20 @@ defmodule Factory.Gates.Verifier do
   def judge(results, reports \\ []) do
     reason =
       cond do
-        Criteria.refused(results) != [] -> :criterion_unrunnable
-        Criteria.failed?(results) -> :criterion_failed
-        any_failed_by_agent?(results, labels_from_agent(reports)) -> :criterion_failed
-        Criteria.inconclusive(results) != [] -> :no_proof
-        true -> :approved
+        Criteria.refused(results) != [] ->
+          :criterion_unrunnable
+
+        Criteria.failed?(results) ->
+          :criterion_failed
+
+        any_failed_by_agent?(results, labels_from_agent(reports, results)) ->
+          :criterion_failed
+
+        Criteria.inconclusive(results) != [] ->
+          :no_proof
+
+        true ->
+          :approved
       end
 
     %{
@@ -190,7 +199,7 @@ defmodule Factory.Gates.Verifier do
   """
   @spec judge_generic([Criteria.result()], [map()], String.t()) :: verdict()
   def judge_generic(mechanical_results, reports, task_text) do
-    labels = labels_from_agent(reports)
+    labels = labels_from_agent(reports, mechanical_results)
 
     cond do
       Criteria.refused(mechanical_results) != [] ->
@@ -249,11 +258,66 @@ defmodule Factory.Gates.Verifier do
     end)
   end
 
-  # One `levels` item per criterion `text` — the same text the task declares.
-  defp labels_from_agent(reports) do
-    reports
-    |> Enum.flat_map(&Map.get(&1, :levels, []))
-    |> Map.new(&{Map.get(&1, "criterion"), &1})
+  # Which `levels` item belongs to which command-less criterion, keyed by the criterion's own
+  # `text` (what every later lookup uses). The checker echoes the text from memory, so an exact
+  # match is only the first try:
+  #
+  # 1. exact text;
+  # 2. normalized text (lowercase, collapsed spaces, no quotes, no final punctuation);
+  # 3. by order, ONLY when the items nobody claimed are exactly as many as the criteria still
+  #    unlabelled — then the pairing is unambiguous. Otherwise the criterion stays without a
+  #    label (`:missing_label`): a guess here could approve a criterion nobody checked.
+  defp labels_from_agent(reports, results) do
+    items = Enum.flat_map(reports, &Map.get(&1, :levels, []))
+    texts = results |> Enum.reject(& &1.command) |> Enum.map(& &1.text) |> Enum.uniq()
+
+    exact =
+      for text <- texts, item <- [find_item(items, text, & &1)], item, into: %{}, do: {text, item}
+
+    by_name =
+      Enum.reduce(texts -- Map.keys(exact), exact, fn text, found ->
+        case find_item(items -- Map.values(found), text, &normalize/1) do
+          nil -> found
+          item -> Map.put(found, text, item)
+        end
+      end)
+
+    pair_by_order(by_name, texts, items, results)
+  end
+
+  defp find_item(items, text, normalizer) do
+    wanted = normalizer.(text)
+    Enum.find(items, &(normalizer.(Map.get(&1, "criterion")) == wanted))
+  end
+
+  defp pair_by_order(found, texts, items, results) do
+    unlabelled = texts -- Map.keys(found)
+    claimed_elsewhere = results |> Enum.map(&normalize(&1.text)) |> MapSet.new()
+
+    unowned =
+      Enum.reject(items, fn item ->
+        item in Map.values(found) or normalize(Map.get(item, "criterion")) in claimed_elsewhere
+      end)
+
+    if unlabelled != [] and length(unowned) == length(unlabelled) do
+      unlabelled |> Enum.zip(unowned) |> Enum.into(found)
+    else
+      found
+    end
+  end
+
+  @quotes ~r/["'\x{2018}\x{2019}\x{201C}\x{201D}]/u
+
+  defp normalize(nil), do: nil
+
+  defp normalize(text) do
+    text
+    |> to_string()
+    |> String.downcase()
+    |> String.replace(@quotes, "")
+    |> String.replace(~r/\s+/u, " ")
+    |> String.trim()
+    |> String.replace(~r/[.!?;:,\s]+$/u, "")
   end
 
   defp evaluation_level(%{command: command}, _labels) when is_binary(command), do: :executed
