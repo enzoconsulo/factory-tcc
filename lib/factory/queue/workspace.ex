@@ -104,8 +104,6 @@ defmodule Factory.Queue.Workspace do
   defp start_on_main(:builder, root, id, code, wt_opts) do
     case Worktree.rebase(root, id, code, wt_opts) do
       {:ok, _} -> :ok
-      # Loose work of an interrupted turn: it is not thrown away, and not rebased under it.
-      {:error, :dirty} -> :ok
       {:error, {:conflict, _files}} -> restart(root, id, code, wt_opts)
       {:error, _} = error -> error
     end

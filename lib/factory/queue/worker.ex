@@ -445,10 +445,6 @@ defmodule Factory.Queue.Worker do
                "conflict with the main in: " <> Enum.join(files, ", ")
              )}
 
-          {:error, :dirty} ->
-            {:conflict,
-             integration_failure(main_root, "the task worktree has uncommitted changes")}
-
           {:error, reason} ->
             Logger.warning(
               "queue: task #{task.id} - the rebase on the main failed: #{inspect(reason)}"

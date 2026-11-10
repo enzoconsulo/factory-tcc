@@ -102,10 +102,85 @@ defmodule Factory.Publishing.WorktreeTest do
     assert File.exists?(Path.join(path, "other.txt"))
   end
 
-  test "rebase/4 refuses a dirty worktree", %{root: root, opts: opts} do
+  # A test run leaves an untracked cache and rewrites a tracked lockfile.
+  defp with_lockfile(root, opts) do
+    write(root, "package-lock.json", "base\n")
+    commit(root, "lock")
     {:ok, path} = Worktree.ensure(root, 1, "T-001", opts)
-    write(path, "loose.txt", "x")
-    assert {:error, :dirty} = Worktree.rebase(root, 1, "T-001", opts)
+    write(path, "mine.txt", "m")
+    commit(path, "mine")
+    write(path, "package-lock.json", "rewritten by the test run\n")
+    write(path, ".cache/x.bin", "cache")
+    path
+  end
+
+  test "rebase/4 with the main stopped ignores by-products of a test run",
+       %{root: root, opts: opts} do
+    path = with_lockfile(root, opts)
+
+    assert {:ok, %{moved?: false}} = Worktree.rebase(root, 1, "T-001", opts)
+    assert slurp(path, "package-lock.json") == "rewritten by the test run\n"
+  end
+
+  test "rebase/4 with the main ahead rebases and keeps the by-products",
+       %{root: root, opts: opts} do
+    path = with_lockfile(root, opts)
+    write(root, "other.txt", "o")
+    commit(root, "other")
+
+    assert {:ok, %{moved?: true}} = Worktree.rebase(root, 1, "T-001", opts)
+    assert File.exists?(Path.join(path, "other.txt"))
+    assert slurp(path, "package-lock.json") == "rewritten by the test run\n"
+    assert File.exists?(Path.join(path, ".cache/x.bin"))
+    assert git!(root, ["stash", "list"]) == ""
+    assert git!(path, ["stash", "list"]) == ""
+  end
+
+  test "rebase/4 whose stash cannot be reapplied reports the conflict and restores the tree",
+       %{root: root, opts: opts} do
+    path = with_lockfile(root, opts)
+    write(path, "a.txt", "dirty edit\n")
+    write(root, "a.txt", "main edit\n")
+    commit(root, "main edits a")
+    before = git!(path, ["rev-parse", "HEAD"])
+
+    assert {:error, {:conflict, ["a.txt"]}} = Worktree.rebase(root, 1, "T-001", opts)
+    assert git!(path, ["rev-parse", "HEAD"]) == before
+    assert slurp(path, "a.txt") == "dirty edit\n"
+    assert slurp(path, "package-lock.json") == "rewritten by the test run\n"
+    assert git!(path, ["stash", "list"]) == ""
+    git_dir = Path.expand(git!(path, ["rev-parse", "--git-dir"]), path)
+    refute File.exists?(Path.join(git_dir, "rebase-merge"))
+  end
+
+  test "fast_forward/2 sets aside a by-product the main tree shares with the task",
+       %{root: root, opts: opts} do
+    write(root, "package-lock.json", "base\n")
+    commit(root, "lock")
+    {:ok, path} = Worktree.ensure(root, 1, "T-001", opts)
+    write(path, "package-lock.json", "task\n")
+    hash = commit(path, "task lock")
+    write(root, "package-lock.json", "by-product of the phase marker\n")
+
+    assert {:ok, ^hash} = Worktree.fast_forward(root, "T-001")
+    assert slurp(root, "package-lock.json") == "task\n"
+    assert git!(root, ["stash", "list"]) =~ "factory: main-tree by-products"
+    assert git!(root, ["stash", "show", "-p", "stash@{0}"]) =~ "by-product of the phase marker"
+  end
+
+  test "fast_forward/2 does not stash _management", %{root: root, opts: opts} do
+    write(root, "_management/plan.md", "v1\n")
+    write(root, "package-lock.json", "base\n")
+    commit(root, "lock")
+    {:ok, path} = Worktree.ensure(root, 1, "T-001", opts)
+    write(path, "package-lock.json", "task\n")
+    hash = commit(path, "task lock")
+    write(root, "package-lock.json", "by-product\n")
+    write(root, "_management/plan.md", "v2 loose\n")
+
+    assert {:ok, ^hash} = Worktree.fast_forward(root, "T-001")
+    assert slurp(root, "_management/plan.md") == "v2 loose\n"
+    refute git!(root, ["stash", "show", "-p", "stash@{0}"]) =~ "_management"
   end
 
   test "a conflict in a regular file aborts the rebase and leaves the branch as it was",
