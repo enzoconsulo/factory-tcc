@@ -555,9 +555,10 @@ defmodule Factory.Autopilot.Server do
   # lock is holding the next builder. With nothing in flight, retry soon (not a round); with
   # something in flight, the stop event of one of them re-evaluates.
   defp no_work(state) do
-    if MapSet.size(state.in_flight) == 0 do
-      Process.send_after(self(), :retry, state.retry_ms)
-    end
+    _ =
+      if MapSet.size(state.in_flight) == 0 do
+        Process.send_after(self(), :retry, state.retry_ms)
+      end
 
     persist(state)
   end

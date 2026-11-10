@@ -1075,7 +1075,7 @@ defmodule Factory.Queue.Worker do
       {:wall, wait_seconds(:environment)}
     else
       forget_environment_walls(task.id, role)
-      block(task, motive)
+      _ = block(task, motive)
       emit_stop(task, summary.outcome, summary)
       :ok
     end
@@ -1105,7 +1105,7 @@ defmodule Factory.Queue.Worker do
       {:wall, wait_seconds(:no_report)}
     else
       forget_reviewer_walls(task.id, role)
-      block(task, motive)
+      _ = block(task, motive)
       emit_stop(task, summary.outcome, summary)
       :ok
     end
