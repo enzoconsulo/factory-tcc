@@ -64,10 +64,13 @@ defmodule Factory.Autopilot.Server do
   ## A free slot is refilled on the event that freed it (FAB-704.4)
 
   The server also listens to `[:factory, :task, :transition]` (it carries the `project_id`). A
-  transition of a task of this project, with the autopilot enabled and not sleeping, schedules
-  ONE `:refill` (a flag keeps a burst of promotions to a single `build_round/2`), and `:refill`
-  runs the same `evaluate_and_act/1`. The 5 s `:retry` stays only as the safety net for an empty
-  in-flight set.
+  transition `-> :ready` of a task of this project, with the autopilot enabled and not sleeping,
+  schedules ONE `:refill` (a flag keeps a burst of promotions to a single `build_round/2`), and
+  `:refill` runs the same `evaluate_and_act/1`. The reviewer's `done` promotes the dependents
+  AFTER its own transition: reacting to `-> :done` would decide while the dependent is still
+  `backlog`, see no work and stop with `:no_ready_task` (measured on the bench's chain), so the
+  event that matters is the promotion itself. The 5 s `:retry` stays only as the safety net for
+  an empty in-flight set.
 
   ## Waking up after a quota hit, without a hot loop
 
@@ -484,10 +487,11 @@ defmodule Factory.Autopilot.Server do
     {:noreply, track_replanning(state, task_id, phase)}
   end
 
-  # A transition of a task of this project may have freed or created a slot (a reviewer's `done`
-  # promotes dependents): re-decide, once per burst. See "A free slot is refilled".
+  # A task of this project became `ready` (a reviewer's `done` promoted a dependent): there is
+  # something to dispatch, re-decide once per burst. See "A free slot is refilled".
   def handle_info(
-        {:factory, [:factory, :task, :transition], _measurements, %{project_id: project_id}},
+        {:factory, [:factory, :task, :transition], _measurements,
+         %{project_id: project_id, to: :ready}},
         %{project_id: project_id, enabled?: true, sleeping_until: nil, refill_pending?: false} =
           state
       ) do

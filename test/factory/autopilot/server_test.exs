@@ -716,6 +716,18 @@ defmodule Factory.Autopilot.ServerTest do
       refute_receive :built, 100
     end
 
+    test "a task becoming done does not re-decide: its dependents are not promoted yet", %{
+      project: project,
+      directory: directory
+    } do
+      _pid = with_one_in_flight!(project, directory)
+      task = task!(project, %{status: :in_review})
+
+      assert {:ok, _} = Transition.apply(task, :done)
+
+      refute_receive :built, 150
+    end
+
     test "a sleeping or disabled autopilot ignores the transition", %{
       project: project,
       directory: directory
