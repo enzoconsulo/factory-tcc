@@ -8,6 +8,7 @@ defmodule Factory.Tools.CommandTest do
 
   alias Factory.Tools.Command
   alias Factory.Tools.ProcessTree
+  alias Factory.Tools.Refusal
 
   @moduletag :capture_log
 
@@ -539,7 +540,7 @@ exit /b 4
     end
 
     test "the refusal has a sentence" do
-      text = Factory.Tools.Refusal.message({:shell_metacharacters, "|"}, nil)
+      text = Refusal.message({:shell_metacharacters, "|"}, nil)
 
       assert text =~ "runs through cmd on Windows"
       assert text =~ "got |"

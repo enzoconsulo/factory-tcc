@@ -2,10 +2,11 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
   use ExUnit.Case, async: true
 
   alias Factory.Agents.Loop
+  alias Factory.Agents.Tools, as: AgentTools
   alias Factory.Provider.ClaudeCLI
   alias Factory.Provider.ClaudeCLI.ToolServer
   alias Factory.Provider.Request
-  alias Factory.Provider.Response
+  alias Factory.Agents.Tools, as: AgentTools
   alias Factory.Tools.CatalogEntry
   alias Factory.Tools.Confinement
   alias Factory.Tools.Files
@@ -400,7 +401,7 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
         shim = root |> Path.join("shim-a7b.cmd") |> String.replace("\\", "/")
         File.write!(shim, "@echo off\r\necho ran > ran.txt\r\n")
         {:ok, collector} = Agent.start_link(fn -> [] end)
-        {:ok, tools} = Factory.Agents.Tools.build("builder", root, [], collector)
+        {:ok, tools} = AgentTools.build("builder", root, [], collector)
 
         {:ok, session} =
           ToolServer.open(root: root, tools: tools, run_prefixes: [shim], max_actions: 2)
