@@ -971,9 +971,14 @@ defmodule Factory.Queue.Worker do
     project_id = hd(members).task.project_id
     wt_opts = Workspace.worktree_opts(opts)
 
-    case Integration.start(opts[:main_root], project_id, wt_opts) do
+    guard = fn work -> Workspace.exclusively(project_id, opts, work) end
+
+    case Integration.start(opts[:main_root], project_id, wt_opts, guard) do
       {:ok, bench, head} ->
         chain_lot(members, %{bench: bench, head: head}, opts)
+
+      {:wait, :gate_busy, seconds} ->
+        lot_wall(seconds, opts)
 
       {:error, reason} ->
         lot_git_failure("the integration bench could not be prepared: " <> inspect(reason), opts)

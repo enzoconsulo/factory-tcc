@@ -63,6 +63,7 @@ defmodule Factory.Bench.ThroughputTest do
     :worktree_min_free_mb,
     :provider,
     :max_builders,
+    :verify_batch,
     :bench_config
   ]
 
@@ -286,6 +287,7 @@ defmodule Factory.Bench.ThroughputTest do
     Application.put_env(:factory, :worktree_min_free_mb, 1)
     Application.put_env(:factory, :provider, BenchProvider)
     Application.put_env(:factory, :max_builders, k)
+    Application.put_env(:factory, :verify_batch, batch_size())
 
     Application.put_env(:factory, :bench_config, %{
       latency: %{"builder" => ms.(@builder_ms), "reviewer" => ms.(@reviewer_ms)},
@@ -452,6 +454,10 @@ defmodule Factory.Bench.ThroughputTest do
   defp keep_ready(acc, _to, _time, _t0), do: acc
 
   defp mean(values), do: Float.round(Enum.sum(values) / length(values), 1)
+
+  # The size of the verification lot the scenarios run with (`FACTORY_BENCH_BATCH=1` measures the
+  # plain path: one battery per task).
+  defp batch_size, do: String.to_integer(System.get_env("FACTORY_BENCH_BATCH") || "8")
 
   defp batteries(counter) do
     case File.read(counter) do

@@ -89,12 +89,18 @@ defmodule Factory.Queue.Integration do
   creation), abandons any rebase a dead process left, then `checkout -f --detach` the main's head
   and `clean -fd` (ignored files stay). Returns `{:ok, bench, head}`, `head` being the main's
   commit the lot is built on.
+
+  `guard` wraps the creation of the worktree (a function that receives the work as a function):
+  the worker passes the project gate, so that a sweep, which sets aside any directory git does
+  not know yet, never meets the half-made bench. Whatever it returns instead of the work's
+  result (a busy gate) is returned as it is.
   """
-  @spec start(Path.t(), term(), keyword()) :: {:ok, Path.t(), String.t()} | {:error, term()}
-  def start(root, project_id, wt_opts) do
+  @spec start(Path.t(), term(), keyword(), (function() -> term())) ::
+          {:ok, Path.t(), String.t()} | {:error, term()} | term()
+  def start(root, project_id, wt_opts, guard \\ fn work -> work.() end) do
     with {:ok, head} <- git(root, ["rev-parse", "HEAD"]),
          {:ok, bench, outcome} <-
-           Worktree.ensure_detached(root, project_id, @bench, head, wt_opts) do
+           guard.(fn -> Worktree.ensure_detached(root, project_id, @bench, head, wt_opts) end) do
       if outcome == :created, do: Workspace.run_setup(root, bench, @bench)
       _ = git(bench, ["rebase", "--abort"])
       _ = Worktree.clear_stale_lock(bench, wt_opts)
