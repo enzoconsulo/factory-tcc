@@ -444,6 +444,10 @@ defmodule Factory.Queue.Worker do
 
           :ok
 
+        {:retried, note, mechanical, _} ->
+          opts = Keyword.put(opts, :commit_retry_note, note)
+          dispatch_and_judge(task, role, plan, mechanical, opts, started_at)
+
         mechanical ->
           dispatch_and_judge(task, role, plan, mechanical, opts, started_at)
       end
@@ -485,7 +489,7 @@ defmodule Factory.Queue.Worker do
   # criterion (the others would run on an old base), git failing is a wall.
   defp mechanical_pass(task, :verifier, opts) do
     case rebase_on_main(task, opts) do
-      :ok -> run_criteria(task)
+      :ok -> verify_committed(task, opts)
       {:conflict, result} -> [result]
       {:wall, seconds} -> {:wall, seconds}
       {:halt, motive} -> {:halt, motive}
@@ -493,6 +497,80 @@ defmodule Factory.Queue.Worker do
   end
 
   defp mechanical_pass(_task, _role, _opts), do: nil
+
+  # In `:worktree` mode the verifier proves, and integrates, only what is COMMITTED on the task's
+  # branch. Work still loose in the areas means the builder's commit was refused by git (a hook,
+  # a lock): the system repeats it. A lock is a wall (counted); any other refusal is ONE failed
+  # implicit criterion carrying git's output, so the builder learns what to fix. `:shared` has no
+  # `:main_root` and skips this.
+  defp verify_committed(task, opts) do
+    with true <- Keyword.has_key?(opts, :main_root),
+         {:ok, [_ | _]} <-
+           Git.uncommitted(task.project.path, Enum.map(task.areas, & &1.path)) do
+      retry_commit(task, opts)
+    else
+      _ -> run_criteria(task)
+    end
+  end
+
+  defp retry_commit(task, opts) do
+    case git_commit(task, opts) do
+      {:ok, _output} ->
+        retried_note(task, opts)
+
+      {:error, {:git_failed, %{stdout: output}}} = error ->
+        cond do
+          String.contains?(output, "nothing to commit") -> run_criteria(task)
+          git_lock?(output) -> commit_wall(task, error)
+          true -> [undelivered(output)]
+        end
+
+      {:error, reason} ->
+        [undelivered(inspect(reason))]
+    end
+  rescue
+    error -> [undelivered(Exception.message(error))]
+  end
+
+  defp retried_note(task, opts) do
+    note =
+      case Git.hash(task.project.path) do
+        {:ok, hash} -> "Commit retried by the verifier: `#{hash}`"
+        {:error, _} -> "Commit retried by the verifier."
+      end
+
+    {:retried, note, run_criteria(task), opts}
+  end
+
+  defp commit_wall(task, {:error, {:git_failed, %{stdout: output}}}) do
+    Logger.warning("queue: task #{task.id} - the verifier's commit hit a git lock: " <> output)
+
+    integration_wall(
+      task,
+      :verifier,
+      @integration_wall_seconds,
+      "the commit of the work was blocked by a git lock: " <> output
+    )
+  end
+
+  defp git_lock?(output) do
+    Regex.match?(~r/index\.lock|cannot lock ref|another git process/i, output)
+  end
+
+  defp undelivered(output) do
+    %{
+      text: "the work is committed on the task's branch",
+      command: "git commit",
+      state: :failed,
+      refusal: nil,
+      class: :delivery,
+      rerun: false,
+      implicit: true,
+      output: output,
+      exit_status: 1,
+      mirror: false
+    }
+  end
 
   defp run_criteria(task) do
     task.criteria
@@ -1074,7 +1152,8 @@ defmodule Factory.Queue.Worker do
       {to, gate_reason, gate_report} ->
         case integrate_if_approved(task, role, to, opts) do
           {:ok, note} ->
-            verdict = {to, gate_reason, join_reports(gate_report, note), false}
+            report = join_reports(join_reports(gate_report, opts[:commit_retry_note]), note)
+            verdict = {to, gate_reason, report, false}
             finish_settled(task, role, summary, plan, started_at, verdict, opts)
 
           {:wall, seconds} ->
@@ -1872,11 +1951,7 @@ defmodule Factory.Queue.Worker do
   # unavailable, not the task's work that failed. The `rescue` covers `Command.run/4` raising
   # when the working directory does not exist.
   defp commit_areas(task, opts) do
-    message = Git.message(task.code, task.title)
-
-    case Git.commit(task.project.path, commit_paths(task), message,
-           tolerate: tolerated(task, opts)
-         ) do
+    case git_commit(task, opts) do
       {:ok, _output} ->
         commit_text(task)
 
@@ -1910,6 +1985,12 @@ defmodule Factory.Queue.Worker do
       )
 
       nil
+  end
+
+  defp git_commit(task, opts) do
+    Git.commit(task.project.path, commit_paths(task), Git.message(task.code, task.title),
+      tolerate: tolerated(task, opts)
+    )
   end
 
   defp commit_for(:builder, task, opts) do

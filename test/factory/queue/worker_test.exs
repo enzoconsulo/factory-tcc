@@ -3461,6 +3461,137 @@ defmodule Factory.Queue.WorkerTest do
       assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
     end
 
+    # A `pre-commit` hook in the shared hooks directory (every worktree runs it, as husky's would).
+    defp install_hook!(root, body) do
+      hook = Path.join(root, ".git/hooks/pre-commit")
+
+      File.write!(
+        hook,
+        "#!/bin/sh
+" <> body
+      )
+
+      hook
+    end
+
+    defp build_with_write(task, path) do
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(
+              blocks: [
+                %{
+                  type: :tool_use,
+                  id: "1",
+                  name: "write",
+                  arguments: %{"path" => path, "content" => "built"}
+                }
+              ],
+              stop_reason: :tool_use
+            ),
+            Fake.response()
+          ]
+        )
+
+      Application.put_env(:factory, :test_needle, needle)
+      task
+    end
+
+    test "a builder commit that git refused is retried by the verifier, which then integrates it",
+         %{root: root, project: project, opts: opts, base: base} do
+      signal = Path.join(System.tmp_dir!(), "hook-signal-#{System.unique_integer([:positive])}")
+      File.write!(signal, "")
+      on_exit(fn -> File.rm(signal) end)
+      install_hook!(root, "if [ -f \"#{signal}\" ]; then rm \"#{signal}\"; exit 1; fi
+exit 0
+")
+
+      task =
+        wt_task!(
+          project,
+          %{status: :ready, code: "T-530", title: "add a"},
+          "lib/a.ex",
+          "ls lib/a.ex"
+        )
+
+      build_with_write(task, "lib/a.ex")
+      assert :ok = Worker.execute(task.id, :builder, opts)
+
+      tree = Worktree.path(project.id, "T-530", base: base)
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+      assert File.exists?(Path.join(tree, "lib/a.ex"))
+      refute File.exists?(signal)
+      refute "T-530: add a" in commit_subjects(root, "task/T-530")
+
+      attempts = Repo.get!(TaskSchema, task.id).attempts
+      quiet_verifier()
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+
+      done = Repo.get!(TaskSchema, task.id)
+      assert done.status == :in_review
+      assert done.attempts == attempts
+      assert "T-530: add a" in commit_subjects(root, "HEAD")
+
+      assert [cycle] =
+               Repo.all(from(c in Cycle, where: c.task_id == ^task.id and c.role == "verifier"))
+
+      assert cycle.report =~ "Commit retried by the verifier"
+    end
+
+    test "a commit git keeps refusing is a failed criterion with git's output, never an integration",
+         %{root: root, project: project, opts: opts} do
+      install_hook!(root, "echo 'lint: x'
+exit 1
+")
+
+      task =
+        wt_task!(
+          project,
+          %{status: :ready, code: "T-531", title: "add a"},
+          "lib/a.ex",
+          "ls lib/a.ex"
+        )
+
+      build_with_write(task, "lib/a.ex")
+      assert :ok = Worker.execute(task.id, :builder, opts)
+      before = main_head(root)
+
+      quiet_verifier()
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+      assert main_head(root) == before
+
+      assert %Cycle{report: report} =
+               Repo.one!(from(c in Cycle, where: c.task_id == ^task.id and c.role == "verifier"))
+
+      assert report =~ "lint: x"
+      assert report =~ "the work is committed on the task's branch"
+      refute report =~ "Integrated into"
+    end
+
+    test "a lock in the tree while the verifier retries the commit is a wall, not a rejection",
+         %{project: project, opts: opts} do
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-532", title: "add a"},
+          "lib/a.ex",
+          "ls lib/a.ex"
+        )
+
+      {:ok, %{root: tree}} = Workspace.for_task(%{task | project: project}, :builder, opts)
+      write(tree, "lib/a.ex", "loose")
+      plant_lock!(tree)
+
+      assert {:wall, _seconds} = Worker.execute(task.id, :verifier, opts)
+
+      after_wall = Repo.get!(TaskSchema, task.id)
+      assert after_wall.status == :in_testing
+      assert after_wall.attempts == 0
+      assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
+    end
+
     test "the sixth git failure in a row blocks the task with git's reason; a good run zeroes the count",
          %{root: root, project: project, opts: opts} do
       task =
