@@ -11,6 +11,7 @@ defmodule Factory.Conception.Phases.Worker do
   use Oban.Worker, queue: :planning, max_attempts: 3
 
   alias Factory.Conception.Phases
+  alias Factory.Planner
   alias Factory.Projects.Phase
   alias Factory.Projects.Project
   alias Factory.Repo
@@ -62,6 +63,12 @@ defmodule Factory.Conception.Phases.Worker do
 
   defp result({:error, reason}) when reason in [:already_planned, :scope_review_pending], do: :ok
   defp result({:error, {:dependency_not_done, _id}}), do: :ok
-  defp result({:error, reason}), do: {:error, reason}
+  # A plan the validation refused (after its one chance to be fixed) is refused again by a cold
+  # rerun: cancel instead of letting Oban run the planner from scratch two more times. A
+  # transient failure (provider, quota, database) stays an `:error` and is retried.
+  defp result({:error, reason}) do
+    if Planner.refusal?(reason), do: {:cancel, reason}, else: {:error, reason}
+  end
+
   defp result(_ok), do: :ok
 end

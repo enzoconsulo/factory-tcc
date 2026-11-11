@@ -494,4 +494,62 @@ defmodule Factory.Conception.PhasesTest do
       assert_enqueued(worker: Worker, args: %{project_id: project.id, reassess: "P1"})
     end
   end
+
+  describe "a refused plan is not rerun cold (FAB-407.12)" do
+    defmodule CyclePlanProvider do
+      @moduledoc false
+      def chat(_request, _opts) do
+        tasks =
+          for id <- 1..8 do
+            %{
+              "id" => id,
+              "title" => "task #{id}",
+              "goal" => "part #{id}",
+              "context" => "c",
+              "areas" => ["lib/x_#{id}.ex"],
+              "criteria" => [%{"text" => "ok", "command" => "mix test test/x_#{id}_test.exs"}],
+              "dependencies" => if(id == 1, do: [2], else: if(id == 2, do: [1], else: []))
+            }
+          end
+
+        text = "```json
+#{Jason.encode!(%{"tasks" => tasks})}
+```"
+        {:ok, Fake.response(blocks: [%{type: :text, text: text}])}
+      end
+    end
+
+    defmodule DownProvider do
+      @moduledoc false
+      def chat(_request, _opts), do: {:error, :overloaded}
+    end
+
+    defp with_provider(module) do
+      original = Application.fetch_env(:factory, :provider)
+      Application.put_env(:factory, :provider, module)
+
+      on_exit(fn ->
+        case original do
+          {:ok, value} -> Application.put_env(:factory, :provider, value)
+          :error -> Application.delete_env(:factory, :provider)
+        end
+      end)
+    end
+
+    test "a plan the validation refuses cancels the job", %{project: project} do
+      approved = approve!(project)
+      with_provider(CyclePlanProvider)
+
+      assert {:cancel, {:dependency_cycle, [1, 2, 1]}} =
+               perform_job(Worker, %{project_id: approved.id, plan: "P1"})
+    end
+
+    test "a provider failure stays a retryable error", %{project: project} do
+      approved = approve!(project)
+      with_provider(DownProvider)
+
+      assert {:error, {:provider, :overloaded}} =
+               perform_job(Worker, %{project_id: approved.id, plan: "P1"})
+    end
+  end
 end
