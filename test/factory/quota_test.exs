@@ -213,7 +213,7 @@ defmodule Factory.QuotaTest do
       assert Quota.exponential_backoff(10, 1_000, 60_000) == 60_000
     end
 
-    test "an unreadable time schedules a backoff, and the next attempt doubles it" do
+    test "an unreadable time schedules a backoff; the same wall hit again does not double it" do
       name = unique_name()
 
       start_supervised!(
@@ -224,7 +224,20 @@ defmodule Factory.QuotaTest do
       assert %{next_attempt_at: 1_000} = Quota.state(name)
 
       :ok = Quota.hit(name, {:quota, "still not a time"})
-      assert %{next_attempt_at: 2_000} = Quota.state(name)
+      assert %{next_attempt_at: 1_000} = Quota.state(name)
+    end
+
+    test "three simultaneous hits without a time are one wall: one step of backoff, not three" do
+      name = unique_name()
+
+      start_supervised!(
+        {Quota, name: name, pause: fn -> :ok end, initial_backoff: 1_000, max_backoff: 60_000}
+      )
+
+      for _ <- 1..3, do: :ok = Quota.hit(name, {:quota, nil})
+
+      assert %{hit?: true, next_attempt_at: 1_000} = Quota.state(name)
+      assert :sys.get_state(Process.whereis(name)).attempt == 1
     end
   end
 

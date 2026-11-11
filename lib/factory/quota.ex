@@ -263,23 +263,18 @@ defmodule Factory.Quota do
   @impl GenServer
   def init(opts), do: {:ok, struct!(__MODULE__, opts)}
 
+  # One wall, one step of backoff: sessions that hit the same wall together (N in flight) must
+  # not walk the delay up to its cap. With the queues already paused and a retry timer armed, a
+  # hit without a readable time changes nothing.
   @impl GenServer
   def handle_call({:wall, signal}, _from, state) do
-    at = reopen_time(signal)
-    cancel_timer(state.timer)
+    case {reopen_time(signal), state} do
+      {nil, %{hit?: true, timer: timer}} when not is_nil(timer) ->
+        {:reply, :ok, state}
 
-    if not state.hit? do
-      state.pause.()
-      Events.quota_hit(%{reopens_at: at})
+      {at, _state} ->
+        {:reply, :ok, register_wall(state, at)}
     end
-
-    new_state =
-      case at do
-        nil -> schedule_backoff(state)
-        date -> schedule_at(state, date)
-      end
-
-    {:reply, :ok, %{new_state | hit?: true, reopens_at: at}}
   end
 
   @impl GenServer
@@ -303,6 +298,23 @@ defmodule Factory.Quota do
   def terminate(_reason, state) do
     cancel_timer(state.timer)
     :ok
+  end
+
+  defp register_wall(state, at) do
+    cancel_timer(state.timer)
+
+    if not state.hit? do
+      state.pause.()
+      Events.quota_hit(%{reopens_at: at})
+    end
+
+    new_state =
+      case at do
+        nil -> schedule_backoff(state)
+        date -> schedule_at(state, date)
+      end
+
+    %{new_state | hit?: true, reopens_at: at}
   end
 
   defp rearm_state(%__MODULE__{hit?: false} = state), do: state
