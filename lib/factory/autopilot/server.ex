@@ -51,6 +51,16 @@ defmodule Factory.Autopilot.Server do
   `total_spent` and persists, without touching `rounds_done` or re-deciding. Events of other
   projects, or of a task that no longer exists, add nothing (and do not enter `task_spend`).
 
+  ## The in-flight set does not depend on never losing an event (FAB-704.3)
+
+  A task leaves `in_flight` by its stop event, and some paths emit none (a job discarded, an
+  exception before the agent). While the set is not empty a `:reconcile` heartbeat (60 s) runs
+  `Worker.ensure_jobs/1` and takes out every task that is no longer `in_progress` through the
+  same path as a real end of round (`spent: 0`); a late event of it then only adds its spend.
+  A `{:wall, _}` stop event does NOT end the round: the job comes back, so the task stays in
+  the set, only its spend is added and the decision runs again (that is what sleeps on a quota
+  hit). Three consecutive `build_round/2` errors stop the autopilot with `:failure`.
+
   ## Waking up after a quota hit, without a hot loop
 
   While sleeping on a quota hit the autopilot wakes either on `[:factory, :quota, :rearm]`
@@ -91,6 +101,10 @@ defmodule Factory.Autopilot.Server do
   @waiting_states [:ready, :in_progress, :in_testing, :in_review]
   @mutex_wait_ms :timer.seconds(5)
   @unknown_time_wait_ms :timer.minutes(1)
+  # The heartbeat while something is in flight (see "The in-flight set" in the moduledoc).
+  @reconcile_ms :timer.seconds(60)
+  # Consecutive `build_round/2` errors that stop the autopilot with `:failure`.
+  @max_build_errors 3
   # Safety net against a hot loop between `reopens_at` and `Factory.Quota.margin/0`.
   @default_min_rewake :timer.seconds(30)
 
@@ -123,9 +137,12 @@ defmodule Factory.Autopilot.Server do
             in_flight: MapSet.new(),
             replanning: [],
             wall_attempts: 0,
-            # Test seams: the function that builds a round and the delay of the `:retry`.
+            build_errors: 0,
+            reconcile_timer: nil,
+            # Test seams: the function that builds a round and the delays of `:retry`/`:reconcile`.
             build_fun: &__MODULE__.build_round/2,
-            retry_ms: @mutex_wait_ms
+            retry_ms: @mutex_wait_ms,
+            reconcile_ms: @reconcile_ms
 
   ## Public API
 
@@ -285,7 +302,8 @@ defmodule Factory.Autopilot.Server do
         directory: directory,
         min_rewake_ms: min_rewake_ms,
         build_fun: Keyword.get(opts, :build_fun, &__MODULE__.build_round/2),
-        retry_ms: Keyword.get(opts, :retry_ms, @mutex_wait_ms)
+        retry_ms: Keyword.get(opts, :retry_ms, @mutex_wait_ms),
+        reconcile_ms: Keyword.get(opts, :reconcile_ms, @reconcile_ms)
       }
       |> load_persisted()
 
@@ -325,8 +343,40 @@ defmodule Factory.Autopilot.Server do
     if MapSet.size(still) == 0 do
       evaluate_and_act(%{state | in_flight: still})
     else
-      %{state | in_flight: still}
+      arm_reconcile(%{state | in_flight: still})
     end
+  end
+
+  # One heartbeat at a time, and only while something is in flight.
+  defp arm_reconcile(%{reconcile_timer: nil, in_flight: in_flight} = state) do
+    if MapSet.size(in_flight) == 0 do
+      state
+    else
+      %{state | reconcile_timer: Process.send_after(self(), :reconcile, state.reconcile_ms)}
+    end
+  end
+
+  defp arm_reconcile(state), do: state
+
+  # The heartbeat: restore missing jobs, then close the slot of every task that is no longer
+  # `in_progress` as an ordinary end of round.
+  defp reconcile(state) do
+    restore_jobs(state.project_id)
+    ids = MapSet.to_list(state.in_flight)
+
+    in_progress =
+      from(t in Task, where: t.id in ^ids and t.status == :in_progress, select: t.id)
+      |> Repo.all()
+      |> MapSet.new()
+
+    existing = from(t in Task, where: t.id in ^ids, select: t.id) |> Repo.all() |> MapSet.new()
+
+    ids
+    |> Enum.reject(&MapSet.member?(in_progress, &1))
+    |> Enum.sort()
+    |> Enum.reduce(state, fn id, acc ->
+      apply_round_finished(acc, %{task_id: id, finished?: MapSet.member?(existing, id), spent: 0})
+    end)
   end
 
   # In the future: only reschedule the `:wake_up` and keep `sleeping_until` (not a new wall
@@ -390,7 +440,13 @@ defmodule Factory.Autopilot.Server do
       MapSet.member?(state.in_flight, task_id) ->
         state = record_task_spend(state, task_id, metadata)
         result = Map.put(result_from_event(metadata), :task_id, task_id)
-        {:noreply, apply_round_finished(state, result)}
+
+        if result.wall? do
+          # The job comes back: the task stays in the set and no round is counted.
+          {:noreply, apply_wall(state, result)}
+        else
+          {:noreply, apply_round_finished(state, result)}
+        end
 
       state.enabled? and same_project_task?(state, task_id) ->
         state = record_task_spend(state, task_id, metadata)
@@ -425,6 +481,16 @@ defmodule Factory.Autopilot.Server do
     do: {:noreply, evaluate_and_act(%{state | sleeping_until: nil})}
 
   def handle_info(:retry, state), do: {:noreply, evaluate_and_act(state)}
+
+  def handle_info(:reconcile, state) do
+    state = %{state | reconcile_timer: nil}
+
+    if MapSet.size(state.in_flight) == 0 do
+      {:noreply, state}
+    else
+      {:noreply, state |> reconcile() |> arm_reconcile()}
+    end
+  end
 
   # A project that has not spent through the autopilot yet starts from what planning cost: that
   # run emits no dispatch event, so the cap would otherwise ignore it. Assigned, not added, so
@@ -493,6 +559,12 @@ defmodule Factory.Autopilot.Server do
       %Task{project_id: project_id} -> project_id == state.project_id
       nil -> false
     end
+  end
+
+  # A wall is not the end of the round: only the spend counts, and the decision runs again.
+  defp apply_wall(state, result) do
+    %{state | total_spent: state.total_spent + Map.get(result, :spent, 0)}
+    |> evaluate_and_act(result)
   end
 
   defp apply_round_finished(state, result) do
@@ -569,19 +641,34 @@ defmodule Factory.Autopilot.Server do
       {:ok, tasks} ->
         ids = Enum.map(tasks, & &1.id)
 
-        persist(%{
-          state
-          | in_flight: MapSet.union(state.in_flight, MapSet.new(ids)),
-            sleeping_until: nil
-        })
+        persist(
+          arm_reconcile(%{
+            state
+            | in_flight: MapSet.union(state.in_flight, MapSet.new(ids)),
+              sleeping_until: nil,
+              build_errors: 0
+          })
+        )
 
       :no_work ->
-        no_work(state)
+        no_work(%{state | build_errors: 0})
 
       {:error, reason} ->
-        # Not "stay enabled and frozen": treat as no work now and try again.
-        Logger.warning("autopilot: build_round failed, will retry: #{inspect(reason)}")
-        no_work(state)
+        build_failed(state, reason)
+    end
+  end
+
+  # Not "stay enabled and frozen": retry as if there were no work, up to a limit of consecutive
+  # errors, then stop with `:failure` (brake 6 of `Decision`).
+  defp build_failed(state, reason) do
+    errors = state.build_errors + 1
+
+    if errors >= @max_build_errors do
+      Logger.error("autopilot: build_round failed #{errors} times in a row: #{inspect(reason)}")
+      stop(%{state | build_errors: 0}, :failure, "build_round: " <> inspect(reason))
+    else
+      Logger.warning("autopilot: build_round failed, will retry: #{inspect(reason)}")
+      no_work(%{state | build_errors: errors})
     end
   end
 

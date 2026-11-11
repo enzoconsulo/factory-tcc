@@ -642,6 +642,129 @@ defmodule Factory.Autopilot.ServerTest do
     end
   end
 
+  describe "the in-flight set does not depend on never losing an event (FAB-704.3)" do
+    test "a heartbeat takes out a task that left in_progress without an event and decides again",
+         %{project: project, directory: directory} do
+      task = task!(project, %{status: :in_progress, code: "T-960"})
+      test_pid = self()
+      {:ok, agent} = Agent.start_link(fn -> 0 end)
+
+      build_fun = fn _id, _opts ->
+        send(test_pid, :built)
+
+        case Agent.get_and_update(agent, &{&1, &1 + 1}) do
+          0 -> {:ok, [task]}
+          _ -> :no_work
+        end
+      end
+
+      pid =
+        autopilot!(project, directory, build_fun: build_fun, retry_ms: 60_000, reconcile_ms: 30)
+
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      assert_receive :built
+      assert :sys.get_state(pid).in_flight == MapSet.new([task.id])
+
+      task |> Task.changeset(%{status: :in_testing}) |> Repo.update!()
+
+      assert_receive :built
+      assert :sys.get_state(pid).in_flight == MapSet.new()
+      assert Server.state(pid).rounds_done == 1
+    end
+
+    test "a heartbeat gives an in_progress task without a job its job back", %{
+      project: project,
+      directory: directory
+    } do
+      task = task!(project, %{status: :in_progress, code: "T-961"})
+      refute_enqueued(worker: Factory.Queue.Worker, args: %{task_id: task.id})
+
+      pid =
+        autopilot!(project, directory,
+          build_fun: fn _id, _opts -> {:ok, [task]} end,
+          retry_ms: 60_000,
+          reconcile_ms: 30
+        )
+
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      assert :sys.get_state(pid).in_flight == MapSet.new([task.id])
+
+      Enum.find(1..100, fn _ ->
+        Process.sleep(20)
+        :sys.get_state(pid)
+        [] != all_enqueued(worker: Factory.Queue.Worker, args: %{task_id: task.id})
+      end)
+
+      assert_enqueued(worker: Factory.Queue.Worker, args: %{task_id: task.id, role: "builder"})
+      assert :sys.get_state(pid).in_flight == MapSet.new([task.id])
+    end
+
+    test "a wall keeps its task in the set and counts no round; the real end counts one", %{
+      project: project,
+      directory: directory
+    } do
+      tasks = for n <- 62..64, do: ready!(project, n)
+      [a | _] = tasks
+
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      assert MapSet.size(:sys.get_state(pid).in_flight) == 3
+
+      Factory.Events.dispatch_stop(%{
+        task_id: a.id,
+        outcome: {:wall, {:quota, DateTime.add(DateTime.utc_now(), 3600, :second)}},
+        turns: 0,
+        spent_usd: 0.2
+      })
+
+      state = :sys.get_state(pid)
+      assert MapSet.size(state.in_flight) == 3
+      assert state.rounds_done == 0
+      assert_in_delta state.total_spent, 0.2, 1.0e-9
+
+      finish!(a)
+
+      Factory.Events.dispatch_stop(%{task_id: a.id, outcome: :end_turn, turns: 1, spent_usd: 0.1})
+
+      state = :sys.get_state(pid)
+      refute MapSet.member?(state.in_flight, a.id)
+      assert state.rounds_done == 1
+    end
+
+    @tag :capture_log
+    test "three build_round errors in a row stop the autopilot; a :no_work in between resets",
+         %{project: project, directory: directory} do
+      ready!(project, 65)
+      {:ok, agent} = Agent.start_link(fn -> [:boom, :boom, :no_work, :boom, :boom, :boom] end)
+
+      build_fun = fn _id, _opts ->
+        Agent.get_and_update(agent, fn
+          [:no_work | rest] -> {:no_work, rest}
+          [:boom | rest] -> {{:error, :boom}, rest}
+          [] -> {{:error, :boom}, []}
+        end)
+      end
+
+      pid = autopilot!(project, directory, build_fun: build_fun, retry_ms: 10)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+
+      public = wait_until_stopped(pid)
+      assert public.stop_reason == :failure
+      assert public.stop_detail =~ "boom"
+      assert Agent.get(agent, & &1) == []
+    end
+
+    defp wait_until_stopped(pid, tries \\ 100) do
+      public = Server.state(pid)
+
+      cond do
+        not public.enabled? -> public
+        tries == 0 -> flunk("autopilot never stopped")
+        true -> Process.sleep(20) && wait_until_stopped(pid, tries - 1)
+      end
+    end
+  end
+
   describe "disabling does not cut the round in flight" do
     test "disable only changes enabled?; the end of the in-flight round finds enabled?: false", %{
       project: project,
@@ -681,7 +804,7 @@ defmodule Factory.Autopilot.ServerTest do
       project: project,
       directory: directory
     } do
-      task = task!(project, %{status: :ready, code: "T-960"})
+      task = task!(project, %{status: :in_progress, code: "T-960"})
       other = task!(project, %{status: :backlog, code: "T-961"})
 
       pid = autopilot!(project, directory, build_fun: fn _id, _opts -> {:ok, [task]} end)
