@@ -251,15 +251,20 @@ defmodule Factory.Publishing.Worktree do
     :ok
   end
 
-  @doc "Deletes the leftovers `*.removing-<n>` of the project's worktrees directory."
+  @doc """
+  Deletes the leftovers `*.removing-<n>` of the project's worktrees directory. `opts[:discard_fun]`
+  (default `discard/1`) does the deletion of each one: a seam for whoever runs this in the
+  background and needs to observe or hold it.
+  """
   @spec discard_leftovers(term(), keyword()) :: :ok
   def discard_leftovers(project_key, opts \\ []) do
     dir = Path.dirname(path(project_key, "x", opts))
+    discard_fun = Keyword.get(opts, :discard_fun) || (&discard/1)
 
     case File.ls(dir) do
       {:ok, names} ->
         for name <- names, Regex.match?(~r/\.removing-\d+$/, name) do
-          discard(Path.join(dir, name))
+          discard_fun.(Path.join(dir, name))
         end
 
         :ok

@@ -71,7 +71,9 @@ defmodule Factory.Queue.Workspace do
     [
       base: Keyword.get(opts, :worktree_base),
       free_mb: Keyword.get(opts, :free_mb),
-      min_free_mb: Keyword.get(opts, :min_free_mb)
+      min_free_mb: Keyword.get(opts, :min_free_mb),
+      discard: Keyword.get(opts, :discard),
+      discard_fun: Keyword.get(opts, :discard_fun)
     ]
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
   end
@@ -180,6 +182,25 @@ defmodule Factory.Queue.Workspace do
     end
   end
 
+  # Deletes the `*.removing-<n>` directories of the project (the swept worktrees, the set-aside
+  # orphans, a restarted tree) in `Factory.TaskSupervisor`, so neither the caller (the autopilot,
+  # the job that finished the task) nor the gate waits for the slow `rm_rf`. If the background task
+  # dies, the next sweep deletes what is left. `discard: :sync` waits for it.
+  defp discard_leftovers(project_id, wt_opts) do
+    run = fn -> Worktree.discard_leftovers(project_id, wt_opts) end
+
+    case Keyword.get(wt_opts, :discard, :async) do
+      :sync ->
+        run.()
+
+      _async ->
+        case Elixir.Task.Supervisor.start_child(Factory.TaskSupervisor, run) do
+          {:ok, _pid} -> :ok
+          _not_started -> :ok
+        end
+    end
+  end
+
   # Commits whatever is loose in `tree` (the tree's own .gitignore applies). Best effort.
   defp keep_loose(tree, message) do
     with true <- File.dir?(tree),
@@ -237,8 +258,7 @@ defmodule Factory.Queue.Workspace do
         []
 
       done ->
-        Enum.each(done, &Worktree.discard(&1.pending))
-        Worktree.discard_leftovers(project.id, worktree_opts(opts))
+        discard_leftovers(project.id, worktree_opts(opts))
         Enum.map(done, &Map.delete(&1, :pending))
     end
   end

@@ -72,6 +72,24 @@ defmodule Factory.Queue.SweepTest do
     tree
   end
 
+  defp leftovers(dir),
+    do: dir |> File.ls!() |> Enum.filter(&String.contains?(&1, ".removing-"))
+
+  # Waits for a condition the background deletion makes true, with a deadline.
+  defp eventually(condition, deadline_ms \\ 5_000) do
+    cond do
+      condition.() ->
+        true
+
+      deadline_ms <= 0 ->
+        false
+
+      true ->
+        Process.sleep(20)
+        eventually(condition, deadline_ms - 20)
+    end
+  end
+
   defp branches(root), do: git!(root, ["branch", "--list", "task/*"])
   defp only_main?(root), do: match?({:ok, [_]}, Worktree.list(root))
 
@@ -102,7 +120,7 @@ defmodule Factory.Queue.SweepTest do
 
     refute File.exists?(done_dir)
     assert File.exists?(Path.join(live_dir, "stale.txt"))
-    refute Enum.any?(File.ls!(Path.dirname(done_dir)), &String.contains?(&1, ".removing-"))
+    assert eventually(fn -> leftovers(Path.dirname(done_dir)) == [] end)
   end
 
   test "cancelled with loose work: committed on its branch, directory gone, branch kept", ctx do
@@ -196,9 +214,39 @@ defmodule Factory.Queue.SweepTest do
 
       refute File.exists?(tree)
       assert only_main?(root)
-      refute File.exists?(orphan)
-      siblings = wt |> Path.join(to_string(project.id)) |> File.ls!()
-      assert Enum.filter(siblings, &String.contains?(&1, ".removing-")) == []
+      assert eventually(fn -> not File.exists?(orphan) end)
+      assert eventually(fn -> leftovers(Path.join(wt, to_string(project.id))) == [] end)
+    end
+
+    test "the directory is deleted in the background, by another process", ctx do
+      %{project: project, opts: opts, wt: wt} = ctx
+      task = task!(project, "T-22", :in_progress)
+      tree = tree_of(project, task, opts)
+      write(tree, "node_modules/a.js", "x")
+      Repo.update!(Ecto.Changeset.change(task, status: :done))
+      test = self()
+
+      slow = fn path ->
+        send(test, {:discarding, self(), path})
+
+        receive do
+          :go -> Worktree.discard(path)
+        after
+          5_000 -> :timeout
+        end
+      end
+
+      {micros, [_]} = :timer.tc(fn -> Workspace.sweep(project, [{:discard_fun, slow} | opts]) end)
+
+      # the sweep itself runs a dozen git commands (about a second on Windows): the bound is the hold
+      assert micros < 3_000_000
+      assert_receive {:discarding, pid, path}, 1_000
+      assert pid != self()
+      assert path =~ ".removing-"
+      assert File.dir?(path)
+
+      send(pid, :go)
+      assert eventually(fn -> leftovers(Path.join(wt, to_string(project.id))) == [] end)
     end
 
     test "a sweep does not wait for a busy gate", ctx do
