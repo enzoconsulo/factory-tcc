@@ -75,7 +75,17 @@ defmodule Mix.Tasks.Factory.Conceive do
         )
 
       {:error, reason} ->
-        Mix.raise("conception stopped: #{inspect(reason)} (run again to resume)")
+        Mix.raise(stop_message(reason))
     end
   end
+
+  @doc false
+  # Guard errors are not interruptions: running again cannot resume them.
+  def stop_message(reason) when reason == :already_approved,
+    do: "conception stopped: #{inspect(reason)}"
+
+  def stop_message({:project_already_exists, _} = reason),
+    do: "conception stopped: #{inspect(reason)}"
+
+  def stop_message(reason), do: "conception stopped: #{inspect(reason)} (run again to resume)"
 end

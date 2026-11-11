@@ -414,8 +414,9 @@ defmodule Factory.Conception do
   end
 
   # A step that failed (and was paid for) and then succeeded on a rerun keeps the failed
-  # attempts' spend.
-  defp carry_previous_spend(%{cost_usd: _} = result, %Step{status: "failed"} = row) do
+  # attempts' spend; so does D, which a refused roadmap resets to pending after it was paid.
+  defp carry_previous_spend(%{cost_usd: _} = result, %Step{status: status} = row)
+       when status in ["failed", "pending"] do
     spent =
       add(
         %{
@@ -492,7 +493,7 @@ defmodule Factory.Conception do
           "briefing" => briefing
         })
 
-      case research_front(ctx, config, front, text) do
+      case cached_or_researched(ctx, config, front, text) do
         {:ok, section, spend} ->
           {:cont, {:ok, [section | sections], add(spent, spend)}}
 
@@ -656,6 +657,21 @@ defmodule Factory.Conception do
     case Regex.run(~r/^##\s+Revised conception\s*\r?\n(.*)\z/ms, prose) do
       [_, revised] -> String.trim(revised) <> "\n"
       nil -> String.trim(prose) <> "\n"
+    end
+  end
+
+  # A front that passed is kept in `B-research-<front>.md` and not asked (nor paid) again when
+  # a later front fails and step B reruns.
+  defp cached_or_researched(ctx, config, front, text) do
+    file = "B-research-#{front}.md"
+
+    if File.exists?(Path.join(ctx.dir, file)) do
+      {:ok, read!(ctx, file), zero()}
+    else
+      with {:ok, section, spend} <- research_front(ctx, config, front, text) do
+        _ = write!(ctx, file, section)
+        {:ok, section, spend}
+      end
     end
   end
 

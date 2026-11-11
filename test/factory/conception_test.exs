@@ -575,18 +575,54 @@ defmodule Factory.ConceptionTest do
       assert failed.output_tokens == 420
       assert Decimal.compare(failed.cost_usd, 0) == :gt
 
+      # the front that passed is on disk and is not asked again on the rerun
+      assert File.read!(Path.join(dir, "B-research-market.md")) =~ "f1"
+      refute File.exists?(Path.join(dir, "B-research-platform.md"))
+
       retry =
         script(
-          [research_json("market"), research_json("platform"), research_json("visual")] ++
+          [research_json("platform"), research_json("visual")] ++
             [concept_answer(roadmap()), critic_answer(roadmap()), summary_answer()]
         )
 
       assert {:ok, _} = conceive(name, root, retry)
+      assert length(Fake.seen(retry)) == 5
 
       done = steps(project!(name))["B"]
       assert done.status == "done"
-      assert done.output_tokens == 420 + 3 * 210
+      assert done.output_tokens == 420 + 2 * 210
       assert Decimal.compare(done.cost_usd, failed.cost_usd) == :gt
+      assert File.read!(Path.join(dir, "B-research.md")) =~ "market"
+    end
+
+    test "D's first spend survives the refused roadmap that sends it back to pending", %{
+      root: root,
+      name: name
+    } do
+      bad = critic_answer(bad_roadmap("circular dependency"))
+
+      {:error, {"E", _}} =
+        conceive(name, root, script(upstream() ++ [concept_answer(roadmap()), bad]))
+
+      first_d = steps(project!(name))["D"]
+      assert first_d.status == "pending"
+      assert first_d.output_tokens == 210
+
+      needle = script([critic_answer(roadmap()), summary_answer()])
+      assert {:ok, _} = conceive(name, root, needle)
+
+      d = steps(project!(name))["D"]
+      assert d.status == "done"
+      assert d.output_tokens == 420
+      assert Decimal.compare(d.cost_usd, first_d.cost_usd) == :gt
+    end
+
+    test "the stop message offers a rerun only for errors a rerun can resume" do
+      alias Mix.Tasks.Factory.Conceive
+
+      assert Conceive.stop_message({"C", {:provider, :boom}}) =~ "run again to resume"
+      refute Conceive.stop_message(:already_approved) =~ "run again"
+      refute Conceive.stop_message({:project_already_exists, "x"}) =~ "run again"
     end
 
     test "an empty answer is kept (as an empty file) and paid", %{root: root, name: name} do
