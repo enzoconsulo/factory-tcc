@@ -89,6 +89,22 @@ defmodule Factory.Queue.SweepTest do
     assert only_main?(root)
   end
 
+  test "an unregistered leftover of a done task is cleared; one of a live task stays", ctx do
+    %{project: project, wt: wt, opts: opts} = ctx
+    task!(project, "T-8", :done)
+    task!(project, "T-9", :in_progress)
+    done_dir = Worktree.path(project.id, "T-8", base: wt)
+    live_dir = Worktree.path(project.id, "T-9", base: wt)
+    write(done_dir, "stale.txt", "x")
+    write(live_dir, "stale.txt", "x")
+
+    Workspace.sweep(project, opts)
+
+    refute File.exists?(done_dir)
+    assert File.exists?(Path.join(live_dir, "stale.txt"))
+    refute Enum.any?(File.ls!(Path.dirname(done_dir)), &String.contains?(&1, ".removing-"))
+  end
+
   test "cancelled with loose work: committed on its branch, directory gone, branch kept", ctx do
     %{root: root, project: project, opts: opts} = ctx
     task = task!(project, "T-2", :in_progress)

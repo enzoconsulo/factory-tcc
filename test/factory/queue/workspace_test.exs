@@ -220,6 +220,16 @@ defmodule Factory.Queue.WorkspaceTest do
       end
     end
 
+    test "an unregistered leftover at the path still gets its setup", ctx do
+      %{task: task, root: root, opts: opts, wt: wt} = ctx
+      declare_setup(root, "git config --add setup.ran yes")
+      write(Worktree.path(task.project.id, "T-001", base: wt), "stale.txt", "old\n")
+
+      assert {:ok, %{root: tree, created?: true}} = Workspace.for_task(task, :builder, opts)
+      refute File.exists?(Path.join(tree, "stale.txt"))
+      assert runs(root) == ["yes"]
+    end
+
     test "a failing setup only warns: the dispatch goes on", ctx do
       %{task: task, root: root, opts: opts} = ctx
       declare_setup(root, "git definitely-not-a-command")

@@ -104,14 +104,13 @@ defmodule Factory.Queue.Workspace do
     id = task.project.id
     wt_opts = worktree_opts(opts)
 
-    fresh? = not File.dir?(Worktree.path(id, task.code, wt_opts))
-
     Worktree.clear_stale_lock(root, wt_opts)
 
     with :ok <- sync_management(root),
-         {:ok, tree} <- Worktree.ensure(root, id, task.code, wt_opts),
+         {:ok, tree, outcome} <-
+           Worktree.ensure(root, id, task.code, Keyword.put(wt_opts, :report, true)),
          :ok <- start_on_main(role, root, id, task.code, wt_opts) do
-      {:ok, %{root: tree, mode: :worktree, created?: fresh?}}
+      {:ok, %{root: tree, mode: :worktree, created?: outcome == :created}}
     else
       {:error, reason} -> wait_for(reason, task)
     end
@@ -250,9 +249,13 @@ defmodule Factory.Queue.Workspace do
     done =
       case Worktree.list(project.path) do
         {:ok, entries} ->
-          entries
-          |> Enum.flat_map(&task_entry(&1, project, wt_opts))
-          |> Enum.flat_map(&sweep_entry(&1, project, wt_opts))
+          removed =
+            entries
+            |> Enum.flat_map(&task_entry(&1, project, wt_opts))
+            |> Enum.flat_map(&sweep_entry(&1, project, wt_opts))
+
+          set_aside_orphans(entries, project, wt_opts)
+          removed
 
         {:error, reason} ->
           Logger.warning("workspace: sweep could not list the worktrees: #{inspect(reason)}")
@@ -261,6 +264,28 @@ defmodule Factory.Queue.Workspace do
 
     _ = Worktree.prune(project.path)
     done
+  end
+
+  # Directories git has no record of (a removal that left files behind) whose task stopped or does
+  # not exist: renamed to `*.removing-<n>`, which the sweep deletes once the gate is released. A
+  # live task's directory is not touched, nor is one that cannot be renamed (it is retried).
+  defp set_aside_orphans(entries, project, wt_opts) do
+    for %{code: code, tree: tree} <- Worktree.orphans(project.id, entries, wt_opts),
+        stopped_task?(project, code) do
+      case Worktree.set_aside(tree) do
+        {:ok, _aside} -> :ok
+        {:error, reason} -> Logger.warning("workspace: orphan #{tree} stays: #{inspect(reason)}")
+      end
+    end
+
+    :ok
+  end
+
+  defp stopped_task?(project, code) do
+    case Repo.get_by(Task, project_id: project.id, code: code) do
+      nil -> true
+      task -> task.status in @stopped
+    end
   end
 
   # Only the worktrees this system made: `task/<code>` at the path `Worktree.path/3` gives.
