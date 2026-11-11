@@ -8,6 +8,10 @@ defmodule Factory.Queue.Workspace do
       `task/<code>`. The main tree keeps ONE writer, the system: nothing here lets an agent write
       to it.
 
+  A worktree isolates FILES, not ports, local databases or caches: the battery of the verifier
+  and a builder's rehearsal of it still share those, so they take turns
+  (`Factory.Queue.Battery`).
+
   In `:worktree`, under the project gate in exclusive mode (released in an `after`):
 
     1. `sync_management/1` commits the management files left loose in the main tree, so the new

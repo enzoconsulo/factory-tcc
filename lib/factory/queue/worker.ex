@@ -100,6 +100,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Provider
   alias Factory.Publishing.Git
   alias Factory.Publishing.Worktree
+  alias Factory.Queue.Battery
   alias Factory.Queue.ProjectGate
   alias Factory.Queue.Workspace
   alias Factory.Recovery
@@ -552,7 +553,7 @@ defmodule Factory.Queue.Worker do
            Git.uncommitted(task.project.path, Enum.map(task.areas, & &1.path)) do
       retry_commit(task, opts)
     else
-      _ -> run_criteria(task)
+      _ -> run_criteria(task, opts)
     end
   end
 
@@ -563,7 +564,7 @@ defmodule Factory.Queue.Worker do
 
       {:error, {:git_failed, %{stdout: output}}} = error ->
         cond do
-          String.contains?(output, "nothing to commit") -> run_criteria(task)
+          String.contains?(output, "nothing to commit") -> run_criteria(task, opts)
           git_lock?(output) -> commit_wall(task, error)
           true -> [undelivered(output)]
         end
@@ -582,7 +583,10 @@ defmodule Factory.Queue.Worker do
         {:error, _} -> "Commit retried by the verifier."
       end
 
-    {:retried, note, run_criteria(task), opts}
+    case run_criteria(task, opts) do
+      {:wall, _seconds} = wall -> wall
+      results -> {:retried, note, results, opts}
+    end
   end
 
   defp commit_wall(task, {:error, {:git_failed, %{stdout: output}}}) do
@@ -615,11 +619,46 @@ defmodule Factory.Queue.Worker do
     }
   end
 
+  # In `:worktree` the battery (the criteria and the suite) takes the project's battery slot: a
+  # builder's rehearsal of the same commands in another tree would share ports, databases and
+  # caches with it. A slot that does not come free in time is a wall, not an attempt.
+  defp run_criteria(task, opts) do
+    case battery_slot(opts) do
+      nil ->
+        run_criteria(task)
+
+      slot ->
+        case Battery.enter(task.project_id, slot) do
+          :ok ->
+            try do
+              run_criteria(task)
+            after
+              Battery.leave(task.project_id, slot)
+            end
+
+          {:busy, reason} ->
+            seconds = ProjectGate.retry_seconds()
+
+            Logger.info(
+              "queue: project #{task.project_id} battery busy (#{reason}); verifier of task #{task.id} waits #{seconds}s"
+            )
+
+            {:wall, seconds}
+        end
+    end
+  end
+
   defp run_criteria(task) do
     task.criteria
     |> Enum.map(&%{text: &1.text, command: &1.command, checked: false, implicit: false})
     |> Suite.append(task.project.path, detect: false)
     |> Criteria.run(task.project.path)
+  end
+
+  defp battery_slot(opts) do
+    if Workspace.isolation(opts) == :worktree and Keyword.get(opts, :gate) != false do
+      %{server: gate_opts(opts), wait_ms: Keyword.get(opts, :battery_wait_ms)}
+    end
   end
 
   defp rebase_on_main(task, opts) do
@@ -758,7 +797,7 @@ defmodule Factory.Queue.Worker do
       message =
         plan.message <> "\n\n" <> Verifier.mechanical_block(Criteria.report(results))
 
-      case run_agent(task, :verifier, %{plan | message: message}) do
+      case run_agent(task, :verifier, %{plan | message: message}, opts) do
         {:finished, summary} -> {:finished, Map.put(summary, :mechanical, results)}
         other -> other
       end
@@ -767,11 +806,11 @@ defmodule Factory.Queue.Worker do
     end
   end
 
-  defp run_or_skip(task, :reviewer, plan, _mechanical, _opts) do
-    run_agent(task, :reviewer, %{plan | message: plan.message <> diff_block(task)})
+  defp run_or_skip(task, :reviewer, plan, _mechanical, opts) do
+    run_agent(task, :reviewer, %{plan | message: plan.message <> diff_block(task)}, opts)
   end
 
-  defp run_or_skip(task, role, plan, _mechanical, _opts), do: run_agent(task, role, plan)
+  defp run_or_skip(task, role, plan, _mechanical, opts), do: run_agent(task, role, plan, opts)
 
   # The reviewer's message ends with the task's committed diff (after the cached prefix, like the
   # verifier's `<mechanical-pass>`): what the machine knows for free is not hunted with turns.
@@ -1066,7 +1105,7 @@ defmodule Factory.Queue.Worker do
 
   defp ensure_in_progress(_task, _role), do: :ok
 
-  defp run_agent(task, role, plan) do
+  defp run_agent(task, role, plan, opts) do
     owner = self()
     ref = make_ref()
     messages = [%{role: :user, content: plan.message}]
@@ -1085,7 +1124,7 @@ defmodule Factory.Queue.Worker do
           role: Atom.to_string(role),
           messages: messages,
           max_turns: plan.max_turns,
-          tools: tools_for(task, role, collector, catalog_log),
+          tools: tools_for(task, role, collector, catalog_log, opts),
           run_prefixes: Criteria.rehearsable_commands(task.criteria)
         )
 
@@ -1129,21 +1168,53 @@ defmodule Factory.Queue.Worker do
   end
 
   # `role in @roles` is always known to the catalog, so `{:ok, _}` is an assertion.
-  defp tools_for(task, role, collector, catalog_log) do
+  defp tools_for(task, role, collector, catalog_log, opts) do
     {:ok, tools} =
       AgentTools.build(
         Atom.to_string(role),
         task.project.path,
         task.areas,
         collector,
-        catalog_log: catalog_log,
-        hints: %{
-          injected: Dispatch.entries(task, gap: :none, role: role),
-          stack: task.project.stack || []
-        }
+        [
+          catalog_log: catalog_log,
+          hints: %{
+            injected: Dispatch.entries(task, gap: :none, role: role),
+            stack: task.project.stack || []
+          }
+        ] ++ battery_option(task, role, opts)
       )
 
     tools
+  end
+
+  # The `run` tool of a builder (or of the verifier's session) waits for the battery slot only
+  # when it runs what the verifier runs: a rehearsable criterion or the suite.
+  defp battery_option(task, role, opts) when role in [:builder, :verifier] do
+    case battery_slot(opts) do
+      nil ->
+        []
+
+      slot ->
+        [
+          battery: %{
+            commands: battery_commands(task),
+            enter: fn -> Battery.enter(task.project_id, slot) end,
+            leave: fn -> Battery.leave(task.project_id, slot) end
+          }
+        ]
+    end
+  end
+
+  defp battery_option(_task, _role, _opts), do: []
+
+  defp battery_commands(task) do
+    suite =
+      case Suite.command(task.project.path, detect: false) do
+        {:ok, command, _origin} -> [command]
+        _ -> []
+      end
+
+    Enum.uniq(Criteria.rehearsable_commands(task.criteria) ++ suite)
   end
 
   defp initial_message(task, role, model) do

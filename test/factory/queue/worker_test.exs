@@ -3818,6 +3818,201 @@ exit 1
       assert_receive {:stopped, %{task_id: task_id, outcome: :error}}
       assert task_id == task.id
     end
+
+    # --- FAB-404.4: the battery is one per project, even across worktrees -------------------
+
+    # `tools/hold.js` stands for a port or a database every worktree shares: it takes
+    # `<dir>/held` with O_EXCL, keeps it for a few seconds and gives it back; if the file is already
+    # there it fails with "held". `<dir>/log` records when each run started and ended.
+    defp hold_script!(root, dir) do
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf(dir) end)
+      escaped = String.replace(dir, "\\", "/")
+
+      write(root, "tools/hold.js", """
+      const fs = require('fs');
+      const dir = '#{escaped}';
+      let fd;
+      try { fd = fs.openSync(dir + '/held', 'wx'); } catch (e) { console.log('held'); process.exit(1); }
+      fs.appendFileSync(dir + '/log', 'start ' + Date.now() + '\\n');
+      setTimeout(() => {
+        fs.appendFileSync(dir + '/log', 'end ' + Date.now() + '\\n');
+        fs.closeSync(fd);
+        fs.unlinkSync(dir + '/held');
+      }, 4000);
+      """)
+
+      {:ok, _} = git(root, ["add", "-A"])
+      {:ok, %{code: 0}} = git(root, ["commit", "-m", "hold script"])
+      :ok
+    end
+
+    defp hold_dir, do: Path.join(System.tmp_dir!(), "hold-#{System.unique_integer([:positive])}")
+
+    defp run_script(program, args) do
+      [
+        Fake.response(
+          blocks: [
+            %{
+              type: :tool_use,
+              id: "1",
+              name: "run",
+              arguments: %{"program" => program, "args" => args}
+            }
+          ],
+          stop_reason: :tool_use
+        ),
+        Fake.response()
+      ]
+    end
+
+    defp wait_until(fun, attempts \\ 300) do
+      cond do
+        fun.() -> :ok
+        attempts == 0 -> flunk("condition never held")
+        true -> Process.sleep(50) && wait_until(fun, attempts - 1)
+      end
+    end
+
+    defp battery_log(dir) do
+      dir
+      |> Path.join("log")
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(fn line ->
+        [kind, at] = String.split(line)
+        {String.to_integer(at), kind}
+      end)
+      |> Enum.sort()
+      |> Enum.map(&elem(&1, 1))
+    end
+
+    test "FAB-404.4: the verifier's battery and a builder's rehearsal of it never run at once",
+         %{root: root, project: project, opts: opts} do
+      dir = hold_dir()
+      hold_script!(root, dir)
+
+      verified =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-601", title: "add a"},
+          "lib/a.ex",
+          "node tools/hold.js"
+        )
+
+      built!(project, verified, opts, "lib/a.ex", "code")
+
+      builder =
+        wt_task!(
+          project,
+          %{status: :ready, code: "T-602", title: "add b"},
+          "lib/b.ex",
+          "node tools/hold.js"
+        )
+
+      {:ok, needle} = Fake.start(script: run_script("node", ["tools/hold.js"]))
+      Application.put_env(:factory, :test_needle, needle)
+
+      rehearsal = Elixir.Task.async(fn -> Worker.execute(builder.id, :builder, opts) end)
+      wait_until(fn -> File.exists?(Path.join(dir, "held")) end)
+
+      assert :ok = Worker.execute(verified.id, :verifier, opts)
+      assert :ok = Elixir.Task.await(rehearsal, 60_000)
+
+      assert Repo.get!(TaskSchema, verified.id).status == :in_review
+      assert battery_log(dir) == ["start", "end", "start", "end"]
+      refute inspect(Fake.seen(needle)) =~ "held"
+    end
+
+    test "FAB-404.4: a command that is neither a criterion nor the suite does not wait",
+         %{project: project, opts: opts} do
+      task =
+        wt_task!(
+          project,
+          %{status: :ready, code: "T-603", title: "add b"},
+          "lib/b.ex",
+          "node tools/touch.js"
+        )
+
+      hold_gate!({:battery, project.id}, :exclusive)
+      {:ok, needle} = Fake.start(script: run_script("node", ["-e", "console.log(4242)"]))
+      Application.put_env(:factory, :test_needle, needle)
+
+      job = Elixir.Task.async(fn -> Worker.execute(task.id, :builder, opts) end)
+      assert {:ok, :ok} = Elixir.Task.yield(job, 20_000) || Elixir.Task.shutdown(job)
+      assert inspect(Fake.seen(needle)) =~ "4242"
+    end
+
+    test "FAB-404.4: past the wait, the tool refuses and the verifier takes a wall",
+         %{root: root, project: project, opts: opts} do
+      hold_script!(root, hold_dir())
+
+      verified =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-604", title: "add a"},
+          "lib/a.ex",
+          "node tools/hold.js"
+        )
+
+      built!(project, verified, opts, "lib/a.ex", "code")
+
+      builder =
+        wt_task!(
+          project,
+          %{status: :ready, code: "T-605", title: "add b"},
+          "lib/b.ex",
+          "node tools/hold.js"
+        )
+
+      hold_gate!({:battery, project.id}, :exclusive)
+      short = Keyword.put(opts, :battery_wait_ms, 100)
+
+      assert {:wall, seconds} = Worker.execute(verified.id, :verifier, short)
+      assert seconds > 0
+      assert Repo.get!(TaskSchema, verified.id).status == :in_testing
+
+      {:ok, needle} = Fake.start(script: run_script("node", ["tools/hold.js"]))
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(builder.id, :builder, short)
+      assert inspect(Fake.seen(needle)) =~ "battery is running in another task's tree"
+    end
+
+    test "FAB-404.4: :shared never asks for the battery", %{project: project} do
+      name = :"battery_gate_#{System.unique_integer([:positive])}"
+      start_supervised!({ProjectGate, name: name})
+      test = self()
+
+      holder =
+        spawn_link(fn ->
+          send(
+            test,
+            {:held, ProjectGate.enter({:battery, project.id}, :exclusive, server: name)}
+          )
+
+          receive do
+            :release -> :ok
+          end
+        end)
+
+      assert_receive {:held, :ok}
+      on_exit(fn -> if Process.alive?(holder), do: send(holder, :release) end)
+
+      task =
+        wt_task!(project, %{status: :in_testing, code: "T-606"}, "lib/a.ex", "node --version")
+
+      quiet_verifier()
+
+      shared = [isolation: :shared, gate: name, battery_wait_ms: 100]
+      assert :ok = Worker.execute(task.id, :verifier, shared)
+
+      assert %{writer: ^holder} =
+               ProjectGate.state({:battery, project.id}, server: name)
+
+      assert %{writer: nil, readers: []} =
+               ProjectGate.state(project.id, server: name)
+    end
   end
 
   describe "dispatch/3 — enqueue and transition in the same transaction" do

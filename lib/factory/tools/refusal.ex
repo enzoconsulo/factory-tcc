@@ -33,6 +33,11 @@ defmodule Factory.Tools.Refusal do
   def message(:target_ambiguous, _root),
     do: "appears more than once; include surrounding lines to make it unique"
 
+  def message(:battery_busy, _root),
+    do:
+      "the project's battery is running in another task's tree; " <>
+        "run it again in a few minutes"
+
   def message({:binary_file, size}, _root), do: "binary file, #{size} bytes; not shown"
 
   def message(text, _root) when is_binary(text), do: text

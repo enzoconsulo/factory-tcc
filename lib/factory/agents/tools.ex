@@ -32,6 +32,7 @@ defmodule Factory.Agents.Tools do
   alias Factory.Tools.Files
   alias Factory.Tools.Guards
   alias Factory.Tools.Output
+  alias Factory.Tools.Refusal
   alias Factory.Tools.ReportResult
 
   @typedoc "A tool ready for `Factory.Agents.Loop.run(tools: ...)`."
@@ -130,14 +131,19 @@ defmodule Factory.Agents.Tools do
     fn args, _root -> CatalogEntry.fetch(fetch(args, "id"), log, catalog_opts) end
   end
 
-  defp build_tool("run", root, _areas, _collector, _opts) do
+  defp build_tool("run", root, _areas, _collector, opts) do
+    battery = Keyword.get(opts, :battery)
+
     fn args, _root ->
       program = fetch(args, "program")
       argv = fetch(args, "args", [])
 
       case Guards.check_git(program, argv) do
-        :allowed -> root |> Command.run(program, argv) |> for_model()
-        {:refused, _reason, explanation} -> {:error, "refused: " <> explanation}
+        :allowed ->
+          in_battery(battery, program, argv, &execute/3, root)
+
+        {:refused, _reason, explanation} ->
+          {:error, "refused: " <> explanation}
       end
     end
   end
@@ -145,6 +151,40 @@ defmodule Factory.Agents.Tools do
   defp build_tool("report_result", _root, _areas, collector, _opts) do
     fn args, _root -> ReportResult.append(collector, args) end
   end
+
+  # `opts[:battery]` (`%{commands:, enter:, leave:}`, `:worktree` only): a command the verifier
+  # also runs takes the project's battery slot for its whole run; any other command does not wait.
+  defp in_battery(nil, program, argv, run, root), do: run.(root, program, argv)
+
+  defp in_battery(%{commands: commands} = battery, program, argv, run, root) do
+    tokens = split(program) ++ split(argv)
+
+    if Enum.any?(commands, &prefix?(String.split(&1), tokens)) do
+      case battery.enter.() do
+        :ok ->
+          try do
+            run.(root, program, argv)
+          after
+            battery.leave.()
+          end
+
+        {:busy, _reason} ->
+          {:error, Refusal.message(:battery_busy)}
+      end
+    else
+      run.(root, program, argv)
+    end
+  end
+
+  defp prefix?(prefix, tokens), do: prefix != [] and List.starts_with?(tokens, prefix)
+
+  defp split(nil), do: []
+  defp split(text) when is_binary(text), do: OptionParser.split(text)
+  defp split(list) when is_list(list), do: Enum.map(list, &to_string/1)
+  defp split(_other), do: []
+
+  defp execute(root, program, argv),
+    do: root |> Command.run(program, argv) |> for_model()
 
   # Only what goes back to the model is capped; `Command.run/4` itself is untouched.
   defp for_model({:ok, %{stdout: stdout} = result}),
