@@ -54,27 +54,12 @@ criterion asked for X; the delivery does Y"). `Factory.Gates.Reviewer.parse_conf
 reads the verdict from this line, and only a `nonconforming` line read there fails the task on
 conformance. Prose such as "this is not quite what was asked" fails nothing.
 
-**Where to write it: inside `report_result`, in `summary`.** Conformance is read ONLY from what
-you recorded through that tool (all calls, in order). The same line written only in the
-conversation never reaches the gate.
+**Where to write it: inside `report_result`, in `summary`, or in your final answer.** The gate
+reads the conformance line from both.
 
-**Parsing rules** (from `parse_conformance/1`, not style):
-
-- The line starts with `[conformance]`, preceded at most by spaces or a list marker (`-` or
-  `*`). Any text before it on the same line (`Verdict: [conformance] ...`) makes it unreadable.
-- `nonconforming` or `non-conforming` (hyphen or nothing between the words). With a space
-  (`non conforming`) the line is not read.
-- Between `nonconforming` and the reason goes an em dash (`—`) or a hyphen (`-`), and the
-  reason is mandatory: `[conformance] nonconforming` alone is not read.
-- `[conformance] conforming` ends there; put any justification on the next line —
-  `[conformance] conforming — because ...` is not read.
-- More than one valid line? The LAST one wins. If you change your mind, write the line again
-  with the final verdict; there is no need to delete the earlier one.
-
-**Omitting the line is not a way to approve — it is a defective report.** A malformed line is
-ignored, and a report with no valid line reads as `conforming`. That tolerance cuts one way
-only: a mistyped `nonconforming` disappears silently and the task passes the gate you meant to
-close. Check the `nonconforming` line character by character.
+One line, `[conformance] conforming` or `[conformance] nonconforming — reason`. If you change
+your mind, write the line again: the last one wins. Omitting the line is not a way to approve:
+a review with no conformance line is a defective report and runs again.
 
 ## `report_result` is the ONLY channel — never `status`/`attempts`
 

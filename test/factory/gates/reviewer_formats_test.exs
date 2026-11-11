@@ -75,7 +75,7 @@ defmodule Factory.Gates.ReviewerFormatsTest do
       assert Reviewer.conformance_declared?("[conformance] nonconforming — missing X")
       refute Reviewer.conformance_declared?("done")
       refute Reviewer.conformance_declared?(nil)
-      refute Reviewer.conformance_declared?("[conformance] nonconforming")
+      assert Reviewer.conformance_declared?("[conformance] nonconforming")
     end
   end
 

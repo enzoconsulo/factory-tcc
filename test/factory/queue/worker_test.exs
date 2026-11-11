@@ -1918,6 +1918,43 @@ No findings."}
       assert reloaded.attempts == 1
     end
 
+    test "a conforming line and then a nonconforming one with a medium dash rejects (FAB-404.6)",
+         %{project: project} do
+      script =
+        reviewer_script(
+          [
+            conformance_report("[conformance] conforming
+[conformance] nonconforming – returns 200, asked 201")
+          ],
+          "done"
+        )
+
+      {:ok, needle} = Fake.start(script: script)
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{status: :in_review, attempts: 1})
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+    end
+
+    test "a conforming line with a justification approves in the first session (FAB-404.6)",
+         %{project: project} do
+      script =
+        reviewer_script(
+          [conformance_report("[conformance] conforming — matches the three criteria")],
+          "done"
+        )
+
+      {:ok, needle} = Fake.start(script: script)
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{status: :in_review, attempts: 1})
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert Repo.get!(TaskSchema, task.id).status == :done
+    end
+
     test "full_agent: a finding in the FINAL answer rejects", %{project: project} do
       full_agent_session([
         tool_call(),

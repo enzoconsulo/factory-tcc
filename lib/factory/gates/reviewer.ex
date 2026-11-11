@@ -218,8 +218,8 @@ defmodule Factory.Gates.Reviewer do
   end
 
   @doc """
-  Did the text declare a conformance verdict (`[conformance] conforming` or `nonconforming —
-  reason`)? A review that declared none is a review that may never have happened.
+  Did the text declare a conformance verdict? ANY line that starts with `[conformance]` is one,
+  readable or not: a review that declared none is a review that may never have happened.
   """
   @spec conformance_declared?(String.t() | nil) :: boolean()
   def conformance_declared?(text) do
@@ -230,13 +230,20 @@ defmodule Factory.Gates.Reviewer do
   end
 
   @doc """
-  Parses the CONFORMANCE verdict from the agent's structured report. One line, anywhere:
+  Parses the CONFORMANCE verdict from the agent's report. Every line that starts with
+  `[conformance]` (after spaces, a list marker or bold) is a declaration, read tolerantly:
 
       [conformance] conforming
       [conformance] nonconforming — reason here
 
-  A missing or malformed line (e.g. `nonconforming` without `— reason`) yields `:conforming`:
-  only an explicit nonconformance declaration fails. With several matching lines, the LAST wins.
+    * the rest of the line has `non[ _-]conform` in it: `{:nonconforming, reason}`, the reason
+      being the text after the separator (`— – - : ,`), or `"no reason given"`;
+    * else it has `conform` in it: `:conforming`, and whatever follows is a justification;
+    * else the line is unreadable, and an unreadable verdict never approves: it is
+      `{:nonconforming, "unreadable conformance line: <raw>"}`, with a warning in the log.
+
+  With several lines the LAST wins. Text with no such line is `:conforming`: only a declaration
+  fails the task on conformance (the worker separately refuses a review that declared none).
   """
   @spec parse_conformance(String.t() | nil) :: conformance()
   def parse_conformance(text) do
@@ -246,24 +253,50 @@ defmodule Factory.Gates.Reviewer do
     |> Enum.reduce(:conforming, fn line, current ->
       case conformance_from_line(line) do
         nil -> current
+        {:unreadable, raw} -> unreadable_conformance(raw)
         found -> found
       end
     end)
   end
 
-  @nonconforming_pattern ~r/^\s*[-*]?\s*\[conformance\]\s*:?\s*non[-_]?conforming\s*[—-]\s*(.+?)\s*$/iu
-  @conforming_pattern ~r/^\s*[-*]?\s*\[conformance\]\s*:?\s*conforming\s*$/iu
+  defp unreadable_conformance(raw) do
+    Logger.warning(
+      "reviewer: a conformance line is unreadable; it counts as nonconforming: #{raw}"
+    )
+
+    {:nonconforming, "unreadable conformance line: #{raw}"}
+  end
+
+  @conformance_line ~r/^\s*(?:[-*\x{2022}]\s+|\d+[.)]\s+)?\**\[conformance\]\**:?\s*(?<rest>.*?)\s*$/iu
+  @nonconforming_word ~r/non[\s_-]*conform\w*/iu
+  @conforming_word ~r/\bconform/iu
+  @reason_lead ~r/^[\s\x{2014}\x{2013}\-:,]+/u
 
   defp conformance_from_line(line) do
-    case Regex.run(@nonconforming_pattern, line) do
-      [_whole, reason] ->
-        {:nonconforming, reason}
+    case Regex.named_captures(@conformance_line, line) do
+      %{"rest" => rest} -> classify_conformance(rest, String.trim(line))
+      nil -> nil
+    end
+  end
 
-      nil ->
-        case Regex.run(@conforming_pattern, line) do
-          [_whole] -> :conforming
-          nil -> nil
-        end
+  defp classify_conformance(rest, raw) do
+    cond do
+      Regex.match?(@nonconforming_word, rest) ->
+        [_before, after_word] = Regex.split(@nonconforming_word, rest, parts: 2)
+        {:nonconforming, reason_from(after_word)}
+
+      Regex.match?(@conforming_word, rest) ->
+        :conforming
+
+      true ->
+        {:unreadable, raw}
+    end
+  end
+
+  defp reason_from(text) do
+    case text |> String.replace(@reason_lead, "") |> String.trim() do
+      "" -> "no reason given"
+      reason -> reason
     end
   end
 

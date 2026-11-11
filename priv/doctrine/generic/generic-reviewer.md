@@ -46,10 +46,11 @@ this, alone on the line:
 One of the two, always. `Factory.Gates.Reviewer.parse_conformance/1` takes the verdict from this
 line — the same module that reads conformance on the software track, because the format does not
 change with the track. `Factory.Gates.Reviewer.parse_findings/1` reads the findings for the same
-reason. Omitting the line, or writing it in the wrong format, is read as `conforming` — not a way
-to approve by accident, but a defective report.
+reason. Any line that starts with `[conformance]` is a verdict (the last one wins); one the reader
+cannot understand counts as `nonconforming`. Omitting the line is a defective report and the
+review runs again.
 
-**Where to write it: inside `report_result`, in `summary`.**
+**Where to write it: inside `report_result`, in `summary`, or in your final answer.**
 
 ## `report_result` is the ONLY channel — never `status`/`attempts`
 
