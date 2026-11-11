@@ -42,10 +42,12 @@ defmodule Factory.DispatchIndexTest do
     |> Repo.preload(@preloads)
   end
 
+  # Despite the name, this reads the TASK band: the catalog index rides there, after the code map
+  # (FAB-303.1), because it varies with the injected entries.
   defp doctrine(task, role \\ :builder, opts \\ []) do
     opts = Keyword.merge([memory: false, profile: :none, gap: :none], opts)
     {:ok, prefix} = Dispatch.build(task, role, "role", opts)
-    Enum.find(prefix.blocks, &(&1.kind == :doctrine)).text
+    Enum.find(prefix.blocks, &(&1.kind == :task)).text
   end
 
   defp index_of(text) do
@@ -75,13 +77,58 @@ defmodule Factory.DispatchIndexTest do
     assert index_of(one) == index_of(other)
   end
 
-  test "it sits BEFORE the <knowledge> block, never after variable content", %{project: project} do
-    project = project |> Project.changeset(%{stack: ["elixir"]}) |> Repo.update!()
+  test "it sits just before the task text, never after variable content", %{project: project} do
     text = project |> task!() |> doctrine()
 
     {index_at, _} = :binary.match(text, "<catalog-index>")
-    {knowledge_at, _} = :binary.match(text, "<knowledge>")
-    assert index_at < knowledge_at
+    {title_at, _} = :binary.match(text, "build feature X")
+    assert index_at < title_at
+  end
+
+  test "it sits in the task band AFTER the code map, so the map keeps its cache", %{
+    project: project
+  } do
+    {:ok, prefix} =
+      Dispatch.build(task!(project), :builder, "role", memory: false, profile: :none, gap: :none)
+
+    kinds = prefix.blocks |> Enum.map(& &1.kind)
+    refute Enum.find(prefix.blocks, &(&1.kind == :doctrine)).text =~ "<catalog-index>"
+    assert Enum.find(prefix.blocks, &(&1.kind == :task)).text =~ "<catalog-index>"
+    assert kinds == [:tools, :doctrine, :index, :task]
+  end
+
+  test "tasks whose injected entries differ share the tools, doctrine and map bytes", %{
+    project: project
+  } do
+    one = task!(project)
+    other = task!(project)
+
+    build = fn task, planned ->
+      {:ok, prefix} =
+        Dispatch.build(task, :builder, "role",
+          memory: false,
+          profile: :none,
+          gap: :none,
+          levers: [:l1],
+          planned: planned
+        )
+
+      prefix
+    end
+
+    a = build.(one, %{project: [], task: []})
+    b = build.(other, %{project: [], task: ["node-core"]})
+
+    stable = fn prefix ->
+      prefix.blocks
+      |> Enum.filter(&(&1.kind in [:tools, :doctrine, :index]))
+      |> Enum.map(& &1.text)
+    end
+
+    assert stable.(a) == stable.(b)
+
+    refute Enum.find(a.blocks, &(&1.kind == :task)).text ==
+             Enum.find(b.blocks, &(&1.kind == :task)).text
   end
 
   test "every role sees it, the gates included", %{project: project} do
@@ -100,7 +147,7 @@ defmodule Factory.DispatchIndexTest do
         File.mkdir_p!(Path.dirname(path))
 
         funs =
-          Enum.map_join(1..8, "\n", fn f ->
+          Enum.map_join(1..10, "\n", fn f ->
             "  @doc \"Function #{f} of #{pad} does a thing.\"\n  def f#{f}, do: :ok"
           end)
 

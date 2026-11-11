@@ -291,6 +291,60 @@ defmodule Factory.Index.CodeMapTest do
     end
   end
 
+  describe "no repeated information (FAB-303.1)" do
+    test "a file with one module does not repeat its path under the module; a shared file does",
+         %{root: root} do
+      source(root, "solo.ex", "defmodule Solo do
+  @moduledoc \"s\"
+  def one, do: 1
+end
+")
+
+      source(root, "pair.ex", """
+      defmodule Pair do
+        @moduledoc "p"
+        def two, do: 2
+        defmodule Inner do
+          @moduledoc "i"
+          def three, do: 3
+        end
+      end
+      """)
+
+      map = [root: root] |> CodeMap.extract() |> CodeMap.render()
+
+      # the tree still lists both files
+      assert map =~ "- `lib/solo.ex`"
+      assert map =~ "- `lib/pair.ex`"
+      # one mention of the single-module file, two of the shared one (tree + each module)
+      assert length(String.split(map, "`lib/solo.ex`")) - 1 == 1
+      assert length(String.split(map, "`lib/pair.ex`")) - 1 == 3
+    end
+
+    test "a nested module's functions are listed under it only, not under the parent",
+         %{root: root} do
+      source(root, "nested.ex", """
+      defmodule Outer do
+        def outer_fun, do: 1
+        defmodule Inner do
+          @moduledoc "inner purpose"
+          def inner_fun, do: 2
+        end
+      end
+      """)
+
+      modules = CodeMap.extract(root: root)
+      outer = Enum.find(modules, &(&1.name == "Outer"))
+      inner = Enum.find(modules, &(&1.name == "Inner"))
+
+      assert Enum.map(outer.symbols, & &1.name) == [:outer_fun]
+      assert Enum.map(inner.symbols, & &1.name) == [:inner_fun]
+      # the parent has no moduledoc of its own and must not borrow the nested one
+      assert outer.doc == nil
+      assert inner.doc == "inner purpose"
+    end
+  end
+
   describe "byte budget (FAB-303.1)" do
     # 60 modules, 5 documented functions each; `Mod07` also cites `Mod33` by name.
     defp big_project(root) do

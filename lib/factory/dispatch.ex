@@ -99,17 +99,15 @@ defmodule Factory.Dispatch do
         prefix =
           Prefix.build(model,
             tools: tools,
-            doctrine:
-              doctrine(
-                task,
-                role,
-                role_text,
-                project_ids,
-                project_ids ++ task_ids,
-                opts
-              ),
+            doctrine: doctrine(task, role, role_text, project_ids, opts),
             index: index(task),
-            task: knowledge_before(task_band(task), task_ids, opts)
+            # The catalog index varies with the injected entries, so it rides AFTER the code
+            # map (which is the biggest block): before it, it would turn the map into a cache
+            # write on every task with different areas.
+            task:
+              task_band(task)
+              |> catalog_index_before(project_ids ++ task_ids, opts)
+              |> knowledge_before(task_ids, opts)
           )
 
         {:ok, with_memory(prefix, task, opts)}
@@ -216,21 +214,29 @@ defmodule Factory.Dispatch do
     end
   end
 
-  defp doctrine(task, role, role_text, project_ids, injected, opts) do
+  defp doctrine(task, role, role_text, project_ids, opts) do
     reference = task.specialist && task.specialist.identifier
     active = List.wrap(task.specialist)
 
     role
     |> Resolution.resolve(reference, active)
     |> Resolution.doctrine(role_text)
-    |> append_block(index_block(injected, opts))
     |> append_block(profile_block(task, opts))
     |> append_block(knowledge_block(project_ids, opts))
   end
 
+  defp catalog_index_before(band, injected, opts) do
+    case index_block(injected, opts) do
+      nil -> band
+      block -> block <> "
+
+" <> band
+    end
+  end
+
   # The catalog index: one line per active entry, ordered by id, identical bytes for the same
-  # catalog directory. It goes BEFORE the per-project blocks so the stable part of the cached
-  # prefix is as long as possible. `opts[:index]: :none` disables it.
+  # catalog directory and the same injected set. It goes in the task band, after the code map
+  # (`catalog_index_before/3`). `opts[:index]: :none` disables it.
   defp index_block(injected, opts) do
     with :default <- Keyword.get(opts, :index, :default),
          [_ | _] = summaries <- Factory.Catalog.summaries(opts) do

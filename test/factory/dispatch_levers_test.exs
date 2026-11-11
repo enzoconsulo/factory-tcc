@@ -43,7 +43,7 @@ defmodule Factory.DispatchLeversTest do
   defp index(task, opts) do
     opts = Keyword.merge([memory: false, profile: :none, gap: :none], opts)
     {:ok, prefix} = Dispatch.build(task, :builder, "role", opts)
-    text = Enum.find(prefix.blocks, &(&1.kind == :doctrine)).text
+    text = Enum.find(prefix.blocks, &(&1.kind == :task)).text
 
     case Regex.run(~r/<catalog-index>.*<\/catalog-index>/s, text) do
       [block] -> block
