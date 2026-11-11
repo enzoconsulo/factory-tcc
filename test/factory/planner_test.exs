@@ -1277,4 +1277,121 @@ mix test
       assert new_tasks(project) == 0
     end
   end
+
+  describe "nothing passes validation to die at write time (FAB-407.11)" do
+    defp plan_with_first(overrides) do
+      tasks = [task_json(1, overrides) | Enum.map(2..8, &task_json/1)]
+      %{"tasks" => tasks}
+    end
+
+    test "text the planner writes is not capped at 255 characters", %{project: project} do
+      long = String.duplicate("x", 400)
+
+      plan =
+        [title: "T " <> long, areas: ["lib/" <> long <> ".ex"]]
+        |> Keyword.put(:criteria, [
+          %{"text" => "it works", "command" => "mix test test/" <> long <> "_test.exs"}
+        ])
+        |> plan_with_first()
+        |> Map.put("phases", [
+          %{
+            "version" => "v1",
+            "title" => "P " <> long,
+            "milestones" => [%{"title" => "M " <> long, "task" => 1}]
+          }
+        ])
+        |> Map.put("team", [
+          %{
+            "identifier" => "id-" <> long,
+            "name" => "N " <> long,
+            "base" => [],
+            "project" => "files and invariants"
+          }
+        ])
+        |> then(fn plan ->
+          update_in(plan, ["tasks", Access.at(0)], &Map.put(&1, "specialist", "id-" <> long))
+        end)
+
+      assert {:ok, %{tasks: [first | _]}} =
+               Planner.plan("build it", project, needle: script!(plan))
+
+      first = Repo.preload(first, [:areas, :criteria])
+      assert String.length(first.title) == 402
+      assert [%{path: path}] = first.areas
+      assert String.length(path) == 407
+      assert [%{command: command}] = first.criteria
+      assert String.length(command) > 400
+    end
+
+    test "a repeated dependency id and a repeated area are written once", %{project: project} do
+      tasks =
+        Enum.map(1..8, fn
+          1 -> task_json(1)
+          2 -> task_json(2, dependencies: [1, 1], areas: ["lib/a.ex", " lib/a.ex", "lib/a.ex "])
+          id -> task_json(id)
+        end)
+
+      assert {:ok, %{tasks: written}} =
+               Planner.plan("build it", project, needle: script!(%{"tasks" => tasks}))
+
+      second = Enum.at(written, 1)
+      assert [_one] = second.dependencies
+      assert [%{path: "lib/a.ex"}] = second.areas
+    end
+
+    test "an area that is a directory once trimmed is refused", %{project: project} do
+      plan = plan_with_first(areas: ["lib/x/ "])
+
+      assert {:error, {:directory_area, 1, "lib/x/ "}} =
+               Planner.plan("build it", project, needle: script!(plan))
+
+      assert count_tasks(project) == 0
+    end
+
+    test "an executed criterion without a command is refused, with the criterion named",
+         %{project: project} do
+      plan =
+        plan_with_first(criteria: [%{"text" => "it runs", "level" => "executed"}])
+
+      assert {:error, {:executed_without_command, 1, "it runs"}} =
+               Planner.plan("build it", project, needle: script!(plan))
+
+      assert count_tasks(project) == 0
+    end
+
+    test "a judged criterion needs the task's ## Rubric at plan time", %{project: project} do
+      judged = [%{"text" => "the argument convinces", "level" => "judged"}]
+
+      assert {:error, {:judged_without_rubric, 1}} =
+               Planner.plan("deck", project,
+                 needle: script!(plan_with_first(criteria: judged, context: "no rubric here"))
+               )
+
+      assert count_tasks(project) == 0
+
+      with_rubric = "narrative
+
+## Rubric
+- presents the problem"
+
+      assert {:ok, _} =
+               Planner.plan("deck", project,
+                 needle: script!(plan_with_first(criteria: judged, context: with_rubric))
+               )
+    end
+
+    test "a ``` inside a task context does not truncate the plan", %{project: project} do
+      context = "example:
+```bash
+mix test
+```
+and {braces} too"
+      plan = plan_with_first(context: context)
+
+      assert {:ok, %{tasks: [first | _]}} =
+               Planner.plan("build it", project, needle: script!(plan))
+
+      assert first.context == context
+    end
+  end
 end

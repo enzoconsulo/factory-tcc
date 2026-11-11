@@ -72,6 +72,7 @@ defmodule Factory.Planner do
   alias Factory.Catalog.Selection
   alias Factory.Cost.Usage, as: CostUsage
   alias Factory.Criteria.Allowlist
+  alias Factory.Criteria.ProofLevel
   alias Factory.Dispatch, as: PromptDispatch
   alias Factory.Index.CodeMap
   alias Factory.Profile
@@ -391,6 +392,15 @@ defmodule Factory.Planner do
   defp extract_json(blocks) do
     text = response_text(blocks)
 
+    # `JsonAnswer` first (balanced braces, fences and braces inside strings ignored); the fence
+    # regex stays only for what it can still say: the block that does not decode, and why.
+    case Factory.JsonAnswer.decode(text, "tasks") do
+      {:ok, map} -> {:ok, map}
+      {:error, :not_json} -> extract_fenced(text)
+    end
+  end
+
+  defp extract_fenced(text) do
     case last_json_block(text) do
       nil ->
         {:error, {:response_without_json, text}}
@@ -478,9 +488,73 @@ defmodule Factory.Planner do
     ids = Enum.map(tasks, & &1["id"])
 
     cond do
-      Enum.any?(tasks, &invalid_task?/1) -> {:error, :incomplete_task}
-      Enum.uniq(ids) != ids -> {:error, :duplicate_id}
+      (task = Enum.find(tasks, &invalid_task?/1)) != nil -> task_fault(task)
+      Enum.uniq(ids) != ids -> {:error, {:duplicate_id, ids -- Enum.uniq(ids)}}
+      (fault = Enum.find_value(tasks, &judged_without_rubric/1)) != nil -> fault
       true -> :ok
+    end
+  end
+
+  # WHY a task is invalid, as concretely as the plan allows: the reason goes back to the planner.
+  defp task_fault(task) do
+    id = task["id"]
+    required = fn value, what -> if value in [nil, []], do: incomplete(id, what) end
+
+    Enum.find_value(
+      [
+        fn ->
+          if blank?(id) or blank?(task["title"]) or blank?(task["goal"]),
+            do: incomplete(id, "an id, a title and a goal")
+        end,
+        fn -> required.(valid_list(task["areas"]), "at least one area (a file path)") end,
+        fn -> directory_fault(id, task["areas"]) end,
+        fn -> required.(valid_list(task["criteria"]), "at least one criterion") end,
+        fn -> criterion_fault(task) end
+      ],
+      & &1.()
+    )
+  end
+
+  defp valid_list(list) when is_list(list), do: list
+  defp valid_list(_other), do: nil
+
+  defp incomplete(id, what), do: {:error, {:incomplete_task, id, "needs " <> what}}
+
+  defp directory_fault(id, areas) do
+    if directory = directory_area(areas), do: {:error, {:directory_area, id, directory}}
+  end
+
+  defp criterion_fault(%{"id" => id, "criteria" => criteria}) do
+    case Enum.find(criteria, &executed_without_command?/1) do
+      nil ->
+        {:error,
+         {:incomplete_task, id,
+          "every criterion needs a text and a level of #{Enum.join(@valid_levels, ", ")}"}}
+
+      criterion ->
+        {:error, {:executed_without_command, id, criterion_text(criterion)}}
+    end
+  end
+
+  defp criterion_text(%{"text" => text}) when is_binary(text), do: String.trim(text)
+  defp criterion_text(_criterion), do: ""
+
+  defp executed_without_command?(%{"level" => "executed"} = criterion),
+    do: command_or_nil(criterion["command"]) == nil
+
+  defp executed_without_command?(_criterion), do: false
+
+  # A `judged` criterion is closed against the task's `## Rubric` (the gate refuses it
+  # otherwise): the plan that cannot be closed is refused while the planner can still fix it.
+  defp judged_without_rubric(task) do
+    judged? =
+      Enum.any?(
+        task["criteria"],
+        &(&1["level"] == "judged" and command_or_nil(&1["command"]) == nil)
+      )
+
+    if judged? and ProofLevel.rubric(task["context"]) == [] do
+      {:error, {:judged_without_rubric, task["id"]}}
     end
   end
 
@@ -498,11 +572,18 @@ defmodule Factory.Planner do
 
   defp valid_areas?(_areas), do: false
 
-  # Never a directory: refuse anything ending in a path separator.
+  # Never a directory: refuse anything ending in a path separator. The area is trimmed FIRST,
+  # because that is what gets stored: `"lib/x/ "` is the directory `lib/x/`.
   defp valid_area?(area) do
-    is_binary(area) and String.trim(area) != "" and not String.ends_with?(area, "/") and
-      not String.ends_with?(area, "\\")
+    is_binary(area) and String.trim(area) != "" and not directory?(area)
   end
+
+  defp directory?(area) do
+    area = String.trim(area)
+    String.ends_with?(area, "/") or String.ends_with?(area, "\\")
+  end
+
+  defp directory_area(areas), do: Enum.find(areas, &(is_binary(&1) and directory?(&1)))
 
   defp valid_criteria?(criteria) when is_list(criteria) and criteria != [],
     do: Enum.all?(criteria, &valid_criterion?/1)
@@ -510,7 +591,8 @@ defmodule Factory.Planner do
   defp valid_criteria?(_criteria), do: false
 
   defp valid_criterion?(%{"text" => text} = criterion) do
-    not blank?(text) and valid_level?(criterion["level"])
+    not blank?(text) and valid_level?(criterion["level"]) and
+      not executed_without_command?(criterion)
   end
 
   defp valid_criterion?(_criterion), do: false
@@ -718,9 +800,9 @@ defmodule Factory.Planner do
       title: String.trim(task["title"]),
       goal: String.trim(task["goal"]),
       context: task["context"] |> text_or_empty() |> String.trim(),
-      areas: Enum.map(task["areas"], &String.trim/1),
+      areas: task["areas"] |> Enum.map(&String.trim/1) |> Enum.uniq(),
       criteria: Enum.map(task["criteria"], &normalize_criterion/1),
-      dependencies: List.wrap(task["dependencies"]),
+      dependencies: task["dependencies"] |> List.wrap() |> Enum.uniq(),
       specialist: specialist_or_nil(task["specialist"])
     }
   end
