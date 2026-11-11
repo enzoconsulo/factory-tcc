@@ -46,6 +46,8 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   # the builder's p99 was
   # 53 and only 1 of the 605 went past 60 (65). The cap catches a runaway loop, not normal work.
   @default_max_actions 60
+  # How long a closing listener lets an open connection finish before dropping it.
+  @shutdown_drain_ms 1_000
 
   # Catalogue name -> MCP tool definition. `run` is served only with `:run_prefixes`.
   @tools %{
@@ -166,7 +168,11 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
            plug: plug,
            ip: {127, 0, 0, 1},
            port: 0,
-           startup_log: false
+           startup_log: false,
+           # A stopping listener gives open connections this long to finish (default 15 s). A
+           # request stuck mid-way (the CLI killed during a call) would keep the listener and the
+           # session state alive that long after the owner died.
+           thousand_island_options: [shutdown_timeout: @shutdown_drain_ms]
          ) do
       {:ok, listener} ->
         Process.unlink(listener)

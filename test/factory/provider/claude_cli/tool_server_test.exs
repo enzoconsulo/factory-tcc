@@ -264,8 +264,33 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
                match?({:error, _}, :gen_tcp.connect({127, 0, 0, 1}, port, [], 500))
              end)
 
-      refute Process.alive?(dead.agent)
-      refute Process.alive?(dead.listener)
+      assert wait_until(fn -> not Process.alive?(dead.listener) end)
+      assert wait_until(fn -> not Process.alive?(dead.agent) end)
+    end
+
+    test "a connection stuck in the middle of a request does not keep the session alive", %{
+      root: root
+    } do
+      parent = self()
+
+      owner =
+        spawn(fn ->
+          {:ok, s} = ToolServer.open(root: root, tools: bound(root, nil))
+          send(parent, {:opened, s})
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive {:opened, dead}, 5_000
+      port = URI.parse(dead.url).port
+      {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [:binary, active: false])
+      :ok = :gen_tcp.send(socket, "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{")
+
+      Process.exit(owner, :kill)
+
+      # The default drain of a stopping listener is 15 s: far past the deadline here.
+      assert wait_until(fn -> not Process.alive?(dead.listener) end)
+      assert wait_until(fn -> not Process.alive?(dead.agent) end)
+      :gen_tcp.close(socket)
     end
 
     test "a normal close leaves no watcher and the owner may close again", %{root: root} do
@@ -275,14 +300,26 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
     end
   end
 
+  # Polls `fun` every 50 ms until it is true or `deadline_ms` passes. (It used to end at the first
+  # false poll: `Process.sleep/1` returns `:ok`, which is truthy, so the retry marker never came
+  # out. The test passed only when the very first poll, right after the kill, already saw the
+  # listener gone, and failed under load when it still saw it alive.)
   defp wait_until(fun, deadline_ms \\ 5_000) do
-    stop = System.monotonic_time(:millisecond) + deadline_ms
+    poll(fun, System.monotonic_time(:millisecond) + deadline_ms)
+  end
 
-    Stream.repeatedly(fn ->
-      fun.() || (System.monotonic_time(:millisecond) < stop && (Process.sleep(50) || :retry))
-    end)
-    |> Enum.find(&(&1 != :retry))
-    |> Kernel.==(true)
+  defp poll(fun, stop) do
+    cond do
+      fun.() ->
+        true
+
+      System.monotonic_time(:millisecond) >= stop ->
+        false
+
+      true ->
+        Process.sleep(50)
+        poll(fun, stop)
+    end
   end
 
   describe "sessions" do
