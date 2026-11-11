@@ -1606,6 +1606,19 @@ defmodule Factory.Autopilot.ServerTest do
       assert_received :built
     end
 
+    test "3b: what was promoted in this very evaluation is pending work even if the rest is done",
+         %{project: project, directory: directory} do
+      {pid, anchor} = held!(project, directory, promote_fun: fn _tasks -> 1 end)
+      finish!(anchor)
+      flush_built()
+
+      public = retry!(pid)
+
+      assert_received :built
+      assert public.enabled?
+      assert public.stop_reason == nil
+    end
+
     @tag :capture_log
     test "4: a promotion that raises does not take the evaluation down", %{
       project: project,

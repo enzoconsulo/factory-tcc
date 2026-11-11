@@ -298,14 +298,6 @@ defmodule Factory.Autopilot.Server do
     )
   end
 
-  # Pending work is a task in a waiting state OR the phase conveyor moving (a plan being
-  # written, a phase being closed): between the last task of a phase and the first of the next
-  # nothing is in a task state, yet work is about to exist.
-  defp work_pending?(project_id) do
-    Enum.any?(load_tasks(project_id), &(&1.status in @waiting_states)) or
-      Phases.in_motion?(project_id)
-  end
-
   ## GenServer
 
   @impl GenServer
@@ -637,8 +629,8 @@ defmodule Factory.Autopilot.Server do
   defp drop_in_flight(in_flight, task_id), do: MapSet.delete(in_flight, task_id)
 
   defp evaluate_and_act(state, result \\ %{}) do
-    state = prepare(state)
-    situation = build_situation(state, result)
+    {state, pending?} = prepare(state)
+    situation = build_situation(state, result, pending?)
 
     case Decision.decide(situation) do
       :continue -> start_round(state, Decision.batch_size(situation))
@@ -651,10 +643,16 @@ defmodule Factory.Autopilot.Server do
 
   # Everything done before the decision that can create work or spend: promote, re-enqueue a
   # closing nobody enqueued, and count what planning cost since the last look.
+  #
+  # "Is there pending work?" is answered from the SAME snapshot the promotion used: a task seen
+  # in a waiting state keeps it pending, one seen `done` had its dependents promoted from that
+  # very list, so a `done` committed between the promotion and the decision cannot hide them.
   defp prepare(state) do
-    promote_promotable(state)
+    tasks = load_tasks(state.project_id)
+    promoted = promote_promotable(state, tasks)
     reconcile_closing(state)
-    absorb_planning(state)
+    pending? = promoted > 0 or Enum.any?(tasks, &(&1.status in @waiting_states))
+    {absorb_planning(state), pending? or Phases.in_motion?(state.project_id)}
   end
 
   # The reconciler of the closing trigger (see `Phases.reconcile_closing/2`). A failure only warns.
@@ -688,21 +686,23 @@ defmodule Factory.Autopilot.Server do
   # What is promotable is promoted BEFORE deciding (same rule as `after_done/2`, which can lose
   # the race or fail): without it a dependent one step from `ready` counts as "no work" and the
   # autopilot stops with `:no_ready_task`. Idempotent; a failure only warns.
-  defp promote_promotable(state) do
-    state.promote_fun.(load_tasks(state.project_id))
+  defp promote_promotable(state, tasks) do
+    case state.promote_fun.(tasks) do
+      count when is_integer(count) -> count
+      _other -> 0
+    end
   rescue
-    error ->
-      Logger.warning(
-        "autopilot: promoting before the decision failed: #{Exception.message(error)}"
-      )
+    error -> promotion_failed(Exception.message(error))
   catch
-    kind, reason ->
-      Logger.warning(
-        "autopilot: promoting before the decision failed: #{inspect({kind, reason})}"
-      )
+    kind, reason -> promotion_failed(inspect({kind, reason}))
   end
 
-  defp build_situation(state, result) do
+  defp promotion_failed(reason) do
+    Logger.warning("autopilot: promoting before the decision failed: #{reason}")
+    0
+  end
+
+  defp build_situation(state, result, pending?) do
     %{
       enabled?: state.enabled?,
       spend_cap: state.spend_cap,
@@ -710,7 +710,7 @@ defmodule Factory.Autopilot.Server do
       total_spent: state.total_spent,
       rounds_done: state.rounds_done,
       rounds_without_progress: state.rounds_without_progress,
-      ready_task?: work_pending?(state.project_id),
+      ready_task?: pending?,
       replan_requested?: Map.get(result, :replan_requested?, false) or state.replanning != [],
       failed?: Map.get(result, :failed?, false),
       quota: quota_now(),
