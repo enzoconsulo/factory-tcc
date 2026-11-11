@@ -25,6 +25,7 @@ defmodule Factory.Tasks.Scheduler do
   """
 
   alias Factory.Publishing.Worktree
+  alias Factory.Tasks.AreaPath
   alias Factory.Tasks.Task
 
   defmodule Step do
@@ -287,7 +288,7 @@ defmodule Factory.Tasks.Scheduler do
           do: {:halt, {[step], taken}},
           else: {:halt, {chosen, taken}}
 
-      MapSet.disjoint?(paths, taken) ->
+      AreaPath.disjoint?(paths, taken) ->
         {:cont, {[step | chosen], MapSet.union(taken, paths)}}
 
       true ->

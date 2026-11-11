@@ -206,6 +206,42 @@ defmodule Factory.Publishing.GitTest do
     end
   end
 
+  describe "a directory area covers what is below it (FAB-407.5)" do
+    test "changes_outside/2: files under a directory area are inside, siblings are outside",
+         %{root: root} do
+      write(root, "lib/deep/a.ex", "a")
+      write(root, "libx/b.ex", "b")
+
+      assert {:ok, ["libx/b.ex"]} = Git.changes_outside(root, ["lib/"])
+      assert {:ok, ["libx/b.ex"]} = Git.changes_outside(root, ["lib"])
+    end
+
+    test "commit/3 commits everything below a directory area and nothing else", %{root: root} do
+      write(root, "lib/deep/a.ex", "a")
+      write(root, "lib/b.ex", "b")
+
+      assert {:ok, _} = Git.commit(root, ["lib/"], "T-060: dir")
+      assert {:ok, %{stdout: files}} = git(root, ["show", "--name-only", "--pretty=", "HEAD"])
+      assert files =~ "lib/deep/a.ex"
+      assert files =~ "lib/b.ex"
+    end
+
+    test "commit/3 still refuses what is outside a directory area", %{root: root} do
+      write(root, "lib/a.ex", "a")
+      write(root, "other/c.ex", "c")
+
+      assert {:error, {:changes_outside_areas, ["other/c.ex"]}} =
+               Git.commit(root, ["lib/"], "T-060: dir")
+    end
+
+    test "a file area stays exact", %{root: root} do
+      write(root, "lib/a.ex", "a")
+      write(root, "lib/a.exs", "b")
+
+      assert {:ok, ["lib/a.exs"]} = Git.changes_outside(root, ["lib/a.ex"])
+    end
+  end
+
   describe "commit/3" do
     test "commits the areas plus the task file, with the message T-NNN: title", %{
       root: root

@@ -121,6 +121,11 @@ defmodule Factory.Queue.ExclusionTest do
              ])
     end
 
+    test "a directory and a file below it are not disjoint (FAB-407.5)" do
+      refute Exclusion.all_disjoint?([MapSet.new(["lib/"]), MapSet.new(["lib/a.ex"])])
+      assert Exclusion.all_disjoint?([MapSet.new(["lib/"]), MapSet.new(["libx/a.ex"])])
+    end
+
     test "truly disjoint sets pass" do
       assert Exclusion.all_disjoint?([MapSet.new(["lib/a.ex"]), MapSet.new(["lib/b.ex"])])
     end
@@ -143,6 +148,16 @@ defmodule Factory.Queue.ExclusionTest do
 
       assert Exclusion.allow?(areas, "lib/factory/tasks/scheduler.ex") ==
                {:error, :outside_areas}
+    end
+
+    test "a directory area allows what is below it and refuses siblings (FAB-407.5)" do
+      for dir <- ["lib/factory/", "lib/factory", "lib\\factory"] do
+        areas = [%Area{path: dir}]
+
+        assert Exclusion.allow?(areas, "lib/factory/queue/exclusion.ex") == :ok
+        assert Exclusion.allow?(areas, "lib/factory_x/a.ex") == {:error, :outside_areas}
+        assert Exclusion.allow?(areas, "lib/other.ex") == {:error, :outside_areas}
+      end
     end
 
     test "a task without declared areas allows any path" do

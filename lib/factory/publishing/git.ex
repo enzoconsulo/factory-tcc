@@ -17,6 +17,7 @@ defmodule Factory.Publishing.Git do
   process tree if git hangs, and measures duration.
   """
 
+  alias Factory.Tasks.AreaPath
   alias Factory.Tools.Command
 
   @type path :: String.t()
@@ -68,8 +69,8 @@ defmodule Factory.Publishing.Git do
   @spec changes_outside(Path.t(), [path()]) :: {:ok, [path()]} | {:error, term()}
   def changes_outside(root, paths) do
     with {:ok, changed} <- changed_paths(root) do
-      allowed = MapSet.new(paths ++ companions(paths), &normalize/1)
-      {:ok, Enum.reject(changed, &MapSet.member?(allowed, &1))}
+      allowed = Enum.map(paths ++ companions(paths), &normalize/1)
+      {:ok, Enum.reject(changed, fn file -> Enum.any?(allowed, &AreaPath.covers?(&1, file)) end)}
     end
   end
 
@@ -80,12 +81,10 @@ defmodule Factory.Publishing.Git do
   @spec uncommitted(Path.t(), [path()]) :: {:ok, [path()]} | {:error, term()}
   def uncommitted(root, paths) do
     with {:ok, changed} <- changed_paths(root) do
-      areas = Enum.map(paths, &(&1 |> normalize() |> String.trim_trailing("/")))
-      {:ok, Enum.filter(changed, fn file -> Enum.any?(areas, &inside?(file, &1)) end)}
+      areas = Enum.map(paths, &normalize/1)
+      {:ok, Enum.filter(changed, fn file -> Enum.any?(areas, &AreaPath.covers?(&1, file)) end)}
     end
   end
-
-  defp inside?(file, area), do: file == area or String.starts_with?(file, area <> "/")
 
   # `-z`: records split by NUL, names as stored (no quotes, no octal escapes for non-ASCII).
   @status_flags ["--porcelain=v1", "-z", "--untracked-files=all"]
@@ -134,10 +133,11 @@ defmodule Factory.Publishing.Git do
           | {:error, {:secrets, [%{file: path(), line: pos_integer(), pattern: atom()}]}}
           | {:error, term()}
   def commit(root, paths, message, opts \\ []) do
-    tolerated = opts |> Keyword.get(:tolerate, []) |> Enum.map(&area_prefix/1)
+    tolerated = opts |> Keyword.get(:tolerate, []) |> Enum.map(&normalize/1)
 
     with {:ok, outside} <- changes_outside(root, paths),
-         outside = Enum.reject(outside, fn file -> Enum.any?(tolerated, &inside?(file, &1)) end),
+         outside =
+           Enum.reject(outside, fn file -> Enum.any?(tolerated, &AreaPath.covers?(&1, file)) end),
          :ok <- no_outside(outside),
          {:ok, changed} <- changed_paths(root),
          to_commit = paths ++ Enum.filter(companions(paths), &(&1 in changed)),
@@ -145,8 +145,6 @@ defmodule Factory.Publishing.Git do
       add_and_commit(root, to_commit, message)
     end
   end
-
-  defp area_prefix(path), do: path |> normalize() |> String.trim_trailing("/")
 
   defp no_outside([]), do: :ok
   defp no_outside(outside), do: {:error, {:changes_outside_areas, outside}}

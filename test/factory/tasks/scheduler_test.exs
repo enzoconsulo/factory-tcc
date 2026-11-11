@@ -292,6 +292,17 @@ defmodule Factory.Tasks.SchedulerTest do
                overlapping |> Scheduler.next_steps(isolation: :worktree) |> Enum.map(& &1.role)
     end
 
+    test "a directory area and a file below it do not run together (FAB-407.5)" do
+      tasks = [
+        task("T-001", status: :ready, areas: ["lib/"]),
+        task("T-002", status: :ready, areas: ["lib/a.ex"]),
+        task("T-003", status: :ready, areas: ["test/b.exs"])
+      ]
+
+      assert ["T-001", "T-003"] ==
+               tasks |> Scheduler.next_steps(max_builders: 3) |> step_codes()
+    end
+
     test "one verifier at a time, even with two tasks in testing" do
       tasks = [
         task("T-001", status: :in_testing),

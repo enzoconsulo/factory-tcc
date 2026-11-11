@@ -19,6 +19,7 @@ defmodule Factory.Queue.Exclusion do
 
   alias Factory.Publishing.Worktree
   alias Factory.Tasks.Area
+  alias Factory.Tasks.AreaPath
   alias Factory.Tasks.Scheduler
   alias Factory.Tasks.Scheduler.Step
   alias Factory.Tasks.Task
@@ -50,7 +51,8 @@ defmodule Factory.Queue.Exclusion do
   Point 2 — inside the write tool. Does `path` belong to this task's `areas`?
 
   Returns `{:error, :outside_areas}` when the task declares `areas` and the path is not among
-  them. Paths are compared in normalized form (`Factory.Tools.Confinement.normalize/1`),
+  them. An area covers itself and everything below it
+  (`Factory.Tasks.AreaPath`). Paths are compared in normalized form (`Factory.Tools.Confinement.normalize/1`),
   because the Windows file system is case-insensitive and accepts both slashes.
 
   A task WITHOUT declared `areas` may write anywhere: `next_steps/2` already makes such a task
@@ -60,9 +62,7 @@ defmodule Factory.Queue.Exclusion do
   def allow?([], _path), do: :ok
 
   def allow?(areas, path) do
-    declared = MapSet.new(areas, &Confinement.normalize(&1.path))
-
-    if MapSet.member?(declared, Confinement.normalize(path)) do
+    if Enum.any?(areas, &AreaPath.covers?(&1.path, path)) do
       :ok
     else
       {:error, :outside_areas}
@@ -92,7 +92,7 @@ defmodule Factory.Queue.Exclusion do
   def all_disjoint?(sets) do
     indexed = Enum.with_index(sets)
 
-    for({a, i} <- indexed, {b, j} <- indexed, i < j, do: MapSet.disjoint?(a, b))
+    for({a, i} <- indexed, {b, j} <- indexed, i < j, do: AreaPath.disjoint?(a, b))
     |> Enum.all?()
   end
 
