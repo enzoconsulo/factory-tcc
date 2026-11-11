@@ -385,14 +385,15 @@ defmodule Factory.Publishing.Worktree do
   def clear_stale_lock(dir, opts \\ []) do
     limit = Keyword.get(opts, :stale_lock_seconds, @stale_lock_seconds)
 
-    with {:ok, lock} <- git(dir, ["rev-parse", "--git-path", "index.lock"]),
-         lock = Path.expand(lock, dir),
-         {:ok, %File.Stat{mtime: mtime}} <- File.stat(lock, time: :posix),
-         age = System.os_time(:second) - mtime,
-         true <- age > limit,
-         :ok <- File.rm(lock) do
-      Logger.warning("worktree: removed a stale index.lock in #{dir} (#{age}s old)")
-    end
+    _ =
+      with {:ok, lock} <- git(dir, ["rev-parse", "--git-path", "index.lock"]),
+           lock = Path.expand(lock, dir),
+           {:ok, %File.Stat{mtime: mtime}} <- File.stat(lock, time: :posix),
+           age = System.os_time(:second) - mtime,
+           true <- age > limit,
+           :ok <- File.rm(lock) do
+        Logger.warning("worktree: removed a stale index.lock in #{dir} (#{age}s old)")
+      end
 
     :ok
   rescue
