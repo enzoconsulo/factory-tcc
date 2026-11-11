@@ -173,11 +173,13 @@ defmodule Factory.Queue.Workspace do
       "#{code}: work kept before restarting from the main"
     )
 
-    with :ok <- Worktree.remove(root, project_id, code, wt_opts),
+    # Under the gate the directory is only renamed; deleting it (slow) happens outside.
+    with {:ok, _aside} <- Worktree.detach(root, project_id, code, wt_opts),
          {:ok, kept} <- free_branch_name(root, branch, 1),
          {:ok, _} <- git(root, ["branch", "-m", branch, kept]),
          {:ok, _tree} <- Worktree.ensure(root, project_id, code, wt_opts) do
       Logger.warning("workspace: #{code} conflicted with the main; old work kept in #{kept}")
+      discard_leftovers(project_id, wt_opts)
       :ok
     end
   end

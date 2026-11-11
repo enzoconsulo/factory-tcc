@@ -107,6 +107,45 @@ defmodule Factory.Queue.WorkspaceTest do
     refute File.exists?(Path.join(tree, "mine.txt"))
   end
 
+  test "a restart deletes the set-aside worktree outside the gate",
+       %{task: task, root: root, opts: opts} do
+    start_supervised!({ProjectGate, name: :ws_restart_gate})
+    test = self()
+
+    slow = fn path ->
+      send(test, {:discarding, self(), path})
+
+      receive do
+        :go -> Worktree.discard(path)
+      after
+        2_000 -> :timeout
+      end
+    end
+
+    opts = Keyword.merge(opts, gate_opts: [server: :ws_restart_gate], discard_fun: slow)
+    {:ok, %{root: tree}} = Workspace.for_task(task, :builder, opts)
+    write(tree, "mine.txt", "mine\n")
+    write(tree, "README.md", "task version\n")
+    git!(tree, ["add", "-A"])
+    git!(tree, ["commit", "-m", "T-001: work"])
+    write(root, "README.md", "main version\n")
+    git!(root, ["add", "-A"])
+    git!(root, ["commit", "-m", "main edits the same file"])
+
+    assert {:ok, %{root: ^tree}} = Workspace.for_task(task, :builder, opts)
+    assert_receive {:discarding, pid, path}, 1_000
+    assert path =~ ".removing-"
+    assert File.dir?(path)
+
+    other =
+      Elixir.Task.async(fn ->
+        ProjectGate.enter(task.project.id, :exclusive, server: :ws_restart_gate)
+      end)
+
+    assert Elixir.Task.await(other) == :ok
+    send(pid, :go)
+  end
+
   test "low disk is a wait; a gate held by someone else is a wait",
        %{task: task, opts: opts} do
     low = Keyword.merge(opts, free_mb: fn _ -> {:ok, 10} end, min_free_mb: 1024)
