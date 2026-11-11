@@ -416,15 +416,16 @@ defmodule Factory.Planner do
       |> Keyword.fetch!(:usages)
       |> Enum.reduce(Decimal.new(0), &Decimal.add(&2, &1.cost_usd))
 
-    %PlanningRun{}
-    |> PlanningRun.changeset(%{
-      project_id: project.id,
-      reason: String.slice(inspect(error), 0, 2_000),
-      model: model,
-      responses: length(responses),
-      cost_usd: cost
-    })
-    |> Repo.insert()
+    _ =
+      %PlanningRun{}
+      |> PlanningRun.changeset(%{
+        project_id: project.id,
+        reason: String.slice(inspect(error), 0, 2_000),
+        model: model,
+        responses: length(responses),
+        cost_usd: cost
+      })
+      |> Repo.insert()
 
     :ok
   end
