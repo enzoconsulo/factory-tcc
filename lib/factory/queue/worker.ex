@@ -150,6 +150,12 @@ defmodule Factory.Queue.Worker do
   @integration_attempts 3
   @integration_wall_seconds 5
   @integration_error_wall_seconds 30
+  # How many walls in a row a GIT failure of the integration may take (the rebase of the
+  # verifier, `integrate/2`, the workspace): the next one blocks the task with git's reason.
+  @integration_retries 5
+  # The integration insists on the gate for ~120 s (240 x 500 ms) before giving up: waiting there
+  # is free, going back to the queue costs a whole battery.
+  @integration_gate_attempts 240
 
   @doc "The roles the queue knows — the same queues configured in `config :factory, Oban`."
   @spec roles() :: [atom()]
@@ -268,16 +274,21 @@ defmodule Factory.Queue.Worker do
   defp in_workspace(task, role, plan, opts) do
     with_workspace(task, role, opts, fn work, work_opts ->
       _ = ensure_in_progress(task, role)
-      run_and_judge(work, role, plan_in(plan, task, work), work_opts)
+      run_and_judge(work, role, plan, work_opts, &plan_in(&1, task, work, work_opts))
     end)
   end
 
   # In `:worktree` the message was built from the main root: rebuild it from the task's own tree
   # (what the task already created there). `:shared` keeps the plan as it is, byte for byte.
-  defp plan_in(plan, task, work) do
-    if work.project.path == task.project.path,
-      do: plan,
-      else: %{plan | message: plan.message_for.(work)}
+  # It runs INSIDE the protected section of `run_and_judge/5`. `opts[:message_for]` replaces the
+  # builder of the message (a seam for tests; the plan's own is used otherwise).
+  defp plan_in(plan, task, work, opts) do
+    if work.project.path == task.project.path do
+      plan
+    else
+      message_for = Keyword.get(opts, :message_for, plan.message_for)
+      %{plan | message: message_for.(work)}
+    end
   end
 
   # Where this dispatch works (`Factory.Queue.Workspace`). `:shared`: the project tree, nothing
@@ -298,6 +309,16 @@ defmodule Factory.Queue.Worker do
           Keyword.put(workspace_opts, :main_root, task.project.path)
         )
 
+      {:wait, :git_failed, seconds} ->
+        Logger.info(
+          "queue: workspace of task #{task.id} (#{role}) not ready (git failed); waits #{seconds}s"
+        )
+
+        case integration_wall(task, role, seconds, "the workspace could not be prepared by git") do
+          {:halt, motive} -> halt_integration(task, motive)
+          wall -> wall
+        end
+
       {:wait, reason, seconds} ->
         Logger.info(
           "queue: workspace of task #{task.id} (#{role}) not ready (#{reason}); waits #{seconds}s"
@@ -306,6 +327,36 @@ defmodule Factory.Queue.Worker do
         {:wall, seconds}
     end
   end
+
+  # Counts the consecutive walls that come from GIT failing, per `{task_id, role}`, in the mould
+  # of `retry_environment/4`: up to `@integration_retries` the job goes back to the queue; the
+  # next one is `{:halt, motive}` (the caller blocks the task: no planner, no cycle, no model
+  # step). Any outcome that is not such a wall zeroes it (`forget_integration_walls/2`).
+  defp integration_wall(task, role, seconds, motive) do
+    key = integration_key(task.id, role)
+    streak = :persistent_term.get(key, 0) + 1
+
+    if streak <= @integration_retries do
+      :persistent_term.put(key, streak)
+      {:wall, seconds}
+    else
+      forget_integration_walls(task.id, role)
+      {:halt, "git kept failing on the integration (#{@integration_retries} walls): " <> motive}
+    end
+  end
+
+  defp halt_integration(task, motive) do
+    _ = block(task, motive)
+    sweep_worktrees(task, [])
+    :ok
+  end
+
+  defp forget_integration_walls(task_id, role) do
+    _ = :persistent_term.erase(integration_key(task_id, role))
+    :ok
+  end
+
+  defp integration_key(task_id, role), do: {__MODULE__, :integration_walls, task_id, role}
 
   # The project gate: builders share the tree, the verifier needs it quiet (exclusive), the
   # reviewer reads the committed diff and does not take it. A refusal is a wall: no transition,
@@ -356,7 +407,7 @@ defmodule Factory.Queue.Worker do
     end
   end
 
-  defp run_and_judge(task, role, plan, opts) do
+  defp run_and_judge(task, role, plan, opts, rewrite) do
     task_id = task.id
 
     Events.dispatch_start(%{task_id: task_id, role: role, model: plan.model})
@@ -364,6 +415,8 @@ defmodule Factory.Queue.Worker do
     started_at = DateTime.utc_now()
 
     try do
+      plan = rewrite.(plan)
+
       # The verifier's mechanical pass runs HERE, once, inside the same `try` as the agent: an
       # exception in it takes the same recovery path. `nil` for the other roles.
       case mechanical_pass(task, role, opts) do
@@ -377,6 +430,19 @@ defmodule Factory.Queue.Worker do
           })
 
           {:wall, seconds}
+
+        {:halt, motive} ->
+          # Git failed for the Nth time in a row: the task is blocked with git's reason.
+          halt_integration(task, motive)
+
+          Events.dispatch_stop(%{
+            task_id: task_id,
+            outcome: {:blocked, :integration},
+            turns: 0,
+            spent_usd: 0.0
+          })
+
+          :ok
 
         mechanical ->
           dispatch_and_judge(task, role, plan, mechanical, opts, started_at)
@@ -422,6 +488,7 @@ defmodule Factory.Queue.Worker do
       :ok -> run_criteria(task)
       {:conflict, result} -> [result]
       {:wall, seconds} -> {:wall, seconds}
+      {:halt, motive} -> {:halt, motive}
     end
   end
 
@@ -444,6 +511,7 @@ defmodule Factory.Queue.Worker do
 
         case Worktree.rebase(main_root, task.project_id, task.code, wt_opts) do
           {:ok, _rebased} ->
+            forget_integration_walls(task.id, :verifier)
             :ok
 
           {:error, {:conflict, files}} ->
@@ -458,7 +526,12 @@ defmodule Factory.Queue.Worker do
               "queue: task #{task.id} - the rebase on the main failed: #{inspect(reason)}"
             )
 
-            {:wall, @integration_wall_seconds}
+            integration_wall(
+              task,
+              :verifier,
+              @integration_wall_seconds,
+              "the rebase on the main failed: " <> inspect(reason)
+            )
         end
     end
   end
@@ -492,6 +565,7 @@ defmodule Factory.Queue.Worker do
   # and the fast-forward retried without verifying again. Anything else is a wall.
   defp integrate(task, opts) do
     {:ok, main_root} = Keyword.fetch(opts, :main_root)
+    opts = Keyword.put_new(opts, :gate_attempts, @integration_gate_attempts)
 
     result =
       Workspace.exclusively(task.project_id, opts, fn ->
@@ -513,7 +587,12 @@ defmodule Factory.Queue.Worker do
       {:error, reason} ->
         Logger.warning("queue: task #{task.id} - the integration failed: #{inspect(reason)}")
 
-        {:wall, @integration_error_wall_seconds}
+        integration_wall(
+          task,
+          :verifier,
+          @integration_error_wall_seconds,
+          "the integration failed: " <> inspect(reason)
+        )
     end
   end
 
@@ -998,6 +1077,11 @@ defmodule Factory.Queue.Worker do
           {:wall, seconds} ->
             emit_stop(task, {:wall, :integration}, summary)
             {:wall, seconds}
+
+          {:halt, motive} ->
+            halt_integration(task, motive)
+            emit_stop(task, summary.outcome, summary)
+            :ok
         end
 
       # The fourth element says the stop is a defect of the PLAN (a broken criterion), so the
@@ -1032,6 +1116,7 @@ defmodule Factory.Queue.Worker do
   defp finish_settled(task, role, summary, plan, started_at, verdict, opts) do
     forget_environment_walls(task.id, role)
     forget_reviewer_walls(task.id, role)
+    forget_integration_walls(task.id, role)
     settle(task, role, summary, plan, started_at, verdict, opts)
   end
 

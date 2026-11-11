@@ -3035,6 +3035,7 @@ defmodule Factory.Queue.WorkerTest do
 
   describe "execute/3 — isolation: :worktree" do
     alias Factory.Publishing.Worktree
+    alias Factory.Queue.ProjectGate
     alias Factory.Queue.Workspace
 
     setup do
@@ -3422,6 +3423,154 @@ defmodule Factory.Queue.WorkerTest do
       # a branch the main already has; see `Factory.Queue.SweepTest`).
       assert branches =~ "T-510"
       assert branches =~ "T-511"
+    end
+
+    defp plant_lock!(tree) do
+      {:ok, %{stdout: dir}} = git(tree, ["rev-parse", "--git-dir"])
+      lock = tree |> then(&Path.expand(String.trim(dir), &1)) |> Path.join("index.lock")
+      File.write!(lock, "")
+      lock
+    end
+
+    defp main_moves!(root) do
+      write(root, "lib/other-#{System.unique_integer([:positive])}.txt", "o")
+      {:ok, _} = git(root, ["add", "-A"])
+      {:ok, %{code: 0}} = git(root, ["commit", "-m", "the main moves"])
+    end
+
+    test "a git failure in the verifier's rebase is a wall: no rejection, no cycle, no attempt",
+         %{root: root, project: project, opts: opts} do
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-520", title: "add a"},
+          "lib/a.ex",
+          "ls lib/a.ex"
+        )
+
+      tree = built!(project, task, opts, "lib/a.ex", "code")
+      main_moves!(root)
+      plant_lock!(tree)
+      before = Repo.get!(TaskSchema, task.id)
+
+      assert {:wall, _seconds} = Worker.execute(task.id, :verifier, opts)
+
+      after_wall = Repo.get!(TaskSchema, task.id)
+      assert after_wall.status == :in_testing
+      assert after_wall.attempts == before.attempts
+      assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
+    end
+
+    test "the sixth git failure in a row blocks the task with git's reason; a good run zeroes the count",
+         %{root: root, project: project, opts: opts} do
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-521", title: "add a"},
+          "lib/a.ex",
+          "ls lib/missing.ex"
+        )
+
+      tree = built!(project, task, opts, "lib/a.ex", "code")
+      main_moves!(root)
+      lock = plant_lock!(tree)
+
+      for _ <- 1..5, do: assert({:wall, _} = Worker.execute(task.id, :verifier, opts))
+
+      # A good volta in the middle (the criterion fails, but git works): the count starts again.
+      File.rm!(lock)
+      quiet_verifier()
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+
+      TaskSchema
+      |> Repo.get!(task.id)
+      |> Ecto.Changeset.change(status: :in_testing)
+      |> Repo.update!()
+
+      main_moves!(root)
+      plant_lock!(tree)
+      attempts = Repo.get!(TaskSchema, task.id).attempts
+
+      for _ <- 1..5, do: assert({:wall, _} = Worker.execute(task.id, :verifier, opts))
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+
+      blocked = Repo.get!(TaskSchema, task.id)
+      assert blocked.status == :blocked
+      assert blocked.attempts == attempts
+
+      assert %Cycle{report: report} =
+               Repo.one!(from(c in Cycle, where: c.task_id == ^task.id and c.role == "ladder"))
+
+      assert report =~ "git"
+    end
+
+    test "a gate busy for a while does not send an approved verification back to the queue",
+         %{root: root, project: project, opts: opts} do
+      counter = Path.join(System.tmp_dir!(), "suite-runs-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm(counter) end)
+
+      write(
+        root,
+        "tools/count.js",
+        "require('fs').appendFileSync(#{Jason.encode!(counter)}, 'run\\n');\n"
+      )
+
+      {:ok, _} = git(root, ["add", "-A"])
+      {:ok, %{code: 0}} = git(root, ["commit", "-m", "the counter"])
+
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-522", title: "add a"},
+          "lib/a.ex",
+          "node tools/count.js"
+        )
+
+      built!(project, task, opts, "lib/a.ex", "code")
+      quiet_verifier()
+
+      holder =
+        spawn(fn ->
+          :ok = ProjectGate.enter(project.id, :shared)
+          Process.sleep(400)
+          ProjectGate.leave(project.id)
+        end)
+
+      Process.sleep(50)
+      assert Process.alive?(holder)
+
+      patient = Keyword.merge(opts, gate_attempts: 200, gate_sleep_ms: 20)
+      assert :ok = Worker.execute(task.id, :verifier, patient)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_review
+      assert counter |> File.read!() |> String.split("\n", trim: true) |> length() == 1
+    end
+
+    test "a message that cannot be rebuilt in the task's tree is recovered like any exception",
+         %{project: project, opts: opts} do
+      task = wt_task!(project, %{status: :ready, code: "T-523", title: "add a"}, "lib/a.ex", nil)
+      test_pid = self()
+      handler = "msg-raises-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach(
+        handler,
+        [:factory, :dispatch, :stop],
+        fn _event, _measurements, metadata, _config -> send(test_pid, {:stopped, metadata}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+      broken = Keyword.put(opts, :message_for, fn _work -> raise "cannot build the message" end)
+
+      assert_raise RuntimeError, "cannot build the message", fn ->
+        Worker.execute(task.id, :builder, broken)
+      end
+
+      assert_receive {:stopped, %{task_id: task_id, outcome: :error}}
+      assert task_id == task.id
     end
   end
 
