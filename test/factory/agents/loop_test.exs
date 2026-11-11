@@ -254,6 +254,27 @@ defmodule Factory.Agents.LoopTest do
   end
 
   describe "RULE 3: a failing tool becomes an error result and the loop continues" do
+    test "a tool refusal reaches the model worded like the tool server words it" do
+      refusing = fn
+        %{kind: :areas}, _root -> {:error, {:outside_areas, ["lib/a.ex", "lib/b.ex"]}}
+        %{kind: :ambiguous}, _root -> {:error, {:target_ambiguous, 3}}
+      end
+
+      script = [
+        with_tool([request("refuse", %{kind: :areas}), request("refuse", %{kind: :ambiguous})]),
+        finish()
+      ]
+
+      {:ok, summary} = run(script, tools: Map.put(tools(), "refuse", refusing))
+      [%{content: results}] = Enum.filter(summary.messages, &(&1.role == :user))
+
+      assert Enum.all?(results, & &1.error)
+      contents = Enum.map(results, & &1.content)
+      assert "refused: path is not one of this task's areas: lib/a.ex, lib/b.ex" in contents
+      assert Enum.any?(contents, &(&1 =~ "appears 3 times"))
+      refute Enum.any?(contents, &(&1 =~ "{:"))
+    end
+
     test "a raising tool returns a result flagged as error" do
       script = [with_tool([request("explode")]), finish()]
 

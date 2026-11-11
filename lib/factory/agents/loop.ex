@@ -36,6 +36,7 @@ defmodule Factory.Agents.Loop do
   alias Factory.Provider.Response
   alias Factory.Provider.Usage
   alias Factory.Quota
+  alias Factory.Tools.Refusal
 
   @tool_concurrency 4
   @tool_timeout :timer.minutes(2)
@@ -235,13 +236,9 @@ defmodule Factory.Agents.Loop do
   defp run_one(state, block) do
     case Map.fetch(state.tools, block[:name]) do
       {:ok, function} ->
-        %{
-          type: :tool_result,
-          id: block[:id],
-          name: block[:name],
-          content: function.(block[:arguments] || %{}, state.root),
-          error: false
-        }
+        {content, error} = tool_content(function.(block[:arguments] || %{}, state.root), state)
+
+        %{type: :tool_result, id: block[:id], name: block[:name], content: content, error: error}
 
       :error ->
         %{
@@ -263,6 +260,14 @@ defmodule Factory.Agents.Loop do
         error: true
       }
   end
+
+  # A bound tool answers `{:error, reason}` for a refusal; the model reads the same sentence
+  # the CLI tool server gives it (`Factory.Tools.Refusal`), never an `inspect`ed tuple.
+  defp tool_content({:error, reason}, state),
+    do: {"refused: " <> Refusal.message(reason, state.root), true}
+
+  defp tool_content({:ok, content}, _state) when is_binary(content), do: {content, false}
+  defp tool_content(content, _state), do: {content, false}
 
   defp result_or_error({:ok, result}), do: result
 
