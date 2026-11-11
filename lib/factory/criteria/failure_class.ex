@@ -124,8 +124,7 @@ defmodule Factory.Criteria.FailureClass do
     context = Map.put_new(context, :exists_on_disk, fn _path -> false end)
 
     cond do
-      Map.get(context, :output_cap, false) -> :delivery
-      hung_by_open_handle?(context) -> :delivery
+      delivery_by_force?(context) -> :delivery
       unambiguous_environment?(context) -> :environment
       missing_binary?(context) -> :broken_tool
       misuse?(context) -> :broken_tool
@@ -144,6 +143,11 @@ defmodule Factory.Criteria.FailureClass do
   ]
 
   defp hung_by_open_handle?(context), do: matches_any?(context.output, @open_handle_signals)
+
+  # A flood stopped at the byte cap, or a test left hanging by an open handle: the delivery's
+  # fault whatever else the output says.
+  defp delivery_by_force?(context),
+    do: Map.get(context, :output_cap, false) or hung_by_open_handle?(context)
 
   # Our own timeout, a killing signal, or an error NTSTATUS: none of these is a matter of opinion.
   defp unambiguous_environment?(context) do
