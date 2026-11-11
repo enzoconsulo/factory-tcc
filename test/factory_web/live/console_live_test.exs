@@ -148,6 +148,53 @@ defmodule FactoryWeb.ConsoleLiveTest do
     end
   end
 
+  describe "cost follows turns incrementally (FAB-702.3)" do
+    test "a turn adds to the task row without running the global aggregate", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project)
+
+      spend(task, %{
+        input_tokens: 100,
+        cache_write_tokens: 0,
+        cache_read_tokens: 0,
+        output_tokens: 0,
+        cost_usd: Decimal.new("1.00")
+      })
+
+      {:ok, view, _html} = live(conn, ~p"/console")
+      assert has_element?(view, "#cost-#{task.id}", "US$ 1.00")
+
+      test_pid = self()
+      view_pid = view.pid
+      handler_id = {:console_queries, make_ref()}
+
+      :telemetry.attach(
+        handler_id,
+        [:factory, :repo, :query],
+        fn _e, _m, _meta, _c -> if self() == view_pid, do: send(test_pid, :view_query) end,
+        nil
+      )
+
+      Events.dispatch_turn(
+        %{
+          input_tokens: 50,
+          cache_write_tokens: 0,
+          cache_read_tokens: 0,
+          output_tokens: 0,
+          cost_usd: 0.5
+        },
+        %{task_id: task.id, turn: 2}
+      )
+
+      html = render(view)
+      :telemetry.detach(handler_id)
+
+      assert html =~ "US$ 1.50"
+      assert html =~ "150"
+      refute_received :view_query
+    end
+  end
+
   describe "quota wall" do
     # The LiveView reads the GLOBAL `Factory.Quota` on mount; rearm it first so the test does
     # not depend on another test having left the wall hit.

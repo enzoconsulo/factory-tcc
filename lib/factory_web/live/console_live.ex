@@ -66,7 +66,8 @@ defmodule FactoryWeb.ConsoleLive do
   end
 
   def handle_info({:factory, [:factory, :dispatch, :turn], measurements, metadata}, socket) do
-    {:noreply, socket |> refresh_costs() |> record_turn(measurements, metadata)}
+    {:noreply,
+     socket |> add_turn_cost(measurements, metadata) |> record_turn(measurements, metadata)}
   end
 
   def handle_info({:factory, [:factory, :quota, :hit], _measurements, metadata}, socket) do
@@ -135,6 +136,44 @@ defmodule FactoryWeb.ConsoleLive do
   defp fetch_task(id), do: Repo.get(Task, id)
 
   defp refresh_costs(socket), do: assign(socket, costs: costs_per_task())
+
+  # A turn only adds its own tokens and cost to the task's row (FAB-702.3); the global aggregate
+  # runs on transitions (and when the task has no row yet, because the row needs its code,
+  # title and project). A transition's full reload replaces the figures with the database's.
+  defp add_turn_cost(socket, measurements, metadata) do
+    task_id = Map.get(metadata, :task_id)
+
+    case Enum.split_with(socket.assigns.costs, &(&1.task_id == task_id)) do
+      {[row], rest} ->
+        costs = [bump(row, measurements) | rest] |> Enum.sort_by(& &1.cost_usd, {:desc, Decimal})
+        assign(socket, costs: costs)
+
+      _ ->
+        refresh_costs(socket)
+    end
+  end
+
+  defp bump(row, measurements) do
+    %{
+      row
+      | input_tokens: (row.input_tokens || 0) + Map.get(measurements, :input_tokens, 0),
+        cache_write_tokens:
+          (row.cache_write_tokens || 0) + Map.get(measurements, :cache_write_tokens, 0),
+        cache_read_tokens:
+          (row.cache_read_tokens || 0) + Map.get(measurements, :cache_read_tokens, 0),
+        output_tokens: (row.output_tokens || 0) + Map.get(measurements, :output_tokens, 0),
+        cost_usd:
+          Decimal.add(
+            row.cost_usd || Decimal.new(0),
+            to_decimal(Map.get(measurements, :cost_usd))
+          )
+    }
+  end
+
+  defp to_decimal(nil), do: Decimal.new(0)
+  defp to_decimal(%Decimal{} = value), do: value
+  defp to_decimal(value) when is_integer(value), do: Decimal.new(value)
+  defp to_decimal(value) when is_float(value), do: Decimal.from_float(value)
 
   # The project is joined because task codes repeat across projects.
   defp costs_per_task do
@@ -235,6 +274,7 @@ defmodule FactoryWeb.ConsoleLive do
           class="mt-6 rounded-lg border border-warning/40 bg-warning/10 p-4 text-warning"
         >
           <p class="font-semibold">The subscription quota has been hit.</p>
+
           <p class="text-sm">
             Reopens at {if @quota.reopens_at,
               do: Calendar.strftime(@quota.reopens_at, "%d/%m %H:%M UTC"),
@@ -245,9 +285,11 @@ defmodule FactoryWeb.ConsoleLive do
         <div class="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-3">
           <div id="in-flight" class="rounded-lg border border-base-300 bg-base-100 p-4">
             <h3 class="mb-3 text-sm font-semibold uppercase tracking-wide">In flight</h3>
+
             <p :if={@in_flight == []} id="in-flight-empty" class="text-xs text-base-content/50">
               No agent in flight right now.
             </p>
+
             <ul class="flex flex-col gap-2">
               <li :for={agent <- @in_flight} id={"agent-#{agent.task_id}"}>
                 <button
@@ -263,6 +305,7 @@ defmodule FactoryWeb.ConsoleLive do
                   <div class="font-mono text-xs font-semibold">
                     {if agent.task, do: agent.task.code, else: inspect(agent.task_id)}
                   </div>
+
                   <div class="truncate text-xs text-base-content/60">
                     {if agent.task, do: agent.task.title, else: "unknown task"} · {agent.role}
                   </div>
@@ -277,9 +320,11 @@ defmodule FactoryWeb.ConsoleLive do
             class="rounded-lg border border-base-300 bg-base-100 p-4 lg:col-span-3"
           >
             <h3 class="mb-3 text-sm font-semibold uppercase tracking-wide">Live worktrees</h3>
+
             <p :if={@worktrees == []} id="worktrees-empty" class="text-xs text-base-content/50">
               No task has a worktree right now.
             </p>
+
             <ul class="flex flex-col gap-1">
               <li
                 :for={item <- @worktrees}
@@ -293,9 +338,11 @@ defmodule FactoryWeb.ConsoleLive do
 
           <div id="console" class="rounded-lg border border-base-300 bg-base-100 p-4 lg:col-span-2">
             <h3 class="mb-3 text-sm font-semibold uppercase tracking-wide">Console</h3>
+
             <p :if={@selected == nil} id="console-select" class="text-xs text-base-content/50">
               Select an agent in flight to see its turns.
             </p>
+
             <p
               :if={@selected != nil and @console == []}
               id="console-empty"
@@ -303,6 +350,7 @@ defmodule FactoryWeb.ConsoleLive do
             >
               No turn recorded yet for this agent.
             </p>
+
             <ul :if={@selected != nil and @console != []} class="flex flex-col gap-2">
               <li :for={entry <- @console} class="rounded border border-base-200 p-2 text-xs">
                 <span class="font-mono font-semibold">turn {entry.turn}</span>
@@ -314,22 +362,31 @@ defmodule FactoryWeb.ConsoleLive do
 
         <div id="cost-per-task" class="mt-6 rounded-lg border border-base-300 bg-base-100 p-4">
           <h3 class="mb-3 text-sm font-semibold uppercase tracking-wide">Cost per task</h3>
+
           <p :if={@costs == []} id="cost-empty" class="text-xs text-base-content/50">
             No spend recorded yet.
           </p>
+
           <div :if={@costs != []} class="overflow-x-auto">
             <table class="w-full text-left text-xs">
               <thead>
                 <tr class="text-base-content/60">
                   <th class="pb-2">Task</th>
+
                   <th class="pb-2">Project</th>
+
                   <th class="pb-2 text-right">Input</th>
+
                   <th class="pb-2 text-right">Cache write</th>
+
                   <th class="pb-2 text-right">Cache read</th>
+
                   <th class="pb-2 text-right">Output</th>
+
                   <th class="pb-2 text-right">Cost</th>
                 </tr>
               </thead>
+
               <tbody>
                 <tr
                   :for={row <- @costs}
@@ -337,19 +394,25 @@ defmodule FactoryWeb.ConsoleLive do
                   class="border-t border-base-200"
                 >
                   <td class="py-1 whitespace-nowrap font-mono">{row.code} — {row.title}</td>
+
                   <td class="py-1 whitespace-nowrap">{row.project}</td>
+
                   <td class="py-1 text-right font-mono tabular-nums">
                     {format_integer(row.input_tokens)}
                   </td>
+
                   <td class="py-1 text-right font-mono tabular-nums">
                     {format_integer(row.cache_write_tokens)}
                   </td>
+
                   <td class="py-1 text-right font-mono tabular-nums">
                     {format_integer(row.cache_read_tokens)}
                   </td>
+
                   <td class="py-1 text-right font-mono tabular-nums">
                     {format_integer(row.output_tokens)}
                   </td>
+
                   <td class="py-1 text-right font-mono tabular-nums">
                     {format_cost(row.cost_usd)}
                   </td>

@@ -4,8 +4,19 @@ defmodule FactoryWeb.BoardLive do
   plus the operation bar, live.
 
   "Live" means no polling: `mount/3` subscribes to `Factory.Events` and `handle_info/2`
-  reloads only when a task changes state. The screen reads the same database the engine
-  writes.
+  reacts to the events of THIS project only (FAB-702.3). The screen reads the same database
+  the engine writes.
+
+  ## Cheap reloads (FAB-702.3)
+
+    * **Scope** - a transition carrying another `project_id` is ignored; events that carry only
+      a `task_id` (turn, stop, an operator stop) count when the task is on the loaded board.
+    * **Debounce** - events do not reload on arrival: they arm ONE timer (`@debounce_ms`) and
+      mark what is stale. A burst of 50 events costs one reload.
+    * **Turns** - a `:turn` event only adds its `cost_usd` to the card (no query); the next full
+      reload replaces the figure with the database's.
+    * **Stop** - a `:stop` event does a full reload, and the autopilot and the Stop button of
+      that task are told to refresh (`send_update/3`), since neither listens to the bus.
 
   Without `?project_id=` it shows a card per project to choose from; with an unknown or
   malformed `project_id` it shows a readable error instead of crashing.
@@ -45,6 +56,9 @@ defmodule FactoryWeb.BoardLive do
 
   @columns Task.states() ++ [:blocked]
 
+  # Window that coalesces a burst of events into one reload.
+  @debounce_ms 250
+
   @labels %{
     backlog: "Backlog",
     ready: "Ready",
@@ -74,7 +88,9 @@ defmodule FactoryWeb.BoardLive do
        projects: [],
        board: AsyncResult.loading(),
        team: AsyncResult.loading(),
-       lessons: AsyncResult.loading()
+       lessons: AsyncResult.loading(),
+       reload_timer: nil,
+       pending: no_pending()
      )}
   end
 
@@ -105,8 +121,40 @@ defmodule FactoryWeb.BoardLive do
   end
 
   @impl true
-  def handle_info({:factory, [:factory, :task, :transition], _measurements, _metadata}, socket) do
-    {:noreply, reload(socket)}
+  def handle_info({:factory, [:factory, :task, :transition], _measurements, metadata}, socket) do
+    if relevant_transition?(socket, metadata) do
+      {:noreply, mark_stale(socket, :full)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_info({:factory, [:factory, :dispatch, :stop], _measurements, metadata}, socket) do
+    if known_task?(socket, Map.get(metadata, :task_id)) do
+      {:noreply, mark_stale(socket, :full, Map.get(metadata, :task_id))}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_info({:factory, [:factory, :dispatch, :turn], measurements, metadata}, socket) do
+    task_id = Map.get(metadata, :task_id)
+
+    if known_task?(socket, task_id) do
+      {:noreply, mark_stale(socket, {:cost, task_id, Map.get(measurements, :cost_usd)}, task_id)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_info(:reload, socket) do
+    %{pending: pending} = socket.assigns
+
+    {:noreply,
+     socket
+     |> assign(reload_timer: nil, pending: no_pending())
+     |> apply_pending(pending)
+     |> refresh_components(pending.tasks)}
   end
 
   def handle_info({:factory, _name, _measurements, _metadata}, socket), do: {:noreply, socket}
@@ -132,8 +180,113 @@ defmodule FactoryWeb.BoardLive do
     {:noreply, reload(socket)}
   end
 
-  # Event-driven reload is synchronous on purpose: it is one fast query, and staying
-  # synchronous avoids a race between the event and the next render.
+  defp no_pending, do: %{full?: false, costs: %{}, tasks: MapSet.new()}
+
+  # The select page has no `project`: any event may move a count or a cost there.
+  defp relevant_transition?(%{assigns: %{page: :select}}, _metadata), do: true
+
+  defp relevant_transition?(%{assigns: %{page: :project, project: project}} = socket, metadata) do
+    case Map.get(metadata, :project_id) do
+      nil -> known_task?(socket, Map.get(metadata, :task_id))
+      project_id -> project_id == project.id
+    end
+  end
+
+  defp relevant_transition?(_socket, _metadata), do: false
+
+  defp known_task?(%{assigns: %{page: :select}}, _task_id), do: true
+
+  defp known_task?(%{assigns: %{page: :project, board: %{ok?: true, result: columns}}}, task_id) do
+    Enum.any?(columns, fn {_state, cards} -> Enum.any?(cards, &(&1.id == task_id)) end)
+  end
+
+  defp known_task?(_socket, _task_id), do: false
+
+  # Records what is stale and arms the single timer (when none is running).
+  defp mark_stale(socket, kind, task_id \\ nil) do
+    pending = socket.assigns.pending
+    tasks = if task_id, do: MapSet.put(pending.tasks, task_id), else: pending.tasks
+
+    pending =
+      case kind do
+        :full -> %{pending | full?: true, tasks: tasks}
+        {:cost, id, cost} -> %{pending | costs: add_cost(pending.costs, id, cost), tasks: tasks}
+      end
+
+    socket = assign(socket, pending: pending)
+
+    if socket.assigns.reload_timer do
+      socket
+    else
+      assign(socket, reload_timer: Process.send_after(self(), :reload, @debounce_ms))
+    end
+  end
+
+  defp add_cost(costs, id, cost),
+    do: Map.update(costs, id, to_decimal(cost), &Decimal.add(&1, to_decimal(cost)))
+
+  defp to_decimal(nil), do: Decimal.new(0)
+  defp to_decimal(%Decimal{} = value), do: value
+  defp to_decimal(value) when is_integer(value), do: Decimal.new(value)
+  defp to_decimal(value) when is_float(value), do: Decimal.from_float(value)
+
+  # A full reload supersedes any increment: the database already has the spend.
+  defp apply_pending(socket, %{full?: true}), do: reload(socket)
+
+  defp apply_pending(%{assigns: %{board: %{ok?: true} = board}} = socket, %{costs: costs})
+       when costs != %{} do
+    columns =
+      Enum.map(board.result, fn {state, cards} ->
+        {state,
+         Enum.map(cards, fn card ->
+           case Map.fetch(costs, card.id) do
+             {:ok, extra} -> %{card | cost_usd: Decimal.add(card.cost_usd, extra)}
+             :error -> card
+           end
+         end)}
+      end)
+
+    assign(socket, :board, AsyncResult.ok(board, columns))
+  end
+
+  defp apply_pending(socket, _pending), do: socket
+
+  # Neither the autopilot nor the Stop button listens to the bus: after a turn or a stop they
+  # are told to read their state again, inside the same debounce window.
+  defp refresh_components(
+         %{assigns: %{page: :project, board: %{ok?: true} = board}} = socket,
+         tasks
+       ) do
+    if MapSet.size(tasks) > 0 do
+      project_id = socket.assigns.project.id
+
+      Phoenix.LiveView.send_update(Components.Autopilot,
+        id: "autopilot-#{project_id}",
+        project_id: project_id
+      )
+
+      controlled =
+        for {_state, cards} <- board.result,
+            card <- cards,
+            card.controls?,
+            card.id in tasks,
+            do: card.id
+
+      Enum.each(controlled, fn id ->
+        Phoenix.LiveView.send_update(Components.Controls, id: "controls-#{id}", task_id: id)
+      end)
+    end
+
+    socket
+  end
+
+  defp refresh_components(socket, _tasks), do: socket
+
+  # Used by the user's own clicks (promote/reject) and by the debounced timer.
+  defp reload(%{assigns: %{page: :select}} = socket) do
+    assign(socket, :projects, project_summaries())
+  end
+
   defp reload(
          %{
            assigns: %{

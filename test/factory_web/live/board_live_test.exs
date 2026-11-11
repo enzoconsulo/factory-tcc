@@ -4,6 +4,7 @@ defmodule FactoryWeb.BoardLiveTest do
   import Phoenix.LiveViewTest
 
   alias Factory.Agents.Supervisor, as: AgentSupervisor
+  alias Factory.Autopilot.Server
   alias Factory.Events
   alias Factory.Projects.Project
   alias Factory.Projects.Specialist
@@ -77,6 +78,163 @@ defmodule FactoryWeb.BoardLiveTest do
     )
 
     task
+  end
+
+  # Reloads are debounced (FAB-702.3): the screen catches up a moment after the event.
+  defp eventually(fun, attempts \\ 40) do
+    fun.()
+  rescue
+    error in ExUnit.AssertionError ->
+      if attempts > 0 do
+        Process.sleep(50)
+        eventually(fun, attempts - 1)
+      else
+        reraise error, __STACKTRACE__
+      end
+  end
+
+  # Runs `fun`, then reports the queries the LiveView process itself executed meanwhile.
+  defp queries_of(view, fun) do
+    test_pid = self()
+    view_pid = view.pid
+    handler_id = {:board_queries, make_ref()}
+
+    :telemetry.attach(
+      handler_id,
+      [:factory, :repo, :query],
+      fn _event, _measurements, metadata, _config ->
+        if self() == view_pid, do: send(test_pid, {:view_query, metadata[:source]})
+      end,
+      nil
+    )
+
+    fun.()
+    # Longer than the debounce window, so a reload still pending would have run by now.
+    Process.sleep(600)
+    :telemetry.detach(handler_id)
+    drain_queries([])
+  end
+
+  defp drain_queries(acc) do
+    receive do
+      {:view_query, source} -> drain_queries([source | acc])
+    after
+      0 -> acc
+    end
+  end
+
+  defp mount_board(conn, project) do
+    {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+    render_async(view)
+    view
+  end
+
+  describe "reloads are scoped to the project and debounced (FAB-702.3)" do
+    test "a burst of transitions reloads once", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :backlog})
+      view = mount_board(conn, project)
+      event = %{task_id: task.id, project_id: project.id, from: :backlog, to: :ready}
+
+      single = queries_of(view, fn -> Events.task_transition(event) end)
+      burst = queries_of(view, fn -> for _ <- 1..50, do: Events.task_transition(event) end)
+
+      assert single != []
+      assert length(burst) == length(single)
+    end
+
+    test "an event of another project causes no reload", %{conn: conn} do
+      project = project_fixture()
+      task_fixture(project, %{status: :backlog})
+      other = project_fixture()
+      foreign = task_fixture(other, %{status: :backlog})
+      view = mount_board(conn, project)
+
+      queries =
+        queries_of(view, fn ->
+          Events.task_transition(%{
+            task_id: foreign.id,
+            project_id: other.id,
+            from: :backlog,
+            to: :ready
+          })
+
+          Events.dispatch_turn(%{cost_usd: 1.0}, %{task_id: foreign.id, turn: 1})
+          Events.dispatch_stop(%{task_id: foreign.id, outcome: :ok, turns: 1, spent_usd: 1.0})
+        end)
+
+      assert queries == []
+    end
+
+    test "turn events add the cost to the card without reloading the tasks", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :backlog})
+      view = mount_board(conn, project)
+
+      queries =
+        queries_of(view, fn ->
+          for turn <- 1..50,
+              do: Events.dispatch_turn(%{cost_usd: 0.01}, %{task_id: task.id, turn: turn})
+        end)
+
+      refute "tasks" in queries
+      assert has_element?(view, "#board-total-cost .whitespace-nowrap", "US$ 0.50")
+      assert has_element?(view, "#task-#{task.id}", "US$ 0.50")
+    end
+
+    test "the cost on screen follows a stop event", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :backlog})
+      view = mount_board(conn, project)
+
+      assert has_element?(view, "#board-total-cost .whitespace-nowrap", "US$ 0.00")
+      spend(task, Decimal.new("1.50"))
+
+      Events.dispatch_stop(%{task_id: task.id, outcome: :ok, turns: 1, spent_usd: 1.5})
+
+      eventually(fn ->
+        assert has_element?(view, "#board-total-cost .whitespace-nowrap", "US$ 1.50")
+      end)
+    end
+
+    test "the autopilot badge follows a stop event", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :backlog})
+      view = mount_board(conn, project)
+      assert has_element?(view, "#autopilot-status-#{project.id}", "Disabled")
+
+      pid = Factory.Autopilot.ensure_started(project.id)
+      _ = Server.enable(pid, 1.0, 1)
+
+      Events.dispatch_stop(%{task_id: task.id, outcome: :ok, turns: 1, spent_usd: 0.0})
+
+      eventually(fn ->
+        refute has_element?(view, "#autopilot-status-#{project.id}", "Disabled")
+      end)
+    end
+
+    test "the Stop button leaves once the agent is gone and a stop event arrives", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :in_progress})
+
+      {:ok, pid} =
+        AgentSupervisor.start_agent(task.id, :builder, fn ->
+          receive do
+            :finish -> :ok
+          end
+        end)
+
+      view = mount_board(conn, project)
+      assert has_element?(view, "#controls-stop-#{task.id}")
+
+      ref = Process.monitor(pid)
+      send(pid, :finish)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _}
+
+      Events.dispatch_stop(%{task_id: task.id, outcome: :ok, turns: 1, spent_usd: 0.0})
+
+      eventually(fn -> refute has_element?(view, "#controls-stop-#{task.id}") end)
+    end
   end
 
   describe "no project selected" do
@@ -217,8 +375,10 @@ defmodule FactoryWeb.BoardLiveTest do
 
       Events.task_transition(%{task_id: task.id, from: :backlog, to: :ready})
 
-      assert has_element?(view, "#column-backlog .badge", "0")
-      assert has_element?(view, "#column-ready .badge", "1")
+      eventually(fn ->
+        assert has_element?(view, "#column-backlog .badge", "0")
+        assert has_element?(view, "#column-ready .badge", "1")
+      end)
     end
   end
 
