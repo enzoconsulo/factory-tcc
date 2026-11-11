@@ -510,8 +510,9 @@ defmodule Factory.Queue.Worker do
         wt_opts = Workspace.worktree_opts(opts)
 
         case Worktree.rebase(main_root, task.project_id, task.code, wt_opts) do
+          # A good rebase does not zero the integration wall count: only a settled outcome does
+          # (`finish_settled/7`), or a fast-forward that keeps failing would never reach the cap.
           {:ok, _rebased} ->
-            forget_integration_walls(task.id, :verifier)
             :ok
 
           {:error, {:conflict, files}} ->

@@ -3507,6 +3507,50 @@ defmodule Factory.Queue.WorkerTest do
       assert report =~ "git"
     end
 
+    test "a fast-forward that keeps failing after good rebases blocks on the sixth volta",
+         %{root: root, project: project, opts: opts} do
+      counter = Path.join(System.tmp_dir!(), "suite-runs-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm(counter) end)
+
+      write(
+        root,
+        "tools/count.js",
+        "require('fs').appendFileSync(#{Jason.encode!(counter)}, 'run\\n');\n"
+      )
+
+      {:ok, _} = git(root, ["add", "-A"])
+      {:ok, %{code: 0}} = git(root, ["commit", "-m", "the counter"])
+
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-524", title: "add a"},
+          "lib/a.ex",
+          "node tools/count.js"
+        )
+
+      built!(project, task, opts, "lib/a.ex", "code")
+      quiet_verifier()
+      plant_lock!(root)
+      attempts = Repo.get!(TaskSchema, task.id).attempts
+
+      for _ <- 1..5, do: assert({:wall, _} = Worker.execute(task.id, :verifier, opts))
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+
+      blocked = Repo.get!(TaskSchema, task.id)
+      assert blocked.status == :blocked
+      assert blocked.attempts == attempts
+
+      assert %Cycle{report: report} =
+               Repo.one!(from(c in Cycle, where: c.task_id == ^task.id and c.role == "ladder"))
+
+      assert report =~ "integration"
+      assert report =~ "index.lock"
+      assert counter |> File.read!() |> String.split("\n", trim: true) |> length() == 6
+    end
+
     test "a gate busy for a while does not send an approved verification back to the queue",
          %{root: root, project: project, opts: opts} do
       counter = Path.join(System.tmp_dir!(), "suite-runs-#{System.unique_integer([:positive])}")
