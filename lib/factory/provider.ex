@@ -26,8 +26,9 @@ defmodule Factory.Provider do
 
   When a session already spent tokens before failing (e.g. `:timeout` or
   `:outside_confinement` after real model turns), the adapter wraps the reason as
-  `{:error, {:with_usage, reason, %Usage{}}}` so the loop can record the cost. The quota wall
-  (`{:error, {:quota, reopens_at}}`) is never wrapped.
+  `{:error, {:with_usage, reason, %Usage{}}}` so the loop can record the cost. That includes the
+  quota wall (`{:error, {:with_usage, {:quota, reopens_at}, usage}}`) when its session measured
+  usage. `chat/2` below hands direct callers the bare wall.
   """
   @callback chat(request :: Request.t(), opts :: keyword()) ::
               {:ok, Response.t()}
@@ -71,7 +72,12 @@ defmodule Factory.Provider do
   @doc "Chats with the configured provider."
   @spec chat(Request.t(), keyword()) :: {:ok, Response.t()} | {:error, term()}
   def chat(request, opts \\ []) do
-    configured().chat(request, opts)
+    case configured().chat(request, opts) do
+      # One place for every caller that matches the bare wall (conception, planner, audit, the
+      # canary): they have no usage row to write, and the wall is all they act on.
+      {:error, {:with_usage, {:quota, _reopens_at} = wall, _usage}} -> {:error, wall}
+      other -> other
+    end
   end
 
   defmodule Block do

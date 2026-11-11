@@ -372,7 +372,8 @@ defmodule Factory.Provider.ClaudeCLI do
   `{:error, {:with_usage, reason, %Usage{}}}`, using the `result` event's usage when present,
   or else a floor estimate from the `usage` of the `assistant` lines already written. With
   nothing measured, the bare error is returned and a warning says it counts as 0.0. A quota
-  hit is never wrapped.
+  hit is wrapped too when its `result` measured something, so the spend is recorded and the
+  wall still reported; a stream with blocks but no `result` is `:incomplete_stream`.
   """
   @spec build_response(
           %{
@@ -382,15 +383,39 @@ defmodule Factory.Provider.ClaudeCLI do
           },
           Path.t() | nil
         ) :: {:ok, Response.t()} | {:error, term()}
-  def build_response(%{reason: :timeout} = output, _root),
-    do: with_measured_usage(:timeout, output)
+  def build_response(%{reason: :timeout} = output, root) do
+    # A `result` already printed is the finished answer: a process left hanging after it (an
+    # MCP connection kept open, a child holding the pipe) must not cost the cycle again.
+    if Enum.any?(events(output.stdout), &(&1["type"] == "result")),
+      do: output |> Map.delete(:reason) |> build_response(root),
+      else: with_measured_usage(:timeout, output)
+  end
 
   def build_response(output, root) do
     case parse(output, root) do
       {:error, {:outside_confinement, _paths} = reason} -> with_measured_usage(reason, output)
+      {:error, :incomplete_stream = reason} -> with_measured_usage(reason, output)
+      {:error, {:quota, _reopens_at} = reason} -> with_measured_quota(reason, output)
       verdict -> verdict
     end
   end
+
+  # The wall's `result` carries the usage of the session that hit it. A wall with nothing
+  # measured (or all zeros: it was refused before any work) stays the bare, quiet signal.
+  defp with_measured_quota(reason, output) do
+    case measured_usage(events(output.stdout), output[:duration_ms]) do
+      %Usage{} = usage ->
+        if paid?(usage), do: {:error, {:with_usage, reason, usage}}, else: {:error, reason}
+
+      nil ->
+        {:error, reason}
+    end
+  end
+
+  defp paid?(%Usage{} = usage),
+    do:
+      usage.input_tokens + usage.cache_write_tokens + usage.cache_read_tokens +
+        usage.output_tokens > 0
 
   defp with_measured_usage(reason, output) do
     case measured_usage(events(output.stdout), output[:duration_ms]) do
@@ -1009,6 +1034,10 @@ defmodule Factory.Provider.ClaudeCLI do
 
       (outside_paths = outside_confinement(blocks, root)) != [] ->
         {:error, {:outside_confinement, outside_paths}}
+
+      # The CLI died mid-session: it is not a finished turn, and "zero usage" would be a lie.
+      result == nil ->
+        {:error, :incomplete_stream}
 
       true ->
         {:ok,

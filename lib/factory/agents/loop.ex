@@ -83,8 +83,16 @@ defmodule Factory.Agents.Loop do
       {:ok, response} ->
         handle_response(family, state, response, quota)
 
-      # A quota hit never carries the `:with_usage` envelope, so it is matched before the
-      # generic error clause.
+      # A wall with measured usage: the spend is recorded AND the wall reported.
+      {:error, {:with_usage, {:quota, _reopens_at} = reason, %Usage{} = usage}} ->
+        Logger.warning("loop stopped by quota wall: #{inspect(reason)} (measured usage recorded)")
+        :ok = report_hit(quota, {:error, reason})
+
+        state
+        |> record_usage(usage, 0)
+        |> Map.put(:outcome, :error)
+        |> Map.put(:error_reason, reason)
+
       {:error, {:quota, _reopens_at} = reason} = signal ->
         Logger.warning("loop stopped by quota wall: #{inspect(signal)}")
         :ok = report_hit(quota, signal)

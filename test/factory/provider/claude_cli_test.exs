@@ -197,7 +197,7 @@ No findings."
           }
         })
 
-      assert {:ok, %Response{blocks: [block]}} = ClaudeCLI.parse(output([line]))
+      assert {:ok, %Response{blocks: [block]}} = ClaudeCLI.parse(output([line, result_event()]))
       assert block.type == :thinking
       assert block.text == "the request is simple"
     end
@@ -212,7 +212,7 @@ No findings."
         })
 
       assert {:ok, %Response{blocks: [%{signature: "sig-123"}]}} =
-               ClaudeCLI.parse(output([line]))
+               ClaudeCLI.parse(output([line, result_event()]))
     end
 
     test "a REALLY unknown type still becomes :unknown" do
@@ -223,7 +223,7 @@ No findings."
         })
 
       assert {:ok, %Response{blocks: [%{type: :unknown}]}} =
-               ClaudeCLI.parse(output([line]))
+               ClaudeCLI.parse(output([line, result_event()]))
     end
   end
 
@@ -263,8 +263,6 @@ No findings."
           tool_event("search", %{}, "b"),
           result_event()
         ],
-        [text_event("hi")],
-        [tool_event("read", %{})],
         [text_event("..."), result_event(subtype: "error_max_turns")],
         [text_event("I cannot"), result_event(error: true)]
       ]
@@ -316,11 +314,10 @@ No findings."
       assert usage.cache_read_tokens > 0
     end
 
-    test "without a result event, usage is zero, not invented" do
-      {:ok, %Response{usage: usage}} = ClaudeCLI.parse(output([text_event("x")]))
-
-      assert usage.input_tokens == 0
-      assert usage.output_tokens == 0
+    test "without a result event the session is not a finished turn, and no usage is invented" do
+      for lines <- [[text_event("x")], [tool_event("read", %{})]] do
+        assert {:error, :incomplete_stream} = ClaudeCLI.parse(output(lines))
+      end
     end
   end
 
@@ -2329,18 +2326,20 @@ No findings."
       end
     end
 
-    test "timeout with the result already written: the result's usage counts, not the estimate",
+    test "timeout with the result already written: the response is kept, with the result's usage",
          %{
            root: root
          } do
       stdout = File.read!(@sample)
       {:ok, %Response{usage: from_result}} = ClaudeCLI.parse(%{stdout: stdout, stderr: ""})
 
-      assert {:error, {:with_usage, :timeout, ^from_result}} =
+      # The result is the finished answer: the timeout no longer discards it (FAB-305.5), and
+      # the rest of the verdict (here, the confinement check) applies as for any exit.
+      assert {:error, {:with_usage, {:outside_confinement, _}, ^from_result}} =
                ClaudeCLI.build_response(%{stdout: stdout, stderr: "", reason: :timeout}, root)
     end
 
-    test "a quota hit is NOT wrapped: Quota.hit/2 matches {:error, {:quota, _}}", %{
+    test "a quota hit with nothing measured is NOT wrapped: Quota.hit/2 matches it bare", %{
       root: root
     } do
       assert {:error, {:quota, _reopens_at}} =
