@@ -4,7 +4,9 @@ defmodule Factory.Provider.ClaudeCLITest do
   from configuration and points at fake scripts that print known JSON events.
   """
 
-  use ExUnit.Case, async: true
+  # `async: false`: many tests swap the GLOBAL `:claude_cli` executable (and the sandbox keys)
+  # for a fake script; an async module that reached the real `ClaudeCLI` meanwhile would run it.
+  use ExUnit.Case, async: false
 
   # `parse/1` warns when the `result` has no TTL breakdown, which most fixtures here lack.
   @moduletag :capture_log
