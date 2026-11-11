@@ -303,6 +303,24 @@ defmodule Factory.DispatchTest do
       Context.forget(task.id)
     end
 
+    test "build/4 injects exactly the ids it is handed, without recomputing them", %{
+      project: project
+    } do
+      task = task!(project) |> reload()
+      planned = %{project: ["legacy-change-safety"], task: []}
+
+      assert Dispatch.plan_entries(task, role: :builder) |> then(&(&1.project ++ &1.task)) ==
+               Dispatch.entries(task, role: :builder)
+
+      assert {:ok, prefix} = build!(task, :verifier, "role", planned: planned, memory: false)
+      assert prefix.text =~ ~s(<entry id="legacy-change-safety">)
+
+      assert {:ok, none} =
+               build!(task, :verifier, "role", planned: %{project: [], task: []}, memory: false)
+
+      refute none.text =~ ~s(<entry id="legacy-change-safety">)
+    end
+
     test "the block stays out of the stable bands: two tasks share the same bands",
          %{project: project} do
       task_a = task!(project, %{title: "task A", goal: "goal A"}) |> reload()

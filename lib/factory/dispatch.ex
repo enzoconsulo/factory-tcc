@@ -91,8 +91,10 @@ defmodule Factory.Dispatch do
       {:ok, tools} ->
         model = Keyword.get(opts, :model, @default_model)
 
-        project_ids = project_ids(task, opts)
-        task_ids = task_ids(task, project_ids, Keyword.put(opts, :role, role))
+        %{project: project_ids, task: task_ids} =
+          Keyword.get_lazy(opts, :planned, fn ->
+            plan_entries(task, Keyword.put(opts, :role, role))
+          end)
 
         prefix =
           Prefix.build(model,
@@ -121,8 +123,20 @@ defmodule Factory.Dispatch do
   """
   @spec entries(Task.t(), keyword()) :: [String.t()]
   def entries(%Task{} = task, opts \\ []) do
+    %{project: project_ids, task: task_ids} = plan_entries(task, opts)
+    project_ids ++ task_ids
+  end
+
+  @doc """
+  The ids `build/4` injects, split by band (`project` rides in the doctrine, `task` in the task
+  band). Computed ONCE per dispatch: hand the result to `build/4` as `opts[:planned]` and keep
+  `project ++ task` for what the dispatch records, so what is recorded is what was injected and
+  the catalog selection (and its gap registration) does not run again.
+  """
+  @spec plan_entries(Task.t(), keyword()) :: %{project: [String.t()], task: [String.t()]}
+  def plan_entries(%Task{} = task, opts \\ []) do
     project_ids = project_ids(task, opts)
-    project_ids ++ task_ids(task, project_ids, opts)
+    %{project: project_ids, task: task_ids(task, project_ids, opts)}
   end
 
   # `opts[:entries]` wins; without it the `:dispatch_entries` config decides (default `:default`).

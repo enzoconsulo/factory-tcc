@@ -1355,13 +1355,15 @@ defmodule Factory.Queue.Worker do
   defp first_plan(task, role) do
     model = model_for(role, :base)
 
-    message_for = &initial_message(&1, role, model)
+    planned = Dispatch.plan_entries(task, role: role)
+    message_for = &initial_message(&1, role, model, planned)
 
     %{
       model: model,
       max_turns: @max_turns,
       message: message_for.(task),
       message_for: message_for,
+      entries: planned,
       note: nil
     }
   end
@@ -1374,12 +1376,13 @@ defmodule Factory.Queue.Worker do
 
     resolution = resolve_specialist(task, decision)
     model = model_for(:builder, decision.model)
+    planned = Dispatch.plan_entries(task, role: :builder)
 
     message_for = fn t ->
       [
         Policy.for_dispatch(policy),
         rejection_block(gate_cycle),
-        initial_message(t, :builder, model)
+        initial_message(t, :builder, model, planned)
       ]
       |> Enum.reject(&is_nil/1)
       |> Enum.join("\n\n")
@@ -1390,6 +1393,7 @@ defmodule Factory.Queue.Worker do
       max_turns: policy.turns,
       message: message_for.(task),
       message_for: message_for,
+      entries: planned,
       note: "Ladder: #{decision.step} (#{decision.reason}). #{describe(resolution)}"
     }
   end
@@ -1545,7 +1549,15 @@ defmodule Factory.Queue.Worker do
           role: Atom.to_string(role),
           messages: messages,
           max_turns: plan.max_turns,
-          tools: tools_for(task, role, collector, catalog_log, opts),
+          tools:
+            tools_for(
+              task,
+              role,
+              injected_entries(plan, task, role),
+              collector,
+              catalog_log,
+              opts
+            ),
           run_prefixes: Criteria.rehearsable_commands(task.criteria)
         )
 
@@ -1589,7 +1601,7 @@ defmodule Factory.Queue.Worker do
   end
 
   # `role in @roles` is always known to the catalog, so `{:ok, _}` is an assertion.
-  defp tools_for(task, role, collector, catalog_log, opts) do
+  defp tools_for(task, role, injected, collector, catalog_log, opts) do
     {:ok, tools} =
       AgentTools.build(
         Atom.to_string(role),
@@ -1599,7 +1611,7 @@ defmodule Factory.Queue.Worker do
         [
           catalog_log: catalog_log,
           hints: %{
-            injected: Dispatch.entries(task, gap: :none, role: role),
+            injected: injected,
             stack: task.project.stack || []
           }
         ] ++ battery_option(task, role, opts)
@@ -1638,11 +1650,19 @@ defmodule Factory.Queue.Worker do
     Enum.uniq(Criteria.rehearsable_commands(task.criteria) ++ suite)
   end
 
-  defp initial_message(task, role, model) do
+  # What the plan injected, not a recomputation (the selection ran once, in the plan). A plan
+  # built without it (a test seam) recomputes, without registering gaps again.
+  defp injected_entries(%{entries: %{project: project, task: task_ids}}, _task, _role),
+    do: project ++ task_ids
+
+  defp injected_entries(_plan, task, role), do: Dispatch.entries(task, gap: :none, role: role)
+
+  defp initial_message(task, role, model, planned) do
     # The verifier's memory block is added only if its gate needs an agent (`run_or_skip/5`).
     {:ok, prefix} =
       Dispatch.build(task, role, doctrine_for(task, role),
         model: model,
+        planned: planned,
         memory: role != :verifier
       )
 
@@ -1787,7 +1807,7 @@ defmodule Factory.Queue.Worker do
         model: plan.model,
         turns: summary.turns,
         outcome: outcome,
-        injected_entries: Dispatch.entries(task, role: role),
+        injected_entries: injected_entries(plan, task, role),
         requested_entries: Map.get(summary, :requested_entries, []),
         started_at: started_at,
         finished_at: DateTime.utc_now()

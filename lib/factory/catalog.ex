@@ -32,13 +32,36 @@ defmodule Factory.Catalog do
   """
   @spec list(keyword()) :: [entry()]
   def list(opts \\ []) do
-    opts
-    |> directory()
-    |> Path.join("*.md")
-    |> Path.wildcard()
-    |> Enum.reject(&(Path.basename(&1) == @index_file))
-    |> Enum.map(&load/1)
-    |> Enum.sort_by(& &1.id)
+    directory = directory(opts)
+
+    files =
+      directory
+      |> Path.join("*.md")
+      |> Path.wildcard()
+      |> Enum.reject(&(Path.basename(&1) == @index_file))
+
+    # One dispatch asks for the list many times (`get/2` per id, the index, the selection):
+    # parsing 30+ files each time is waste. The cache is per directory and valid while every
+    # file keeps its name, size and mtime.
+    stamp = Enum.map(files, &{&1, file_stamp(&1)})
+    key = {__MODULE__, :list, directory}
+
+    case :persistent_term.get(key, nil) do
+      {^stamp, entries} ->
+        entries
+
+      _ ->
+        entries = files |> Enum.map(&load/1) |> Enum.sort_by(& &1.id)
+        :persistent_term.put(key, {stamp, entries})
+        entries
+    end
+  end
+
+  defp file_stamp(path) do
+    case File.stat(path, time: :posix) do
+      {:ok, %{mtime: mtime, size: size}} -> {mtime, size}
+      {:error, _reason} -> nil
+    end
   end
 
   @doc "The entry with this `id`, or `nil` when it does not exist in the directory."

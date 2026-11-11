@@ -82,6 +82,38 @@ defmodule Factory.CatalogTest do
     end
   end
 
+  describe "list/1 is cached per directory and follows the files" do
+    test "an unchanged directory is not read again; a touched file, a new file or a removed one is",
+         %{directory: directory} do
+      path = Path.join(directory, "example.md")
+      write(directory, "example.md", entry(@valid_fields))
+      %{mtime: mtime} = File.stat!(path, time: :posix)
+
+      [first] = Catalog.list(directory: directory)
+      assert first.body =~ "word1"
+
+      # same size, same mtime: only a cache hit can still show the old body
+      File.write!(path, String.replace(File.read!(path), "word1 ", "WORD1 "))
+      File.touch!(path, mtime)
+      assert [%{body: body}] = Catalog.list(directory: directory)
+      assert body =~ "word1 "
+      refute body =~ "WORD1 "
+
+      # a new mtime invalidates it
+      File.touch!(path, mtime + 5)
+      assert [%{body: changed}] = Catalog.list(directory: directory)
+      assert changed =~ "WORD1 "
+
+      write(directory, "other.md", entry(Map.put(@valid_fields, :id, "other")))
+
+      assert ["example", "other"] ==
+               directory |> then(&Catalog.list(directory: &1)) |> Enum.map(& &1.id)
+
+      File.rm!(Path.join(directory, "other.md"))
+      assert ["example"] == Enum.map(Catalog.list(directory: directory), & &1.id)
+    end
+  end
+
   describe "validate/2 — format defects" do
     test "a correct entry yields no problem", %{directory: directory} do
       write(directory, "example.md", entry(@valid_fields))
