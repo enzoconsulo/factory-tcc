@@ -270,8 +270,12 @@ defmodule Factory.Agents.ToolsTest do
       assert {:ok, %{stdout: stdout}} =
                tools["run"].(
                  %{
-                   "program" => "elixir",
-                   "args" => ["-e", ~s|IO.write(String.duplicate("x", 100_000))|]
+                   "program" => "erl",
+                   "args" => [
+                     "-noshell",
+                     "-eval",
+                     "io:put_chars(lists:duplicate(100000, $x)), halt()."
+                   ]
                  },
                  root
                )
@@ -285,7 +289,10 @@ defmodule Factory.Agents.ToolsTest do
 
       assert {:ok, %{stdout: stdout}} =
                tools["run"].(
-                 %{"program" => "elixir", "args" => ["-e", ~s|IO.write("short")|]},
+                 %{
+                   "program" => "erl",
+                   "args" => ["-noshell", "-eval", "io:put_chars([115,104,111,114,116]), halt()."]
+                 },
                  root
                )
 
