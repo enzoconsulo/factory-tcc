@@ -2230,6 +2230,23 @@ defmodule Factory.Queue.WorkerTest do
       assert builder_models(task.id) == []
     end
 
+    test "a task that leaves the round says so with a stop event (FAB-704.3)", %{
+      project: project
+    } do
+      task = failed_task!(project, 1, "x")
+      :ok = Events.subscribe()
+
+      assert :ok = Worker.execute(task.id, :builder, dispatches_in_round: 12)
+
+      task_id = task.id
+
+      assert_receive {:factory, [:factory, :dispatch, :stop], _,
+                      %{task_id: ^task_id, outcome: {:left_round, _reason}, spent_usd: 0}},
+                     2_000
+
+      refute_receive {:factory, [:factory, :dispatch, :stop], _, %{task_id: ^task_id}}, 100
+    end
+
     defp record_dispatches!(task, count, inserted_at) do
       for n <- 1..count do
         cycle =

@@ -298,6 +298,15 @@ defmodule Factory.Queue.Worker do
         # No next dispatch (round cap, or the ladder is at its end): the task leaves the round
         # as it is — no transition, no failure.
         Logger.warning("queue: task #{task_id} (#{role}) left the round: #{inspect(reason)}")
+
+        # Said out loud: the autopilot only drops a task from its set on this event.
+        Events.dispatch_stop(%{
+          task_id: task_id,
+          outcome: {:left_round, reason},
+          turns: 0,
+          spent_usd: 0
+        })
+
         :ok
 
       {:ok, plan} ->
@@ -861,7 +870,7 @@ defmodule Factory.Queue.Worker do
             exhausted(blocked, budget_motive(task))
           end
 
-        Events.dispatch_stop(%{task_id: task.id, outcome: reason, turns: 0, spent_usd: 0})
+        # The stop event is emitted once, by `execute/3`, for every `{:stop, _}` of the plan.
         {:stop, reason}
     end
   end
