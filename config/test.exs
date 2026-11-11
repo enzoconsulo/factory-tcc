@@ -52,3 +52,7 @@ config :req, default_options: [plug: Factory.NoNetwork]
 # The catalog levers (FAB-707.23) are off in the suite: the tests that cover them pass
 # `levers:` explicitly, and the rest keeps asserting the index as it was.
 config :factory, :catalog_levers, []
+
+# The boot recovery (`Factory.Boot`) touches the queue and the autopilot files of the whole
+# database; the suite turns it off and the tests call `Factory.Boot.run/1` on purpose.
+config :factory, :boot_recovery, false

@@ -39,6 +39,9 @@ config :factory, FactoryWeb.Endpoint,
 max_builders = 3
 config :factory, :max_builders, max_builders
 
+# Once after start, orphaned jobs return to the queue and enabled autopilots restart.
+config :factory, :boot_recovery, true
+
 config :factory, Oban,
   repo: Factory.Repo,
   notifier: Oban.Notifiers.PG,

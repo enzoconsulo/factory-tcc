@@ -18,7 +18,7 @@ defmodule FactoryWeb.Components.Autopilot do
 
   @impl true
   def update(%{project_id: project_id} = assigns, socket) do
-    pid = ensure_process(project_id)
+    pid = Factory.Autopilot.ensure_started(project_id)
 
     {:ok,
      socket
@@ -26,16 +26,6 @@ defmodule FactoryWeb.Components.Autopilot do
      |> assign(pid: pid, error: nil)
      |> assign_new(:form, fn -> empty_form() end)
      |> refresh_state()}
-  end
-
-  defp ensure_process(project_id) do
-    case DynamicSupervisor.start_child(
-           Factory.Autopilot.Supervisor,
-           {Server, project_id: project_id}
-         ) do
-      {:ok, pid} -> pid
-      {:error, {:already_started, pid}} -> pid
-    end
   end
 
   defp refresh_state(socket) do
