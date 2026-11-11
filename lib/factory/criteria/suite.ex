@@ -154,9 +154,12 @@ defmodule Factory.Criteria.Suite do
     end
   end
 
-  # A task criterion that IS a stage's command with a declared timeout, or the suite's command,
-  # takes that timeout. Everything else is left exactly as it was.
-  defp with_stage_timeouts(criteria, root) do
+  @doc """
+  A criterion that IS a stage's command with a declared timeout, or the suite's command, takes
+  that timeout (`:timeout`, ms). Everything else is left exactly as it was.
+  """
+  @spec with_stage_timeouts([map()], Path.t()) :: [map()]
+  def with_stage_timeouts(criteria, root) do
     timeouts =
       case command(root, detect: false) do
         {:ok, command, _origin} ->

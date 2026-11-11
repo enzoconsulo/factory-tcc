@@ -144,7 +144,7 @@ defmodule Factory.Planner do
           notify_response(opts, responses)
 
           request
-          |> write_or_record(project, plan, responses, model)
+          |> write_or_record(project, plan, responses, model, opts)
           |> attach_shape(plan)
 
         {:error, error, responses} ->
@@ -171,14 +171,25 @@ defmodule Factory.Planner do
   defp attach_shape(failed, _plan), do: failed
 
   # A plan that validated can still fail to write: its paid responses are recorded all the same.
-  defp write_or_record(request, project, plan, responses, model) do
-    case write(request, project, plan, run_opts(responses, model)) do
+  defp write_or_record(request, project, plan, responses, model, opts) do
+    case write(stack_context(request, project, opts), project, plan, run_opts(responses, model)) do
       {:error, error} = failed ->
         record_refused(project, error, responses, model)
         failed
 
       ok ->
         ok
+    end
+  end
+
+  # What the stack is decided from. A roadmap phase passes `stack_request:` (the user's ORIGINAL
+  # request): its own `request` is the roadmap entry plus the map, the decisions and the lessons,
+  # where a stray "Node" would fix the stack. A phase plan also never rewrites a stack the project
+  # already has. Any other plan decides from its own request, as before.
+  defp stack_context(request, project, opts) do
+    case Keyword.fetch(opts, :stack_request) do
+      {:ok, original} -> %{request: original, defined?: project.stack != []}
+      :error -> %{request: request, defined?: false}
     end
   end
 
@@ -264,7 +275,7 @@ defmodule Factory.Planner do
         {:error, error, []}
 
       {:ok, first} ->
-        case parse(first, range) do
+        case parse(first, range, opts) do
           {:ok, plan} -> widen(plan, content, first, project, opts, range)
           {:error, error} -> retry(content, first, error, project, opts, range)
         end
@@ -284,16 +295,16 @@ defmodule Factory.Planner do
         %{role: :user, content: width_message(plan)}
       ]
 
-      messages |> ask(project, opts) |> second_answer(plan, first, range)
+      messages |> ask(project, opts) |> second_answer(plan, first, range, opts)
     else
       {:ok, plan, [first]}
     end
   end
 
-  defp second_answer({:error, _transport}, plan, first, _range), do: {:ok, plan, [first]}
+  defp second_answer({:error, _transport}, plan, first, _range, _opts), do: {:ok, plan, [first]}
 
-  defp second_answer({:ok, second}, plan, first, range) do
-    case parse(second, range) do
+  defp second_answer({:ok, second}, plan, first, range, opts) do
+    case parse(second, range, opts) do
       {:ok, wider} -> {:ok, wider, [first, second]}
       {:error, _refused} -> {:ok, plan, [first, second]}
     end
@@ -357,16 +368,16 @@ defmodule Factory.Planner do
         {:error, error, [first]}
 
       {:ok, second} ->
-        case parse(second, range) do
+        case parse(second, range, opts) do
           {:ok, plan} -> {:ok, plan, [first, second]}
           {:error, error} -> {:error, error, [first, second]}
         end
     end
   end
 
-  defp parse(response, range) do
+  defp parse(response, range, opts) do
     with {:ok, raw} <- extract_json(response.blocks) do
-      validate_plan(raw, range)
+      validate_plan(raw, range, opts)
     end
   end
 
@@ -468,6 +479,11 @@ defmodule Factory.Planner do
 
   defp describe(:duplicate_phase_version, _range), do: "two phases share a `version`."
 
+  defp describe({:phase_not_declared, id}, _range),
+    do:
+      "the `phases` list must declare exactly ONE entry with \"version\": #{inspect(id)} " <>
+        "and at least one milestone (`title` and `task`); without it the phase can never close."
+
   defp describe({:unknown_milestone_task, id}, _range),
     do: "a milestone cites the task #{inspect(id)}, which is not in this plan."
 
@@ -493,7 +509,8 @@ defmodule Factory.Planner do
     :unknown_milestone_task,
     :criteria_refused,
     :shared_without_path,
-    :reads_cycle
+    :reads_cycle,
+    :phase_not_declared
   ]
 
   @doc """
@@ -701,7 +718,7 @@ defmodule Factory.Planner do
 
   # --- validate the plan before touching the database --------------------------------------
 
-  defp validate_plan(%{"tasks" => tasks} = raw, range) when is_list(tasks) do
+  defp validate_plan(%{"tasks" => tasks} = raw, range, opts) when is_list(tasks) do
     team = Map.get(raw, "team", [])
     phases = Map.get(raw, "phases", [])
 
@@ -721,7 +738,7 @@ defmodule Factory.Planner do
       (reason = validate_task_specialists(tasks, team)) != :ok ->
         reason
 
-      (reason = validate_phases(phases, tasks)) != :ok ->
+      (reason = validate_phases(phases, tasks, Keyword.get(opts, :require_phase))) != :ok ->
         reason
 
       (refusals = refused_commands(tasks)) != [] ->
@@ -732,7 +749,7 @@ defmodule Factory.Planner do
     end
   end
 
-  defp validate_plan(_other, _range), do: {:error, {:invalid_plan, :tasks_field_missing}}
+  defp validate_plan(_other, _range, _opts), do: {:error, {:invalid_plan, :tasks_field_missing}}
 
   # What a task reads and does not own is a dependency (the missing ones are added here; one
   # that closes a cycle is refused). Two tasks on the same file with no order are refused.
@@ -1056,7 +1073,7 @@ defmodule Factory.Planner do
 
   # --- phases: versions unique, every milestone cites a task of this very plan ------------------
 
-  defp validate_phases(phases, tasks) when is_list(phases) do
+  defp validate_phases(phases, tasks, required) when is_list(phases) do
     ids = MapSet.new(tasks, & &1["id"])
     versions = Enum.map(phases, &(is_map(&1) && &1["version"]))
 
@@ -1066,6 +1083,9 @@ defmodule Factory.Planner do
 
       Enum.uniq(versions) != versions ->
         {:error, :duplicate_phase_version}
+
+      not declares_required?(phases, required) ->
+        {:error, {:phase_not_declared, required}}
 
       true ->
         phases
@@ -1079,7 +1099,16 @@ defmodule Factory.Planner do
     end
   end
 
-  defp validate_phases(_phases, _tasks), do: {:error, {:invalid_plan, :invalid_phases}}
+  defp validate_phases(_phases, _tasks, _required), do: {:error, {:invalid_plan, :invalid_phases}}
+
+  # A roadmap phase plan (`require_phase: id`) declares exactly one phase whose `version` is
+  # that id, with at least one milestone: otherwise no phase row exists, the phase can never
+  # close and the roadmap stops silently. No requirement: anything goes.
+  defp declares_required?(_phases, nil), do: true
+
+  defp declares_required?(phases, id) do
+    match?([%{"milestones" => [_ | _]}], Enum.filter(phases, &(&1["version"] == id)))
+  end
 
   defp invalid_phase?(%{"version" => version, "milestones" => milestones})
        when is_list(milestones) do
@@ -1174,10 +1203,14 @@ defmodule Factory.Planner do
 
   # --- write everything in one transaction ------------------------------------------------
 
-  defp write(request, project, plan, run) do
+  defp write(context, project, plan, run) do
     %{tasks: tasks, team: team, phases: phases, stack_proposal: proposal} = plan
     next = next_number(project)
-    stack_attrs = request |> stack_attrs(proposal) |> profile_fallback(project)
+
+    stack_attrs =
+      if context.defined?,
+        do: nil,
+        else: context.request |> stack_attrs(proposal) |> profile_fallback(project)
 
     project
     |> build_multi(tasks, team, phases, next, stack_attrs)

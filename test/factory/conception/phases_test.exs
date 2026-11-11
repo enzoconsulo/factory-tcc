@@ -63,7 +63,7 @@ defmodule Factory.Conception.PhasesTest do
   end
 
   # `deps`: task id => ids it depends on (default: none).
-  defp plan_answer(version, deps \\ %{}) do
+  defp plan_answer(version, deps \\ %{}, phases \\ nil, type \\ nil) do
     tasks =
       for id <- 1..8 do
         %{
@@ -79,15 +79,20 @@ defmodule Factory.Conception.PhasesTest do
         }
       end
 
-    phases = [
-      %{
-        "version" => version,
-        "title" => "phase #{version}",
-        "milestones" => [%{"title" => "m", "task" => 1}]
-      }
-    ]
+    phases =
+      phases ||
+        [
+          %{
+            "version" => version,
+            "title" => "phase #{version}",
+            "milestones" => [%{"title" => "m", "task" => 1}]
+          }
+        ]
 
-    text = "```json\n#{Jason.encode!(%{"tasks" => tasks, "phases" => phases})}\n```"
+    body = %{"tasks" => tasks, "phases" => phases}
+    body = if phases == :omit, do: Map.delete(body, "phases"), else: body
+    body = if type, do: Map.merge(body, %{"type" => type, "stack" => []}), else: body
+    text = "```json\n#{Jason.encode!(body)}\n```"
     Fake.response(blocks: [%{type: :text, text: text}])
   end
 
@@ -376,7 +381,22 @@ defmodule Factory.Conception.PhasesTest do
         )
       )
 
-      File.rm_rf!(Path.join(ctx.approved.path, ".venv"))
+      # the fake tool of the setup now fails for real (a missing tool would be inconclusive)
+      if match?({:win32, _}, :os.type()) do
+        File.write!(
+          Path.join(ctx.approved.path, ".venv/Scripts/pytest.cmd"),
+          "@echo off
+echo 1 failed
+exit /b 1
+"
+        )
+      else
+        File.write!(Path.join(ctx.approved.path, ".venv/bin/pytest"), "#!/bin/sh
+echo 1 failed
+exit 1
+")
+      end
+
       needle = script([plan_answer("P2")])
 
       assert {:ok, :milestone_failed} =
@@ -403,10 +423,10 @@ defmodule Factory.Conception.PhasesTest do
         )
       )
 
-      assert {:ok, :milestone_failed} =
+      assert {:ok, :milestone_inconclusive} =
                Phases.close_phase(ctx.approved, ctx.phase, needle: script([]))
 
-      record = Phases.state(ctx.approved)["phases"]["P1"]["last_milestone_failure"]
+      record = Phases.state(ctx.approved)["phases"]["P1"]["last_milestone_inconclusive"]
       assert record["output_tail"] =~ "binary_not_allowed"
     end
   end
@@ -508,6 +528,322 @@ defmodule Factory.Conception.PhasesTest do
       assert {:ok, 1} = Phases.maybe_enqueue_reassess(project.id)
       assert {:ok, 0} = Phases.maybe_enqueue_reassess(project.id)
       assert_enqueued(worker: Worker, args: %{project_id: project.id, reassess: "P1"})
+    end
+  end
+
+  describe "FAB-407.5 · a phase plan must declare its roadmap phase (F1)" do
+    setup %{project: project}, do: %{project: approve!(project)}
+
+    defp seen_text(needle, index) do
+      request = needle |> Fake.seen() |> Enum.at(index)
+      inspect(request.messages, limit: :infinity, printable_limit: :infinity)
+    end
+
+    test "a plan with no phases goes back to the planner and the second answer is written", ctx do
+      needle = script([plan_answer("P1", %{}, :omit), plan_answer("P1")])
+
+      assert {:ok, %{phase: "P1"}} = Phases.plan_phase(ctx.project, "P1", needle: needle)
+      assert length(Fake.seen(needle)) == 2
+      assert seen_text(needle, 1) =~ "exactly ONE"
+      assert seen_text(needle, 1) =~ "P1"
+      assert Repo.get_by(Phase, project_id: ctx.project.id, version: "P1")
+    end
+
+    test "a plan that keeps the wrong version is refused and writes nothing", ctx do
+      wrong = [
+        %{"version" => "v1", "title" => "t", "milestones" => [%{"title" => "m", "task" => 1}]}
+      ]
+
+      needle = script([plan_answer("P1", %{}, wrong), plan_answer("P1", %{}, wrong)])
+
+      assert {:error, {:phase_not_declared, "P1"}} =
+               Phases.plan_phase(ctx.project, "P1", needle: needle)
+
+      assert tasks_of(ctx.project, "P1 ") == []
+      assert Phases.state(ctx.project)["phases"] == %{}
+    end
+
+    test "a declared phase with no milestone is refused", ctx do
+      empty = [%{"version" => "P1", "title" => "t", "milestones" => []}]
+      needle = script([plan_answer("P1", %{}, empty), plan_answer("P1", %{}, empty)])
+
+      assert {:error, {:phase_not_declared, "P1"}} =
+               Phases.plan_phase(ctx.project, "P1", needle: needle)
+    end
+
+    test "the refusal is not rerun cold by the job", ctx do
+      assert Factory.Planner.refusal?({:phase_not_declared, "P1"})
+      assert ctx.project.id != nil
+    end
+  end
+
+  describe "FAB-407.5 · the stack is decided by the user's request, once (F2)" do
+    setup %{project: project, dir: dir} do
+      File.write!(Path.join(dir, "request.md"), "A habit tracker website")
+      management = Path.join(project.path, "_management")
+      File.mkdir_p!(management)
+      File.write!(Path.join(management, "MAPA.md"), "The scripts run on Node 20.")
+      %{project: approve!(project)}
+    end
+
+    test "a technology named only in the map does not fix the stack", %{project: project} do
+      needle = script([plan_answer("P1", %{}, nil, "web")])
+      assert {:ok, _} = Phases.plan_phase(project, "P1", needle: needle)
+
+      reloaded = Repo.get!(Project, project.id)
+      refute reloaded.stack_fixed
+      assert "fastify" in reloaded.stack
+    end
+
+    test "a technology named in the user's request still fixes it", %{project: project, dir: dir} do
+      File.write!(Path.join(dir, "request.md"), "A habit tracker in Python")
+      needle = script([plan_answer("P1", %{}, nil, "data")])
+      assert {:ok, _} = Phases.plan_phase(project, "P1", needle: needle)
+
+      assert Repo.get!(Project, project.id).stack_fixed
+    end
+
+    test "a later phase does not rewrite a stack already defined", %{project: project} do
+      {:ok, _} =
+        Phases.plan_phase(project, "P1", needle: script([plan_answer("P1", %{}, nil, "web")]))
+
+      stack = Repo.get!(Project, project.id).stack
+      assert stack != []
+      phase = finish!(project, "P1")
+
+      needle = script([plan_answer("P2", %{}, nil, "api")])
+
+      assert {:ok, :planned, _} =
+               Phases.close_phase(project, phase, needle: needle, milestone: &passed/2)
+
+      reloaded = Repo.get!(Project, project.id)
+      assert reloaded.stack == stack
+      assert reloaded.type == "web"
+    end
+  end
+
+  describe "FAB-407.5 · confirm_scope resumes the roadmap (F9)" do
+    setup %{project: project, dir: dir} do
+      File.write!(Path.join(dir, "roadmap.json"), Jason.encode!(roadmap(["P1", "P2", "P3"])))
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      %{project: approved, phase: finish!(approved, "P1")}
+    end
+
+    test "after the human confirms, the next eligible phase is queued even if its job was cancelled",
+         %{project: project, phase: phase} do
+      needle = script([critic([entry("P2", ["P1"]), entry("P3", ["P2"])], true)])
+
+      assert {:ok, %{scope_changed: true}} =
+               Phases.reassess(project, "P1", "test", needle: needle)
+
+      assert {:error, :scope_review_pending} =
+               Phases.close_phase(project, phase, milestone: &passed/2)
+
+      {:ok, job} = Oban.insert(Worker.plan_job(project.id, "P2"))
+
+      assert {:cancel, :scope_review_pending} =
+               perform_job(Worker, %{"project_id" => project.id, "plan" => "P2"})
+
+      Repo.update_all(from(j in Oban.Job, where: j.id == ^job.id), set: [state: "cancelled"])
+
+      assert :ok = Phases.confirm_scope(project)
+      assert_enqueued(worker: Worker, args: %{project_id: project.id, plan: "P2"})
+      refute_enqueued(worker: Worker, args: %{project_id: project.id, plan: "P3"})
+    end
+  end
+
+  describe "FAB-407.5 · closing a phase queues every phase it frees (F10)" do
+    setup %{project: project, dir: dir} do
+      parallel = %{"phases" => [entry("P1", []), entry("P2", ["P1"]), entry("P3", ["P1"])]}
+      File.write!(Path.join(dir, "roadmap.json"), Jason.encode!(parallel))
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      %{project: approved, phase: finish!(approved, "P1")}
+    end
+
+    test "two phases that depend only on the closed one are both released",
+         %{project: project, phase: phase} do
+      needle = script([plan_answer("P2")])
+
+      assert {:ok, :planned, %{phase: "P2"}} =
+               Phases.close_phase(project, phase, needle: needle, milestone: &passed/2)
+
+      assert_enqueued(worker: Worker, args: %{project_id: project.id, plan: "P3"})
+      refute_enqueued(worker: Worker, args: %{project_id: project.id, plan: "P2"})
+    end
+  end
+
+  describe "FAB-407.5 · a failed milestone does not freeze the phase (Q12b-a)" do
+    setup %{project: project} do
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      %{project: approved, phase: finish!(approved, "P1")}
+    end
+
+    defp boom(_project, _entry) do
+      {:failed,
+       %{
+         command: "mix test test/x_test.exs",
+         output: "line one\nBOOM-TAIL",
+         exit_status: 1,
+         refusal: nil
+       }}
+    end
+
+    defp fixes(project) do
+      Repo.all(
+        from(t in Task,
+          where: t.project_id == ^project.id and like(t.title, "P1 fix%"),
+          preload: [:areas, :criteria]
+        )
+      )
+    end
+
+    test "failure, corrective task, refresh of the phase, approval, next phase",
+         %{project: project, phase: phase} do
+      first = hd(tasks_of(project, "P1 "))
+      assert {:ok, 1} = Phases.maybe_enqueue(first)
+
+      assert {:ok, :milestone_failed} = Phases.close_phase(project, phase, milestone: &boom/2)
+
+      assert [fix] = fixes(project)
+      assert fix.status == :ready
+      assert fix.context =~ "BOOM-TAIL"
+      assert fix.context =~ "mix test test/x_test.exs"
+      assert fix.areas != []
+      assert [%{command: "mix test test/x_test.exs"}] = fix.criteria
+      assert Factory.Security.Audit.closed_phases(fix) == []
+
+      {1, _} = Repo.update_all(from(t in Task, where: t.id == ^fix.id), set: [status: :done])
+      done = Repo.get!(Task, fix.id)
+      assert {:ok, 1} = Phases.maybe_enqueue(done)
+      assert_enqueued(worker: Worker, args: %{phase_id: phase.id, attempt: 1})
+
+      needle = script([plan_answer("P2")])
+
+      assert {:ok, :planned, %{phase: "P2"}} =
+               Phases.close_phase(project, phase, needle: needle, milestone: &passed/2)
+    end
+
+    test "a second failure reassesses and does not create a second corrective",
+         %{project: project, phase: phase} do
+      needle = script([critic([entry("P2", ["P1"])], false)])
+
+      assert {:ok, :milestone_failed} = Phases.close_phase(project, phase, milestone: &boom/2)
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(project, phase, needle: needle, milestone: &boom/2)
+
+      assert [_only] = fixes(project)
+      assert [%{model: "opus-5"}] = Fake.seen(needle)
+    end
+
+    test "a discarded job can be enqueued again; a completed one still blocks",
+         %{project: project} do
+      for build <- [
+            fn -> Worker.plan_job(project.id, "P2") end,
+            fn -> Worker.reassess_job(project.id, "P1") end
+          ] do
+        {:ok, job} = Oban.insert(build.())
+        Repo.update_all(from(j in Oban.Job, where: j.id == ^job.id), set: [state: "discarded"])
+
+        {:ok, again} = Oban.insert(build.())
+        refute again.conflict?
+
+        Repo.update_all(from(j in Oban.Job, where: j.id == ^again.id), set: [state: "completed"])
+        {:ok, third} = Oban.insert(build.())
+        assert third.conflict?
+      end
+    end
+  end
+
+  describe "FAB-407.5 · an inconclusive milestone is not a failed one (gates 9)" do
+    setup %{project: project} do
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      %{project: approved, phase: finish!(approved, "P1")}
+    end
+
+    test "it counts no failure, makes no corrective and asks to try again",
+         %{project: project, phase: phase} do
+      inconclusive = fn _project, _entry ->
+        {:inconclusive,
+         %{command: "mix test", output: "timed out", exit_status: nil, refusal: nil}}
+      end
+
+      for _ <- 1..3 do
+        assert {:ok, :milestone_inconclusive} =
+                 Phases.close_phase(project, phase, milestone: inconclusive)
+      end
+
+      entry = Phases.state(project)["phases"]["P1"]
+      assert entry["milestone_failures"] == 0
+      assert entry["last_milestone_inconclusive"]["output_tail"] =~ "timed out"
+      assert Repo.all(from(t in Task, where: like(t.title, "P1 fix%"))) == []
+    end
+
+    test "the job snoozes it, and gives up after a few tries", %{project: project, phase: phase} do
+      File.write!(
+        Path.join(Conception.directory(project), "roadmap.json"),
+        Jason.encode!(
+          update_in(
+            roadmap(["P1", "P2"]),
+            ["phases", Access.at(0), "milestone", "command"],
+            fn _ ->
+              "curl http://example"
+            end
+          )
+        )
+      )
+
+      args = %{"project_id" => project.id, "phase_id" => phase.id}
+      assert {:snooze, seconds} = perform_job(Worker, args, attempt: 1)
+      assert seconds > 0
+      assert {:cancel, :milestone_inconclusive} = perform_job(Worker, args, attempt: 6)
+    end
+
+    test "a milestone that outlives its stage timeout is inconclusive, not failed",
+         %{project: project, phase: phase} do
+      win? = match?({:win32, _}, :os.type())
+      bin = Path.join(project.path, if(win?, do: ".venv/Scripts", else: ".venv/bin"))
+      File.mkdir_p!(bin)
+
+      if win? do
+        File.write!(
+          Path.join(bin, "pytest.cmd"),
+          "@echo off\r\nping -n 6 127.0.0.1 >nul\r\nexit /b 0\r\n"
+        )
+      else
+        exe = Path.join(bin, "pytest")
+        File.write!(exe, "#!/bin/sh\nsleep 5\nexit 0\n")
+        File.chmod!(exe, 0o755)
+      end
+
+      File.write!(
+        Path.join(Conception.directory(project), "roadmap.json"),
+        Jason.encode!(
+          update_in(
+            roadmap(["P1", "P2"]),
+            ["phases", Access.at(0), "milestone", "command"],
+            fn _ ->
+              "pytest slow"
+            end
+          )
+        )
+      )
+
+      File.mkdir_p!(Path.join(project.path, "_management"))
+
+      File.write!(
+        Path.join(project.path, "_management/ci.json"),
+        Jason.encode!(%{
+          "stages" => [%{"name" => "slow", "command" => "pytest slow", "timeout_ms" => 300}]
+        })
+      )
+
+      assert {:ok, :milestone_inconclusive} = Phases.close_phase(project, phase)
+      assert Phases.state(project)["phases"]["P1"]["milestone_failures"] == 0
     end
   end
 

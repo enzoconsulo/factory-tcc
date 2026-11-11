@@ -48,9 +48,11 @@ defmodule Factory.Conception.Phases do
   alias Factory.Conception.Phases.Worker
   alias Factory.Conception.Roadmap
   alias Factory.Criteria
+  alias Factory.Criteria.Suite
   alias Factory.Events
   alias Factory.JsonAnswer
   alias Factory.Planner
+  alias Factory.Projects.Milestone
   alias Factory.Projects.Phase
   alias Factory.Projects.Project
   alias Factory.Provider
@@ -58,6 +60,8 @@ defmodule Factory.Conception.Phases do
   alias Factory.Provider.Request
   alias Factory.Repo
   alias Factory.Security.Audit
+  alias Factory.Tasks.Area
+  alias Factory.Tasks.Criterion
   alias Factory.Tasks.Task
   alias Factory.Tasks.Transition
   alias Factory.Team.Lesson
@@ -153,7 +157,7 @@ defmodule Factory.Conception.Phases do
         task
         |> Audit.closed_phases()
         |> Enum.filter(&(&1.version in ids))
-        |> Enum.map(&insert(Worker.close_job(&1), opts))
+        |> Enum.map(&insert(Worker.close_job(&1, attempt(project, &1.version)), opts))
 
       {:ok, jobs |> Enum.map(&elem(&1, 1)) |> Enum.sum()}
     else
@@ -234,6 +238,11 @@ defmodule Factory.Conception.Phases do
     end
   end
 
+  # How many milestones of the phase already failed: part of the closing job's identity, so a
+  # failed milestone does not make the next closing "already enqueued" forever.
+  defp attempt(project, phase_id),
+    do: get_in(state(project), ["phases", phase_id, "milestone_failures"]) || 0
+
   defp needs_reassess?(project, {_id, %{"status" => "planned"} = entry}) do
     not Map.get(entry, "reassessed", false) and replans(project, entry) >= config().replan_limit
   end
@@ -268,7 +277,13 @@ defmodule Factory.Conception.Phases do
          :ok <- no_scope_review(state),
          :ok <- dependencies_done(state, entry) do
       model = Keyword.get(opts, :model) || model_for(roadmap, phase_id)
-      plan_opts = Keyword.merge(Keyword.take(opts, [:needle, :root]), model: model)
+
+      plan_opts =
+        Keyword.merge(Keyword.take(opts, [:needle, :root]),
+          model: model,
+          require_phase: phase_id,
+          stack_request: read(project, "request.md") || ""
+        )
 
       with {:ok, %{tasks: tasks} = planned} <-
              Planner.plan(request(project, entry, state), project, plan_opts) do
@@ -439,25 +454,145 @@ defmodule Factory.Conception.Phases do
         update_phase(project, entry["id"], &Map.put(&1, "status", "done"))
         advance(project, roadmap, entry, opts)
 
+      {:inconclusive, _result} = verdict ->
+        unproven(project, entry, verdict)
+
+      :inconclusive ->
+        unproven(project, entry, :inconclusive)
+
       failure ->
-        state =
-          update_phase(project, entry["id"], fn e ->
-            e
-            |> Map.update("milestone_failures", 1, &(&1 + 1))
-            |> Map.put("last_milestone_failure", failure_record(entry, failure))
-          end)
-
-        failures = get_in(state, ["phases", entry["id"], "milestone_failures"])
-
-        _ =
-          if failures >= config().milestone_failure_limit do
-            reassess(project, entry["id"], "#{failures} failed milestones", opts)
-          end
-
-        {:ok, :milestone_failed}
+        failed(project, entry, failure, opts)
     end
   end
 
+  # The milestone could not be decided (timeout, broken tool, refused command): that says
+  # nothing about the delivery, so it counts no failure and asks no correction. The job runs
+  # again later.
+  defp unproven(project, entry, verdict) do
+    update_phase(project, entry["id"], fn e ->
+      Map.put(e, "last_milestone_inconclusive", failure_record(entry, verdict))
+    end)
+
+    {:ok, :milestone_inconclusive}
+  end
+
+  # A failed milestone: the failure is counted and recorded; below the limit ONE corrective task
+  # is born in the phase (its completion closes the phase again), at the limit the rest of the
+  # roadmap is reassessed.
+  defp failed(project, entry, failure, opts) do
+    state =
+      update_phase(project, entry["id"], fn e ->
+        e
+        |> Map.update("milestone_failures", 1, &(&1 + 1))
+        |> Map.put("last_milestone_failure", failure_record(entry, failure))
+      end)
+
+    failures = get_in(state, ["phases", entry["id"], "milestone_failures"])
+
+    _ =
+      if failures >= config().milestone_failure_limit do
+        reassess(project, entry["id"], "#{failures} failed milestones", opts)
+      else
+        corrective(project, entry, failure)
+      end
+
+    {:ok, :milestone_failed}
+  end
+
+  # The corrective task works on the files the phase's tasks already own, proves itself with the
+  # milestone command, and is cited by a milestone row of the phase: the phase is not closed
+  # until it is done, and finishing it enqueues the closing again (`maybe_enqueue/2`).
+  defp corrective(project, entry, failure) do
+    with %Phase{} = phase <- Repo.get_by(Phase, project_id: project.id, version: entry["id"]) do
+      record = failure_record(entry, failure)
+      cited = Repo.all(from(m in Milestone, where: m.phase_id == ^phase.id, select: m.task_code))
+
+      areas =
+        Repo.all(
+          from(a in Area,
+            join: t in Task,
+            on: t.id == a.task_id,
+            where: t.project_id == ^project.id and t.code in ^cited,
+            distinct: true,
+            order_by: a.path,
+            select: a.path
+          )
+        )
+
+      code = next_code(project)
+      criterion = entry["milestone"]["criterion"]
+
+      Repo.transaction(fn ->
+        task =
+          %Task{}
+          |> Task.changeset(%{
+            project_id: project.id,
+            code: code,
+            title: "#{entry["id"]} fix: #{criterion}",
+            goal: "Make the milestone of phase #{entry["id"]} pass: #{criterion}.",
+            context: corrective_context(entry, record),
+            status: :ready,
+            priority: :high
+          })
+          |> Repo.insert!()
+
+        for path <- areas,
+            do: Repo.insert!(Area.changeset(%Area{}, %{task_id: task.id, path: path}))
+
+        Repo.insert!(
+          Criterion.changeset(%Criterion{}, %{
+            task_id: task.id,
+            text: criterion,
+            command: record["command"],
+            level: :executed
+          })
+        )
+
+        Repo.insert!(
+          Milestone.changeset(%Milestone{}, %{
+            phase_id: phase.id,
+            title: "fix: #{criterion}",
+            task_code: code,
+            position: length(cited) + 1
+          })
+        )
+
+        task
+      end)
+    end
+  end
+
+  defp corrective_context(entry, record) do
+    """
+    The milestone of phase #{entry["id"]} ("#{entry["milestone"]["criterion"]}") failed.
+
+    Command: `#{record["command"]}`
+    Exit status: #{inspect(record["exit_status"])}
+
+    Last output:
+    #{record["output_tail"]}
+    """
+  end
+
+  defp next_code(project) do
+    number =
+      from(t in Task, where: t.project_id == ^project.id, select: t.code)
+      |> Repo.all()
+      |> Enum.map(fn code ->
+        case Regex.run(~r/^T-(\d+)/i, code) do
+          [_, n] -> String.to_integer(n)
+          _other -> 0
+        end
+      end)
+      |> Enum.max(fn -> 0 end)
+
+    "T-#{(number + 1) |> Integer.to_string() |> String.pad_leading(3, "0")}"
+  end
+
+  # `:passed`, `{:failed, result}` / `:failed`, or `{:inconclusive, result}` / `:inconclusive`
+  # (timeout, broken tool, refused command: nothing was proven). The command gets the suite's
+  # time limit (the `tests` stage's `timeout_ms`, ten minutes by default), not the short one of
+  # a task criterion.
   defp milestone(project, entry, opts) do
     case Keyword.get(opts, :milestone) do
       fun when is_function(fun, 2) ->
@@ -466,10 +601,17 @@ defmodule Factory.Conception.Phases do
       nil ->
         %{"criterion" => text, "command" => command} = entry["milestone"]
 
-        case Criteria.run([%{text: text, command: command, checked: false}], project.path) do
+        criteria =
+          Suite.with_stage_timeouts(
+            [%{text: text, command: command, checked: false}],
+            project.path
+          )
+
+        case Criteria.run(criteria, project.path, timeout: Suite.default_timeout()) do
           [%{state: :passed}] -> :passed
-          [result] -> {:failed, result}
-          _ -> :failed
+          [%{state: :failed} = result] -> {:failed, result}
+          [result] -> {:inconclusive, result}
+          _ -> :inconclusive
         end
     end
   end
@@ -478,7 +620,7 @@ defmodule Factory.Conception.Phases do
 
   # What the next reader needs to know WHY the milestone failed: the state file used to show
   # only the counter.
-  defp failure_record(_entry, {:failed, result}) do
+  defp failure_record(_entry, {kind, result}) when kind in [:failed, :inconclusive] do
     output =
       case result.refusal do
         nil -> result.output
@@ -488,7 +630,8 @@ defmodule Factory.Conception.Phases do
     %{
       "command" => result.command,
       "exit_status" => result.exit_status,
-      "output_tail" => output |> String.split("\n") |> Enum.take(-@tail_lines) |> Enum.join("\n"),
+      "output_tail" =>
+        (output || "") |> String.split("\n") |> Enum.take(-@tail_lines) |> Enum.join("\n"),
       "at" => DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
     }
   end
@@ -505,16 +648,14 @@ defmodule Factory.Conception.Phases do
   defp advance(project, roadmap, entry, opts) do
     state = state(project)
 
-    next =
-      Enum.find(roadmap["phases"], fn phase ->
-        not Map.has_key?(state["phases"], phase["id"]) and
-          Enum.all?(phase["depends_on"], &(get_in(state, ["phases", &1, "status"]) == "done"))
-      end)
-
+    eligible = eligible_phases(roadmap, state)
     done? = &(get_in(state, ["phases", &1["id"], "status"]) == "done")
 
     cond do
-      next != nil ->
+      eligible != [] ->
+        [next | others] = eligible
+        # The others wait their turn in the 1-wide `planning` queue.
+        for phase <- others, do: insert(Worker.plan_job(project.id, phase["id"]), opts)
         with {:ok, result} <- plan_phase(project, next["id"], opts), do: {:ok, :planned, result}
 
       Enum.all?(roadmap["phases"], done?) ->
@@ -523,6 +664,14 @@ defmodule Factory.Conception.Phases do
       true ->
         {:ok, :waiting}
     end
+  end
+
+  # Every phase not yet planned whose dependencies are all done.
+  defp eligible_phases(roadmap, state) do
+    Enum.filter(roadmap["phases"], fn phase ->
+      not Map.has_key?(state["phases"], phase["id"]) and
+        Enum.all?(phase["depends_on"], &(get_in(state, ["phases", &1, "status"]) == "done"))
+    end)
   end
 
   defp deliver(project, entry) do
@@ -670,10 +819,19 @@ defmodule Factory.Conception.Phases do
     })
   end
 
-  @doc "The human confirms the changed scope; planning of the next phases resumes."
-  @spec confirm_scope(Project.t()) :: :ok
-  def confirm_scope(%Project{} = project) do
-    save_state(project, Map.delete(state(project), "scope_review"))
+  @doc """
+  The human confirms the changed scope; planning resumes: every phase that is eligible now
+  (dependencies done, not planned) is queued for planning.
+  """
+  @spec confirm_scope(Project.t(), keyword()) :: :ok
+  def confirm_scope(%Project{} = project, opts \\ []) do
+    state = save_state(project, Map.delete(state(project), "scope_review"))
+
+    with {:ok, roadmap} <- roadmap(project) do
+      for phase <- eligible_phases(roadmap, state),
+          do: insert(Worker.plan_job(project.id, phase["id"]), opts)
+    end
+
     :ok
   end
 end
