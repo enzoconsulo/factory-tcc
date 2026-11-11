@@ -79,6 +79,7 @@ defmodule Factory.Memory.Ingestion do
         new_count = Enum.count(to_write, &(not Map.has_key?(existing, &1.source)))
 
         embedder_calls = write_batch(project_id, to_write, embedder)
+        delete_stale(project_id, sources, candidates)
 
         %{
           inserted: new_count,
@@ -113,6 +114,31 @@ defmodule Factory.Memory.Ingestion do
       %{source: "#{path}##{identifier}", body: body, hash: Chunk.hash(body)}
     end)
   end
+
+  # A heading removed or renamed (or a `Title#N` suffix that shifted) leaves its old chunk in the
+  # table, and it would be retrieved forever as current history. Within each file just ingested,
+  # whatever is not in the new candidate set goes.
+  defp delete_stale(project_id, sources, candidates) do
+    kept = MapSet.new(candidates, & &1.source)
+
+    for %{path: path} <- sources do
+      prefix = escape_like(path) <> "#%"
+
+      stale =
+        Chunk
+        |> where([c], c.project_id == ^project_id and like(c.source, ^prefix))
+        |> select([c], {c.id, c.source})
+        |> Repo.all()
+        |> Enum.reject(fn {_id, source} -> MapSet.member?(kept, source) end)
+        |> Enum.map(&elem(&1, 0))
+
+      if stale != [], do: Repo.delete_all(where(Chunk, [c], c.id in ^stale))
+    end
+
+    :ok
+  end
+
+  defp escape_like(text), do: String.replace(text, ["\\", "%", "_"], &("\\" <> &1))
 
   defp load_hashes(_project_id, []), do: %{}
 

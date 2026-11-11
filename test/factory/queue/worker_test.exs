@@ -26,6 +26,7 @@ defmodule Factory.Queue.WorkerTest do
   alias Factory.Events
   alias Factory.Gates.Reviewer
   alias Factory.Memory.Chunk
+  alias Factory.Memory.Context
   alias Factory.Memory.Feed
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
@@ -1633,6 +1634,36 @@ defmodule Factory.Queue.WorkerTest do
       assert Repo.get!(TaskSchema, task.id).status == :in_progress
       assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
       assert cycle.outcome == "criterion_failed"
+    end
+
+    test "VERIFIER: a gate the machine decides alone never searches the memory; with an agent, it cites it" do
+      {task, _root} = verifier_task!([{"it runs", "node bad.js"}])
+
+      insert_chunk!(
+        task.project_id,
+        "_management/DECISIONS.md#9",
+        "an old decision on bad scripts."
+      )
+
+      script!([Fake.response()])
+
+      assert :ok = Worker.execute(task.id, :verifier)
+      assert :persistent_term.get(Context.memo_key(task.id), :none) == :none
+
+      {task2, _root} = verifier_task!([{"it runs", "node ok.js"}])
+
+      insert_chunk!(
+        task2.project_id,
+        "_management/DECISIONS.md#9",
+        "an old decision on bad scripts."
+      )
+
+      needle = script!([Fake.response()])
+
+      assert :ok = Worker.execute(task2.id, :verifier, verifier_agent: :always)
+      assert [request] = Fake.seen(needle)
+      assert [%{content: message}] = request.messages
+      assert message =~ "_management/DECISIONS.md#9"
     end
 
     test "VERIFIER: `verifier_agent: :always` calls the agent even when the machine decides alone" do

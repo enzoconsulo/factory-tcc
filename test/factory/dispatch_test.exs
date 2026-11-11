@@ -14,6 +14,7 @@ defmodule Factory.DispatchTest do
   alias Factory.Dispatch
   alias Factory.Embedder.Fake
   alias Factory.Memory.Chunk
+  alias Factory.Memory.Context
   alias Factory.Projects.Project
   alias Factory.Projects.Specialist
   alias Factory.Tasks.Area
@@ -281,6 +282,25 @@ defmodule Factory.DispatchTest do
       assert {:ok, prefix} = build!(task, :builder, "role", memory: false)
 
       refute prefix.text =~ "some-source"
+    end
+
+    test "the block is built once per task and attempt, and rebuilt when the attempt changes", %{
+      project: project
+    } do
+      task = task!(project) |> reload()
+      Context.forget(task.id)
+      insert_chunk!(project.id, "first-source", "the first chunk for this task.")
+
+      assert {:ok, one} = build!(task, :builder, "role")
+      assert one.text =~ "first-source"
+
+      insert_chunk!(project.id, "late-source", "a chunk that arrives after the first build.")
+      assert {:ok, again} = build!(task, :verifier, "role")
+      refute again.text =~ "late-source"
+
+      assert {:ok, next} = build!(%{task | attempts: task.attempts + 1}, :builder, "role")
+      assert next.text =~ "late-source"
+      Context.forget(task.id)
     end
 
     test "the block stays out of the stable bands: two tasks share the same bands",

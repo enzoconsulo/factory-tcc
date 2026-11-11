@@ -290,11 +290,24 @@ defmodule Factory.Dispatch do
 
   defp with_memory(prefix, task, opts) do
     if Keyword.get(opts, :memory, true) do
-      block = Context.build(task.project_id, search_term(task))
-      %{prefix | text: Context.append(prefix, block)}
+      %{prefix | text: Context.append(prefix, memory_block(task))}
     else
       prefix
     end
+  end
+
+  @doc """
+  The retrieved-memory block of `task` (or `nil`), built once per task and attempt
+  (`Factory.Memory.Context.memoized/4`). The verifier's message adds it only when an agent
+  actually runs, so a gate the machine decides alone never searches.
+  """
+  @spec memory_block(Task.t()) :: String.t() | nil
+  def memory_block(%Task{} = task) do
+    term = search_term(task)
+
+    Context.memoized(task.id, task.attempts, term, fn ->
+      Context.build(task.project_id, term)
+    end)
   end
 
   defp search_term(task) do

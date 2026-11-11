@@ -163,6 +163,28 @@ defmodule Factory.Memory.SearchTest do
     end
   end
 
+  describe "search/3 — a long query is an OR of its words, not an AND" do
+    test "a chunk holding only SOME of the words is found, the one holding more ranks first",
+         %{project: project} do
+      few = insert_chunk!(project.id, "few", "the rollout plan", Fake.vector("a"))
+
+      more =
+        insert_chunk!(project.id, "more", "rollout plan with a canary stage", Fake.vector("b"))
+
+      insert_chunk!(project.id, "none", "completely unrelated prose", Fake.vector("c"))
+
+      term = "rollout plan canary stage and also several words no chunk contains"
+
+      assert [first, second] = Search.search(project.id, term, mode: :text)
+      assert {first.id, second.id} == {more, few}
+    end
+
+    test "an operator typed in the task text is a plain word", %{project: project} do
+      id = insert_chunk!(project.id, "s", "alpha beta", Fake.vector("a"))
+      assert [%{id: ^id}] = Search.search(project.id, ~s(alpha OR -"beta"), mode: :text)
+    end
+  end
+
   describe "search/3 — project isolation" do
     test "another project's chunk never appears in the result", %{project: project} do
       other_project = project!()

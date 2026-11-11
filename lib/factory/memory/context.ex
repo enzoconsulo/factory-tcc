@@ -69,6 +69,37 @@ defmodule Factory.Memory.Context do
   end
 
   @doc """
+  The block of a task, built ONCE per task and attempt: the builder, the verifier and the
+  reviewer of one cycle (and a rebuilt message in a worktree) ask for the same `term`, and each
+  repeat would embed it and query the database again. The entry is replaced when the attempt or
+  the term changes, and dropped by `forget/1` when the task completes (its notes are new history).
+  """
+  @spec memoized(pos_integer(), term(), String.t(), (-> t())) :: t()
+  def memoized(task_id, stamp, term, fun) do
+    key = memo_key(task_id)
+
+    case :persistent_term.get(key, nil) do
+      {^stamp, ^term, block} ->
+        block
+
+      _ ->
+        block = fun.()
+        :persistent_term.put(key, {stamp, term, block})
+        block
+    end
+  end
+
+  @doc "Drops the memoized block of `task_id`."
+  @spec forget(pos_integer()) :: :ok
+  def forget(task_id) do
+    _ = :persistent_term.erase(memo_key(task_id))
+    :ok
+  end
+
+  @doc false
+  def memo_key(task_id), do: {__MODULE__, :block, task_id}
+
+  @doc """
   Formats already retrieved chunks into the block, within #{@max_chunks} chunks and
   #{@max_bytes} bytes. An empty list returns `nil`.
   """

@@ -104,7 +104,7 @@ defmodule Factory.Memory.Search do
   defp search_with_vector(project_id, term, vector, :hybrid, k) when is_integer(k) do
     literal = literal(vector)
 
-    # `plainto_tsquery` is built inside Postgres from a plain text parameter, since Postgrex has
+    # `websearch_to_tsquery` is built inside Postgres from a plain text parameter, since Postgrex has
     # no extension for the `tsquery` type either.
     sql = """
     WITH candidates AS MATERIALIZED (
@@ -119,9 +119,9 @@ defmodule Factory.Memory.Search do
        LIMIT #{@candidate_limit}
     ),
     textual AS (
-      SELECT id, RANK() OVER (ORDER BY ts_rank_cd(search, plainto_tsquery('english', $2)) DESC) AS pos
+      SELECT id, RANK() OVER (ORDER BY ts_rank_cd(search, websearch_to_tsquery('english', $2)) DESC) AS pos
         FROM chunks
-       WHERE project_id = $1 AND search @@ plainto_tsquery('english', $2)
+       WHERE project_id = $1 AND search @@ websearch_to_tsquery('english', $2)
        LIMIT #{@candidate_limit}
     ),
     fused AS (
@@ -138,7 +138,7 @@ defmodule Factory.Memory.Search do
      LIMIT $3
     """
 
-    run(sql, [project_id, term, @result_limit])
+    run(sql, [project_id, text_query(term), @result_limit])
   end
 
   # Same shape as the text half of `:hybrid` (and the baseline in `Factory.Memory.Evaluation`).
@@ -146,12 +146,27 @@ defmodule Factory.Memory.Search do
     sql = """
     SELECT id, project_id, source, body, hash
       FROM chunks
-     WHERE project_id = $1 AND search @@ plainto_tsquery('english', $2)
-     ORDER BY ts_rank_cd(search, plainto_tsquery('english', $2)) DESC
+     WHERE project_id = $1 AND search @@ websearch_to_tsquery('english', $2)
+     ORDER BY ts_rank_cd(search, websearch_to_tsquery('english', $2)) DESC
      LIMIT $3
     """
 
-    run(sql, [project_id, term, @result_limit])
+    run(sql, [project_id, text_query(term), @result_limit])
+  end
+
+  # The term is a title plus a goal (tens of words). ANDing every lexeme (`plainto_tsquery`)
+  # makes the text half match almost nothing, so the words are joined with OR and
+  # `ts_rank_cd` ranks the chunks that hold more of them first. Only letters and digits survive,
+  # so no web-search operator (quotes, `-`, `or`) can come from the task text itself.
+  defp text_query(term) do
+    words =
+      ~r/[\p{L}\p{N}_]+/u
+      |> Regex.scan(String.downcase(term))
+      |> List.flatten()
+      |> Enum.reject(&(&1 == "or"))
+      |> Enum.uniq()
+
+    if words == [], do: term, else: Enum.join(words, " or ")
   end
 
   defp literal(vector), do: "[" <> Enum.map_join(vector, ",", &Float.to_string/1) <> "]"

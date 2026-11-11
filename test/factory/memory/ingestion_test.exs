@@ -225,6 +225,30 @@ defmodule Factory.Memory.IngestionTest do
              }
     end
 
+    test "a heading that disappeared from a file takes its chunk with it; other files stay",
+         %{project: project} do
+      other = %{path: "_management/PROGRESS.md", content: "## Milestone
+text"}
+      sources = [%{path: "_management/DECISIONS.md", content: @markdown}, other]
+      Ingestion.process(project.id, sources, embedder: CountingEmbedder)
+
+      renamed = String.replace(@markdown, "## Decision 6.3", "## Decision 6.4")
+
+      Ingestion.process(project.id, [%{path: "_management/DECISIONS.md", content: renamed}],
+        embedder: CountingEmbedder
+      )
+
+      sources_left =
+        Chunk
+        |> Repo.all()
+        |> Enum.filter(&(&1.project_id == project.id))
+        |> Enum.map(& &1.source)
+
+      assert "_management/DECISIONS.md#Decision 6.4" in sources_left
+      refute "_management/DECISIONS.md#Decision 6.3" in sources_left
+      assert "_management/PROGRESS.md#Milestone" in sources_left
+    end
+
     test "a failed embedding write leaves no chunk with a stored hash (atomic transaction)",
          %{project: project} do
       sources = [%{path: "_management/DECISIONS.md", content: "just a paragraph, no heading."}]

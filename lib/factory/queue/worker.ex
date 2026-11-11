@@ -95,6 +95,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Events
   alias Factory.Gates.Reviewer
   alias Factory.Gates.Verifier
+  alias Factory.Memory.Context
   alias Factory.Memory.Feed
   alias Factory.Planner
   alias Factory.Provider
@@ -1204,6 +1205,8 @@ defmodule Factory.Queue.Worker do
       message =
         plan.message <> "\n\n" <> Verifier.mechanical_block(Criteria.report(results))
 
+      message = Context.append(%{text: message}, Dispatch.memory_block(task))
+
       case run_agent(task, :verifier, %{plan | message: message}, opts) do
         {:finished, summary} -> {:finished, Map.put(summary, :mechanical, results)}
         other -> other
@@ -1636,7 +1639,13 @@ defmodule Factory.Queue.Worker do
   end
 
   defp initial_message(task, role, model) do
-    {:ok, prefix} = Dispatch.build(task, role, doctrine_for(task, role), model: model)
+    # The verifier's memory block is added only if its gate needs an agent (`run_or_skip/5`).
+    {:ok, prefix} =
+      Dispatch.build(task, role, doctrine_for(task, role),
+        model: model,
+        memory: role != :verifier
+      )
+
     prefix.text
   end
 
@@ -1972,6 +1981,7 @@ defmodule Factory.Queue.Worker do
   # management files so the NEXT dispatch can retrieve it. Incremental by chunk hash, so files
   # that did not change cost nothing. `Feed.run/1` never raises or stops the completion.
   defp feed_memory(task) do
+    Context.forget(task.id)
     _ = Feed.run(task.project)
     :ok
   end
