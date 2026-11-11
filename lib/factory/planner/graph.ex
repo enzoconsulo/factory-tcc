@@ -47,8 +47,11 @@ defmodule Factory.Planner.Graph do
 
   defp levels(tasks) do
     deps = Map.new(tasks, &{&1["id"], dependencies(&1)})
-    peel(Map.keys(deps), deps, MapSet.new(), [])
+    peel(Map.keys(deps), deps, [], [])
   end
+
+  # `done` and `seen` (in `reach/3`) are lists, not MapSets: plans are a few dozen tasks, and a
+  # MapSet passed to a private recursive function trips Dialyzer's opacity check.
 
   defp peel([], _deps, _done, acc), do: Enum.reverse(acc)
 
@@ -58,7 +61,7 @@ defmodule Factory.Planner.Graph do
 
     if ready == [],
       do: Enum.reverse(acc),
-      else: peel(rest, deps, MapSet.union(done, MapSet.new(ready)), [ready | acc])
+      else: peel(rest, deps, ready ++ done, [ready | acc])
   end
 
   @doc """
@@ -158,17 +161,17 @@ defmodule Factory.Planner.Graph do
     end
   end
 
-  # id => MapSet of every task it depends on, transitively. A cycle cannot loop it.
+  # id => list of every task it depends on, transitively. A cycle cannot loop it.
   defp ancestors(tasks) do
     deps = Map.new(tasks, &{&1["id"], dependencies(&1)})
-    Map.new(Map.keys(deps), &{&1, reach(&1, deps, MapSet.new())})
+    Map.new(Map.keys(deps), &{&1, reach(&1, deps, [])})
   end
 
   defp reach(id, deps, seen) do
     deps
     |> Map.get(id, [])
     |> Enum.reduce(seen, fn dep, seen ->
-      if dep in seen, do: seen, else: reach(dep, deps, MapSet.put(seen, dep))
+      if dep in seen, do: seen, else: reach(dep, deps, [dep | seen])
     end)
   end
 
