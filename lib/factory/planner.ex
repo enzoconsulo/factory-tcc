@@ -78,6 +78,7 @@ defmodule Factory.Planner do
   alias Factory.Profile
   alias Factory.Projects.Milestone
   alias Factory.Projects.Phase
+  alias Factory.Projects.PlanningRun
   alias Factory.Projects.Project
   alias Factory.Projects.Specialist
   alias Factory.Prompt.Prefix
@@ -138,12 +139,26 @@ defmodule Factory.Planner do
       case converse(message(request, range), project, opts, range) do
         {:ok, plan, responses} ->
           notify_response(opts, responses)
-          write(request, project, plan, run_opts(responses, model))
+
+          write_or_record(request, project, plan, responses, model)
 
         {:error, error, responses} ->
           notify_invalid(opts, error, responses)
+          record_refused(project, error, responses, model)
           {:error, error}
       end
+    end
+  end
+
+  # A plan that validated can still fail to write: its paid responses are recorded all the same.
+  defp write_or_record(request, project, plan, responses, model) do
+    case write(request, project, plan, run_opts(responses, model)) do
+      {:error, error} = failed ->
+        record_refused(project, error, responses, model)
+        failed
+
+      ok ->
+        ok
     end
   end
 
@@ -217,9 +232,12 @@ defmodule Factory.Planner do
 
   # --- one exchange, with ONE chance to fix refused commands ---------------------------------
 
-  # Asks for the plan and validates it. A plan whose only fault is command criteria the
-  # allowlist refuses goes back to the planner ONCE with the list of refusals; a second refusal
-  # is an error. Every response that came back is returned, so each one's cost is recorded.
+  # Asks for the plan and validates it. A plan the validation refuses - whatever the reason -
+  # goes back to the planner ONCE, in the same conversation, with the concrete reason (the
+  # cycle's path, the unknown id, the count and the range...); a second refusal is an error. If
+  # the second call itself fails (provider, quota) the FIRST refusal is the error: it is the
+  # plan's fault and the one the caller can act on. Every response that came back is returned,
+  # so each one's cost is recorded.
   defp converse(content, project, opts, range) do
     case ask([%{role: :user, content: content}], project, opts) do
       {:error, error} ->
@@ -227,27 +245,21 @@ defmodule Factory.Planner do
 
       {:ok, first} ->
         case parse(first, range) do
-          {:error, {:criteria_refused, refusals}} ->
-            retry(content, first, refusals, project, opts, range)
-
-          {:ok, plan} ->
-            {:ok, plan, [first]}
-
-          {:error, error} ->
-            {:error, error, [first]}
+          {:ok, plan} -> {:ok, plan, [first]}
+          {:error, error} -> retry(content, first, error, project, opts, range)
         end
     end
   end
 
-  defp retry(content, first, refusals, project, opts, range) do
+  defp retry(content, first, error, project, opts, range) do
     messages = [
       %{role: :user, content: content},
       %{role: :assistant, content: response_text(first.blocks)},
-      %{role: :user, content: refusal_message(refusals)}
+      %{role: :user, content: refusal_message(error, range)}
     ]
 
     case ask(messages, project, opts) do
-      {:error, error} ->
+      {:error, _transport} ->
         {:error, error, [first]}
 
       {:ok, second} ->
@@ -264,7 +276,7 @@ defmodule Factory.Planner do
     end
   end
 
-  defp refusal_message(refusals) do
+  defp refusal_message({:criteria_refused, refusals}, _range) do
     lines =
       Enum.map_join(refusals, "\n", fn refusal ->
         "- task #{refusal.task}, criterion \"#{refusal.criterion}\": `#{refusal.command}` " <>
@@ -282,6 +294,139 @@ defmodule Factory.Planner do
       ],
       "\n\n"
     )
+  end
+
+  defp refusal_message(error, range) do
+    "The plan was NOT written: #{describe(error, range)}\n\n" <>
+      "Answer again with the WHOLE plan in a JSON block, fixing only that."
+  end
+
+  # The concrete reason a plan was refused, in the words the planner is told.
+  defp describe({:task_count_out_of_range, count}, range),
+    do: "the plan has #{count} task(s) and the accepted range is #{range.first} to #{range.last}."
+
+  defp describe({:dependency_cycle, path}, _range),
+    do:
+      "the dependencies form a cycle: #{Enum.join(path, " -> ")}. " <>
+        "Remove one of these dependencies."
+
+  defp describe({:unknown_dependency, task, dependency}, _range),
+    do: "task #{task} depends on #{inspect(dependency)}, which is not the id of any task."
+
+  defp describe({:duplicate_id, ids}, _range),
+    do: "task id(s) used more than once: #{Enum.join(Enum.uniq(ids), ", ")}."
+
+  defp describe({:incomplete_task, id, what}, _range),
+    do: "task #{inspect(id)} is incomplete: it #{what}."
+
+  defp describe({:directory_area, id, area}, _range),
+    do:
+      "task #{id} lists the area #{inspect(area)}, which is a directory. " <>
+        "An area is ONE file path, never a directory."
+
+  defp describe({:executed_without_command, id, text}, _range),
+    do:
+      "task #{id}: the criterion #{inspect(text)} has level \"executed\" but no `command`. " <>
+        "Give it the command that proves it, or change its level."
+
+  defp describe({:judged_without_rubric, id}, _range),
+    do:
+      "task #{id} has a `judged` criterion but its `context` has no `## Rubric` section " <>
+        "(a list of `- item` lines to judge against)."
+
+  defp describe({:response_without_json, _text}, _range),
+    do: "your last message has no JSON object with a `tasks` list."
+
+  defp describe({:invalid_json, reason}, _range),
+    do: "the JSON block does not parse (#{String.slice(inspect(reason), 0, 200)})."
+
+  defp describe({:invalid_plan, why}, _range), do: "the plan is invalid: #{inspect(why)}."
+
+  defp describe({:team_too_large, count}, _range),
+    do: "the team has #{count} specialists; the maximum is #{@max_specialists}."
+
+  defp describe(:incomplete_specialist, _range),
+    do:
+      "a specialist of the team lacks an identifier, a name, a `project` text or a valid `base`."
+
+  defp describe(:duplicate_identifier, _range),
+    do: "two specialists of the team share an identifier."
+
+  defp describe({:unknown_base, ids}, _range),
+    do: "`base` ids that are not in the specialist catalog: #{Enum.join(ids, ", ")}."
+
+  defp describe({:unknown_specialist, id}, _range),
+    do: "a task names the specialist #{inspect(id)}, which is not in `team`."
+
+  defp describe(:incomplete_phase, _range),
+    do: "a phase lacks a string `version`, or one of its milestones lacks a `title` or a `task`."
+
+  defp describe(:duplicate_phase_version, _range), do: "two phases share a `version`."
+
+  defp describe({:unknown_milestone_task, id}, _range),
+    do: "a milestone cites the task #{inspect(id)}, which is not in this plan."
+
+  defp describe(other, _range), do: inspect(other)
+
+  @refusal_atoms [:incomplete_specialist, :duplicate_identifier, :incomplete_phase] ++
+                   [:duplicate_phase_version]
+  @refusal_tags [
+    :task_count_out_of_range,
+    :dependency_cycle,
+    :unknown_dependency,
+    :duplicate_id,
+    :incomplete_task,
+    :directory_area,
+    :executed_without_command,
+    :judged_without_rubric,
+    :response_without_json,
+    :invalid_json,
+    :invalid_plan,
+    :team_too_large,
+    :unknown_base,
+    :unknown_specialist,
+    :unknown_milestone_task,
+    :criteria_refused
+  ]
+
+  @doc """
+  Whether `error` is the plan itself being refused (deterministic: asking again, cold, would
+  refuse it again) as opposed to the provider, the quota or the database failing.
+  """
+  @spec refusal?(term()) :: boolean()
+  def refusal?(error) when is_atom(error), do: error in @refusal_atoms
+
+  def refusal?(error) when is_tuple(error) and tuple_size(error) > 0,
+    do: elem(error, 0) in @refusal_tags
+
+  def refusal?(_other), do: false
+
+  # --- what a refused plan cost ----------------------------------------------------------------
+
+  # The paid responses of a run that produced no plan (FAB-407.12). A written plan hangs its
+  # cost on its first task; a refused one has no task, so it is kept per project and
+  # `Autopilot.History.planning_spent/1` adds it to the ceiling. Nothing to record when the
+  # provider never answered.
+  defp record_refused(_project, _error, [], _model), do: :ok
+
+  defp record_refused(project, error, responses, model) do
+    cost =
+      responses
+      |> run_opts(model)
+      |> Keyword.fetch!(:usages)
+      |> Enum.reduce(Decimal.new(0), &Decimal.add(&2, &1.cost_usd))
+
+    %PlanningRun{}
+    |> PlanningRun.changeset(%{
+      project_id: project.id,
+      reason: String.slice(inspect(error), 0, 2_000),
+      model: model,
+      responses: length(responses),
+      cost_usd: cost
+    })
+    |> Repo.insert()
+
+    :ok
   end
 
   # --- the provider exchange -------------------------------------------------------------
@@ -621,49 +766,71 @@ defmodule Factory.Planner do
     ids = MapSet.new(tasks, & &1["id"])
     graph = Map.new(tasks, &{&1["id"], List.wrap(&1["dependencies"])})
 
-    cond do
-      Enum.any?(graph, fn {_id, deps} -> Enum.any?(deps, &(&1 not in ids)) end) ->
-        {:error, :unknown_dependency}
-
-      cyclic?(graph) ->
-        {:error, :dependency_cycle}
-
-      true ->
-        :ok
+    with nil <- unknown_dependency(graph, ids),
+         nil <- cycle_path(graph) do
+      :ok
+    else
+      {task, dependency} -> {:error, {:unknown_dependency, task, dependency}}
+      path -> {:error, {:dependency_cycle, path}}
     end
   end
 
-  # Three-colour DFS: :white (unvisited), :grey (on the current path — meeting one again IS the
-  # cycle), :black (finished, no cycle reachable from it).
+  defp unknown_dependency(graph, ids) do
+    Enum.find_value(graph, fn {id, deps} ->
+      if dependency = Enum.find(deps, &(&1 not in ids)), do: {id, dependency}
+    end)
+  end
+
   @doc false
   @spec cyclic?(%{term() => [term()]}) :: boolean()
-  def cyclic?(graph) do
-    initial = Map.new(graph, fn {node, _} -> {node, :white} end)
+  def cyclic?(graph), do: cycle_path(graph) != nil
 
-    {_state, cycle?} =
-      Enum.reduce(Map.keys(graph), {initial, false}, &visit(graph, &1, &2))
-
-    cycle?
+  # The first cycle found, as the nodes along it (`[1, 2, 1]`), or `nil`. Depth-first: meeting a
+  # node that is on the current path again IS the cycle; `done` holds the nodes from which no
+  # cycle is reachable.
+  defp cycle_path(graph) do
+    graph
+    |> Map.keys()
+    |> Enum.sort()
+    |> Enum.reduce_while(MapSet.new(), fn node, done ->
+      case walk(graph, node, [], done) do
+        {:cycle, path} -> {:halt, {:cycle, path}}
+        {:ok, done} -> {:cont, done}
+      end
+    end)
+    |> case do
+      {:cycle, path} -> path
+      _no_cycle -> nil
+    end
   end
 
-  defp visit(_graph, _node, {_state, true} = acc), do: acc
+  # `path` is the way down to `node`, nearest first.
+  defp walk(graph, node, path, done) do
+    cond do
+      node in path ->
+        around = Enum.take_while(path, &(&1 != node)) ++ [node]
+        {:cycle, Enum.reverse(around) ++ [node]}
 
-  defp visit(graph, node, {state, false}) do
-    case Map.fetch!(state, node) do
-      :black ->
-        {state, false}
+      MapSet.member?(done, node) ->
+        {:ok, done}
 
-      :grey ->
-        {state, true}
-
-      :white ->
-        state = Map.put(state, node, :grey)
-
-        {state, cycle?} =
-          Enum.reduce(Map.fetch!(graph, node), {state, false}, &visit(graph, &1, &2))
-
-        {Map.put(state, node, :black), cycle?}
+      true ->
+        case walk_dependencies(graph, node, path, done) do
+          {:ok, done} -> {:ok, MapSet.put(done, node)}
+          cycle -> cycle
+        end
     end
+  end
+
+  defp walk_dependencies(graph, node, path, done) do
+    graph
+    |> Map.get(node, [])
+    |> Enum.reduce_while({:ok, done}, fn dependency, {:ok, done} ->
+      case walk(graph, dependency, [node | path], done) do
+        {:cycle, _path} = cycle -> {:halt, cycle}
+        {:ok, done} -> {:cont, {:ok, done}}
+      end
+    end)
   end
 
   # --- team: validate BEFORE touching the database, like cycles and directory areas ----------

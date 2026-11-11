@@ -301,10 +301,12 @@ defmodule Factory.PlannerTest do
                       1.0e-9
     end
 
-    test "a refused plan records nothing", %{project: project} do
-      needle = script!("no json here")
+    test "a plan the provider never answered records nothing", %{project: project} do
+      {:ok, needle} = Fake.start(script: [{:error, :boom}])
 
-      assert {:error, _} = Planner.plan("build module X", project, needle: needle)
+      assert {:error, {:provider, :boom}} =
+               Planner.plan("build module X", project, needle: needle)
+
       assert History.planning_spent(project.id) == 0.0
     end
   end
@@ -1392,6 +1394,84 @@ and {braces} too"
                Planner.plan("build it", project, needle: script!(plan))
 
       assert first.context == context
+    end
+  end
+
+  describe "a refused plan goes back once and its cost is kept (FAB-407.12)" do
+    defp cycle_plan do
+      tasks =
+        Enum.map(1..8, fn
+          1 -> task_json(1, dependencies: [2])
+          2 -> task_json(2, dependencies: [1])
+          id -> task_json(id)
+        end)
+
+      %{"tasks" => tasks}
+    end
+
+    test "a dependency cycle goes back with its path; the corrected plan is written",
+         %{project: project} do
+      needle = two_answers(cycle_plan(), valid_plan(8))
+
+      assert {:ok, %{tasks: tasks}} = Planner.plan("build it", project, needle: needle)
+      assert length(tasks) == 8
+
+      assert [_, second] = Fake.seen(needle)
+      assert [_, %{role: :assistant}, %{role: :user, content: feedback}] = second.messages
+      assert feedback =~ "cycle: 1 -> 2 -> 1"
+    end
+
+    test "the count and the range go back with a plan of the wrong size", %{project: project} do
+      needle = two_answers(valid_plan(3), valid_plan(9))
+
+      assert {:ok, _} = Planner.plan("build it", project, needle: needle)
+      assert [_, second] = Fake.seen(needle)
+      assert [_, _, %{content: feedback}] = second.messages
+      assert feedback =~ "3 task(s)" and feedback =~ "8 to 12"
+    end
+
+    test "an unknown dependency and an invalid JSON go back as well", %{project: project} do
+      tasks = [task_json(1, dependencies: [99]) | Enum.map(2..8, &task_json/1)]
+      needle = two_answers(%{"tasks" => tasks}, valid_plan(8))
+      assert {:ok, _} = Planner.plan("build it", project, needle: needle)
+      assert [_, second] = Fake.seen(needle)
+      assert List.last(second.messages).content =~ "task 1 depends on 99"
+
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(blocks: [%{type: :text, text: "```json
+{invalid
+```"}]),
+            Fake.response(blocks: [json_block(valid_plan(8))])
+          ]
+        )
+
+      assert {:ok, _} = Planner.plan("build it again", project, needle: needle)
+      assert [_, second] = Fake.seen(needle)
+      assert List.last(second.messages).content =~ "does not parse"
+    end
+
+    test "a second refusal is the error, and BOTH paid responses count toward the ceiling",
+         %{project: project} do
+      assert {:error, {:dependency_cycle, [1, 2, 1]}} =
+               Planner.plan("build it", project, needle: two_answers(cycle_plan(), cycle_plan()))
+
+      assert [%{responses: 2, reason: reason}] =
+               Repo.all(
+                 from(r in Factory.Projects.PlanningRun, where: r.project_id == ^project.id)
+               )
+
+      assert reason =~ "dependency_cycle"
+      both = History.planning_spent(project.id)
+      assert both > 0.0
+
+      # ONE refused response (a retry that never got an answer) costs half of the two.
+      other = generic_project!()
+      {:ok, one} = Fake.start(script: [Fake.response(blocks: [json_block(cycle_plan())])])
+      assert {:error, {:dependency_cycle, _}} = Planner.plan("build it", other, needle: one)
+      assert_in_delta both, 2 * History.planning_spent(other.id), 1.0e-9
+      assert count_tasks(project) == 0
     end
   end
 end
