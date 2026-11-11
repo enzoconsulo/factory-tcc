@@ -177,7 +177,7 @@ defmodule Factory.Tasks.Scheduler do
         reviewers ++ [first] ++ builders(candidates, max, held_areas(verifiers))
 
       {[], _isolation} ->
-        reviewers ++ builders(candidates, max, MapSet.new())
+        reviewers ++ builders(candidates, max, [])
     end
   end
 
@@ -241,11 +241,12 @@ defmodule Factory.Tasks.Scheduler do
   end
 
   # The areas of tasks in testing: in `:worktree` their branch is not in `main` yet, so a new
-  # builder on the same files would conflict at integration. They hold areas, not a slot.
+  # builder on the same files would conflict at integration. They hold areas, not a slot. A list
+  # of paths, not a MapSet: passing a MapSet to a private function trips Dialyzer's opacity check.
   defp held_areas(verifiers) do
     verifiers
     |> Enum.flat_map(& &1.task.areas)
-    |> MapSet.new(& &1.path)
+    |> Enum.map(& &1.path)
   end
 
   # Tasks already `in_progress` are running: they take their slot and areas BEFORE any `ready`
@@ -258,7 +259,7 @@ defmodule Factory.Tasks.Scheduler do
       |> Enum.split_with(&(&1.task.status == :in_progress))
 
     running = Enum.take(running, max)
-    taken = Enum.reduce(running, held, &MapSet.union(&2, step_paths(&1)))
+    taken = Enum.reduce(running, MapSet.new(held), &MapSet.union(&2, step_paths(&1)))
 
     if Enum.any?(running, &(MapSet.size(step_paths(&1)) == 0)) do
       running
