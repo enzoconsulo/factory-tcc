@@ -40,6 +40,9 @@ normal proof is `[inspected]`, or `[judged]` with a rubric.
 The verdict (PASSED/FAILED) is not your declaration: the system
 (`Factory.Gates.Verifier.judge/1`) computes it from what you recorded — it approves only if no
 criterion failed and none was left without proof. Record in `summary` the label and result of
-each criterion, and in `commands` what you ran. If a criterion cannot be proven as written (a
+each criterion, and in `commands` what you ran. For every criterion WITHOUT a command, add one
+item to `levels`, in the checker's format: `{"criterion": <its text>, "level": "inspected" or
+"judged", "passed": true or false, "evidence": <what you saw>}`. A `"passed": false` there is the
+only way your verdict can fail a criterion; prose in `summary` is not read. If a criterion cannot be proven as written (a
 command that does not run, two contradictory criteria), use `blocker` — the same channel as the
 builder: the planner decides on criteria, not you.

@@ -1711,6 +1711,12 @@ defmodule Factory.Queue.Worker do
   # The software track judges the mechanical pass alone. The generic track also merges the proof
   # levels the checker reported, and keeps the gate report (its `Proof levels:` line is the only
   # written proof of which level closed each criterion).
+  #
+  # Two things the gate cannot read from the labels alone (FAB-404.4). A `blocker` the verifier
+  # reported, with no criterion failed, is a defect of the PLAN: it goes to the planner. And a
+  # session that RAN but closed with no report, or by turn cap / error, gave no verdict: what
+  # would otherwise approve (or fail by a label it never had the chance to give) runs again
+  # without a cycle (`retry_reviewer/4`), and the third time blocks.
   defp judge(:verifier, task, summary) do
     results = Map.fetch!(summary, :mechanical)
     reports = Map.get(summary, :reports, [])
@@ -1721,7 +1727,19 @@ defmodule Factory.Queue.Worker do
         :generic -> Verifier.judge_generic(results, reports, task_text(task))
       end
 
-    verifier_outcome(verdict, task)
+    blocker = Verifier.declared_blocker(reports)
+    undecided? = verdict.approved or verdict.reason == :missing_label
+
+    cond do
+      blocker != nil and undecided? ->
+        {:blocked, :criterion_unprovable, Verifier.unprovable_motive(blocker), :plan_defect}
+
+      undecided? and session_without_verdict?(summary, results, reports) ->
+        {:retry_reviewer, "the verifier produced no report"}
+
+      true ->
+        verifier_outcome(verdict, task)
+    end
   end
 
   # Findings and the conformance line come from the structured reports and the agent's FINAL
@@ -1744,6 +1762,14 @@ defmodule Factory.Queue.Worker do
     else
       judged_review(task, verdict)
     end
+  end
+
+  # The session ran, was needed (some criterion has no command: that is all it is for) and left
+  # without a report, or stopped by turn cap / error. A verification the machine decided alone
+  # (`no_session`) owes no verdict; neither does one whose criteria all carry a command.
+  defp session_without_verdict?(summary, results, reports) do
+    not Map.get(summary, :no_session, false) and Enum.any?(results, &is_nil(&1.command)) and
+      (summary.outcome != :end_turn or reports == [])
   end
 
   # Approval only closes a task whose work is committed: HEAD holds it, or there was nothing

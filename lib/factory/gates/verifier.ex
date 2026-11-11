@@ -131,6 +131,31 @@ defmodule Factory.Gates.Verifier do
   end
 
   @doc """
+  The `blocker` a verifier report declared (a criterion that cannot be proven as written), or
+  `nil`. It is the verifier's way of saying the PLAN is wrong: only a blocker with no criterion
+  failed by label reaches the planner (the worker decides, by the verdict).
+  """
+  @spec declared_blocker([map()]) :: String.t() | nil
+  def declared_blocker(reports) do
+    reports
+    |> Enum.map(&Map.get(&1, :blocker))
+    |> Enum.find_value(fn
+      text when is_binary(text) -> blank_to_nil(String.trim(text))
+      _other -> nil
+    end)
+  end
+
+  defp blank_to_nil(""), do: nil
+  defp blank_to_nil(text), do: text
+
+  @doc "The readable motive for a verifier `blocker`: names it, and says whose defect it is."
+  @spec unprovable_motive(String.t()) :: String.t()
+  def unprovable_motive(blocker) do
+    "the verifier could not prove a criterion as written: #{blocker} — the plan must fix the " <>
+      "criteria; this is NOT a defect of the delivery"
+  end
+
+  @doc """
   The readable motive for blocking on `:criterion_unrunnable`, joined by `; `:
   `criterion command could not run: <cmd> (<reason>)`.
   """

@@ -124,6 +124,17 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
       assert Enum.all?(body["result"]["tools"], &(&1["inputSchema"]["type"] == "object"))
     end
 
+    test "report_result offers `levels`, the channel a verifier uses to fail a criterion (FAB-404.4)",
+         %{
+           session: session
+         } do
+      body = post(session, %{"jsonrpc" => "2.0", "id" => 2, "method" => "tools/list"}).body
+      report = Enum.find(body["result"]["tools"], &(&1["name"] == "report_result"))
+
+      assert report["inputSchema"]["properties"]["levels"]["type"] == "array"
+      assert report["description"] =~ "levels"
+    end
+
     test "an unknown method is a JSON-RPC error, not a crash", %{session: session} do
       body = post(session, %{"jsonrpc" => "2.0", "id" => 3, "method" => "resources/list"}).body
       assert body["error"]["code"] == -32_601

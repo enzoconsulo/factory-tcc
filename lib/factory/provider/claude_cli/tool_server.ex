@@ -100,14 +100,16 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
     },
     "report_result" => %{
       description:
-        "Reports what was done: summary, files, commands, commit, blocker. " <>
-          "It does NOT change the task status: the system does.",
+        "Reports what was done: summary, files, commands, commit, blocker, levels " <>
+          "(a verifier's per-criterion labels). It does NOT change the task status: the " <>
+          "system does.",
       schema: %{
         "summary" => "string",
         "files" => "array",
         "commands" => "array",
         "commit" => "string",
-        "blocker" => "string"
+        "blocker" => "string",
+        "levels" => "array"
       },
       required: ["summary"]
     }

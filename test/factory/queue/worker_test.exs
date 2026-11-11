@@ -255,6 +255,12 @@ defmodule Factory.Queue.WorkerTest do
   end
 
   describe "doctrine_for/2 — routed by the project's track" do
+    test "the software verifier is taught to fail a command-less criterion through `levels` (FAB-404.4)" do
+      task = %TaskSchema{project: %Project{domain: "software"}}
+
+      assert Worker.doctrine_for(task, :verifier) =~ "`levels`"
+    end
+
     test "a non-software domain delivers the doctrine of priv/doctrine/generic/<agent>.md" do
       task = %TaskSchema{project: %Project{domain: "presentation"}}
 
@@ -1295,7 +1301,7 @@ defmodule Factory.Queue.WorkerTest do
       task = task!(project, %{status: :in_testing, attempts: 3})
       criterion_without_command!(task, "the button opens the modal")
 
-      {:ok, needle} = Fake.start(script: [Fake.response()])
+      {:ok, needle} = Fake.start(script: silent_verifier_script())
       Application.put_env(:factory, :test_needle, needle)
 
       assert :ok = Worker.execute(task.id, :verifier)
@@ -1316,7 +1322,7 @@ defmodule Factory.Queue.WorkerTest do
       task = task!(project, %{status: :in_testing, attempts: 2})
       criterion_without_command!(task, "the button opens the modal")
 
-      {:ok, needle} = Fake.start(script: [Fake.response()])
+      {:ok, needle} = Fake.start(script: silent_verifier_script())
       Application.put_env(:factory, :test_needle, needle)
 
       assert :ok = Worker.execute(task.id, :verifier)
@@ -1412,11 +1418,11 @@ defmodule Factory.Queue.WorkerTest do
 
     test "VERIFIER (software): a criterion without a command calls the agent ONCE, with the mechanical pass in the message" do
       {task, _root} = verifier_task!([{"it runs", "node ok.js"}, {"it reads well", nil}])
-      needle = script!([Fake.response()])
+      needle = script!(silent_verifier_script())
 
       assert :ok = Worker.execute(task.id, :verifier)
 
-      assert [request] = Fake.seen(needle)
+      assert [request | _] = Fake.seen(needle)
       [%{content: message}] = request.messages
       assert message =~ "<mechanical-pass>"
       assert message =~ "</mechanical-pass>"
@@ -1426,6 +1432,94 @@ defmodule Factory.Queue.WorkerTest do
 
       # a missing label does not reject on the software track
       assert Repo.get!(TaskSchema, task.id).status == :in_review
+    end
+
+    # FAB-404.4 — a session that closed without a verdict is not a verdict.
+    defp silent_verifier_script, do: reviewer_script([conformance_report("looked at it")], "done")
+
+    test "VERIFIER (software): a session that hit the turn cap with no report is a wall, never an approval; the 3rd in a row blocks" do
+      {task, _root} = verifier_task!([{"it runs", "node ok.js"}, {"it reads well", nil}])
+
+      needle =
+        script!([
+          Fake.response(stop_reason: :max_turns),
+          Fake.response(stop_reason: :max_turns),
+          Fake.response(stop_reason: :max_turns)
+        ])
+
+      for _ <- 1..2 do
+        assert {:wall, seconds} = Worker.execute(task.id, :verifier)
+        assert seconds > 0
+        reloaded = Repo.get!(TaskSchema, task.id)
+        assert reloaded.status == :in_testing
+        assert reloaded.attempts == 0
+        assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
+      end
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      blocked = Repo.get!(TaskSchema, task.id)
+      assert blocked.status == :blocked
+      assert blocked.attempts == 0
+      assert [ladder] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert ladder.report =~ "the verifier produced no report"
+      assert length(Fake.seen(needle)) == 3, "the planner was never asked"
+    end
+
+    test "VERIFIER (software): a session that ended its turn with no report at all is also a wall" do
+      {task, _root} = verifier_task!([{"it runs", "node ok.js"}, {"it reads well", nil}])
+      script!([Fake.response()])
+
+      assert {:wall, _} = Worker.execute(task.id, :verifier)
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+    end
+
+    test "VERIFIER (generic): a session with no report is a wall, not a missing_label cycle" do
+      {task, _root} =
+        verifier_task!([{"it runs", "node ok.js"}, {"it looks right", nil}],
+          domain: "presentation"
+        )
+
+      script!([Fake.response(stop_reason: :max_turns)])
+
+      assert {:wall, _} = Worker.execute(task.id, :verifier)
+
+      reloaded = Repo.get!(TaskSchema, task.id)
+      assert reloaded.status == :in_testing
+      assert reloaded.attempts == 0
+      assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
+    end
+
+    test "VERIFIER: a report with a `blocker` and no failed label goes to the planner with the blocker's text" do
+      {task, _root} = verifier_task!([{"it runs", "node ok.js"}, {"it reads well", nil}])
+
+      needle =
+        script!([
+          Fake.response(
+            blocks: [
+              %{
+                type: :tool_use,
+                id: "1",
+                name: "report_result",
+                arguments: %{
+                  "summary" => "cannot prove it",
+                  "blocker" => "criterion 2 contradicts criterion 1"
+                }
+              }
+            ],
+            stop_reason: :tool_use
+          ),
+          Fake.response(),
+          plan_response(2)
+        ])
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert Repo.get!(TaskSchema, task.id).status == :cancelled
+      assert [_verifier_request, _closing_request, planner_request] = Fake.seen(needle)
+      assert inspect(planner_request.messages) =~ "criterion 2 contradicts criterion 1"
+      assert [gate | _] = cycles_of(task)
+      assert gate.outcome == "criterion_unprovable"
     end
 
     test "VERIFIER (software): the agent labelling the command-less criterion passed: false rejects" do
@@ -1454,11 +1548,11 @@ defmodule Factory.Queue.WorkerTest do
           domain: "presentation"
         )
 
-      needle = script!([Fake.response()])
+      needle = script!(silent_verifier_script())
 
       assert :ok = Worker.execute(task.id, :verifier)
 
-      assert [request] = Fake.seen(needle)
+      assert [request | _] = Fake.seen(needle)
       [%{content: message}] = request.messages
       assert message =~ "<mechanical-pass>"
       # the generic track still needs a label: absent here
@@ -1505,7 +1599,7 @@ defmodule Factory.Queue.WorkerTest do
       )
 
       write(root, "package.json", "{}")
-      script!([Fake.response()])
+      script!(silent_verifier_script())
 
       assert :ok = Worker.execute(task.id, :verifier)
 
@@ -1905,7 +1999,7 @@ No findings."}
       task = task!(project, %{status: :in_testing})
       criterion_without_command!(task, "the button opens the modal")
 
-      {:ok, needle} = Fake.start(script: [Fake.response()])
+      {:ok, needle} = Fake.start(script: silent_verifier_script())
       Application.put_env(:factory, :test_needle, needle)
 
       assert :ok = Worker.execute(task.id, :verifier)
@@ -2651,7 +2745,7 @@ No findings."}
       project = generic_project!()
       task = task!(project, %{status: :in_testing})
       criterion_without_command!(task, "it looks right")
-      {:ok, needle} = Fake.start(script: [Fake.response()])
+      {:ok, needle} = Fake.start(script: silent_verifier_script())
       Application.put_env(:factory, :test_needle, needle)
 
       assert :ok = Worker.execute(task.id, :verifier)

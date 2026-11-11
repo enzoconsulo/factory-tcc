@@ -36,7 +36,9 @@ defmodule Factory.Tools.Catalog do
     "run" => %{power: :execute, description: "runs a command in the project directory"},
     "report_result" => %{
       power: :report,
-      description: "reports what was done. Does NOT change state: the system does"
+      description:
+        "reports what was done (a verifier also reports `levels`, one item per criterion). " <>
+          "Does NOT change state: the system does"
     }
   }
 
