@@ -118,7 +118,13 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   }
 
   @typedoc "A served call, recorded as it happened."
-  @type call :: %{name: String.t(), arguments: map(), error: boolean(), content: String.t()}
+  @type call :: %{
+          name: String.t(),
+          arguments: map(),
+          error: boolean(),
+          content: String.t(),
+          cap: boolean()
+        }
 
   @typedoc "An open session."
   @type session :: %{agent: pid(), listener: pid(), url: String.t()}
@@ -235,10 +241,6 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   @spec calls(session()) :: [call()]
   def calls(%{agent: agent}), do: Agent.get(agent, &Enum.reverse(&1.calls))
 
-  @doc "Tells whether the session refused a call because of the action cap."
-  @spec cap_hit?(session()) :: boolean()
-  def cap_hit?(session), do: Enum.any?(calls(session), &(&1.content =~ "action_cap"))
-
   # The watcher and an explicit `close/1` may race; the loser finds the process already gone.
   defp stop_quietly(stop, pid) do
     if Process.alive?(pid), do: stop.()
@@ -308,9 +310,16 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
 
   defp dispatch(agent, "tools/call", %{"name" => name} = params) do
     arguments = params["arguments"] || %{}
-    {error, content} = call(agent, name, arguments)
 
-    entry = %{name: name, arguments: arguments, error: error, content: content}
+    {error, content, cap} =
+      case call(agent, name, arguments) do
+        {:cap, content} -> {true, content, true}
+        {error, content} -> {error, content, false}
+      end
+
+    # `cap` is set where the refusal is built: the text of a failing command that happens to
+    # mention the cap must not look like one.
+    entry = %{name: name, arguments: arguments, error: error, content: content, cap: cap}
     Agent.update(agent, &%{&1 | calls: [entry | &1.calls]})
 
     {:ok, %{"content" => [%{"type" => "text", "text" => content}], "isError" => error}}
@@ -345,7 +354,7 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
 
       # `report_result` is never capped: the refusal tells the agent to report.
       name != "report_result" and capped(state.calls) >= state.max_actions ->
-        {true,
+        {:cap,
          "action_cap: this dispatch already used its #{state.max_actions} actions. " <>
            "Stop and report what was done."}
 

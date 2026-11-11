@@ -174,4 +174,34 @@ defmodule Factory.Provider.ClaudeCLIPaidUsageTest do
                ClaudeCLI.build_response(%{stdout: stdout, stderr: "", reason: :timeout}, nil)
     end
   end
+
+  describe "F11: the TTL multiplier compares same-source numbers" do
+    test "an auxiliary model's cache write does not turn a 5-minute dispatch into 2.0x" do
+      result =
+        Jason.encode!(%{
+          "type" => "result",
+          "subtype" => "success",
+          "is_error" => false,
+          "result" => "ok",
+          "usage" => %{
+            "input_tokens" => 5,
+            "output_tokens" => 5,
+            "cache_read_input_tokens" => 0,
+            "cache_creation_input_tokens" => 1_000,
+            "cache_creation" => %{
+              "ephemeral_5m_input_tokens" => 1_000,
+              "ephemeral_1h_input_tokens" => 0
+            }
+          },
+          "modelUsage" => %{
+            "claude-sonnet-5-5" => %{"cacheCreationInputTokens" => 1_000},
+            "claude-haiku-4-5" => %{"cacheCreationInputTokens" => 700}
+          }
+        })
+
+      assert {:ok, %Response{usage: usage}} = ClaudeCLI.parse(%{stdout: result, stderr: ""})
+      assert usage.cache_write_tokens == 1_700
+      assert usage.cache_ttl == :five_minutes
+    end
+  end
 end

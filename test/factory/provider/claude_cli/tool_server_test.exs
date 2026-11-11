@@ -209,6 +209,22 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
   end
 
   describe "the action cap lives in the session, not in the prompt" do
+    test "the cap is a marked field of the call, not a substring of any error", %{
+      session: session
+    } do
+      refute function_exported?(ToolServer, :cap_hit?, 1)
+
+      # A refusal whose text merely mentions the cap is a normal error.
+      call(session, "write", %{"path" => "action_cap.txt"})
+      assert [%{error: true, cap: false}] = ToolServer.calls(session)
+
+      for n <- 1..2, do: call(session, "write", %{"path" => "f#{n}.txt", "content" => "x"})
+      call(session, "write", %{"path" => "f4.txt", "content" => "x"})
+
+      assert [%{cap: false}, %{cap: false}, %{cap: false}, %{cap: true, error: true}] =
+               ToolServer.calls(session)
+    end
+
     test "past the cap every call is refused BEFORE it runs", %{session: session, root: root} do
       for n <- 1..3, do: call(session, "write", %{"path" => "f#{n}.txt", "content" => "x"})
 

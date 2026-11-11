@@ -347,7 +347,7 @@ defmodule Factory.Provider.ClaudeCLI do
   # A session that ended normally after the action cap refused a call ran out of budget:
   # the same `:max_turns` the CLI reports for its own turn cap.
   defp with_action_cap({:ok, %Response{stop_reason: :end_turn} = response}, calls, %{}) do
-    if Enum.any?(calls, &(&1.error and &1.content =~ "action_cap")),
+    if Enum.any?(calls, & &1.cap),
       do: {:ok, %{response | stop_reason: :max_turns}},
       else: {:ok, response}
   end
@@ -1174,7 +1174,8 @@ defmodule Factory.Provider.ClaudeCLI do
       cache_read_tokens: tokens.read,
       output_tokens: tokens.output,
       duration_ms: number(result["duration_ms"]),
-      cache_ttl: cache_ttl(raw["cache_creation"], tokens.write)
+      cache_ttl:
+        cache_ttl(raw["cache_creation"], tokens.write, raw["cache_creation_input_tokens"])
     }
   end
 
@@ -1208,9 +1209,14 @@ defmodule Factory.Provider.ClaudeCLI do
   #   * only 5 min -> `:five_minutes`;
   #   * any 1 h write -> `:one_hour`. Both TTLs in one dispatch are charged at 2.0x (never
   #     below the exact cost), with a warning.
-  defp cache_ttl(_breakdown, 0), do: :no_cache
+  # `breakdown` describes the main model's writes, so it is compared with the main model's
+  # `cache_creation_input_tokens` (`same_source`), not with the all-model sum in `write`.
+  defp cache_ttl(breakdown, write, same_source \\ nil)
 
-  defp cache_ttl(%{} = breakdown, write) do
+  defp cache_ttl(_breakdown, 0, _same_source), do: :no_cache
+
+  defp cache_ttl(%{} = breakdown, write, same_source) do
+    covered = if is_integer(same_source), do: same_source, else: write
     five_minutes = number(breakdown["ephemeral_5m_input_tokens"])
     one_hour = number(breakdown["ephemeral_1h_input_tokens"])
 
@@ -1223,7 +1229,7 @@ defmodule Factory.Provider.ClaudeCLI do
 
         :one_hour
 
-      five_minutes > 0 and one_hour == 0 and five_minutes >= write ->
+      five_minutes > 0 and one_hour == 0 and five_minutes >= covered ->
         :five_minutes
 
       true ->
@@ -1231,7 +1237,7 @@ defmodule Factory.Provider.ClaudeCLI do
     end
   end
 
-  defp cache_ttl(_no_breakdown, write) do
+  defp cache_ttl(_no_breakdown, write, _same_source) do
     Logger.warning(
       "CLI result without usage.cache_creation: #{write} cache-write tokens " <>
         "with unknown TTL, charged at 0.0x"
