@@ -982,7 +982,40 @@ defmodule Factory.Queue.Worker do
         lot_wall(seconds, opts)
 
       {:error, reason} ->
-        lot_git_failure("the integration bench could not be prepared: " <> inspect(reason), opts)
+        without_lot(members, "the integration bench could not be prepared", reason, opts)
+    end
+  end
+
+  # The bench belongs to every task of the project, so a bench that cannot be prepared is not a
+  # failure of the lead: no wall is counted, the bench is set aside to be rebuilt by the next lot,
+  # and the group is verified one by one, as if it had no lot. A wall one of them returns stops
+  # and is returned, as in `split_lot/2`.
+  defp without_lot(members, motive, reason, opts) do
+    Logger.warning("queue: #{motive}; the group is verified without a lot: #{inspect(reason)}")
+    set_bench_aside(hd(members).task.project_id, opts)
+
+    Enum.reduce_while(members, :ok, fn member, :ok ->
+      case single(member, opts) do
+        :ok -> {:cont, :ok}
+        wall -> {:halt, wall}
+      end
+    end)
+  end
+
+  defp set_bench_aside(project_id, opts) do
+    root = opts[:main_root]
+    wt_opts = Workspace.worktree_opts(opts)
+
+    aside = fn ->
+      Worktree.detach(root, project_id, Integration.bench_code(), wt_opts)
+    end
+
+    case Workspace.exclusively(project_id, opts, aside) do
+      {:ok, _aside} ->
+        :ok
+
+      other ->
+        Logger.warning("queue: the integration bench could not be set aside: #{inspect(other)}")
     end
   end
 
@@ -1010,7 +1043,7 @@ defmodule Factory.Queue.Worker do
         prove_lot(survivors, Map.put(built, :top, top), opts)
 
       {:error, reason} ->
-        lot_git_failure("the chain of the lot failed: " <> inspect(reason), opts)
+        without_lot(members, "the chain of the lot failed", reason, opts)
     end
   end
 
@@ -1179,7 +1212,6 @@ defmodule Factory.Queue.Worker do
     {:wall, seconds}
   end
 
-  defp lot_git_failure(motive, opts), do: lot_failure(@integration_wall_seconds, motive, opts)
   defp lot_error(motive, opts), do: lot_failure(@integration_error_wall_seconds, motive, opts)
 
   defp lot_failure(seconds, motive, opts) do

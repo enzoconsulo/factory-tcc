@@ -341,4 +341,67 @@ defmodule Factory.Queue.VerifyBatchTest do
       assert {:ok, [_main]} = Worktree.list(root)
     end
   end
+
+  describe "an integration bench that cannot be prepared" do
+    defp low_disk(opts),
+      do: Keyword.merge(opts, free_mb: fn _ -> {:ok, 10} end, min_free_mb: 1024)
+
+    defp pair!(ctx, n) do
+      for {letter, k} <- Enum.with_index(~w(a b)) do
+        built_task!(ctx, "T-#{n}#{k}", "#{letter}#{n}.txt", letter)
+      end
+    end
+
+    test "low disk: no wall, no block, no attempt; the group is verified one by one",
+         %{opts: opts, counter: counter} = ctx do
+      [a, _b] = tasks = pair!(ctx, 70)
+
+      assert :ok = Worker.execute(a.id, :verifier, low_disk(opts))
+
+      assert Enum.map(tasks, &status/1) == [:in_review, :in_review]
+      assert batteries(counter) == 2
+
+      for task <- tasks do
+        assert Repo.get!(TaskSchema, task.id).attempts == 0
+        refute Enum.any?(cycles(task), &((&1.report || "") =~ "integration"))
+      end
+    end
+
+    test "a bench that git cannot touch is set aside and rebuilt by the next lot",
+         %{root: root, project: project, opts: opts, base: base, counter: counter} = ctx do
+      [first | _] = pair!(ctx, 71)
+      assert :ok = Worker.execute(first.id, :verifier, opts)
+      assert batteries(counter) == 1
+
+      bench = Worktree.path(project.id, "_integration", base: base)
+      assert File.dir?(bench)
+
+      {:ok, %{stdout: dir}} = git(bench, ["rev-parse", "--git-dir"])
+      lock = bench |> then(&Path.expand(String.trim(dir), &1)) |> Path.join("index.lock")
+      File.write!(lock, "")
+
+      [a, _b] = tasks = pair!(ctx, 72)
+      assert :ok = Worker.execute(a.id, :verifier, opts)
+
+      assert Enum.map(tasks, &status/1) == [:in_review, :in_review]
+      assert batteries(counter) == 3
+      {:ok, entries} = Worktree.list(root)
+      refute Enum.any?(entries, &(Path.expand(&1.path) == Path.expand(bench)))
+
+      [c, _d] = pair!(ctx, 73)
+      assert :ok = Worker.execute(c.id, :verifier, opts)
+      assert batteries(counter) == 4
+      assert File.dir?(bench)
+    end
+
+    test "six runs in a row never block anybody", %{opts: opts} = ctx do
+      for n <- 80..85 do
+        [a, _b] = tasks = pair!(ctx, n)
+        assert :ok = Worker.execute(a.id, :verifier, low_disk(opts))
+        assert Enum.map(tasks, &status/1) == [:in_review, :in_review]
+      end
+
+      refute Repo.exists?(from(t in TaskSchema, where: t.status == :blocked))
+    end
+  end
 end
