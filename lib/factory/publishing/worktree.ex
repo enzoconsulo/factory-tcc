@@ -774,7 +774,8 @@ defmodule Factory.Publishing.Worktree do
   def ahead_paths(root, code) do
     with {:ok, main} <- main_branch(root),
          {:ok, fork} <- git(root, ["merge-base", main, branch(code)]),
-         {:ok, output} <- git(root, ["diff", "--name-only", fork <> ".." <> main]) do
+         {:ok, output} <-
+           git(root, ["-c", "core.quotepath=off", "diff", "--name-only", fork <> ".." <> main]) do
       {:ok, output |> String.split(~r/\r?\n/, trim: true) |> Enum.sort()}
     end
   end

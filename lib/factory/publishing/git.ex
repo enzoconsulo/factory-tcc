@@ -87,16 +87,18 @@ defmodule Factory.Publishing.Git do
 
   defp inside?(file, area), do: file == area or String.starts_with?(file, area <> "/")
 
+  # `-z`: records split by NUL, names as stored (no quotes, no octal escapes for non-ASCII).
+  @status_flags ["--porcelain=v1", "-z", "--untracked-files=all"]
+
   # Every changed path in the whole tree, normalised, unique and sorted.
   defp changed_paths(root) do
     # `--untracked-files=all`: otherwise a brand-new directory collapses to "?? lib/", which
     # never matches a declared area.
-    case Command.run(root, "git", ["status", "--porcelain", "--untracked-files=all"]) do
+    case Command.run(root, "git", ["status" | @status_flags]) do
       {:ok, %{code: 0, stdout: output}} ->
         changed =
           output
-          |> String.split(~r/\r?\n/, trim: true)
-          |> Enum.flat_map(&line_paths/1)
+          |> status_paths()
           |> Enum.map(&normalize/1)
           |> Enum.uniq()
           |> Enum.sort()
@@ -155,7 +157,7 @@ defmodule Factory.Publishing.Git do
     case Command.run(
            root,
            "git",
-           ["status", "--porcelain", "--untracked-files=all", "--"] ++ paths
+           ["status" | @status_flags] ++ ["--" | paths]
          ) do
       {:ok, %{code: 0, stdout: output}} ->
         verdict(root, output)
@@ -171,11 +173,7 @@ defmodule Factory.Publishing.Git do
   defp verdict(root, status_output) do
     files =
       status_output
-      |> String.split(~r/?
-/,
-        trim: true
-      )
-      |> Enum.flat_map(&line_paths/1)
+      |> status_paths()
       |> Enum.map(&normalize/1)
       |> Enum.uniq()
       |> Enum.flat_map(&read_file(root, &1))
@@ -320,7 +318,11 @@ defmodule Factory.Publishing.Git do
   end
 
   defp run_diff(root, args) do
-    case Command.run(root, "git", ["diff", "--no-color", "--no-ext-diff"] ++ args) do
+    case Command.run(
+           root,
+           "git",
+           ["-c", "core.quotepath=off", "diff", "--no-color", "--no-ext-diff"] ++ args
+         ) do
       {:ok, %{code: 0, stdout: output}} -> {:ok, output}
       {:ok, result} -> {:error, {:git_failed, result}}
       error -> error
@@ -346,9 +348,12 @@ defmodule Factory.Publishing.Git do
     {kept |> Enum.reverse() |> Enum.join(), left_out |> Enum.reverse() |> Enum.map(&file_name/1)}
   end
 
+  # The header is `diff --git a/x b/x`; a name with a trailing space, a quote or a backslash comes
+  # as `diff --git "a/x" "b/x"`.
   defp file_name(chunk) do
-    case Regex.run(~r/^diff --git a\/.+? b\/(.+)$/m, chunk) do
-      [_, name] -> String.trim(name)
+    case Regex.run(~r/^diff --git (?:"a\/.+?"|a\/.+?) (?:"b\/(.+)"|b\/(.+))$/m, chunk) do
+      [_, quoted] when quoted != "" -> quoted
+      [_, "", plain] -> String.trim(plain)
       _ -> "?"
     end
   end
@@ -374,17 +379,20 @@ defmodule Factory.Publishing.Git do
     end
   end
 
-  # "XY path" or "XY source -> target" (rename/copy). Both sides of a rename count as changed.
-  defp line_paths(line) do
-    content = String.slice(line, 3..-1//1)
+  # The paths of a `status --porcelain=v1 -z` output: "XY path" records split by NUL. A rename or
+  # copy (R/C in X or Y) is followed by one more record, its source. Both ends count as changed.
+  defp status_paths(output), do: output |> String.split(<<0>>, trim: true) |> collect_paths([])
 
-    case String.split(content, " -> ") do
-      [source, target] -> [unquote_path(source), unquote_path(target)]
-      [single] -> [unquote_path(single)]
-    end
-  end
+  defp collect_paths([], acc), do: Enum.reverse(acc)
 
-  defp unquote_path(path), do: path |> String.trim() |> String.trim("\"")
+  defp collect_paths([<<x, y, " ", path::binary>>, source | rest], acc)
+       when x in [?R, ?C] or y in [?R, ?C],
+       do: collect_paths(rest, [source, path | acc])
+
+  defp collect_paths([<<_x, _y, " ", path::binary>> | rest], acc),
+    do: collect_paths(rest, [path | acc])
+
+  defp collect_paths([_other | rest], acc), do: collect_paths(rest, acc)
 
   defp normalize(path), do: path |> String.trim() |> String.replace("\\", "/")
 end

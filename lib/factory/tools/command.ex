@@ -130,8 +130,13 @@ defmodule Factory.Tools.Command do
 
   defp windows?, do: match?({:win32, _}, :os.type())
 
-  # Text that stays literal inside double quotes in a batch file.
-  defp literal_in_batch?(text), do: not String.contains?(text, ["\"", "%", "\n", "\r", <<0>>])
+  # Text that stays literal inside double quotes in a batch file. Non-ASCII does not: the batch is
+  # read in the console's OEM code page, so "relatório" would reach the program as other bytes
+  # (git then found no such pathspec). The port passes such arguments as UTF-8, intact.
+  defp literal_in_batch?(text),
+    do: not String.contains?(text, ["\"", "%", "\n", "\r", <<0>>]) and ascii?(text)
+
+  defp ascii?(text), do: text |> :binary.bin_to_list() |> Enum.all?(&(&1 < 128))
 
   # An argument with no whitespace is written bare, so cmd metacharacters would act.
   defp bare_safe?(text),

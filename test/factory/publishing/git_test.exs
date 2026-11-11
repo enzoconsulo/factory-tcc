@@ -241,6 +241,52 @@ defmodule Factory.Publishing.GitTest do
     end
   end
 
+  describe "non-ASCII paths are read as git stores them" do
+    @accented "docs/relatório.md"
+
+    test "an accented area is not 'outside' and its commit goes through", %{root: root} do
+      write(root, @accented, "content")
+
+      assert {:ok, []} = Git.changes_outside(root, [@accented])
+      assert {:ok, _} = Git.commit(root, [@accented], "T-070: accent")
+
+      assert {:ok, %{stdout: names}} =
+               git(root, ["-c", "core.quotepath=off", "log", "-1", "--name-only", "--format="])
+
+      assert String.trim(names) == @accented
+    end
+
+    test "uncommitted/2 sees the accented file inside its area", %{root: root} do
+      write(root, @accented, "content")
+      assert {:ok, [@accented]} = Git.uncommitted(root, [@accented])
+    end
+
+    test "a rename to an accented name counts both ends", %{root: root} do
+      write(root, "a.md", "content")
+      commit!(root, ["a.md"], "base")
+      {:ok, %{code: 0}} = git(root, ["mv", "a.md", "b é.md"])
+
+      assert {:ok, []} = Git.changes_outside(root, ["a.md", "b é.md"])
+      assert {:ok, ["a.md"]} = Git.changes_outside(root, ["b é.md"])
+    end
+
+    test "a secret in an accented file is found", %{root: root} do
+      write(root, @accented, "key = \"AKIA" <> "ABCDEFGHIJKLMNOP\"\n")
+
+      assert {:error, {:secrets, [%{file: @accented}]}} =
+               Git.commit(root, [@accented], "T-071: leak")
+    end
+
+    test "task_diff lists an accented omitted file by name, not '?'", %{root: root} do
+      write(root, "a.md", String.duplicate("a line\n", 40))
+      write(root, @accented, String.duplicate("b line\n", 40))
+      commit!(root, ["a.md", @accented], "T-072: two files")
+
+      assert {:ok, diff} = Git.task_diff(root, "T-072", ["a.md", @accented], max_bytes: 500)
+      assert diff.omitted == [@accented]
+    end
+  end
+
   describe "a manifest in the areas brings its lockfile" do
     test "the lockfile is inside the areas and goes into the commit", %{root: root} do
       write(root, "pyproject.toml", "[project]")
