@@ -47,7 +47,13 @@ config :factory, Oban,
   notifier: Oban.Notifiers.PG,
   peer: Oban.Peers.Global,
   plugins: [Factory.Queue.Rescue],
-  queues: [builder: max_builders, verifier: 1, reviewer: 1, security: 1, planning: 1]
+  queues: [
+    builder: max_builders,
+    verifier: 1,
+    reviewer: max_builders,
+    security: 1,
+    planning: 1
+  ]
 
 # How agents share a project's tree. `:shared` is the single tree: builders enter the project gate
 # shared and the verifier exclusive (`Factory.Queue.ProjectGate`). `:worktree` arrives later; any

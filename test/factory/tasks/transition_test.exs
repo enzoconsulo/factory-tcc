@@ -433,6 +433,26 @@ defmodule Factory.Tasks.TransitionTest do
     end
   end
 
+  describe "two completions promote the same dependent at once (FAB-503.2)" do
+    test "the second promotion is an error value (the worker only warns), nobody raises", %{
+      project: project
+    } do
+      dependent = task!(project, %{status: :backlog})
+
+      results =
+        1..2
+        |> Enum.map(fn _ -> Elixir.Task.async(fn -> Transition.apply(dependent, :ready) end) end)
+        |> Enum.map(&Elixir.Task.await/1)
+
+      assert Enum.count(results, &match?({:ok, %Task{status: :ready}}, &1)) == 1
+
+      assert Enum.count(results, &match?({:error, {:invalid_transition, :ready, :ready}}, &1)) ==
+               1
+
+      assert Repo.get!(Task, dependent.id).status == :ready
+    end
+  end
+
   describe "the cycle number" do
     test "a rejecting report lands on the cycle that failed, not the next one", %{
       project: project

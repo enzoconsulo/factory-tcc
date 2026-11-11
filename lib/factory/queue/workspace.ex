@@ -21,7 +21,8 @@ defmodule Factory.Queue.Workspace do
 
   Options: `:isolation` (overrides the config), `:worktree_base`, `:free_mb`, `:min_free_mb`
   (forwarded to `Worktree`), `:gate_opts` (the `ProjectGate` options, e.g. `server:`),
-  `:gate_attempts` and `:gate_sleep_ms` (how long to insist on the gate: 20 x 500ms by default).
+  `:gate_wait_ms` (how long to wait in the gate's queue: 60 s by default; the older pair
+  `:gate_attempts` and `:gate_sleep_ms` still works and means `(attempts - 1) * sleep`).
 
   The result is `{:wait, reason, seconds}` for what is not the work's fault (low disk, busy gate,
   git unavailable): the worker turns it into a wall, with no transition and no attempt.
@@ -51,8 +52,9 @@ defmodule Factory.Queue.Workspace do
 
   @low_disk_wait_seconds 300
   @git_wait_seconds 30
-  @default_gate_attempts 20
-  @default_gate_sleep_ms 500
+  @default_gate_wait_ms 60_000
+  @legacy_gate_attempts 20
+  @legacy_gate_sleep_ms 500
   @setup_timeout_ms 600_000
   @stopped [:done, :cancelled, :blocked]
 
@@ -427,18 +429,17 @@ defmodule Factory.Queue.Workspace do
   end
 
   @doc """
-  Runs `fun` holding the project gate in exclusive mode, insisting a few seconds; a busy gate
-  after that is `{:wait, :gate_busy, seconds}`. Released in an `after`.
+  Runs `fun` holding the project gate in exclusive mode, waiting its turn in the gate's queue
+  (`:gate_wait_ms`, 60 s by default; no polling); a gate still busy after that is
+  `{:wait, :gate_busy, seconds}`. Released in an `after`.
   """
   @spec exclusively(term(), keyword(), (-> result)) ::
           result | {:wait, :gate_busy, pos_integer()}
         when result: term()
   def exclusively(project_id, opts, fun) do
-    gate_opts = Keyword.get(opts, :gate_opts, [])
-    attempts = Keyword.get(opts, :gate_attempts, @default_gate_attempts)
-    sleep = Keyword.get(opts, :gate_sleep_ms, @default_gate_sleep_ms)
+    gate_opts = Keyword.get(opts, :gate_opts, []) ++ [wait_ms: gate_wait_ms(opts)]
 
-    case enter(project_id, gate_opts, attempts, sleep) do
+    case ProjectGate.enter(project_id, :exclusive, gate_opts) do
       :ok ->
         try do
           fun.()
@@ -446,22 +447,24 @@ defmodule Factory.Queue.Workspace do
           ProjectGate.leave(project_id, gate_opts)
         end
 
-      :busy ->
+      {:busy, _reason} ->
         {:wait, :gate_busy, ProjectGate.retry_seconds()}
     end
   end
 
-  defp enter(project_id, gate_opts, attempts, sleep) do
-    case ProjectGate.enter(project_id, :exclusive, gate_opts) do
-      :ok ->
-        :ok
+  # `0` means a single try, which is what `gate_attempts: 1` always meant.
+  defp gate_wait_ms(opts) do
+    cond do
+      Keyword.has_key?(opts, :gate_wait_ms) ->
+        Keyword.fetch!(opts, :gate_wait_ms)
 
-      {:busy, _reason} when attempts > 1 ->
-        Process.sleep(sleep)
-        enter(project_id, gate_opts, attempts - 1, sleep)
+      Keyword.has_key?(opts, :gate_attempts) or Keyword.has_key?(opts, :gate_sleep_ms) ->
+        attempts = Keyword.get(opts, :gate_attempts, @legacy_gate_attempts)
+        sleep = Keyword.get(opts, :gate_sleep_ms, @legacy_gate_sleep_ms)
+        max(attempts - 1, 0) * sleep
 
-      {:busy, _reason} ->
-        :busy
+      true ->
+        @default_gate_wait_ms
     end
   end
 

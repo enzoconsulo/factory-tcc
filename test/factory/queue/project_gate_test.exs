@@ -117,4 +117,97 @@ defmodule Factory.Queue.ProjectGateTest do
     assert :ok = ProjectGate.leave(:p, opts)
     assert ProjectGate.state(:p, opts).writer == nil
   end
+
+  describe "a waiting queue (wait_ms)" do
+    # Takes a slot with `wait_ms`, reports the outcome and holds until told to leave or die.
+    defp waiter(project, mode, opts, name, wait_ms \\ 2_000) do
+      test = self()
+
+      pid =
+        spawn(fn ->
+          result = ProjectGate.enter(project, mode, [wait_ms: wait_ms] ++ opts)
+          send(test, {:entered, name, result})
+
+          receive do
+            :leave -> ProjectGate.leave(project, opts)
+            :die -> :ok
+          end
+        end)
+
+      await_queue(project, opts, pid)
+      pid
+    end
+
+    # The waiter is registered in the gate's queue (or already answered): no sleeping guesses.
+    defp await_queue(project, opts, pid) do
+      Enum.find(1..200, fn _ ->
+        Process.sleep(5)
+
+        ProjectGate.state(project, opts).queued_pids |> Enum.member?(pid) or
+          not Process.alive?(pid)
+      end)
+    end
+
+    test "two waiters enter in order when the writer leaves", %{opts: opts} do
+      w0 = holder(:p, :exclusive, opts)
+      first = waiter(:p, :exclusive, opts, :first)
+      second = waiter(:p, :exclusive, opts, :second)
+
+      refute_receive {:entered, _, _}, 50
+      stop(w0)
+
+      assert_receive {:entered, :first, :ok}
+      refute_receive {:entered, :second, _}, 50
+
+      stop(first)
+      assert_receive {:entered, :second, :ok}
+      stop(second)
+    end
+
+    test "a caller that dies in the queue does not hold up those behind it", %{opts: opts} do
+      w0 = holder(:p, :exclusive, opts)
+      doomed = waiter(:p, :exclusive, opts, :doomed)
+      next = waiter(:p, :exclusive, opts, :next)
+
+      ref = Process.monitor(doomed)
+      Process.exit(doomed, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^doomed, _}
+      stop(w0)
+
+      assert_receive {:entered, :next, :ok}
+      refute_received {:entered, :doomed, _}
+      stop(next)
+    end
+
+    test "an expired wait answers {:busy, :timeout} and leaves the queue", %{opts: opts} do
+      w0 = holder(:p, :exclusive, opts)
+
+      assert {:busy, :timeout} = ProjectGate.enter(:p, :exclusive, [wait_ms: 30] ++ opts)
+      assert ProjectGate.state(:p, opts).queued_pids == []
+
+      stop(w0)
+      assert :ok = ProjectGate.enter(:p, :exclusive, opts)
+    end
+
+    test "a waiting writer goes ahead of a reader that arrived before it", %{opts: opts} do
+      w0 = holder(:p, :exclusive, opts)
+      reader = waiter(:p, :shared, opts, :reader)
+      writer = waiter(:p, :exclusive, opts, :writer)
+
+      stop(w0)
+      assert_receive {:entered, :writer, :ok}
+      refute_receive {:entered, :reader, _}, 50
+
+      stop(writer)
+      assert_receive {:entered, :reader, :ok}
+      stop(reader)
+    end
+
+    test "without wait_ms nothing changes: a busy gate answers at once", %{opts: opts} do
+      w0 = holder(:p, :exclusive, opts)
+      assert {:busy, :writer_active} = ProjectGate.enter(:p, :exclusive, opts)
+      assert ProjectGate.state(:p, opts).queued_pids == []
+      stop(w0)
+    end
+  end
 end

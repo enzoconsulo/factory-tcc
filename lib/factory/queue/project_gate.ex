@@ -4,9 +4,18 @@ defmodule Factory.Queue.ProjectGate do
   project" as a property of the QUEUE instead of a rule only the dispatcher consults.
 
   Builders enter `:shared` (many may edit the same tree at once), the verifier enters
-  `:exclusive` (the whole battery must see a tree nobody is editing). Every call is
+  `:exclusive` (the whole battery must see a tree nobody is editing). By default a call is
   NON-blocking: a refusal is `{:busy, reason}` and the caller (`Factory.Queue.Worker`) snoozes
   its job instead of waiting here.
+
+  ## Waiting in a queue (`wait_ms:`)
+
+  `enter/3` with `wait_ms:` does not poll: a caller that cannot enter is parked in a FIFO queue
+  inside the gate (its reply is deferred with `GenServer.reply/2`) and answered the moment it
+  can. A waiting writer goes ahead of every waiting reader (and, while it waits, new readers are
+  refused, as with the mark below); the caller is monitored, so one that dies in the queue
+  leaves it; past `wait_ms` the answer is `{:busy, :timeout}`. Without `wait_ms` nothing of this
+  applies.
 
     * `:shared` enters when there is no writer AND no writer waiting;
     * `:exclusive` enters when there is no writer and no reader;
@@ -23,7 +32,12 @@ defmodule Factory.Queue.ProjectGate do
   use GenServer
 
   @type mode :: :shared | :exclusive
-  @type snapshot :: %{writer: pid() | nil, readers: [pid()], writer_waiting?: boolean()}
+  @type snapshot :: %{
+          writer: pid() | nil,
+          readers: [pid()],
+          writer_waiting?: boolean(),
+          queued_pids: [pid()]
+        }
 
   @default_retry_seconds 10
 
@@ -33,11 +47,22 @@ defmodule Factory.Queue.ProjectGate do
     GenServer.start_link(__MODULE__, :ok, name: Keyword.get(opts, :name, __MODULE__))
   end
 
-  @doc "Takes a slot for the calling process. Never blocks."
+  @doc """
+  Takes a slot for the calling process. Never blocks, unless `wait_ms:` is given: then it waits
+  in the queue for up to that many milliseconds (see the moduledoc).
+  """
   @spec enter(term(), mode(), keyword()) :: :ok | {:busy, atom()}
   def enter(project_id, mode, opts \\ []) when mode in [:shared, :exclusive] do
     ttl = Keyword.get_lazy(opts, :waiting_ttl_ms, &default_ttl_ms/0)
-    GenServer.call(server(opts), {:enter, project_id, mode, self(), ttl})
+
+    case Keyword.get(opts, :wait_ms) do
+      wait_ms when is_integer(wait_ms) and wait_ms > 0 ->
+        message = {:enter, project_id, mode, self(), ttl, wait_ms}
+        GenServer.call(server(opts), message, wait_ms + 5_000)
+
+      _no_wait ->
+        GenServer.call(server(opts), {:enter, project_id, mode, self(), ttl, nil})
+    end
   end
 
   @doc "Releases the calling process's slot on the project. Idempotent."
@@ -65,21 +90,24 @@ defmodule Factory.Queue.ProjectGate do
   def init(:ok), do: {:ok, %{projects: %{}, monitors: %{}}}
 
   @impl GenServer
-  def handle_call({:enter, project_id, mode, pid, ttl}, _from, state) do
+  def handle_call({:enter, project_id, mode, pid, ttl, wait_ms}, from, state) do
     entry = fresh(Map.get(state.projects, project_id))
 
     case decide(entry, mode, pid) do
       :ok ->
         {:reply, :ok, grant(state, project_id, entry, mode, pid)}
 
-      {:busy, reason} ->
+      {:busy, reason} when is_nil(wait_ms) ->
         entry = if mode == :exclusive, do: mark_waiting(entry, ttl), else: entry
         {:reply, {:busy, reason}, put_entry(state, project_id, entry)}
+
+      {:busy, _reason} ->
+        {:noreply, enqueue(state, project_id, entry, {from, mode, pid}, wait_ms)}
     end
   end
 
   def handle_call({:leave, project_id, pid}, _from, state) do
-    {:reply, :ok, release(state, project_id, pid)}
+    {:reply, :ok, state |> release(project_id, pid) |> admit(project_id)}
   end
 
   def handle_call({:state, project_id}, _from, state) do
@@ -88,7 +116,8 @@ defmodule Factory.Queue.ProjectGate do
     snapshot = %{
       writer: entry.writer,
       readers: Enum.sort(entry.readers),
-      writer_waiting?: entry.waiting_until != nil
+      writer_waiting?: entry.waiting_until != nil,
+      queued_pids: Enum.map(entry.queue, & &1.pid)
     }
 
     {:reply, snapshot, state}
@@ -98,10 +127,23 @@ defmodule Factory.Queue.ProjectGate do
   def handle_info({:DOWN, ref, :process, pid, _reason}, state) do
     case Map.pop(state.monitors, {ref, pid}) do
       {nil, _monitors} ->
-        {:noreply, state}
+        {:noreply, drop_waiter(state, fn waiter -> waiter.ref == ref end)}
 
       {project_id, monitors} ->
-        {:noreply, release(%{state | monitors: monitors}, project_id, pid, demonitor?: false)}
+        state = release(%{state | monitors: monitors}, project_id, pid, demonitor?: false)
+        {:noreply, admit(state, project_id)}
+    end
+  end
+
+  def handle_info({:wait_timeout, token}, state) do
+    case find_waiter(state, fn waiter -> waiter.token == token end) do
+      nil ->
+        {:noreply, state}
+
+      {_project_id, waiter} ->
+        GenServer.reply(waiter.from, {:busy, :timeout})
+        Process.demonitor(waiter.ref, [:flush])
+        {:noreply, drop_waiter(state, fn w -> w.token == token end)}
     end
   end
 
@@ -116,6 +158,7 @@ defmodule Factory.Queue.ProjectGate do
       pid in entry.readers -> :ok
       entry.writer != nil -> {:busy, :writer_active}
       entry.waiting_until != nil -> {:busy, :writer_waiting}
+      Enum.any?(entry.queue, &(&1.mode == :exclusive)) -> {:busy, :writer_waiting}
       true -> :ok
     end
   end
@@ -130,7 +173,7 @@ defmodule Factory.Queue.ProjectGate do
 
   # --- state --------------------------------------------------------------------------------
 
-  defp empty, do: %{writer: nil, readers: [], waiting_until: nil}
+  defp empty, do: %{writer: nil, readers: [], waiting_until: nil, queue: []}
 
   # Drops an expired waiting mark.
   defp fresh(nil), do: empty()
@@ -160,6 +203,67 @@ defmodule Factory.Queue.ProjectGate do
 
     state = if already?, do: state, else: monitor(state, project_id, pid)
     put_entry(state, project_id, entry)
+  end
+
+  # --- the waiting queue --------------------------------------------------------------------
+
+  defp enqueue(state, project_id, entry, {from, mode, pid}, wait_ms) do
+    token = make_ref()
+    ref = Process.monitor(pid)
+    Process.send_after(self(), {:wait_timeout, token}, wait_ms)
+    waiter = %{from: from, mode: mode, pid: pid, ref: ref, token: token}
+    put_entry(state, project_id, %{entry | queue: entry.queue ++ [waiter]})
+  end
+
+  # Lets in whoever can now enter: the first waiting writer if there is one (and nobody else
+  # while it waits), otherwise every waiting reader, in order.
+  defp admit(state, project_id) do
+    entry = fresh(Map.get(state.projects, project_id))
+
+    case Enum.find(entry.queue, &(&1.mode == :exclusive)) do
+      nil -> Enum.reduce(entry.queue, state, &admit_one(&2, project_id, &1))
+      writer -> admit_one(state, project_id, writer)
+    end
+  end
+
+  defp admit_one(state, project_id, waiter) do
+    entry = fresh(Map.get(state.projects, project_id))
+
+    # A waiting writer must not be blocked by its own presence in the queue.
+    probe = %{entry | queue: Enum.reject(entry.queue, &(&1.mode == :exclusive))}
+
+    case decide(probe, waiter.mode, waiter.pid) do
+      :ok ->
+        Process.demonitor(waiter.ref, [:flush])
+        entry = %{entry | queue: Enum.reject(entry.queue, &(&1.token == waiter.token))}
+        GenServer.reply(waiter.from, :ok)
+        grant(state, project_id, entry, waiter.mode, waiter.pid)
+
+      {:busy, _reason} ->
+        state
+    end
+  end
+
+  defp find_waiter(state, matches?) do
+    Enum.find_value(state.projects, fn {project_id, entry} ->
+      case Enum.find(entry.queue, matches?) do
+        nil -> nil
+        waiter -> {project_id, waiter}
+      end
+    end)
+  end
+
+  # Takes a waiter out of its queue and lets in whoever it was holding up.
+  defp drop_waiter(state, matches?) do
+    case find_waiter(state, matches?) do
+      nil ->
+        state
+
+      {project_id, waiter} ->
+        entry = Map.fetch!(state.projects, project_id)
+        entry = %{entry | queue: Enum.reject(entry.queue, &(&1.token == waiter.token))}
+        state |> put_entry(project_id, entry) |> admit(project_id)
+    end
   end
 
   defp monitor(state, project_id, pid) do

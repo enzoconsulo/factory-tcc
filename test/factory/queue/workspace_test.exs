@@ -173,6 +173,31 @@ defmodule Factory.Queue.WorkspaceTest do
     send(holder, :release)
   end
 
+  test "exclusively/3 waits its turn in the gate's queue instead of polling", %{task: task} do
+    start_supervised!({ProjectGate, name: :ws_gate_queue})
+    test = self()
+    project_id = task.project.id
+
+    holder =
+      spawn_link(fn ->
+        :ok = ProjectGate.enter(project_id, :shared, server: :ws_gate_queue)
+        send(test, :held)
+
+        receive do
+          :release -> ProjectGate.leave(project_id, server: :ws_gate_queue)
+        end
+      end)
+
+    assert_receive :held
+    opts = [gate_opts: [server: :ws_gate_queue], gate_wait_ms: 5_000]
+    waiting = Elixir.Task.async(fn -> Workspace.exclusively(project_id, opts, fn -> :ran end) end)
+
+    Process.sleep(700)
+    send(holder, :release)
+
+    assert Elixir.Task.await(waiting) == :ran
+  end
+
   describe "restart/4 keeps the loose work" do
     test "an uncommitted file is in the last commit of the kept branch", ctx do
       %{task: task, root: root, opts: opts} = ctx
