@@ -41,6 +41,7 @@ defmodule Factory.Tools.Files do
           | :target_missing
           | {:target_ambiguous, pos_integer()}
           | {:binary_file, non_neg_integer()}
+          | {:not_utf8, :utf16 | :latin1}
           | :not_a_file
 
   @doc """
@@ -49,30 +50,63 @@ defmodule Factory.Tools.Files do
   Without options it returns the whole file when it has up to #{@window_lines} lines and
   #{@window_bytes} bytes; larger files come back as the first window, ending with a line that
   says how to ask for the next one. `offset:` (1-based first line) and `limit:` (lines) read
-  any window. A binary file is refused with `{:binary_file, size}`.
+  any window. UTF-16 (with a BOM) and Latin-1 text are decoded and the result starts with a line
+  saying so; a file with a null byte and no BOM is binary and refused with `{:binary_file, size}`.
   """
   @spec read(Path.t(), Path.t(), keyword()) :: {:ok, String.t()} | {:error, error()}
   def read(root, path, opts \\ []) do
-    with {:ok, content} <- read_whole(root, path) do
-      {:ok, window(content, opts[:offset], opts[:limit])}
+    with {:ok, content, encoding} <- read_text(root, path) do
+      {:ok, notice(encoding) <> window(content, opts[:offset], opts[:limit])}
     end
   end
 
-  defp read_whole(root, path) do
+  defp notice(:utf8), do: ""
+
+  defp notice(:utf16),
+    do: "[decoded from UTF-16; edit refuses this file, use write]\n"
+
+  defp notice(:latin1),
+    do: "[not UTF-8: shown as Latin-1; edit refuses this file, use write]\n"
+
+  # The text of a file as UTF-8 and the encoding it came in. UTF-16 (BOM) and Latin-1 (no null
+  # byte, invalid UTF-8) are decoded instead of called binary; a null byte without a BOM is binary.
+  defp read_text(root, path) do
     with {:ok, absolute} <- Confinement.resolve(root, path),
          {:ok, %{size: size, type: :regular}} <- stat(absolute),
          :ok <- fits?(size),
          {:ok, content} <- read_file(absolute) do
-      if text?(content), do: {:ok, content}, else: {:error, {:binary_file, size}}
+      case decode(content) do
+        {:ok, text, encoding} -> {:ok, text, encoding}
+        :binary -> {:error, {:binary_file, size}}
+      end
     else
       {:ok, %{type: _other}} -> {:error, :not_a_file}
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp text?(content) do
+  defp read_whole(root, path) do
+    with {:ok, text, _encoding} <- read_text(root, path), do: {:ok, text}
+  end
+
+  defp decode(<<0xFF, 0xFE, rest::binary>>), do: utf16(rest, {:utf16, :little})
+  defp decode(<<0xFE, 0xFF, rest::binary>>), do: utf16(rest, {:utf16, :big})
+
+  defp decode(content) do
     probe = binary_part(content, 0, min(byte_size(content), @binary_probe))
-    not String.contains?(probe, <<0>>) and String.valid?(content)
+
+    cond do
+      String.contains?(probe, <<0>>) -> :binary
+      String.valid?(content) -> {:ok, content, :utf8}
+      true -> {:ok, :unicode.characters_to_binary(content, :latin1, :utf8), :latin1}
+    end
+  end
+
+  defp utf16(rest, encoding) do
+    case :unicode.characters_to_binary(rest, encoding, :utf8) do
+      text when is_binary(text) -> {:ok, text, :utf16}
+      _error -> :binary
+    end
   end
 
   defp window(content, nil, nil) do
@@ -163,7 +197,8 @@ defmodule Factory.Tools.Files do
   def edit(root, path, target, new, areas) do
     with {:ok, absolute} <- Confinement.resolve(root, path),
          :ok <- allow(areas, path),
-         {:ok, content} <- read_whole(root, path),
+         {:ok, content, encoding} <- read_text(root, path),
+         :ok <- editable(encoding),
          {:ok, replaced} <- replace(content, target, new) do
       File.write!(absolute, replaced)
       {:ok, absolute}
@@ -282,13 +317,35 @@ defmodule Factory.Tools.Files do
       else: line
   end
 
+  # Writing back a decoded file would change its encoding: that is `write`'s decision.
+  defp editable(:utf8), do: :ok
+  defp editable(encoding), do: {:error, {:not_utf8, encoding}}
+
   defp replace(content, target, new) do
     case occurrences(content, target) do
-      0 -> {:error, :target_missing}
+      0 -> replace_crlf(content, target, new)
       1 -> {:ok, String.replace(content, target, new)}
       count -> {:error, {:target_ambiguous, count}}
     end
   end
+
+  # A file checked out with CRLF (git on Windows) is read with `\r\n`, but the model writes its
+  # target with `\n`: the target and the replacement are converted, and the file stays CRLF.
+  defp replace_crlf(content, target, new) do
+    converted = crlf(target)
+
+    if String.contains?(content, "\r\n") and converted != target do
+      case occurrences(content, converted) do
+        0 -> {:error, :target_missing}
+        1 -> {:ok, String.replace(content, converted, crlf(new))}
+        count -> {:error, {:target_ambiguous, count}}
+      end
+    else
+      {:error, :target_missing}
+    end
+  end
+
+  defp crlf(text), do: Regex.replace(~r/(?<!\r)\n/, text, "\r\n")
 
   defp occurrences(content, target) do
     content |> String.split(target) |> length() |> Kernel.-(1)

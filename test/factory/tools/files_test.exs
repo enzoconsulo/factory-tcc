@@ -8,6 +8,7 @@ defmodule Factory.Tools.FilesTest do
 
   alias Factory.Tasks.Area
   alias Factory.Tools.Files
+  alias Factory.Tools.Refusal
 
   setup do
     root = Path.join(System.tmp_dir!(), "files-#{System.unique_integer([:positive])}")
@@ -335,6 +336,70 @@ c
 
       assert List.last(items) ==
                "truncated at 200 matches; narrow the pattern or the path"
+    end
+  end
+
+  describe "CRLF files" do
+    test "edit matches a multi-line target written with LF and keeps the CRLF", %{root: root} do
+      create(root, "lib/a.ex", "one\r\ntwo\r\nthree\r\n")
+
+      assert {:ok, _} = Files.edit(root, "lib/a.ex", "one\ntwo", "uno\ndos", [])
+      assert File.read!(Path.join(root, "lib/a.ex")) == "uno\r\ndos\r\nthree\r\n"
+    end
+
+    test "a converted target that appears twice is still ambiguous", %{root: root} do
+      create(root, "lib/a.ex", "one\r\ntwo\r\nmid\r\none\r\ntwo\r\n")
+
+      assert {:error, {:target_ambiguous, 2}} =
+               Files.edit(root, "lib/a.ex", "one\ntwo", "x\ny", [])
+    end
+
+    test "a target that is not there is still missing in a CRLF file", %{root: root} do
+      create(root, "lib/a.ex", "one\r\ntwo\r\n")
+      assert {:error, :target_missing} = Files.edit(root, "lib/a.ex", "one\nzzz", "x", [])
+    end
+  end
+
+  describe "UTF-16 and Latin-1 text" do
+    test "read and search decode UTF-16LE with a BOM", %{root: root} do
+      body = :unicode.characters_to_binary("nome;preço\r\nlápis;3\r\n", :utf8, {:utf16, :little})
+      create(root, "dados.csv", <<0xFF, 0xFE>> <> body)
+
+      assert {:ok, text} = Files.read(root, "dados.csv")
+      assert text =~ "[decoded from UTF-16; edit refuses this file, use write]"
+      assert text =~ "preço"
+
+      assert {:ok, [{"dados.csv", 1, "nome;preço"}]} = Files.search(root, "preço")
+    end
+
+    test "Latin-1 bytes are shown as Latin-1; edit refuses the file", %{root: root} do
+      create(root, "dados.csv", "nome;pre" <> <<0xE7>> <> "o\n")
+
+      assert {:ok, text} = Files.read(root, "dados.csv")
+      assert text =~ "[not UTF-8: shown as Latin-1; edit refuses this file, use write]"
+      assert text =~ "preço"
+
+      assert {:error, {:not_utf8, :latin1}} = Files.edit(root, "dados.csv", "nome", "x", [])
+      assert File.read!(Path.join(root, "dados.csv")) == "nome;pre" <> <<0xE7>> <> "o\n"
+    end
+
+    test "edit refuses a UTF-16 file", %{root: root} do
+      create(
+        root,
+        "u.txt",
+        <<0xFF, 0xFE>> <> :unicode.characters_to_binary("abc", :utf8, {:utf16, :little})
+      )
+
+      assert {:error, {:not_utf8, :utf16}} = Files.edit(root, "u.txt", "abc", "x", [])
+    end
+
+    test "a file with a null byte and no BOM is still binary", %{root: root} do
+      create(root, "img.png", <<0x89, "PNG", 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13>>)
+      assert {:error, {:binary_file, _}} = Files.read(root, "img.png")
+    end
+
+    test "the refusal has a sentence" do
+      assert Refusal.message({:not_utf8, :latin1}, nil) =~ "not UTF-8"
     end
   end
 end

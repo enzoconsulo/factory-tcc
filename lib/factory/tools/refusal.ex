@@ -40,6 +40,11 @@ defmodule Factory.Tools.Refusal do
 
   def message({:binary_file, size}, _root), do: "binary file, #{size} bytes; not shown"
 
+  def message({:not_utf8, encoding}, _root),
+    do:
+      "file is #{if encoding == :utf16, do: "UTF-16", else: "Latin-1"}, not UTF-8: edit would " <>
+        "change its encoding; rewrite it with write if that is intended"
+
   def message({:shell_metacharacters, arg}, _root),
     do:
       "this program runs through cmd on Windows: arguments cannot carry & | < > ^ % or quotes " <>
