@@ -661,6 +661,21 @@ defmodule Factory.Autopilot.ServerTest do
     end
   end
 
+  describe "a task whose agent died does not stay without a job (FAB-505.1)" do
+    # What `{:dead, _}` leaves behind: the task `in_progress` and no job for it.
+    test "build_round/2 puts the builder job of an orphaned in_progress task back", %{
+      project: project
+    } do
+      task = task!(project, %{status: :in_progress, code: "T-950"})
+      refute_enqueued(worker: Factory.Queue.Worker, args: %{task_id: task.id})
+
+      assert Server.build_round(project.id) == :no_work
+
+      assert_enqueued(worker: Factory.Queue.Worker, args: %{task_id: task.id, role: "builder"})
+      assert Repo.get!(Task, task.id).status == :in_progress
+    end
+  end
+
   describe "the state survives an application restart" do
     test "a new process with the same project_id and directory reloads what was persisted",
          %{project: project, directory: directory} do

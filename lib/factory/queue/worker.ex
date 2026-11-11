@@ -229,6 +229,40 @@ defmodule Factory.Queue.Worker do
     end
   end
 
+  @doc """
+  Restores the invariant "a task in a transient state (`in_progress`, `in_testing`,
+  `in_review`) always has a job for the role that serves it" (`Scheduler.role_by_status/0`).
+
+  Idempotent: jobs are unique per `{task_id, role}` among incomplete states, so inserting one
+  for every such task is safe; where a job already exists the insert is a conflict and nothing
+  happens. It makes no transition and spends no attempt. `project_id` is an id or `:all`;
+  `opts[:oban]` selects the Oban instance. Returns the tasks that GAINED a job.
+  """
+  @spec ensure_jobs(integer() | :all, keyword()) :: [Task.t()]
+  def ensure_jobs(project_id \\ :all, opts \\ []) do
+    oban = Keyword.get(opts, :oban, Oban)
+    roles = Scheduler.role_by_status()
+    statuses = [:in_progress, :in_testing, :in_review]
+
+    query =
+      case project_id do
+        :all ->
+          from(t in Task, where: t.status in ^statuses, order_by: t.id)
+
+        id ->
+          from(t in Task, where: t.status in ^statuses and t.project_id == ^id, order_by: t.id)
+      end
+
+    query
+    |> Repo.all()
+    |> Enum.filter(fn task ->
+      case Oban.insert(oban, new_job(task.id, Map.fetch!(roles, task.status))) do
+        {:ok, %Oban.Job{conflict?: false}} -> true
+        _already_there_or_failed -> false
+      end
+    end)
+  end
+
   defp translate({:ok, %{task: task}}), do: {:ok, task}
 
   defp translate({:error, step, %Ecto.Changeset{} = changeset, _done}),

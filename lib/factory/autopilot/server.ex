@@ -191,6 +191,7 @@ defmodule Factory.Autopilot.Server do
   def build_round(project_id, opts \\ []) do
     with :ok <- Factory.Conception.ensure_plannable(project_id),
          :ok <- sweep_worktrees(project_id, opts),
+         :ok <- restore_jobs(project_id),
          [_ | _] = steps <- next_dispatches(project_id, Keyword.get(opts, :limit)) do
       dispatch_all(steps, [])
     else
@@ -208,6 +209,22 @@ defmodule Factory.Autopilot.Server do
       end
 
     :ok
+  end
+
+  # A task whose agent died (Stop, a crash) is left `in_progress` with its job completed; only
+  # `ready` tasks are dispatched, so without this it would never run again. Never stops a round.
+  defp restore_jobs(project_id) do
+    ensured = Worker.ensure_jobs(project_id)
+
+    if ensured != [] do
+      Logger.info("autopilot: #{length(ensured)} task(s) of project #{project_id} got a job back")
+    end
+
+    :ok
+  rescue
+    exception ->
+      Logger.warning("autopilot: ensure_jobs failed: #{Exception.message(exception)}")
+      :ok
   end
 
   defp next_dispatches(project_id, limit) do
