@@ -71,6 +71,7 @@ defmodule Factory.Security.Audit do
           found: [finding()],
           survivors: [finding()],
           refuted: [{finding(), String.t()}],
+          note: String.t() | nil,
           path: Path.t()
         }
 
@@ -187,17 +188,28 @@ defmodule Factory.Security.Audit do
 
   @doc "The path of the report of a phase."
   @spec report_path(Project.t(), Phase.t()) :: Path.t()
-  def report_path(%Project{path: root}, %Phase{version: version}) do
+  def report_path(%Project{} = project, %Phase{} = phase), do: base_path(project, phase) <> ".md"
+
+  @doc """
+  Where the raw answer of a step (`"finder"` or `"refuter"`) is kept when it could not be read,
+  next to the report: `phase-<version>-raw-<step>.txt` (the pattern the conception uses).
+  """
+  @spec raw_path(Project.t(), Phase.t(), String.t()) :: Path.t()
+  def raw_path(%Project{} = project, %Phase{} = phase, step),
+    do: base_path(project, phase) <> "-raw-#{step}.txt"
+
+  defp base_path(%Project{path: root}, %Phase{version: version}) do
     slug = String.replace(version, ~r/[^A-Za-z0-9._-]+/, "-")
-    Path.join([root, "_management", "security", "phase-#{slug}.md"])
+    Path.join([root, "_management", "security", "phase-#{slug}"])
   end
 
   @doc """
   Audits one phase: the finder, then the refuter, then the report.
 
   Returns `{:ok, result}`, `{:error, :already_audited}` when the phase has a report, or
-  `{:error, {:provider, reason}}` / `{:error, {:unreadable, step}}`. When the finder finds
-  nothing the refuter is not called. Options: `:needle` (the `Factory.Provider.Fake` needle,
+  `{:error, {:provider, reason}}` / `{:error, {:unreadable, :finder}}`. An unreadable refuter
+  answer is not an error: every finding survives and the report says so. The raw answer of an
+  unreadable step is kept (`raw_path/3`). When the finder finds nothing the refuter is not called. Options: `:needle` (the `Factory.Provider.Fake` needle,
   required in tests), `:model`, `:max_turns`.
   """
   @spec run(Project.t(), Phase.t(), keyword()) :: {:ok, result()} | {:error, term()}
@@ -210,8 +222,8 @@ defmodule Factory.Security.Audit do
       scope = scope(phase)
 
       with {:ok, found} <- find(project, phase, scope, opts),
-           {:ok, verdicts} <- refute(project, found, opts) do
-        result = judge(phase, found, verdicts, path)
+           {:ok, verdicts, note} <- refute(project, phase, found, opts) do
+        result = judge(phase, found, verdicts, path, note)
         write_report(result, scope)
         {:ok, result}
       end
@@ -236,18 +248,41 @@ defmodule Factory.Security.Audit do
     No findings is a valid answer: {"findings": []}.
     """
 
-    with {:ok, response} <- chat(project, message, opts),
-         {:ok, %{"findings" => list}} when is_list(list) <- decode(response, "findings") do
-      {:ok, list |> Enum.map(&normalize/1) |> Enum.reject(&is_nil/1)}
-    else
-      {:error, {:provider, _reason}} = error -> error
-      _other -> {:error, {:unreadable, :finder}}
+    with {:ok, response} <- chat(project, message, opts) do
+      case decode(response, "findings") do
+        {:ok, %{"findings" => list}} when is_list(list) ->
+          {:ok, list |> Enum.map(&normalize/1) |> Enum.reject(&is_nil/1)}
+
+        _other ->
+          _ = keep_raw(project, phase, :finder, response)
+          {:error, {:unreadable, :finder}}
+      end
     end
   end
 
-  defp refute(_project, [], _opts), do: {:ok, %{}}
+  # Keeps what the model said, so the next occurrence can be diagnosed (`raw_path/3`).
+  defp keep_raw(project, phase, step, response) do
+    path = raw_path(project, phase, Atom.to_string(step))
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, answer_text(response))
+    path
+  end
 
-  defp refute(project, found, opts) do
+  defp answer_text(%{blocks: blocks}) do
+    blocks
+    |> Enum.filter(&(&1[:type] == :text))
+    |> Enum.map_join(
+      "
+",
+      & &1[:text]
+    )
+  end
+
+  defp answer_text(_other), do: ""
+
+  defp refute(_project, _phase, [], _opts), do: {:ok, %{}, nil}
+
+  defp refute(project, phase, found, opts) do
     message = """
     Another auditor reported the findings below. Your job is to KNOCK EACH ONE DOWN: open the
     code, follow the path from the claimed entry point, and look for the check, the type, the
@@ -261,17 +296,29 @@ defmodule Factory.Security.Audit do
     {"verdicts": [{"id": "F1", "refuted": true, "reason": "..."}]}
     """
 
-    with {:ok, response} <- chat(project, message, opts),
-         {:ok, %{"verdicts" => list}} when is_list(list) <- decode(response, "verdicts") do
-      {:ok, for(%{"id" => id} = verdict <- list, into: %{}, do: {to_string(id), verdict})}
-    else
-      {:error, {:provider, _reason}} = error -> error
-      _other -> {:error, {:unreadable, :refuter}}
+    with {:ok, response} <- chat(project, message, opts) do
+      case decode(response, "verdicts") do
+        {:ok, %{"verdicts" => list}} when is_list(list) ->
+          {:ok, for(%{"id" => id} = verdict <- list, into: %{}, do: {to_string(id), verdict}),
+           nil}
+
+        _other ->
+          {:ok, %{}, refuter_unreadable(project, phase, response)}
+      end
     end
   end
 
+  # The finder's work is paid for: a finding with no verdict survives (see `judge/5`), so the
+  # audit finishes with all of them listed instead of failing and re-running the finder.
+  defp refuter_unreadable(project, phase, response) do
+    path = keep_raw(project, phase, :refuter, response)
+
+    "The refuter answer was unreadable, so no finding was knocked down and all of them are " <>
+      "listed as surviving. Raw answer: `#{Path.basename(path)}`."
+  end
+
   # A finding with no verdict was not knocked down, so it survives.
-  defp judge(phase, found, verdicts, path) do
+  defp judge(phase, found, verdicts, path, note) do
     {refuted, survivors} =
       Enum.split_with(found, fn finding ->
         match?(%{"refuted" => true}, Map.get(verdicts, finding.id))
@@ -282,6 +329,7 @@ defmodule Factory.Security.Audit do
       found: found,
       survivors: survivors,
       refuted: Enum.map(refuted, &{&1, reason(Map.fetch!(verdicts, &1.id))}),
+      note: note,
       path: path
     }
   end
@@ -421,7 +469,7 @@ defmodule Factory.Security.Audit do
     - Found by the finder: #{length(result.found)}
     - Refuted by the second pass: #{length(result.refuted)}
     - Surviving findings: #{length(result.survivors)}
-
+    #{render_note(result.note)}
     ## Surviving findings
 
     #{render_survivors(result.survivors)}
@@ -431,6 +479,10 @@ defmodule Factory.Security.Audit do
     #{render_refuted(result.refuted)}
     """
   end
+
+  defp render_note(nil), do: ""
+  defp render_note(note), do: "- Note: #{note}
+"
 
   defp render_survivors([]), do: "None."
 

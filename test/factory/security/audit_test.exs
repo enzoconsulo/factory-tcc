@@ -162,11 +162,41 @@ defmodule Factory.Security.AuditTest do
       end
     end
 
-    test "unreadable finder output is an error, not an empty report", ctx do
+    test "unreadable finder output is an error, not an empty report; the raw answer is kept",
+         ctx do
       {:ok, needle} = Fake.start(script: [Fake.response(blocks: [%{type: :text, text: "ok"}])])
 
       assert {:error, {:unreadable, :finder}} = Audit.run(ctx.project, ctx.phase, needle: needle)
       refute File.exists?(Audit.report_path(ctx.project, ctx.phase))
+      assert File.read!(Audit.raw_path(ctx.project, ctx.phase, "finder")) == "ok"
+    end
+
+    test "an unreadable refuter answer does not re-run the finder: every finding survives, with a note",
+         ctx do
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(
+              blocks: [
+                json(%{"findings" => [finding("F1", "lib/a.ex"), finding("F2", "lib/b.ex")]})
+              ]
+            ),
+            Fake.response(blocks: [%{type: :text, text: "I could not decide, sorry."}])
+          ]
+        )
+
+      assert {:ok, result} = Audit.run(ctx.project, ctx.phase, needle: needle)
+      assert [%{id: "F1"}, %{id: "F2"}] = result.survivors
+      assert result.refuted == []
+      assert length(Fake.seen(needle)) == 2
+
+      raw = Audit.raw_path(ctx.project, ctx.phase, "refuter")
+      assert File.read!(raw) == "I could not decide, sorry."
+
+      report = File.read!(Audit.report_path(ctx.project, ctx.phase))
+      assert report =~ "Surviving findings: 2"
+      assert report =~ "refuter answer was unreadable"
+      assert report =~ Path.basename(raw)
     end
   end
 
