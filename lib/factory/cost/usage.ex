@@ -8,6 +8,8 @@ defmodule Factory.Cost.Usage do
   them and sums. Prices are computed here (via `Factory.Cost.Pricing`) and nowhere else.
   """
 
+  require Logger
+
   alias Factory.Cost.Pricing
   alias Factory.Provider.Usage, as: Reported
 
@@ -15,23 +17,48 @@ defmodule Factory.Cost.Usage do
   Converts the usage reported for one turn into the attributes of a `usages` row.
   `turn` and `dispatch_id` come from the system, never from the agent.
   """
-  @spec to_record(String.t(), Reported.t(), keyword()) ::
-          {:ok, map()} | {:error, :unpriced_model}
+  @spec to_record(String.t(), Reported.t(), keyword()) :: {:ok, map()}
   def to_record(model, %Reported{} = reported, opts) do
-    with {:ok, breakdown} <- Pricing.estimate(model, reported) do
-      {:ok,
-       %{
-         dispatch_id: Keyword.fetch!(opts, :dispatch_id),
-         turn: Keyword.fetch!(opts, :turn),
-         input_tokens: reported.input_tokens,
-         cache_write_tokens: reported.cache_write_tokens,
-         cache_read_tokens: reported.cache_read_tokens,
-         output_tokens: reported.output_tokens,
-         cost_usd: Decimal.from_float(breakdown.total_usd),
-         quota_units: Decimal.from_float(breakdown.quota_units),
-         duration_ms: reported.duration_ms
-       }}
+    {cost, quota, known?} =
+      case Pricing.estimate(model, reported) do
+        {:ok, breakdown} ->
+          {breakdown.total_usd, breakdown.quota_units, true}
+
+        # The tokens were paid for whatever the price table knows: the row is written with
+        # the cost marked unknown (never dropped, never passed off as a real zero).
+        {:error, :unpriced_model} ->
+          warn_unpriced_once(model)
+          {0.0, Pricing.quota_units(model, reported), false}
+      end
+
+    {:ok,
+     %{
+       dispatch_id: Keyword.fetch!(opts, :dispatch_id),
+       turn: Keyword.fetch!(opts, :turn),
+       input_tokens: reported.input_tokens,
+       cache_write_tokens: reported.cache_write_tokens,
+       cache_read_tokens: reported.cache_read_tokens,
+       output_tokens: reported.output_tokens,
+       cost_usd: Decimal.from_float(cost),
+       cost_known: known?,
+       quota_units: Decimal.from_float(quota),
+       duration_ms: reported.duration_ms
+     }}
+  end
+
+  defp warn_unpriced_once(model) do
+    key = {__MODULE__, :unpriced_warned, model}
+
+    if :persistent_term.get(key, false) == false do
+      :persistent_term.put(key, true)
+
+      Logger.warning(
+        "cost: model #{inspect(model)} has no price; its usage rows are recorded with the " <>
+          "cost marked unknown (cost_known: false)"
+      )
     end
+
+    :ok
   end
 
   @doc "Sums the tokens of a set of turns, independently of prices."

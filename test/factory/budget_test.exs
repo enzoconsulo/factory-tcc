@@ -63,6 +63,19 @@ defmodule Factory.BudgetTest do
     end
   end
 
+  describe "a zero estimate does not free the batch" do
+    test "fit_batch with a zero estimate uses the default, so the cap still limits" do
+      assert Budget.fit_batch(0.0, 1.0, 0.0, 0) == 2
+      assert Budget.fit_batch(0.0, 1.0, 0.0, 1) == 1
+      assert Budget.fit_batch(0.5, 1.0, 0.0, 0) == 1
+      assert Budget.fit_batch(1.0, 1.0, 0.0, 0) == 0
+    end
+
+    test "costs that all read zero estimate the default" do
+      assert Budget.estimate_next_task([0.0, 0.0]) == 0.36
+    end
+  end
+
   describe "without own measurements, the estimate falls back to the declared default" do
     test "an empty list returns the default" do
       assert Budget.estimate_next_task([]) == 0.36

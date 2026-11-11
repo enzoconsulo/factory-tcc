@@ -2739,12 +2739,11 @@ defmodule Factory.Queue.Worker do
   defp usages_to_record(summary, model) do
     summary.usages
     |> Enum.with_index(1)
-    |> Enum.flat_map(fn {reported, turn} ->
-      # `dispatch_id: 0` is a placeholder; `Transition` replaces it with the real id.
-      case CostUsage.to_record(model, reported, dispatch_id: 0, turn: turn) do
-        {:ok, record} -> [record]
-        {:error, _reason} -> []
-      end
+    |> Enum.map(fn {reported, turn} ->
+      # `dispatch_id: 0` is a placeholder; `Transition` replaces it with the real id. An
+      # unpriced model still yields its row (tokens kept, `cost_known: false`).
+      {:ok, record} = CostUsage.to_record(model, reported, dispatch_id: 0, turn: turn)
+      record
     end)
   end
 end

@@ -1726,11 +1726,9 @@ defmodule Factory.Planner do
     usages =
       responses
       |> Enum.with_index(1)
-      |> Enum.flat_map(fn {response, turn} ->
-        case CostUsage.to_record(model, response.usage, dispatch_id: 0, turn: turn) do
-          {:ok, record} -> [record]
-          {:error, _reason} -> []
-        end
+      |> Enum.map(fn {response, turn} ->
+        {:ok, record} = CostUsage.to_record(model, response.usage, dispatch_id: 0, turn: turn)
+        record
       end)
 
     [

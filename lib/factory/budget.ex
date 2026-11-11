@@ -27,9 +27,6 @@ defmodule Factory.Budget do
 
   @default_task_fraction 0.3
 
-  # `fit_batch/4` with a zero estimate: nothing to divide by, so no budget limit.
-  @unbounded_batch 1_000_000
-
   # A task that already cost this many times the mean task is not worth another dispatch.
   @task_mean_multiple 10
 
@@ -67,8 +64,11 @@ defmodule Factory.Budget do
   def estimate_next_task([]), do: @default_estimate
 
   def estimate_next_task(completed_task_costs) do
-    sum = Enum.sum(completed_task_costs)
-    sum / length(completed_task_costs)
+    case Enum.sum(completed_task_costs) / length(completed_task_costs) do
+      mean when mean > 0 -> mean
+      # Costs that all read zero measured nothing: the default stands in, never a free task.
+      _zero -> @default_estimate
+    end
   end
 
   @doc """
@@ -123,8 +123,8 @@ defmodule Factory.Budget do
   @doc """
   How many NEW tasks fit under the cap when `in_flight` tasks are already running, each of them
   reserving one `estimate`: `max(floor((cap - spent - in_flight * estimate) / estimate), 0)`.
-  An estimate that is not positive reserves nothing and never limits (a very large number
-  while there is still room, 0 once the cap is reached).
+  An estimate that is not positive (a history of unpriced or free turns) is replaced by the
+  declared default, so a zero never frees the whole batch.
 
   ## Examples
 
@@ -139,15 +139,17 @@ defmodule Factory.Budget do
 
       iex> Factory.Budget.fit_batch(2.0, 1.0, 0.36, 0)
       0
+
+      iex> Factory.Budget.fit_batch(0.0, 1.0, 0.0, 0)
+      2
   """
   @spec fit_batch(number(), number(), number(), non_neg_integer()) :: non_neg_integer()
   def fit_batch(spent, cap, estimate, in_flight) when estimate > 0 do
     max(floor((cap - spent - in_flight * estimate) / estimate), 0)
   end
 
-  def fit_batch(spent, cap, _estimate, _in_flight) do
-    if spent < cap, do: @unbounded_batch, else: 0
-  end
+  def fit_batch(spent, cap, _estimate, in_flight),
+    do: fit_batch(spent, cap, @default_estimate, in_flight)
 
   @doc """
   The cap for REDISPATCHING a task: the smaller of the fraction of the round cap and
