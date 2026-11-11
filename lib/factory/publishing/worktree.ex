@@ -322,7 +322,7 @@ defmodule Factory.Publishing.Worktree do
         drop_kept(tree, code)
 
       {:error, {:git_failed, _}} ->
-        if unmerged(tree) != [], do: git(tree, ["reset", "--hard", "HEAD"])
+        _ = if unmerged(tree) != [], do: git(tree, ["reset", "--hard", "HEAD"])
         lose_kept(tree, code, hash)
 
       error ->
@@ -450,7 +450,7 @@ defmodule Factory.Publishing.Worktree do
     else
       # Back to the old head, and the modification reapplied from the hash.
       _ = git(tree, ["reset", "--hard", before])
-      with {:ok, _} <- git(tree, ["stash", "apply", hash]), do: drop_kept(tree, code)
+      _ = reapply_or_warn(tree, code, hash)
       {:error, {:conflict, files}}
     end
   end
@@ -466,8 +466,24 @@ defmodule Factory.Publishing.Worktree do
 
   defp restore_after_failure(tree, code, hash, error) do
     # The rebase ended (aborted or failed): put the modification back; the hash survives.
-    with {:ok, _} <- git(tree, ["stash", "apply", hash]), do: drop_kept(tree, code)
+    _ = reapply_or_warn(tree, code, hash)
     error
+  end
+
+  # Puts the kept modification back; when that fails the hash is the only way to it, so say so.
+  defp reapply_or_warn(tree, code, hash) do
+    case git(tree, ["stash", "apply", hash]) do
+      {:ok, _} ->
+        drop_kept(tree, code)
+
+      failure ->
+        Logger.warning(
+          "worktree: #{code}: the kept modification did not reapply; it survives as #{hash}: " <>
+            inspect(failure)
+        )
+
+        failure
+    end
   end
 
   # The main has commits the task branch does not contain.

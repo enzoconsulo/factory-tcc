@@ -201,10 +201,11 @@ defmodule Factory.Autopilot.Server do
   # Before a batch is built, the worktrees of tasks that stopped are gone (a no-op in `:shared`).
   # `opts[:sweep]` carries the `Workspace.sweep/2` options. Never stops the round.
   defp sweep_worktrees(project_id, opts) do
-    case Repo.get(Project, project_id) do
-      nil -> :ok
-      project -> Workspace.sweep(project, Keyword.get(opts, :sweep, []))
-    end
+    _ =
+      case Repo.get(Project, project_id) do
+        nil -> :ok
+        project -> Workspace.sweep(project, Keyword.get(opts, :sweep, []))
+      end
 
     :ok
   end
