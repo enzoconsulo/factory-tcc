@@ -181,7 +181,6 @@ defmodule Factory.Agents.Tools do
   defp split(nil), do: []
   defp split(text) when is_binary(text), do: OptionParser.split(text)
   defp split(list) when is_list(list), do: Enum.map(list, &to_string/1)
-  defp split(_other), do: []
 
   defp execute(root, program, argv),
     do: root |> Command.run(program, argv) |> for_model()
