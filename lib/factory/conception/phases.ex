@@ -519,47 +519,49 @@ defmodule Factory.Conception.Phases do
           )
         )
 
-      code = next_code(project)
-      criterion = entry["milestone"]["criterion"]
-
-      Repo.transaction(fn ->
-        task =
-          %Task{}
-          |> Task.changeset(%{
-            project_id: project.id,
-            code: code,
-            title: "#{entry["id"]} fix: #{criterion}",
-            goal: "Make the milestone of phase #{entry["id"]} pass: #{criterion}.",
-            context: corrective_context(entry, record),
-            status: :ready,
-            priority: :high
-          })
-          |> Repo.insert!()
-
-        for path <- areas,
-            do: Repo.insert!(Area.changeset(%Area{}, %{task_id: task.id, path: path}))
-
-        Repo.insert!(
-          Criterion.changeset(%Criterion{}, %{
-            task_id: task.id,
-            text: criterion,
-            command: record["command"],
-            level: :executed
-          })
-        )
-
-        Repo.insert!(
-          Milestone.changeset(%Milestone{}, %{
-            phase_id: phase.id,
-            title: "fix: #{criterion}",
-            task_code: code,
-            position: length(cited) + 1
-          })
-        )
-
-        task
-      end)
+      Repo.transaction(fn -> insert_corrective(project, phase, entry, record, cited, areas) end)
     end
+  end
+
+  defp insert_corrective(project, phase, entry, record, cited, areas) do
+    code = next_code(project)
+    criterion = entry["milestone"]["criterion"]
+
+    task =
+      %Task{}
+      |> Task.changeset(%{
+        project_id: project.id,
+        code: code,
+        title: "#{entry["id"]} fix: #{criterion}",
+        goal: "Make the milestone of phase #{entry["id"]} pass: #{criterion}.",
+        context: corrective_context(entry, record),
+        status: :ready,
+        priority: :high
+      })
+      |> Repo.insert!()
+
+    for path <- areas,
+        do: Repo.insert!(Area.changeset(%Area{}, %{task_id: task.id, path: path}))
+
+    Repo.insert!(
+      Criterion.changeset(%Criterion{}, %{
+        task_id: task.id,
+        text: criterion,
+        command: record["command"],
+        level: :executed
+      })
+    )
+
+    Repo.insert!(
+      Milestone.changeset(%Milestone{}, %{
+        phase_id: phase.id,
+        title: "fix: #{criterion}",
+        task_code: code,
+        position: length(cited) + 1
+      })
+    )
+
+    task
   end
 
   defp corrective_context(entry, record) do

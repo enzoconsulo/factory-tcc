@@ -84,8 +84,8 @@ defmodule Factory.Provider.Fake do
   end
 
   # With a `:responder` (a one-argument function, called in the caller's process, outside the
-  # agent) the request is answered by it instead of by the script (it may return `:script` to defer to it): tests that need calls in
-  # flight at the same time.
+  # agent) the request is answered by it instead of by the script (it may return `:script` to
+  # defer to it): tests that need calls in flight at the same time.
   defp record(needle, request, opts) do
     Agent.get_and_update(needle, fn state ->
       {state.responder,

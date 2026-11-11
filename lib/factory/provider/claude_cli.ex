@@ -803,17 +803,15 @@ defmodule Factory.Provider.ClaudeCLI do
     name = Base.encode16(:crypto.hash(:sha256, text), case: :lower) <> ".md"
     path = Path.join(dir, name)
 
-    cond do
-      File.exists?(path) ->
-        File.touch(path)
+    if File.exists?(path) do
+      _ = File.touch(path)
+      {:ok, path}
+    else
+      with :ok <- File.mkdir_p(dir),
+           :ok <- publish(dir, path, text) do
+        sweep_system_files()
         {:ok, path}
-
-      true ->
-        with :ok <- File.mkdir_p(dir),
-             :ok <- publish(dir, path, text) do
-          sweep_system_files()
-          {:ok, path}
-        end
+      end
     end
   end
 
@@ -823,15 +821,15 @@ defmodule Factory.Provider.ClaudeCLI do
     tmp = Path.join(dir, ".#{System.pid()}-#{System.unique_integer([:positive])}.tmp")
 
     with :ok <- File.write(tmp, text) do
-      case File.rename(tmp, path) do
-        :ok ->
-          :ok
-
-        {:error, _reason} ->
-          File.rm(tmp)
-          if File.exists?(path), do: :ok, else: {:error, :enoent}
-      end
+      settle_published(File.rename(tmp, path), tmp, path)
     end
+  end
+
+  defp settle_published(:ok, _tmp, _path), do: :ok
+
+  defp settle_published({:error, _reason}, tmp, path) do
+    _ = File.rm(tmp)
+    if File.exists?(path), do: :ok, else: {:error, :enoent}
   end
 
   @default_sweep_age :timer.hours(24) |> div(1000)

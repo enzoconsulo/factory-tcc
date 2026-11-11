@@ -9,6 +9,7 @@ defmodule Factory.Security.AuditTest do
   use Factory.DataCase, async: false
   use Oban.Testing, repo: Factory.Repo
 
+  alias Factory.Autopilot.History
   alias Factory.Projects.Milestone
   alias Factory.Projects.Phase
   alias Factory.Projects.Project
@@ -115,11 +116,11 @@ defmodule Factory.Security.AuditTest do
 
     test "the audit's own spend counts in the project's planning spend", ctx do
       {:ok, needle} = Fake.start(script: [Fake.response(blocks: [json(%{"findings" => []})])])
-      before = Factory.Autopilot.History.planning_spent(ctx.project.id)
+      before = History.planning_spent(ctx.project.id)
 
       assert {:ok, _result} = Audit.run(ctx.project, ctx.phase, needle: needle)
 
-      assert Factory.Autopilot.History.planning_spent(ctx.project.id) > before
+      assert History.planning_spent(ctx.project.id) > before
     end
 
     test "a finding without an entry point is dropped before the refuter", ctx do

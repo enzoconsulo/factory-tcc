@@ -19,6 +19,7 @@ defmodule Factory.Conception.PhasesTest do
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
   alias Factory.Publishing.Git
+  alias Factory.Security.Audit
   alias Factory.Tasks.Task
 
   setup do
@@ -713,7 +714,7 @@ exit 1
       assert fix.context =~ "mix test test/x_test.exs"
       assert fix.areas != []
       assert [%{command: "mix test test/x_test.exs"}] = fix.criteria
-      assert Factory.Security.Audit.closed_phases(fix) == []
+      assert Audit.closed_phases(fix) == []
 
       {1, _} = Repo.update_all(from(t in Task, where: t.id == ^fix.id), set: [status: :done])
       done = Repo.get!(Task, fix.id)
