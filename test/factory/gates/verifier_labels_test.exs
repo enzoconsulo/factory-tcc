@@ -48,7 +48,11 @@ defmodule Factory.Gates.VerifierLabelsTest do
   test "two criteria and two paraphrased labels match by order" do
     results = [no_command("first criterion text"), no_command("second criterion text")]
 
-    verdict = judge(results, [level("1st thing, rephrased"), level("2nd thing, rephrased")])
+    verdict =
+      judge(results, [
+        level("1st thing, rephrased: criterion"),
+        level("2nd thing, rephrased: text")
+      ])
 
     assert verdict.approved
   end
@@ -57,7 +61,7 @@ defmodule Factory.Gates.VerifierLabelsTest do
     results = [no_command("first criterion text"), no_command("second criterion text")]
 
     verdict =
-      judge(results, [level("paraphrase a"), level("paraphrase b", "inspected", false)])
+      judge(results, [level("paraphrase first"), level("paraphrase second", "inspected", false)])
 
     assert verdict.reason == :criterion_failed
   end
@@ -84,6 +88,36 @@ defmodule Factory.Gates.VerifierLabelsTest do
     verdict = judge(results, [level("first criterion text"), level("x"), level("y")])
 
     assert verdict.reason == :missing_label
+  end
+
+  test "a stray rubric item never lends its verdict to the criterion nobody checked" do
+    results = [
+      no_command("the slide 3 shows the revenue chart"),
+      no_command("every slide has presenter notes")
+    ]
+
+    verdict =
+      judge(results, [
+        level("the slide 3 shows the revenue chart"),
+        level("Rubric item 2: font size at least 24 pt")
+      ])
+
+    assert verdict.reason == :missing_label
+  end
+
+  test "a paraphrase that shares a word with its criterion still pairs by order" do
+    results = [
+      no_command("Slide 3 shows the revenue chart"),
+      no_command("Every slide has presenter notes")
+    ]
+
+    verdict =
+      judge(results, [
+        level("revenue chart on slide three"),
+        level("presenter notes exist on all slides")
+      ])
+
+    assert verdict.approved
   end
 
   test "the software track reads the agent's failed label with the same tolerance" do

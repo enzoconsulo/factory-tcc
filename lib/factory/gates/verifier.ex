@@ -290,8 +290,10 @@ defmodule Factory.Gates.Verifier do
   # 1. exact text;
   # 2. normalized text (lowercase, collapsed spaces, no quotes, no final punctuation);
   # 3. by order, ONLY when the items nobody claimed are exactly as many as the criteria still
-  #    unlabelled — then the pairing is unambiguous. Otherwise the criterion stays without a
-  #    label (`:missing_label`): a guess here could approve a criterion nobody checked.
+  #    unlabelled — then the pairing is unambiguous — and each pair shares at least one word of
+  #    four letters or more (a stray item with no kinship never lends its verdict). Otherwise
+  #    the criterion stays without a label (`:missing_label`): a guess here could approve a
+  #    criterion nobody checked.
   defp labels_from_agent(reports, results) do
     items = Enum.flat_map(reports, &Map.get(&1, :levels, []))
     texts = results |> Enum.reject(& &1.command) |> Enum.map(& &1.text) |> Enum.uniq()
@@ -325,10 +327,25 @@ defmodule Factory.Gates.Verifier do
       end)
 
     if unlabelled != [] and length(unowned) == length(unlabelled) do
-      unlabelled |> Enum.zip(unowned) |> Enum.into(found)
+      unlabelled
+      |> Enum.zip(unowned)
+      |> Enum.filter(fn {text, item} -> kin?(text, Map.get(item, "criterion")) end)
+      |> Enum.into(found)
     else
       found
     end
+  end
+
+  # Do the two texts share a normalized word of four letters or more? Numbers never count.
+  defp kin?(text, criterion) do
+    not MapSet.disjoint?(words(text), words(criterion))
+  end
+
+  defp words(text) do
+    ~r/\p{L}{4,}/u
+    |> Regex.scan(normalize(text) || "")
+    |> List.flatten()
+    |> MapSet.new()
   end
 
   @quotes ~r/["'\x{2018}\x{2019}\x{201C}\x{201D}]/u
