@@ -72,13 +72,21 @@ defmodule Factory.Provider do
   @doc "Chats with the configured provider."
   @spec chat(Request.t(), keyword()) :: {:ok, Response.t()} | {:error, term()}
   def chat(request, opts \\ []) do
-    case configured().chat(request, opts) do
-      # One place for every caller that matches the bare wall (conception, planner, audit, the
+    case chat_paid(request, opts) do
+      # One place for every caller that matches the bare wall (conception, planner, the
       # canary): they have no usage row to write, and the wall is all they act on.
       {:error, {:with_usage, {:quota, _reopens_at} = wall, _usage}} -> {:error, wall}
       other -> other
     end
   end
+
+  @doc """
+  Like `chat/2`, but the quota wall keeps the usage its session measured
+  (`{:error, {:with_usage, {:quota, reopens_at}, usage}}`), for the caller that records spend
+  (the security audit). Callers that only act on the wall use `chat/2`.
+  """
+  @spec chat_paid(Request.t(), keyword()) :: {:ok, Response.t()} | {:error, term()}
+  def chat_paid(request, opts \\ []), do: configured().chat(request, opts)
 
   defmodule Block do
     @moduledoc """
@@ -104,7 +112,8 @@ defmodule Factory.Provider do
             cache_read_tokens: non_neg_integer(),
             output_tokens: non_neg_integer(),
             duration_ms: non_neg_integer() | nil,
-            cache_ttl: :no_cache | :five_minutes | :one_hour
+            cache_ttl: :no_cache | :five_minutes | :one_hour,
+            reported_cost_usd: float() | nil
           }
 
     defstruct input_tokens: 0,
@@ -112,7 +121,8 @@ defmodule Factory.Provider do
               cache_read_tokens: 0,
               output_tokens: 0,
               duration_ms: nil,
-              cache_ttl: :no_cache
+              cache_ttl: :no_cache,
+              reported_cost_usd: nil
   end
 
   defmodule Request do

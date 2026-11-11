@@ -1175,9 +1175,15 @@ defmodule Factory.Provider.ClaudeCLI do
       output_tokens: tokens.output,
       duration_ms: number(result["duration_ms"]),
       cache_ttl:
-        cache_ttl(raw["cache_creation"], tokens.write, raw["cache_creation_input_tokens"])
+        cache_ttl(raw["cache_creation"], tokens.write, raw["cache_creation_input_tokens"]),
+      reported_cost_usd: reported_cost(result["total_cost_usd"])
     }
   end
+
+  # The dollar figure the CLI itself reports for the whole session (auxiliary calls included):
+  # when the `result` carries it, it is the cost; the price table is for streams without one.
+  defp reported_cost(value) when is_number(value) and value >= 0, do: value / 1
+  defp reported_cost(_other), do: nil
 
   # Sums every model in `modelUsage`; auxiliary calls are priced at the dispatch model's
   # price, which errs on the safe (higher) side.

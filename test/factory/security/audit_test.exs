@@ -113,6 +113,15 @@ defmodule Factory.Security.AuditTest do
       assert hd(refuter.messages).content =~ "KNOCK EACH ONE DOWN"
     end
 
+    test "the audit's own spend counts in the project's planning spend", ctx do
+      {:ok, needle} = Fake.start(script: [Fake.response(blocks: [json(%{"findings" => []})])])
+      before = Factory.Autopilot.History.planning_spent(ctx.project.id)
+
+      assert {:ok, _result} = Audit.run(ctx.project, ctx.phase, needle: needle)
+
+      assert Factory.Autopilot.History.planning_spent(ctx.project.id) > before
+    end
+
     test "a finding without an entry point is dropped before the refuter", ctx do
       bad = finding("F1", "lib/a.ex") |> Map.put("entry_point", "")
 

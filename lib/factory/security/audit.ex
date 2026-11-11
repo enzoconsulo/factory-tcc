@@ -32,14 +32,18 @@ defmodule Factory.Security.Audit do
   that is consultable.
 
   The spend of the two provider calls is not attached to any task (an audit belongs to a
-  phase), so it does not enter the `usages` table.
+  phase), so it does not enter the `usages` table: each call is kept as a
+  `Factory.Projects.PlanningRun` row (the project-level spend that has no task to sit on), which
+  `Factory.Autopilot.History.planning_spent/1` adds to the autopilot's ceiling.
   """
 
   import Ecto.Query, only: [from: 2]
 
   alias Factory.Catalog
+  alias Factory.Cost.Usage, as: CostUsage
   alias Factory.Projects.Milestone
   alias Factory.Projects.Phase
+  alias Factory.Projects.PlanningRun
   alias Factory.Projects.Project
   alias Factory.Provider
   alias Factory.Provider.Block
@@ -248,7 +252,7 @@ defmodule Factory.Security.Audit do
     No findings is a valid answer: {"findings": []}.
     """
 
-    with {:ok, response} <- chat(project, message, opts) do
+    with {:ok, response} <- chat(project, phase, "finder", message, opts) do
       case decode(response, "findings") do
         {:ok, %{"findings" => list}} when is_list(list) ->
           {:ok, list |> Enum.map(&normalize/1) |> Enum.reject(&is_nil/1)}
@@ -296,7 +300,7 @@ defmodule Factory.Security.Audit do
     {"verdicts": [{"id": "F1", "refuted": true, "reason": "..."}]}
     """
 
-    with {:ok, response} <- chat(project, message, opts) do
+    with {:ok, response} <- chat(project, phase, "refuter", message, opts) do
       case decode(response, "verdicts") do
         {:ok, %{"verdicts" => list}} when is_list(list) ->
           {:ok, verdicts_by_id(list), nil}
@@ -339,7 +343,7 @@ defmodule Factory.Security.Audit do
   defp reason(%{"reason" => reason}) when is_binary(reason), do: reason
   defp reason(_verdict), do: "no reason given"
 
-  defp chat(project, message, opts) do
+  defp chat(project, phase, step, message, opts) do
     request = %Request{
       model: Keyword.get(opts, :model, @model),
       role: @role,
@@ -352,10 +356,38 @@ defmodule Factory.Security.Audit do
     provider_opts =
       opts |> Keyword.take([:needle, :root]) |> Keyword.put_new(:root, project.path)
 
-    case Provider.chat(request, provider_opts) do
-      {:ok, response} -> {:ok, response}
-      {:error, reason} -> {:error, {:provider, reason}}
+    case Provider.chat_paid(request, provider_opts) do
+      {:ok, response} ->
+        record_spend(project, phase, step, request.model, response)
+        {:ok, response}
+
+      # A session that hit the quota wall (or was cut) was paid for all the same.
+      {:error, {:with_usage, reason, usage}} ->
+        record_spend(project, phase, step, request.model, %{usage: usage})
+        {:error, {:provider, reason}}
+
+      {:error, reason} ->
+        {:error, {:provider, reason}}
     end
+  end
+
+  # The audit belongs to a phase, not to a task, so its paid call is a project-level row that
+  # the autopilot's ceiling already reads (`Autopilot.History.planning_spent/1`).
+  defp record_spend(project, phase, step, model, response) do
+    {:ok, record} = CostUsage.to_record(model, response.usage, dispatch_id: 0, turn: 1)
+
+    _ =
+      %PlanningRun{}
+      |> PlanningRun.changeset(%{
+        project_id: project.id,
+        reason: "security audit, phase #{phase.version}, #{step}",
+        model: model,
+        responses: 1,
+        cost_usd: record.cost_usd
+      })
+      |> Repo.insert()
+
+    :ok
   end
 
   defp tools do
