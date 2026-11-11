@@ -865,9 +865,13 @@ defmodule Factory.Queue.Worker do
       {:stop, reason} ->
         # Spend is a sign of SIZE like exhausted cycles: same decision (`exhausted/3`), so a
         # task never replanned is split instead of left to a human.
+        # The motive quotes the pilot's cap, so it is written BEFORE the transition: the event
+        # of `blocked` can make the pilot decide (and stop) before this process reads it.
+        motive = budget_motive(task)
+
         _ =
           with {:ok, blocked} <- Transition.apply(task, :blocked) do
-            exhausted(blocked, budget_motive(task))
+            exhausted(blocked, motive)
           end
 
         # The stop event is emitted once, by `execute/3`, for every `{:stop, _}` of the plan.
