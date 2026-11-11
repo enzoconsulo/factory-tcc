@@ -207,7 +207,11 @@ defmodule Factory.Criteria do
 
     # `activate: true`: the project's own tools (.venv, node_modules/.bin) come first in the
     # child's PATH; an already qualified command (`uv run ...`) is unaffected.
-    case Command.run(root, program, args, timeout: timeout, activate: true) do
+    case Command.run(root, program, args,
+           timeout: timeout,
+           activate: true,
+           max_output: Keyword.get(opts, :max_output, Command.default_max_output())
+         ) do
       {:ok, %{code: 0, reason: :normal} = output} ->
         {result(criterion, :passed, output), 0}
 
@@ -234,6 +238,7 @@ defmodule Factory.Criteria do
         output: output.stdout <> "\n" <> output.stderr,
         code: output.code,
         timed_out: output.reason == :timeout,
+        output_cap: output.reason == :output_cap,
         exists_on_disk: fn path -> File.exists?(Path.expand(path, root)) end
       })
 
@@ -245,10 +250,15 @@ defmodule Factory.Criteria do
     %{
       base(criterion)
       | state: state,
-        output: truncate(output.stdout <> output.stderr),
+        output: truncate(cap_note(output) <> output.stdout <> output.stderr),
         exit_status: output.code
     }
   end
+
+  # A flood is the delivery's doing: say so first, before the head of the output.
+  defp cap_note(%{reason: :output_cap}), do: FailureClass.output_cap_explanation() <> "
+"
+  defp cap_note(_output), do: ""
 
   defp base(criterion) do
     %{

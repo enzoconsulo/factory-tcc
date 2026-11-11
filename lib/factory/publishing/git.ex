@@ -305,7 +305,7 @@ defmodule Factory.Publishing.Git do
   # The empty tree is the "parent" of a root commit. Git knows its hash but the object only
   # exists in the repository once written, so it is written from an empty file.
   defp empty_tree(root) do
-    file = Path.join(System.tmp_dir!(), "empty-tree-#{System.unique_integer([:positive])}")
+    file = Command.temp_path("empty-tree", "")
     File.write!(file, "")
 
     try do

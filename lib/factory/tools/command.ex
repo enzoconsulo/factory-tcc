@@ -22,8 +22,15 @@ defmodule Factory.Tools.Command do
 
   @default_timeout 120_000
 
+  # A command that prints without stopping would fill the VM's memory long before the timeout.
+  # Past this many bytes it is killed; only its head and tail are kept.
+  @default_max_output 16 * 1024 * 1024
+  @keep_bytes 1024 * 1024
+  # How often the output files of a captured command are measured against the cap.
+  @poll_ms 250
+
   @typedoc "Why the command ended."
-  @type reason :: :normal | :timeout | :cancelled
+  @type reason :: :normal | :timeout | :cancelled | :output_cap
 
   @type result :: %{
           code: integer() | nil,
@@ -36,6 +43,25 @@ defmodule Factory.Tools.Command do
   @doc "The default timeout, in milliseconds (two minutes)."
   @spec default_timeout() :: pos_integer()
   def default_timeout, do: @default_timeout
+
+  @doc "The default output cap, in bytes (16 MiB)."
+  @spec default_max_output() :: pos_integer()
+  def default_max_output, do: @default_max_output
+
+  @doc """
+  A path in the temporary directory that no other VM sharing it can pick: it carries the OS pid
+  of this VM and an integer unique inside it. (The integer alone starts small and almost equal
+  in every fresh VM, so two VMs with the same `TEMP` collided.)
+  """
+  @spec temp_path(String.t(), String.t()) :: Path.t()
+  def temp_path(prefix, extension) do
+    Path.join(
+      System.tmp_dir!(),
+      "#{prefix}-#{System.pid()}-#{System.unique_integer([:positive])}#{extension}"
+    )
+  end
+
+  defp max_output(opts), do: Keyword.get(opts, :max_output, @default_max_output)
 
   @doc """
   Runs `program` with `args` inside `root`.
@@ -54,12 +80,12 @@ defmodule Factory.Tools.Command do
          :ok <- check_batch_arguments(executable, args) do
       case file_capture_line(executable, args, path) do
         {:ok, line} -> run_captured(root, line, opts, timeout)
-        :pipe -> run_piped(executable, args, dir, path, timeout)
+        :pipe -> run_piped(executable, args, dir, path, timeout, max_output(opts))
       end
     end
   end
 
-  defp run_piped(executable, args, dir, path, timeout) do
+  defp run_piped(executable, args, dir, path, timeout, max) do
     start = System.monotonic_time(:millisecond)
     {executable, args} = batch_through_cmd(executable, args)
 
@@ -76,7 +102,7 @@ defmodule Factory.Tools.Command do
       ])
 
     pid = os_pid(port)
-    guarded(pid, [], fn -> collect(port, pid, timeout, start, []) end)
+    guarded(pid, [], fn -> collect(port, pid, timeout, start, [], max) end)
   end
 
   # On Windows the OTP port driver can close the pipe on process exit BEFORE it has read the
@@ -124,7 +150,11 @@ defmodule Factory.Tools.Command do
   end
 
   defp run_captured(root, line, opts, timeout) do
-    case run_split_streams(root, line, dir: Keyword.get(opts, :dir, "."), timeout: timeout) do
+    case run_split_streams(root, line,
+           dir: Keyword.get(opts, :dir, "."),
+           timeout: timeout,
+           max_output: max_output(opts)
+         ) do
       {:ok, result} -> {:ok, %{result | stdout: result.stdout <> result.stderr, stderr: ""}}
       other -> other
     end
@@ -192,23 +222,25 @@ defmodule Factory.Tools.Command do
 
     with {:ok, dir} <- Confinement.resolve(root, Keyword.get(opts, :dir, ".")),
          :ok <- validate_stdin(stdin) do
-      mark = System.unique_integer([:positive])
-      out = Path.join(System.tmp_dir!(), "cmd-out-#{mark}")
-      err = Path.join(System.tmp_dir!(), "cmd-err-#{mark}")
-      script = write_script(mark, line, out, err, stdin)
+      max = max_output(opts)
+      out = temp_path("cmd-out", "")
+      err = temp_path("cmd-err", "")
+      script = write_script(line, out, err, stdin)
 
       {program, prefix} = shell()
 
       response =
         run_raw(dir, program, prefix ++ [for_shell(script)], [
-          {:cleanup, [script, out, err | Keyword.get(opts, :cleanup, [])]} | opts
+          {:cleanup, [script, out, err | Keyword.get(opts, :cleanup, [])]},
+          {:watch, [out, err]},
+          {:max_output, max} | opts
         ])
 
       remove(script)
 
       case response do
         {:ok, partial} ->
-          {:ok, %{partial | stdout: read_and_remove(out), stderr: read_and_remove(err)}}
+          {:ok, %{partial | stdout: read_and_remove(out, max), stderr: read_and_remove(err, max)}}
 
         other ->
           remove(out)
@@ -236,7 +268,7 @@ defmodule Factory.Tools.Command do
   # whole compound line, not only to its last command. `stdin` comes from the null device by
   # default: the factory is not interactive, and a process waiting for input would stall
   # (and pollute `stderr` with warnings).
-  defp write_script(mark, line, out, err, stdin) do
+  defp write_script(line, out, err, stdin) do
     {extension, content} =
       case :os.type() do
         {:win32, _} ->
@@ -251,7 +283,7 @@ defmodule Factory.Tools.Command do
           {".sh", "#!/bin/sh\n{ #{line} ; } < #{source} > \"#{out}\" 2> \"#{err}\"\n"}
       end
 
-    path = Path.join(System.tmp_dir!(), "factory-cmd-#{mark}#{extension}")
+    path = temp_path("factory-cmd", extension)
     File.write!(path, content)
     path
   end
@@ -278,7 +310,7 @@ defmodule Factory.Tools.Command do
       pid = os_pid(port)
 
       guarded(pid, Keyword.get(opts, :cleanup, []), fn ->
-        collect(port, pid, timeout, start, [])
+        collect(port, pid, timeout, start, [], max_output(opts), Keyword.get(opts, :watch, []))
       end)
     end
   end
@@ -338,38 +370,101 @@ defmodule Factory.Tools.Command do
   # Public (but `@doc false`) only so the message-ordering behaviour can be tested by building
   # the mailbox by hand.
   @doc false
-  @spec collect(port() | reference(), integer() | nil, non_neg_integer(), integer(), [binary()]) ::
-          {:ok, result()}
-  def collect(port, pid, timeout, start, chunks) do
+  @spec collect(
+          port() | reference(),
+          integer() | nil,
+          non_neg_integer(),
+          integer(),
+          [binary()],
+          pos_integer(),
+          [Path.t()]
+        ) :: {:ok, result()}
+  def collect(port, pid, timeout, start, chunks, max \\ @default_max_output, watch \\ []) do
     deadline = System.monotonic_time(:millisecond) + timeout
-    collect(port, pid, deadline, start, chunks, nil, false)
+    ctx = %{port: port, pid: pid, deadline: deadline, start: start, max: max, watch: watch}
+    gather(ctx, %{chunks: chunks, size: iodata_size(chunks), code: nil, eof?: false})
   end
 
-  defp collect(port, pid, deadline, start, chunks, code, eof?) do
+  defp iodata_size(chunks), do: chunks |> Enum.map(&byte_size/1) |> Enum.sum()
+
+  defp gather(%{port: port} = ctx, acc) do
     receive do
       {^port, {:data, data}} ->
-        collect(port, pid, deadline, start, [data | chunks], code, eof?)
+        size = acc.size + byte_size(data)
+        acc = %{acc | chunks: [data | acc.chunks], size: size}
+        if size > ctx.max, do: capped(ctx, acc), else: gather(ctx, acc)
 
       {^port, {:exit_status, status}} ->
-        finish_or_wait(port, pid, deadline, start, chunks, status, eof?)
+        finish_or_wait(ctx, %{acc | code: status})
 
       {^port, :eof} ->
-        finish_or_wait(port, pid, deadline, start, chunks, code, true)
+        finish_or_wait(ctx, %{acc | eof?: true})
     after
-      max(deadline - System.monotonic_time(:millisecond), 0) ->
-        chunks = drain(port, chunks)
-        kill(port, pid)
-        {:ok, build(nil, chunks, start, :timeout)}
+      wait_ms(ctx) ->
+        expired(ctx, acc)
     end
   end
 
-  defp finish_or_wait(port, _pid, _deadline, start, chunks, code, true) when code != nil do
-    close(port)
-    {:ok, build(code, chunks, start, :normal)}
+  # With output files to watch (the captured mode) the wait is cut into short slices, because
+  # nothing arrives in the mailbox while the command floods a file.
+  defp wait_ms(%{deadline: deadline, watch: watch}) do
+    remaining = max(deadline - System.monotonic_time(:millisecond), 0)
+    if watch == [], do: remaining, else: min(remaining, @poll_ms)
   end
 
-  defp finish_or_wait(port, pid, deadline, start, chunks, code, eof?),
-    do: collect(port, pid, deadline, start, chunks, code, eof?)
+  defp expired(ctx, acc) do
+    cond do
+      System.monotonic_time(:millisecond) >= ctx.deadline ->
+        chunks = drain(ctx.port, acc.chunks)
+        kill(ctx.port, ctx.pid)
+        {:ok, build(nil, chunks, ctx.start, :timeout)}
+
+      watched_size(ctx.watch) > ctx.max ->
+        capped(ctx, acc)
+
+      true ->
+        gather(ctx, acc)
+    end
+  end
+
+  defp watched_size(files) do
+    Enum.sum_by(files, fn file ->
+      case File.stat(file) do
+        {:ok, %{size: size}} -> size
+        _ -> 0
+      end
+    end)
+  end
+
+  # Past the cap: kill the tree (as the timeout does) and keep only the head and the tail.
+  defp capped(ctx, acc) do
+    kill(ctx.port, ctx.pid)
+    text = acc.chunks |> Enum.reverse() |> IO.iodata_to_binary() |> head_and_tail(ctx.max)
+    {:ok, build(nil, [text], ctx.start, :output_cap)}
+  end
+
+  defp finish_or_wait(ctx, %{code: code, eof?: true} = acc) when code != nil do
+    close(ctx.port)
+    {:ok, build(code, acc.chunks, ctx.start, :normal)}
+  end
+
+  defp finish_or_wait(ctx, acc), do: gather(ctx, acc)
+
+  defp head_and_tail(text, max) when byte_size(text) <= max, do: text
+
+  defp head_and_tail(text, max) do
+    keep = min(@keep_bytes, div(max, 2))
+
+    binary_part(text, 0, keep) <>
+      cap_marker(max) <> binary_part(text, byte_size(text) - keep, keep)
+  end
+
+  defp cap_marker(max) do
+    amount =
+      if rem(max, 1024 * 1024) == 0, do: "#{div(max, 1024 * 1024)} MiB", else: "#{max} bytes"
+
+    "\n[... the command printed more than #{amount} and was stopped; the middle was dropped ...]\n"
+  end
 
   # What is already in the mailbox, with no waiting: used only when the timeout cuts the
   # command, so what was written before the kill is not lost.
@@ -502,14 +597,44 @@ defmodule Factory.Tools.Command do
     end
   end
 
-  defp read_and_remove(path) do
+  # A file larger than the cap (the command flooded it before being killed) is read by its head
+  # and its tail, never whole.
+  defp read_and_remove(path, max) do
     content =
-      case File.read(path) do
-        {:ok, text} -> text
-        _ -> ""
+      case File.stat(path) do
+        {:ok, %{size: size}} when size > max -> read_head_and_tail(path, size, max)
+        _ -> read_whole(path)
       end
 
     remove(path)
     content
+  end
+
+  defp read_whole(path) do
+    case File.read(path) do
+      {:ok, text} -> text
+      _ -> ""
+    end
+  end
+
+  defp read_head_and_tail(path, size, max) do
+    keep = min(@keep_bytes, div(max, 2))
+
+    case File.open(path, [:read, :binary]) do
+      {:ok, device} ->
+        try do
+          with {:ok, head} <- :file.pread(device, 0, keep),
+               {:ok, tail} <- :file.pread(device, size - keep, keep) do
+            head <> cap_marker(max) <> tail
+          else
+            _ -> ""
+          end
+        after
+          File.close(device)
+        end
+
+      _ ->
+        ""
+    end
   end
 end

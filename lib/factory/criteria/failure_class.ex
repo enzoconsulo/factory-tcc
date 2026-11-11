@@ -34,6 +34,7 @@ defmodule Factory.Criteria.FailureClass do
   """
   @type context :: %{
           optional(:signal) => String.t() | nil,
+          optional(:output_cap) => boolean(),
           optional(:exists_on_disk) => (String.t() -> boolean()),
           argv: [String.t()],
           output: String.t(),
@@ -105,6 +106,10 @@ defmodule Factory.Criteria.FailureClass do
     ~r/MSB1009[^\n]*?([^\s"']+\.(?:sln|csproj|fsproj|vbproj))/i
   ]
 
+  @doc "The sentence for a command stopped at the output cap (a `:delivery` failure)."
+  @spec output_cap_explanation() :: String.t()
+  def output_cap_explanation, do: "the command printed more than 16 MiB and was stopped"
+
   @doc """
   Classifies why the command did not pass.
 
@@ -117,6 +122,7 @@ defmodule Factory.Criteria.FailureClass do
     context = Map.put_new(context, :exists_on_disk, fn _path -> false end)
 
     cond do
+      Map.get(context, :output_cap, false) -> :delivery
       unambiguous_environment?(context) -> :environment
       missing_binary?(context) -> :broken_tool
       misuse?(context) -> :broken_tool

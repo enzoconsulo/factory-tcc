@@ -720,8 +720,7 @@ defmodule Factory.Provider.ClaudeCLI do
   # Always removed afterwards, even when the call fails (see `chat/2`).
   @spec write_prompt(String.t()) :: Path.t()
   defp write_prompt(text) do
-    mark = System.unique_integer([:positive])
-    path = Path.join(System.tmp_dir!(), "factory-cli-prompt-#{mark}.txt")
+    path = Command.temp_path("factory-cli-prompt", ".txt")
     File.write!(path, text)
     path
   end

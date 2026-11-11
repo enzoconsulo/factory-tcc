@@ -455,6 +455,99 @@ defmodule Factory.Tools.CommandTest do
     end
   end
 
+  describe "the output cap (FAB-301.4)" do
+    @cap 200_000
+
+    defp flood(root) do
+      path = Path.join(root, "flood.js")
+      pidfile = Path.join(root, "flood.pid")
+
+      File.write!(path, """
+      require('fs').writeFileSync(#{inspect(pidfile)}, String(process.pid));
+      const line = 'x'.repeat(99) + '\\n';
+      function go() { for (let i = 0; i < 200; i++) process.stdout.write(line); setTimeout(go, 1); }
+      go();
+      """)
+
+      {path, pidfile}
+    end
+
+    defp wait_dead(pid, deadline \\ 10_000) do
+      cond do
+        not ProcessTree.alive?(pid) ->
+          true
+
+        deadline <= 0 ->
+          false
+
+        true ->
+          Process.sleep(100)
+          wait_dead(pid, deadline - 100)
+      end
+    end
+
+    defp assert_capped(result, pidfile) do
+      assert %{reason: :output_cap, code: nil, stdout: stdout} = result
+      assert byte_size(stdout) <= @cap + 500
+      assert stdout =~ "printed more than"
+      assert result.duration_ms < 25_000
+      pid = read_pid(pidfile)
+      assert pid, "the flooder never wrote its pid"
+      assert wait_dead(pid), "the flooder (pid #{pid}) survived the cap"
+    end
+
+    test "a flood through run/4 is stopped at the cap and the tree dies", %{root: root} do
+      {path, pidfile} = flood(root)
+
+      assert {:ok, result} =
+               Command.run(root, "node", [path], max_output: @cap, timeout: 30_000)
+
+      assert_capped(result, pidfile)
+    end
+
+    test "the same through the pipe fallback (a % in the arguments)", %{root: root} do
+      {path, pidfile} = flood(root)
+
+      assert {:ok, result} =
+               Command.run(root, "node", [path, "100%"], max_output: @cap, timeout: 30_000)
+
+      assert_capped(result, pidfile)
+    end
+
+    test "a flood through run_split_streams/3 is stopped at the cap", %{root: root} do
+      {path, pidfile} = flood(root)
+      line = "node \"#{path}\""
+
+      assert {:ok, result} =
+               Command.run_split_streams(root, line, max_output: @cap, timeout: 30_000)
+
+      assert_capped(result, pidfile)
+    end
+
+    test "output under the cap is untouched", %{root: root} do
+      assert {:ok, %{code: 0, reason: :normal, stdout: stdout}} =
+               Command.run(root, "node", ["-e", "console.log('hello')"], max_output: @cap)
+
+      assert String.trim(stdout) == "hello"
+    end
+
+    test "the default cap is 16 MiB" do
+      assert Command.default_max_output() == 16 * 1024 * 1024
+    end
+  end
+
+  describe "temporary names (FAB-301.4)" do
+    test "temp_path/2 carries the OS pid of this VM and never repeats" do
+      first = Command.temp_path("cmd-out", "")
+      second = Command.temp_path("cmd-out", ".txt")
+
+      assert Path.basename(first) =~ "cmd-out-#{System.pid()}-"
+      assert String.ends_with?(second, ".txt")
+      assert first != second
+      assert Path.expand(Path.dirname(first)) == Path.expand(System.tmp_dir!())
+    end
+  end
+
   describe "platform" do
     test "the platform is recognized" do
       assert ProcessTree.platform() in [:windows, :unix]

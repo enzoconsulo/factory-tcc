@@ -319,6 +319,31 @@ defmodule Factory.CriteriaTest do
     end
   end
 
+  describe "a command that floods its output (FAB-301.4)" do
+    test "is a failed DELIVERY with the reason in the output" do
+      dir = Path.join(System.tmp_dir!(), "flood-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf(dir) end)
+      path = Path.join(dir, "flood.js")
+
+      File.write!(path, """
+      const line = 'x'.repeat(99) + '\\n';
+      function go() { for (let i = 0; i < 200; i++) process.stdout.write(line); setTimeout(go, 1); }
+      go();
+      """)
+
+      assert [result] =
+               Criteria.run([criterion("floods", "node #{path}")], dir,
+                 max_output: 200_000,
+                 timeout: 30_000
+               )
+
+      assert result.state == :failed
+      assert result.class == :delivery
+      assert result.output =~ "the command printed more than 16 MiB and was stopped"
+    end
+  end
+
   describe "deduplication within a batch" do
     test "two criteria with the same command run ONCE" do
       criteria = [
