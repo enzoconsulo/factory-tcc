@@ -15,16 +15,29 @@ defmodule Factory.Tools.Output do
   @doc "The output as the model should see it: valid text, capped at head + tail."
   @spec for_model(binary()) :: String.t()
   def for_model(output) when is_binary(output) do
-    size = byte_size(output)
+    if byte_size(output) > @limit, do: head_tail(output, @head, @tail), else: clean(output)
+  end
 
-    if size > @limit do
-      omitted = size - @head - @tail
+  @doc """
+  The first `head` and the last `tail` bytes of `binary`, with an omitted-bytes marker between
+  them; valid text (a cut inside a character drops the broken bytes). Nothing is omitted when
+  the binary fits in `head + tail`.
 
-      clean(binary_part(output, 0, @head)) <>
-        "\n[... #{omitted} bytes omitted ...]\n" <>
-        clean(binary_part(output, size - @tail, @tail))
+      iex> Factory.Tools.Output.head_tail("abcdef", 2, 2) |> String.split("\\n")
+      ["ab", "[... 2 bytes omitted ...]", "ef"]
+      iex> Factory.Tools.Output.head_tail("abc", 2, 2)
+      "abc"
+  """
+  @spec head_tail(binary(), non_neg_integer(), non_neg_integer()) :: String.t()
+  def head_tail(binary, head, tail) when is_binary(binary) do
+    size = byte_size(binary)
+
+    if size > head + tail do
+      clean(binary_part(binary, 0, head)) <>
+        "\n[... #{size - head - tail} bytes omitted ...]\n" <>
+        clean(binary_part(binary, size - tail, tail))
     else
-      clean(output)
+      clean(binary)
     end
   end
 

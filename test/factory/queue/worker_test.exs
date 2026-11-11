@@ -2636,6 +2636,21 @@ No findings."}
       refute message =~ "No named findings"
     end
 
+    test "the rework message carries the tail of a long output, where the assertion is" do
+      {task, root} = verifier_task!([{"it runs", "node noisy.js"}])
+
+      write(
+        root,
+        "noisy.js",
+        "process.stdout.write('n'.repeat(10000)); console.error('AssertionError: expected 201, got 200'); process.exit(1)"
+      )
+
+      set_attempts!(task, 1)
+      assert :ok = Worker.execute(task.id, :verifier)
+      assert :ok = Worker.execute(task.id, :builder)
+      assert builder_message() =~ "expected 201"
+    end
+
     test "after a reviewer rejection the block carries the findings", %{project: project} do
       task =
         failed_task!(project, 1, "[high] lib/a.ex:10 — off by one\n[low] lib/b.ex:2 — naming")

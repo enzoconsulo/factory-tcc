@@ -24,6 +24,7 @@ defmodule Factory.Criteria do
   alias Factory.Criteria.Allowlist
   alias Factory.Criteria.FailureClass
   alias Factory.Tools.Command
+  alias Factory.Tools.Output
 
   @typedoc "A criterion read from the task file. `command` is `nil` for judgement criteria."
   @type criterion :: %{
@@ -55,6 +56,7 @@ defmodule Factory.Criteria do
         }
 
   @output_limit 2_000
+  @output_head 500
 
   @doc """
   Parses the criteria in the `## Acceptance criteria` section.
@@ -289,7 +291,7 @@ defmodule Factory.Criteria do
   defp truncate(text) when byte_size(text) <= @output_limit, do: text
 
   defp truncate(text) do
-    String.slice(text, 0, @output_limit) <> "\n[... output truncated ...]"
+    Output.head_tail(text, @output_head, @output_limit - @output_head)
   end
 
   @doc """

@@ -507,6 +507,56 @@ defmodule Factory.CriteriaTest do
     end
   end
 
+  describe "the recorded output keeps its tail (FAB-405.6)" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "tail-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(dir, "tools"))
+      on_exit(fn -> File.rm_rf(dir) end)
+
+      File.write!(Path.join(dir, "tools/noisy.js"), """
+      process.stdout.write('n'.repeat(10000));
+      console.error('AssertionError: expected 201, got 200');
+      process.exit(1);
+      """)
+
+      File.write!(Path.join(dir, "tools/short.js"), """
+      process.stdout.write('s'.repeat(1500));
+      process.exit(1);
+      """)
+
+      File.write!(Path.join(dir, "tools/accent.js"), """
+      process.stdout.write('a'.repeat(499) + 'é' + 'b'.repeat(2000) + 'é' + 'c'.repeat(1497));
+      process.exit(1);
+      """)
+
+      %{dir: dir}
+    end
+
+    test "a long output keeps the failed assertion and the omitted-bytes marker", %{dir: dir} do
+      assert [result] = Criteria.run([criterion("noisy", "node tools/noisy.js")], dir)
+      assert result.output =~ "expected 201"
+      assert result.output =~ "bytes omitted"
+      assert byte_size(result.output) <= 2_100
+    end
+
+    test "the report round trip keeps the tail", %{dir: dir} do
+      results = Criteria.run([criterion("noisy", "node tools/noisy.js")], dir)
+      assert [failed] = results |> Criteria.report() |> Criteria.failed_from_report()
+      assert failed.output =~ "expected 201"
+    end
+
+    test "an output of 1500 bytes is recorded untouched", %{dir: dir} do
+      assert [result] = Criteria.run([criterion("short", "node tools/short.js")], dir)
+      assert result.output == String.duplicate("s", 1500)
+    end
+
+    test "a cut inside a two-byte character still leaves valid text", %{dir: dir} do
+      assert [result] = Criteria.run([criterion("accent", "node tools/accent.js")], dir)
+      assert String.valid?(result.output)
+      assert result.output =~ "bytes omitted"
+    end
+  end
+
   describe "failed_from_report/1 — the inverse of report/1 (FAB-405.5)" do
     test "round trip: only the failed criteria come back, with command and output" do
       results =
