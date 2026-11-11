@@ -500,8 +500,10 @@ defmodule Factory.Queue.Worker do
       # in the Oban job process. Without this the job is discarded (`max_attempts: 1`) and the
       # task stays where it was, with no stop event, so the autopilot waits forever.
       exception ->
-        recover_from_exception(task, role, exception, __STACKTRACE__)
-        reraise exception, __STACKTRACE__
+        case recover_from_exception(task, role, exception, __STACKTRACE__) do
+          :reraise -> reraise exception, __STACKTRACE__
+          outcome -> outcome
+        end
     end
   end
 
@@ -1326,6 +1328,7 @@ defmodule Factory.Queue.Worker do
 
   defp finish_settled(task, role, summary, plan, started_at, verdict, opts) do
     forget_environment_walls(task.id, role)
+    forget_exception_walls(task.id, role)
     forget_reviewer_walls(task.id, role)
     forget_integration_walls(task.id, role)
     settle(task, role, summary, plan, started_at, verdict, opts)
@@ -1433,11 +1436,35 @@ defmodule Factory.Queue.Worker do
       else: sweep
   end
 
-  # Where an exception takes the task is the same destination a failed judgement uses for the
-  # role, including blocking once attempts are exhausted.
-  defp error_destination(:builder, _task), do: :in_testing
-  defp error_destination(:verifier, task), do: if_approved(false, :in_progress, task)
-  defp error_destination(:reviewer, task), do: if_approved(false, :in_progress, task)
+  # An exception inside a gate (the verifier or the reviewer) is the factory's failure, never a
+  # rejection of the delivery: it does not move the task, record a cycle or spend an attempt (the
+  # builder would be handed the factory's stack as a defect). It is a counted wall, in the mold of
+  # `retry_environment/4`: up to `@exception_walls` in a row the job runs again; the next blocks
+  # the task, straight, without the planner. The builder keeps the old recovery: its exception
+  # hands the work to `in_testing`.
+  @exception_walls 2
+
+  defp recover_from_exception(task, role, exception, stacktrace) when role != :builder do
+    report = Exception.format(:error, exception, stacktrace)
+    Logger.error("queue: task #{task.id} (#{role}) raised inside its gate: " <> report)
+
+    key = exception_key(task.id, role)
+    streak = :persistent_term.get(key, 0) + 1
+    summary = %{turns: 0, spent_usd: 0.0}
+
+    if streak <= @exception_walls do
+      :persistent_term.put(key, streak)
+      emit_stop(task, {:wall, :error}, summary)
+      {:wall, wait_seconds(:exception)}
+    else
+      forget_exception_walls(task.id, role)
+      motive = "the #{role} raised: " <> exception_motive(exception, stacktrace)
+      result = block(task, motive)
+      sweep_worktrees(task, [])
+      emit_stop(task, :error, summary)
+      result
+    end
+  end
 
   defp recover_from_exception(task, role, exception, stacktrace) do
     report = Exception.format(:error, exception, stacktrace)
@@ -1448,7 +1475,7 @@ defmodule Factory.Queue.Worker do
 
     opts = [role: Atom.to_string(role), outcome: "error", report: report]
 
-    case dispatch(task.id, error_destination(role, task), opts) do
+    case dispatch(task.id, :in_testing, opts) do
       {:ok, %Task{status: :blocked} = blocked} ->
         _ = exhausted(blocked, exhaustion_reason())
         :ok
@@ -1464,7 +1491,30 @@ defmodule Factory.Queue.Worker do
     end
 
     emit_stop(task, :error, %{turns: 0, spent_usd: 0.0})
+    :reraise
   end
+
+  # The message and the first three lines of the stack: the full stack stays in the log.
+  defp exception_motive(exception, stacktrace) do
+    frames =
+      stacktrace
+      |> Enum.take(3)
+      |> Enum.map_join(
+        "
+",
+        &("  " <> Exception.format_stacktrace_entry(&1))
+      )
+
+    Exception.message(exception) <> "
+" <> frames
+  end
+
+  defp forget_exception_walls(task_id, role) do
+    _ = :persistent_term.erase(exception_key(task_id, role))
+    :ok
+  end
+
+  defp exception_key(task_id, role), do: {__MODULE__, :exception_walls, task_id, role}
 
   # Everything that follows a completion. The phase security audit is enqueued last and may
   # never undo or delay the completion: a failure to enqueue only warns.
@@ -1714,6 +1764,7 @@ defmodule Factory.Queue.Worker do
 
   defp wait_seconds(:unreadable_output), do: @wait_after_unreadable_output_seconds
   defp wait_seconds(:environment), do: @wait_after_unreadable_output_seconds
+  defp wait_seconds(:exception), do: @wait_after_unreadable_output_seconds
   defp wait_seconds(:no_report), do: @wait_after_unreadable_output_seconds
   defp wait_seconds(_other), do: @default_wait_after_wall_seconds
 

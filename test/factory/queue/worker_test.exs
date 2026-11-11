@@ -508,39 +508,52 @@ defmodule Factory.Queue.WorkerTest do
       assert meta.spent_usd == 0.0
     end
 
-    for {role, status, attempts, expected, enqueued?} <- [
-          {:verifier, :in_testing, 3, :blocked, false},
-          {:verifier, :in_testing, 2, :in_progress, true},
-          {:reviewer, :in_review, 3, :blocked, false},
-          {:reviewer, :in_review, 2, :in_progress, true}
-        ] do
+    for {role, status} <- [{:verifier, :in_testing}, {:reviewer, :in_review}] do
       @exception_role role
       @exception_status status
-      @exception_attempts attempts
-      @exception_expected expected
-      @exception_enqueued enqueued?
 
       @tag :capture_log
-      test "exception in the #{role} with attempts: #{attempts} -> #{expected}#{if enqueued?, do: ", builder enqueued", else: ", no new builder enqueued"}",
+      test "an exception in the #{role} is a counted wall: two walls, the third blocks, nothing is rejected",
            %{project: project} do
-        task = task!(project, %{status: @exception_status, attempts: @exception_attempts})
+        task = task!(project, %{status: @exception_status, attempts: 1})
 
         {:ok, _ghost} =
           AgentSupervisor.start_agent(task.id, :ghost, fn -> Process.sleep(:infinity) end)
 
-        on_exit(fn -> AgentSupervisor.stop_agent(task.id) end)
+        on_exit(fn ->
+          AgentSupervisor.stop_agent(task.id)
+          :persistent_term.erase({Worker, :exception_walls, task.id, @exception_role})
+        end)
 
-        assert_raise MatchError, fn ->
-          Worker.execute(task.id, @exception_role, verifier_agent: :always)
+        :ok = Events.subscribe()
+
+        for _wall <- 1..2 do
+          assert {:wall, 60} = Worker.execute(task.id, @exception_role, verifier_agent: :always)
+
+          reloaded = Repo.get!(TaskSchema, task.id)
+          assert reloaded.status == @exception_status
+          assert reloaded.attempts == 1
+          assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
+
+          assert_receive {:factory, [:factory, :dispatch, :stop], _m,
+                          %{outcome: {:wall, :error}}},
+                         2_000
         end
 
-        assert Repo.get!(TaskSchema, task.id).status == @exception_expected
+        refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
 
-        args = %{task_id: task.id, role: "builder"}
+        assert {:blocked, motive} =
+                 Worker.execute(task.id, @exception_role, verifier_agent: :always)
 
-        if @exception_enqueued,
-          do: assert_enqueued(worker: Worker, args: args),
-          else: refute_enqueued(worker: Worker, args: args)
+        assert motive =~ "the #{@exception_role} raised"
+
+        blocked = Repo.get!(TaskSchema, task.id)
+        assert blocked.status == :blocked
+        assert blocked.attempts == 1
+
+        assert [ladder] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+        assert ladder.role == "ladder"
+        refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
       end
     end
 
@@ -1291,6 +1304,23 @@ defmodule Factory.Queue.WorkerTest do
       assert cycle.report =~ "git cat-file -t 0000000000"
       assert cycle.report =~ "FAILED"
       assert_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    test "VERIFIER: a settled round erases the exception streak, so the next exception is the 1st" do
+      root = python_like_root!("git rev-parse --git-dir")
+      task = task!(project_at!(root), %{status: :in_testing, attempts: 0})
+      criterion_with_command!(task, "the repo exists", "git rev-parse --git-dir")
+      key = {Worker, :exception_walls, task.id, :verifier}
+      :persistent_term.put(key, 2)
+      on_exit(fn -> :persistent_term.erase(key) end)
+
+      {:ok, needle} = Fake.start(script: [Fake.response()])
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_review
+      assert :persistent_term.get(key, :gone) == :gone
     end
 
     test "VERIFIER: a passing project suite approves, and a suite identical to the criterion runs once" do
