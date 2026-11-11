@@ -97,6 +97,7 @@ defmodule Factory.Autopilot.Server do
 
   alias Factory.Autopilot.Decision
   alias Factory.Autopilot.History
+  alias Factory.Conception.Phases
   alias Factory.Events
   alias Factory.Projects.Project
   alias Factory.Queue.Exclusion
@@ -155,6 +156,7 @@ defmodule Factory.Autopilot.Server do
             # Test seams: the function that builds a round and the delays of `:retry`/`:reconcile`.
             build_fun: &__MODULE__.build_round/2,
             promote_fun: &Transition.promote_ready/1,
+            planning_seen: nil,
             retry_ms: @mutex_wait_ms,
             reconcile_ms: @reconcile_ms
 
@@ -296,8 +298,12 @@ defmodule Factory.Autopilot.Server do
     )
   end
 
+  # Pending work is a task in a waiting state OR the phase conveyor moving (a plan being
+  # written, a phase being closed): between the last task of a phase and the first of the next
+  # nothing is in a task state, yet work is about to exist.
   defp work_pending?(project_id) do
-    Enum.any?(load_tasks(project_id), &(&1.status in @waiting_states))
+    Enum.any?(load_tasks(project_id), &(&1.status in @waiting_states)) or
+      Phases.in_motion?(project_id)
   end
 
   ## GenServer
@@ -419,7 +425,8 @@ defmodule Factory.Autopilot.Server do
               stop_detail: nil,
               task_spend: %{},
               sleeping_until: nil,
-              total_spent: with_planning(state)
+              total_spent: with_planning(state),
+              planning_seen: nil
           }
           |> evaluate_and_act()
 
@@ -630,7 +637,7 @@ defmodule Factory.Autopilot.Server do
   defp drop_in_flight(in_flight, task_id), do: MapSet.delete(in_flight, task_id)
 
   defp evaluate_and_act(state, result \\ %{}) do
-    promote_promotable(state)
+    state = prepare(state)
     situation = build_situation(state, result)
 
     case Decision.decide(situation) do
@@ -641,6 +648,42 @@ defmodule Factory.Autopilot.Server do
       {:stop, reason} -> stop(state, reason)
     end
   end
+
+  # Everything done before the decision that can create work or spend: promote, re-enqueue a
+  # closing nobody enqueued, and count what planning cost since the last look.
+  defp prepare(state) do
+    promote_promotable(state)
+    reconcile_closing(state)
+    absorb_planning(state)
+  end
+
+  # The reconciler of the closing trigger (see `Phases.reconcile_closing/2`). A failure only warns.
+  defp reconcile_closing(state) do
+    Phases.reconcile_closing(state.project_id)
+  rescue
+    error ->
+      Logger.warning(
+        "autopilot: reconciling the phase closing failed: #{Exception.message(error)}"
+      )
+  end
+
+  # The plan of the next phase is written while the autopilot waits and emits no dispatch event:
+  # the difference in what planning cost since the last look joins `total_spent`. The first look
+  # only takes the baseline (enabling already assigned what planning had cost).
+  defp absorb_planning(%{enabled?: true, planning_seen: nil} = state),
+    do: %{state | planning_seen: History.planning_spent(state.project_id)}
+
+  defp absorb_planning(%{enabled?: true} = state) do
+    now = History.planning_spent(state.project_id)
+
+    %{
+      state
+      | total_spent: state.total_spent + max(now - state.planning_seen, 0),
+        planning_seen: now
+    }
+  end
+
+  defp absorb_planning(state), do: state
 
   # What is promotable is promoted BEFORE deciding (same rule as `after_done/2`, which can lose
   # the race or fail): without it a dependent one step from `ready` counts as "no work" and the

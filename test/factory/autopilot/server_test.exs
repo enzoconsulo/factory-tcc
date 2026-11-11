@@ -1487,7 +1487,12 @@ defmodule Factory.Autopilot.ServerTest do
   end
 
   describe "the autopilot sees the work that is about to exist (FAB-704.5)" do
+    alias Factory.Conception
+    alias Factory.Conception.Phases.Worker, as: PhaseWorker
+    alias Factory.Projects.Milestone
+    alias Factory.Projects.Phase
     alias Factory.Tasks.Dependency
+    alias Factory.Tasks.Transition
 
     # An autopilot held open by an `in_progress` anchor and a spy builder that finds nothing:
     # the test then arranges the database by hand and sends `:retry`.
@@ -1512,10 +1517,35 @@ defmodule Factory.Autopilot.ServerTest do
       {pid, anchor}
     end
 
+    # No anchor: the project starts with whatever the test already inserted.
+    defp spy_autopilot!(project, directory, cap) do
+      test_pid = self()
+
+      build_fun = fn _id, _opts ->
+        send(test_pid, :built)
+        :no_work
+      end
+
+      pid =
+        autopilot!(project, directory,
+          build_fun: build_fun,
+          retry_ms: 60_000,
+          reconcile_ms: 60_000
+        )
+
+      {pid, Server.enable(pid, cap, 10)}
+    end
+
     defp dependent!(project, on, status) do
       task = task!(project, %{status: status})
       Repo.insert!(%Dependency{task_id: task.id, depends_on_id: on.id})
       task
+    end
+
+    defp retry!(pid) do
+      send(pid, :retry)
+      :sys.get_state(pid)
+      Server.state(pid)
     end
 
     defp flush_built do
@@ -1524,12 +1554,6 @@ defmodule Factory.Autopilot.ServerTest do
       after
         0 -> :ok
       end
-    end
-
-    defp retry!(pid) do
-      send(pid, :retry)
-      :sys.get_state(pid)
-      Server.state(pid)
     end
 
     test "1: a dependent whose dependency is done is promoted before the decision", %{
@@ -1603,6 +1627,105 @@ defmodule Factory.Autopilot.ServerTest do
       assert Process.alive?(pid)
       assert public.enabled?
       assert public.stop_reason == nil
+    end
+
+    test "5: the phase boundary is pending work: holds, then dispatches the new ready task", %{
+      project: project,
+      directory: directory
+    } do
+      task!(project, %{status: :done, code: "T-001"})
+      Oban.insert!(PhaseWorker.plan_job(project.id, "P2"))
+
+      {pid, {:ok, _}} = spy_autopilot!(project, directory, 50.0)
+      public = retry!(pid)
+
+      assert public.enabled?
+      assert public.stop_reason == nil
+      assert public.rounds_done == 0
+
+      flush_built()
+      new = task!(project, %{status: :backlog, code: "T-002"})
+      assert {:ok, _} = Transition.apply(new, :ready)
+      assert_receive :built
+    end
+
+    for state <- [:cancelled, :discarded] do
+      test "6: the ceiling is the job itself (#{state}): the autopilot stops", %{
+        project: project,
+        directory: directory
+      } do
+        task!(project, %{status: :done, code: "T-001"})
+        job = Oban.insert!(PhaseWorker.plan_job(project.id, "P2"))
+
+        from(j in Oban.Job, where: j.id == ^job.id)
+        |> Repo.update_all(set: [state: unquote(Atom.to_string(state))])
+
+        {_pid, {:ok, public}} = spy_autopilot!(project, directory, 50.0)
+
+        assert public.stop_reason == :no_ready_task
+      end
+    end
+
+    test "7: the plan written while waiting counts toward the cap", %{
+      project: project,
+      directory: directory
+    } do
+      first = task!(project, %{status: :done, code: "T-001"})
+      Oban.insert!(PhaseWorker.plan_job(project.id, "P2"))
+
+      {pid, {:ok, public}} = spy_autopilot!(project, directory, 1.0)
+      assert public.enabled?
+
+      cycle = Repo.insert!(%Factory.Tasks.Cycle{task_id: first.id, number: 1, role: "plan"})
+
+      dispatch =
+        Repo.insert!(%Factory.Tasks.Dispatch{cycle_id: cycle.id, provider: "p", model: "m"})
+
+      Repo.insert!(%Factory.Tasks.Usage{
+        dispatch_id: dispatch.id,
+        turn: 1,
+        cost_usd: Decimal.from_float(2.0)
+      })
+
+      public = retry!(pid)
+
+      assert public.stop_reason == :spend_cap
+    end
+
+    test "8: a phase with every task done and no closing job gets exactly one", %{
+      directory: root
+    } do
+      project =
+        %Project{}
+        |> Project.changeset(%{
+          name: "recon-#{System.unique_integer([:positive])}",
+          path: root,
+          conception_state: "approved"
+        })
+        |> Repo.insert!()
+
+      conception = Conception.directory(project)
+      File.mkdir_p!(conception)
+
+      File.write!(
+        Path.join(conception, "roadmap.json"),
+        Jason.encode!(%{"phases" => [%{"id" => "P1"}, %{"id" => "P2"}]})
+      )
+
+      phase =
+        Repo.insert!(%Phase{project_id: project.id, version: "P1", title: "one", position: 1})
+
+      done = task!(project, %{status: :done, code: "T-001"})
+      Repo.insert!(%Milestone{phase_id: phase.id, title: "m", task_code: done.code, position: 1})
+
+      {pid, anchor} = held!(project, root)
+      finish!(anchor)
+
+      _ = retry!(pid)
+      assert [_one] = all_enqueued(worker: PhaseWorker, args: %{phase_id: phase.id})
+
+      _ = retry!(pid)
+      assert [_one] = all_enqueued(worker: PhaseWorker, args: %{phase_id: phase.id})
     end
   end
 end

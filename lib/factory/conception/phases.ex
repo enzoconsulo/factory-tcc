@@ -161,6 +161,65 @@ defmodule Factory.Conception.Phases do
     end
   end
 
+  @in_motion ~w(available scheduled executing retryable)
+
+  @doc """
+  Is the phase conveyor of the project moving? True while a job of `Phases.Worker` (plan, close
+  or reassess) for the project is `available`, `scheduled`, `executing` or `retryable`. The
+  autopilot reads it as pending work: between the last task of a phase and the first of the next
+  nothing is in a task state, yet work is about to exist. A refused plan or a discarded job ends
+  the wait because the job leaves those states.
+  """
+  @spec in_motion?(integer()) :: boolean()
+  def in_motion?(project_id) do
+    from(j in Oban.Job,
+      where:
+        j.worker == ^worker_name() and j.state in ^@in_motion and
+          fragment("?->>'project_id' = ?", j.args, ^to_string(project_id))
+    )
+    |> Repo.exists?()
+  end
+
+  @doc """
+  The reconciler of the closing trigger: enqueues the closing of every roadmap phase of the
+  project whose tasks are all finished and that has no closing job yet. `maybe_enqueue/2` only
+  runs at a `done`; if it did not enqueue once, nothing else would. Idempotent (the job is
+  unique per phase). `{:ok, enqueued}`.
+  """
+  @spec reconcile_closing(integer(), keyword()) :: {:ok, non_neg_integer()}
+  def reconcile_closing(project_id, opts \\ []) do
+    with %Project{conception_state: "approved"} = project <- Repo.get(Project, project_id),
+         {:ok, roadmap} <- roadmap(project) do
+      ids = Enum.map(roadmap["phases"], & &1["id"])
+      closing = closing_phase_ids(project_id)
+
+      jobs =
+        from(p in Phase, where: p.project_id == ^project_id and p.version in ^ids, order_by: p.id)
+        |> Repo.all()
+        |> Enum.reject(&(to_string(&1.id) in closing))
+        |> Enum.filter(&Audit.phase_done?/1)
+        |> Enum.map(&insert(Worker.close_job(&1), opts))
+
+      {:ok, jobs |> Enum.map(&elem(&1, 1)) |> Enum.sum()}
+    else
+      _ -> {:ok, 0}
+    end
+  end
+
+  # `phase_id` of every closing job of the project, in any state: those phases are not re-examined.
+  defp closing_phase_ids(project_id) do
+    from(j in Oban.Job,
+      where:
+        j.worker == ^worker_name() and
+          fragment("?->>'project_id' = ?", j.args, ^to_string(project_id)) and
+          fragment("?->>'phase_id' IS NOT NULL", j.args),
+      select: fragment("?->>'phase_id'", j.args)
+    )
+    |> Repo.all()
+  end
+
+  defp worker_name, do: inspect(Worker)
+
   @doc """
   After a replan: when a phase reached the replan limit and was not yet reassessed, enqueues
   the reassessment job (unique per project and phase).
