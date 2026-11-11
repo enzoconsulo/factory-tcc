@@ -12,6 +12,7 @@ defmodule Factory.Autopilot.History do
 
   alias Factory.Autopilot.Server
   alias Factory.Budget
+  alias Factory.Projects.PlanningRun
   alias Factory.Repo
   alias Factory.Tasks.Task
 
@@ -45,19 +46,30 @@ defmodule Factory.Autopilot.History do
 
   @doc """
   What planning the project cost: the usages of the cycles with role `plan`, which sit on the
-  first task of each plan. They never pass through a `[:factory, :dispatch, :stop]` event, so
+  first task of each plan, plus the responses of plans that were REFUSED (`PlanningRun`: no
+  task to sit on, FAB-407.12). They never pass through a `[:factory, :dispatch, :stop]` event, so
   the autopilot reads them here when it is enabled (and they stay out of `task_spent/1` and of
   the per-task mean, which would otherwise carry the planner's bill).
   """
   @spec planning_spent(term()) :: float()
   def planning_spent(project_id) do
-    from(t in Task,
-      join: c in assoc(t, :cycles),
-      join: d in assoc(c, :dispatches),
-      join: u in assoc(d, :usages),
-      where: t.project_id == ^project_id and c.role == "plan",
-      select: sum(u.cost_usd)
-    )
+    written =
+      from(t in Task,
+        join: c in assoc(t, :cycles),
+        join: d in assoc(c, :dispatches),
+        join: u in assoc(d, :usages),
+        where: t.project_id == ^project_id and c.role == "plan",
+        select: sum(u.cost_usd)
+      )
+      |> Repo.one()
+      |> to_float()
+
+    written + refused_planning_spent(project_id)
+  end
+
+  # Plans that were refused wrote no task to hang their cost on: it sits in `planning_runs`.
+  defp refused_planning_spent(project_id) do
+    from(r in PlanningRun, where: r.project_id == ^project_id, select: sum(r.cost_usd))
     |> Repo.one()
     |> to_float()
   end
