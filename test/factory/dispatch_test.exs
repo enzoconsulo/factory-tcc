@@ -467,4 +467,38 @@ stack: elixir"
       assert [%Task{title: "Catalog gap: elixir"}] = gap
     end
   end
+
+  describe "the doctrine band apart from the message (R-T1)" do
+    test "two tasks of the same project and role share the doctrine bytes; the rest differs", %{
+      project: project
+    } do
+      one = task!(project, %{title: "first task UNIQUE-ONE"}) |> reload()
+      two = task!(project, %{title: "second task UNIQUE-TWO"}) |> reload()
+
+      {:ok, prefix_one} = build!(one, :builder, "you implement the task")
+      {:ok, prefix_two} = build!(two, :builder, "you implement the task")
+
+      doctrine = Dispatch.doctrine_text(prefix_one)
+      assert doctrine =~ "you implement the task"
+      assert doctrine == Dispatch.doctrine_text(prefix_two)
+      refute doctrine =~ "UNIQUE-ONE"
+
+      assert {:ok, rest_one} = Dispatch.without_doctrine(prefix_one.text, doctrine)
+      assert {:ok, rest_two} = Dispatch.without_doctrine(prefix_two.text, doctrine)
+      refute rest_one =~ "you implement the task"
+      assert rest_one =~ "UNIQUE-ONE"
+      assert rest_two =~ "UNIQUE-TWO"
+    end
+
+    test "a message that does not hold the band exactly once is left whole" do
+      assert Dispatch.without_doctrine("no band here", "BAND") == :error
+      assert Dispatch.without_doctrine("BAND and BAND", "BAND") == :error
+      assert Dispatch.without_doctrine("anything", nil) == :error
+
+      assert Dispatch.without_doctrine("tools\n\nBAND\n\ntask", "BAND") ==
+               {:ok, "tools\n\ntask"}
+
+      assert Dispatch.without_doctrine("tools\n\nBAND", "BAND") == {:ok, "tools"}
+    end
+  end
 end

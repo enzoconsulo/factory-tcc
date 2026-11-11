@@ -73,9 +73,14 @@ defmodule Factory.Provider.ClaudeCLI do
       OS-level sandbox. The file tools use (b); the shell uses (d) where the sandbox exists
       and can still read outside the root, and (b) with the prefix list on native Windows,
       where a permitted command (such as `mix test`) runs the agent's code unconfined.
-    * **The role's doctrine travels on stdin.** `prompt_text/1` writes `request.prefix` FIRST,
-      a fixed delimiter, and only then the conversation. Without a prefix the text is just the
-      conversation. The prefix never reaches the command line.
+    * **The role's doctrine travels in the system prompt.** `system_prompt/2` (the prefix blocks
+      and, without a served tool, the `report_result` instruction) goes to a file named by its
+      sha256 (`system_file/1`) and is passed by `--append-system-prompt-file`, together with
+      `--exclude-dynamic-system-prompt-sections` (without it a session in another directory misses
+      the cache). The file is the same bytes on every task of the same project, role and
+      specialist, so sibling sessions read it from the cache; stdin carries only what varies
+      (`prompt_text/1`, the conversation). The doctrine text never reaches the command line, only
+      the path does.
     * **No account connectors.** `--strict-mcp-config` right after `--setting-sources user`:
       connectors and MCP servers of the account running the factory are not a configuration
       level. The only MCP server a session may see is the factory's own (`--mcp-config`).
@@ -277,8 +282,15 @@ defmodule Factory.Provider.ClaudeCLI do
     with {:ok, _model} <- cli_model(request.model),
          {:ok, root} <- long_root(Keyword.get(opts, :root, ".")),
          {:ok, served} <- open_tool_server(request, root, :os.type(), opts) do
+      system_file = system_file_for(request, served)
+
       {:ok, line} =
-        command_line(request, root: root, served: served, effort: Keyword.get(opts, :effort))
+        command_line(request,
+          root: root,
+          served: served,
+          effort: Keyword.get(opts, :effort),
+          system_file: system_file
+        )
 
       prompt_file = write_prompt(prompt_text(request))
 
@@ -541,6 +553,7 @@ defmodule Factory.Provider.ClaudeCLI do
          ~s(--max-turns #{request.max_turns} ) <>
          effort_flag(Keyword.get(opts, :effort)) <>
          ~s(--setting-sources user --strict-mcp-config ) <>
+         system_flags(Keyword.get(opts, :system_file)) <>
          shell_sandbox(tools, platform) <>
          ~s(--model #{model})}
     end
@@ -553,6 +566,16 @@ defmodule Factory.Provider.ClaudeCLI do
 
   defp effort_flag(effort) when effort in @efforts, do: ~s(--effort #{effort} )
   defp effort_flag(_other), do: ""
+
+  # The doctrine band travels in a file (`system_file/1`), so the CLI places it in the system
+  # prompt and the next session of the same role reads it from the cache. The second flag moves
+  # the sections that depend on the working directory out of the system prompt: without it a
+  # session in another directory (`:worktree`) misses the whole doctrine (measured by the R-T0
+  # probe: 3 816 tokens read against 9 002 with the flag). They always go together.
+  defp system_flags(nil), do: ""
+
+  defp system_flags(path),
+    do: ~s(--append-system-prompt-file "#{path}" --exclude-dynamic-system-prompt-sections )
 
   defp tool_flags(tools, nil, root, platform) do
     ~s(--tools "#{Enum.join(tools, ",")}" ) <>
@@ -678,13 +701,10 @@ defmodule Factory.Provider.ClaudeCLI do
       else: ""
   end
 
-  # A FIXED delimiter, never derived from content, so the prompt format does not vary byte for
-  # byte with what goes in.
-  @request_delimiter "===== END OF DOCTRINE — FROM HERE ON, THE REQUEST ====="
-
   # Teaches the agent to report without the native tool, in the format
-  # `ReportResult.extract_from_text/1` reads. Only added with a prefix, and only when the role
-  # (or the explicit vocabulary) includes `report_result`.
+  # `ReportResult.extract_from_text/1` reads. Only added with a prefix, only when the role (or
+  # the explicit vocabulary) includes `report_result`, and only when the factory's tool server
+  # does not serve it (a served session has the real tool).
   @report_instruction """
   This operator does not have the `report_result` tool. To report what you did, end the FINAL
   answer of this turn with a block fenced by three backticks followed by the word
@@ -699,33 +719,39 @@ defmodule Factory.Provider.ClaudeCLI do
   """
 
   @doc """
-  The full prompt text: the role's doctrine (`request.prefix`) when present, then a fixed
-  delimiter, then the whole conversation, one message per line.
-
-  The prefix goes BEFORE the messages, in the order `Factory.Prompt.Prefix` built it. With a
-  prefix, the `report_result` block instruction goes right after the doctrine, before the
-  delimiter. Without a prefix the text is just the conversation.
+  The text that goes on stdin: the conversation, one message per line. The role's doctrine
+  (`request.prefix`) is NOT here: it travels in the system prompt file (`system_prompt/2`), so
+  nothing appears twice and what varies per task is all that is left in the prompt.
   """
   @spec prompt_text(Request.t()) :: String.t()
-  def prompt_text(%Request{prefix: prefix, messages: messages} = request) do
-    conversation = Enum.map_join(messages, "\n", &message_text/1)
+  def prompt_text(%Request{messages: messages}),
+    do: Enum.map_join(messages, "\n", &message_text/1)
 
+  @doc """
+  The stable text of the system prompt file: the prefix blocks in order, then the `report_result`
+  block instruction when the role reports and the session has no served tool for it. `""` with no
+  prefix. Same project, role and specialist give the same bytes on every task: whatever varies per
+  task rides in `prompt_text/1`.
+  """
+  @spec system_prompt(Request.t(), map() | nil) :: String.t()
+  def system_prompt(%Request{prefix: prefix} = request, served \\ nil) do
     case prefix_text(prefix) do
-      "" ->
-        conversation
-
-      text ->
-        doctrine = text <> report_instruction(request)
-        doctrine <> "\n\n" <> @request_delimiter <> "\n\n" <> conversation
+      "" -> ""
+      text -> text <> report_instruction(request, served)
     end
   end
 
   defp prefix_text([]), do: ""
   defp prefix_text(blocks), do: Enum.map_join(blocks, "\n\n", & &1.text)
 
-  defp report_instruction(request) do
-    if includes_report_result?(request), do: "\n\n" <> @report_instruction, else: ""
+  defp report_instruction(request, served) do
+    if includes_report_result?(request) and not serves_report?(served),
+      do: "\n\n" <> @report_instruction,
+      else: ""
   end
+
+  defp serves_report?(%{session: session}), do: ToolServer.serves?(session, "report_result")
+  defp serves_report?(_none), do: false
 
   defp includes_report_result?(%Request{vocabulary: vocabulary}) when is_list(vocabulary) do
     "report_result" in vocabulary
@@ -735,6 +761,90 @@ defmodule Factory.Provider.ClaudeCLI do
     case Catalog.for_role(role) do
       {:ok, tools} -> Map.has_key?(tools, "report_result")
       {:error, _} -> false
+    end
+  end
+
+  @prompts_dir "factory-prompts"
+
+  defp system_file_for(request, served) do
+    case system_prompt(request, served) do
+      "" ->
+        nil
+
+      text ->
+        {:ok, path} = system_file(text)
+        path
+    end
+  end
+
+  @doc """
+  The file that carries `text` as the system prompt: `<tmp>/factory-prompts/<sha256>.md`, named
+  by its content. Written once (to a private name, then renamed) and never rewritten: a second
+  call with the same text only refreshes the modification time, which is what the age sweep
+  reads. A new file also runs `sweep_system_files/0`.
+  """
+  @spec system_file(String.t()) :: {:ok, Path.t()} | {:error, File.posix()}
+  def system_file(text) do
+    dir = Path.join(System.tmp_dir!(), @prompts_dir)
+    name = Base.encode16(:crypto.hash(:sha256, text), case: :lower) <> ".md"
+    path = Path.join(dir, name)
+
+    cond do
+      File.exists?(path) ->
+        File.touch(path)
+        {:ok, path}
+
+      true ->
+        with :ok <- File.mkdir_p(dir),
+             :ok <- publish(dir, path, text) do
+          sweep_system_files()
+          {:ok, path}
+        end
+    end
+  end
+
+  # A private name first, so a reader never sees half a file; if another VM won the race the
+  # content is the same by construction, so its file stays and ours goes.
+  defp publish(dir, path, text) do
+    tmp = Path.join(dir, ".#{System.pid()}-#{System.unique_integer([:positive])}.tmp")
+
+    with :ok <- File.write(tmp, text) do
+      case File.rename(tmp, path) do
+        :ok ->
+          :ok
+
+        {:error, _reason} ->
+          File.rm(tmp)
+          if File.exists?(path), do: :ok, else: {:error, :enoent}
+      end
+    end
+  end
+
+  @default_sweep_age :timer.hours(24) |> div(1000)
+
+  @doc """
+  Removes the system prompt files not used for `max_age` seconds (default one day, far above the
+  longest session) and returns how many went. A session never outlives the age, so a live
+  session's file is never removed.
+  """
+  @spec sweep_system_files(non_neg_integer()) :: non_neg_integer()
+  def sweep_system_files(max_age \\ @default_sweep_age) do
+    dir = Path.join(System.tmp_dir!(), @prompts_dir)
+    limit = System.os_time(:second) - max_age
+
+    case File.ls(dir) do
+      {:ok, names} ->
+        Enum.count(names, fn name ->
+          path = Path.join(dir, name)
+
+          match?(
+            {:ok, %File.Stat{mtime: mtime}} when mtime < limit,
+            File.stat(path, time: :posix)
+          ) and File.rm(path) == :ok
+        end)
+
+      {:error, _reason} ->
+        0
     end
   end
 

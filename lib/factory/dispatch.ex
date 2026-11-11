@@ -115,6 +115,53 @@ defmodule Factory.Dispatch do
   end
 
   @doc """
+  The text of the `:doctrine` band of a built prefix, or `nil` when it has none. It is the part
+  that is the same bytes for every task of the same project, role and specialist, which is what
+  a provider that keeps a system prompt can cache apart from the task.
+  """
+  @spec doctrine_text(Prefix.t()) :: String.t() | nil
+  def doctrine_text(%{blocks: blocks}) do
+    case for(%{kind: :doctrine, text: text} <- blocks, do: text) do
+      [] -> nil
+      texts -> Enum.join(texts, "\n\n")
+    end
+  end
+
+  @doc """
+  `message` without the `doctrine` band it carries, joints included: `{:ok, rest}`, or `:error`
+  when the band is not in the message exactly once (the caller then sends the whole message and
+  nothing is lost).
+  """
+  @spec without_doctrine(String.t(), String.t() | nil) :: {:ok, String.t()} | :error
+  def without_doctrine(message, doctrine) when is_binary(message) and is_binary(doctrine) do
+    with true <- doctrine != "",
+         [_found] <- :binary.matches(message, doctrine),
+         joint = doctrine <> "\n\n",
+         {:ok, rest} <- remove_once(message, joint, doctrine) do
+      {:ok, rest}
+    else
+      _ -> :error
+    end
+  end
+
+  def without_doctrine(_message, _doctrine), do: :error
+
+  # The band followed by its joint when something follows it; alone when it ends the message
+  # (then the joint BEFORE it goes too).
+  defp remove_once(message, joint, doctrine) do
+    cond do
+      String.contains?(message, joint) ->
+        {:ok, String.replace(message, joint, "", global: false)}
+
+      String.ends_with?(message, "\n\n" <> doctrine) ->
+        {:ok, String.replace_suffix(message, "\n\n" <> doctrine, "")}
+
+      true ->
+        {:ok, String.replace(message, doctrine, "", global: false)}
+    end
+  end
+
+  @doc """
   The ids of the catalog entries `build/4` injects for this `task`, without assembling the
   prefix. Same semantics as `opts[:entries]` in the moduledoc. `opts[:role]` is the dispatch's
   role: only `:builder` adds the `role-builder` entries.

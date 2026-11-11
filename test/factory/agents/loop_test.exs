@@ -60,6 +60,7 @@ defmodule Factory.Agents.LoopTest do
     @impl Factory.Provider
     def chat(request, opts) do
       send(Application.fetch_env!(:factory, :loop_test_pid), {:chat_opts, opts})
+      send(Application.fetch_env!(:factory, :loop_test_pid), {:chat_request, request})
       Fake.chat(request, opts)
     end
   end
@@ -130,6 +131,20 @@ defmodule Factory.Agents.LoopTest do
 
       assert_received {:chat_opts, opts}
       assert opts[:run_prefixes] == ["uv run pytest tests/test_smoke.py"]
+    end
+  end
+
+  describe "the doctrine prefix (R-T1)" do
+    test "the state's prefix reaches the provider's request" do
+      Application.put_env(:factory, :loop_test_pid, self())
+      on_exit(fn -> Application.delete_env(:factory, :loop_test_pid) end)
+
+      block = %Factory.Provider.Block{text: "DOCTRINE", cache_breakpoint: true}
+
+      assert {:ok, _} = run([finish()], provider: OptsEchoProviderTest, prefix: [block])
+
+      assert_received {:chat_request, request}
+      assert request.prefix == [block]
     end
   end
 

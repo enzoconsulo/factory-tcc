@@ -347,9 +347,17 @@ defmodule Factory.Queue.Worker do
       plan
     else
       message_for = Keyword.get(opts, :message_for, plan.message_for)
-      %{plan | message: message_for.(work)}
+      with_message(plan, message_for.(work))
     end
   end
+
+  # A builder of the message answers `{text, doctrine_band}` (the band is the part of `text` a
+  # provider with a system prompt carries apart); a seam may answer the bare text.
+  defp with_message(plan, {message, doctrine}),
+    do: %{plan | message: message} |> Map.put(:doctrine, doctrine)
+
+  defp with_message(plan, message) when is_binary(message),
+    do: %{plan | message: message} |> Map.put(:doctrine, nil)
 
   # Where this dispatch works (`Factory.Queue.Workspace`). `:shared`: the project tree, nothing
   # changes. `:worktree`: the task's own tree; `fun` receives a copy of the task whose
@@ -1392,10 +1400,13 @@ defmodule Factory.Queue.Worker do
     planned = Dispatch.plan_entries(task, role: role)
     message_for = &initial_message(&1, role, model, planned)
 
+    {message, doctrine} = message_for.(task)
+
     %{
       model: model,
       max_turns: @max_turns,
-      message: message_for.(task),
+      message: message,
+      doctrine: doctrine,
       message_for: message_for,
       entries: planned,
       note: nil
@@ -1413,19 +1424,23 @@ defmodule Factory.Queue.Worker do
     planned = Dispatch.plan_entries(task, role: :builder)
 
     message_for = fn t ->
-      [
-        Policy.for_dispatch(policy),
-        rejection_block(gate_cycle),
-        initial_message(t, :builder, model, planned)
-      ]
-      |> Enum.reject(&is_nil/1)
-      |> Enum.join("\n\n")
+      {initial, doctrine} = initial_message(t, :builder, model, planned)
+
+      text =
+        [Policy.for_dispatch(policy), rejection_block(gate_cycle), initial]
+        |> Enum.reject(&is_nil/1)
+        |> Enum.join("\n\n")
+
+      {text, doctrine}
     end
+
+    {message, doctrine} = message_for.(task)
 
     %{
       model: model,
       max_turns: policy.turns,
-      message: message_for.(task),
+      message: message,
+      doctrine: doctrine,
       message_for: message_for,
       entries: planned,
       note: "Ladder: #{decision.step} (#{decision.reason}). #{describe(resolution)}"
@@ -1568,10 +1583,26 @@ defmodule Factory.Queue.Worker do
 
   defp ensure_in_progress(_task, _role), do: :ok
 
+  # Under a `:full_agent` provider (the CLI) the doctrine band leaves the message and travels as
+  # the request's prefix, which the adapter puts in the system prompt: same bytes on every task of
+  # the project and role, so the next session reads it from the cache. Any other provider, or a
+  # message that does not hold the band exactly once, keeps the whole message as it always was.
+  defp split_doctrine(%{message: message} = plan) do
+    doctrine = Map.get(plan, :doctrine)
+
+    with :full_agent <- Provider.family(Provider.configured()),
+         {:ok, rest} <- Dispatch.without_doctrine(message, doctrine) do
+      {[%Factory.Provider.Block{text: doctrine, cache_breakpoint: true}], rest}
+    else
+      _ -> {[], message}
+    end
+  end
+
   defp run_agent(task, role, plan, opts) do
     owner = self()
     ref = make_ref()
-    messages = [%{role: :user, content: plan.message}]
+    {prefix, content} = split_doctrine(plan)
+    messages = [%{role: :user, content: content}]
 
     # In-memory collector for `report_result` calls: the `cycles` row only exists at the END
     # of the dispatch. It lives and dies with this dispatch.
@@ -1585,6 +1616,7 @@ defmodule Factory.Queue.Worker do
           root: task.project.path,
           model: plan.model,
           role: Atom.to_string(role),
+          prefix: prefix,
           messages: messages,
           max_turns: plan.max_turns,
           tools:
@@ -1704,7 +1736,7 @@ defmodule Factory.Queue.Worker do
         memory: role != :verifier
       )
 
-    prefix.text
+    {prefix.text, Dispatch.doctrine_text(prefix)}
   end
 
   @doc """

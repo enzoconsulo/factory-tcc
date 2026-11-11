@@ -1699,8 +1699,8 @@ No findings."
     end
   end
 
-  describe "the role's doctrine reaches the CLI through the prefix" do
-    test "without a prefix, the text is still just the conversation, byte for byte" do
+  describe "the role's doctrine reaches the CLI through the system prompt file" do
+    test "without a prefix, the text is just the conversation and there is no system prompt" do
       request = %Request{
         role: "builder",
         model: "haiku",
@@ -1708,9 +1708,10 @@ No findings."
       }
 
       assert ClaudeCLI.prompt_text(request) == "answer ok"
+      assert ClaudeCLI.system_prompt(request) == ""
     end
 
-    test "with a prefix, the text starts with the doctrine and ends with the request, in order" do
+    test "with a prefix, the doctrine leaves the prompt and the conversation stays" do
       request = %Request{
         role: "planner",
         model: "haiku",
@@ -1718,32 +1719,12 @@ No findings."
         messages: [%{role: :user, content: "USER-REQUEST"}]
       }
 
-      text = ClaudeCLI.prompt_text(request)
-
-      doctrine_at = :binary.match(text, "ROLE-DOCTRINE") |> elem(0)
-      request_at = :binary.match(text, "USER-REQUEST") |> elem(0)
-
-      assert text =~ "ROLE-DOCTRINE"
-      assert text =~ "USER-REQUEST"
-      assert doctrine_at < request_at
+      assert ClaudeCLI.prompt_text(request) == "USER-REQUEST"
+      assert ClaudeCLI.system_prompt(request) =~ "ROLE-DOCTRINE"
+      refute ClaudeCLI.system_prompt(request) =~ "USER-REQUEST"
     end
 
-    test "there is a clear delimiter between the doctrine and the request" do
-      request = %Request{
-        role: "planner",
-        model: "haiku",
-        prefix: [%Block{text: "DOCTRINE"}],
-        messages: [%{role: :user, content: "REQUEST"}]
-      }
-
-      text = ClaudeCLI.prompt_text(request)
-      [before_request, _request] = String.split(text, "REQUEST", parts: 2)
-
-      assert before_request =~ "DOCTRINE"
-      refute before_request == "DOCTRINE"
-    end
-
-    test "several prefix blocks all enter, in the order Factory.Prompt.Prefix built them" do
+    test "several prefix blocks all enter the system prompt, in the order Prefix built them" do
       request = %Request{
         role: "planner",
         model: "haiku",
@@ -1755,17 +1736,17 @@ No findings."
         messages: [%{role: :user, content: "REQUEST"}]
       }
 
-      text = ClaudeCLI.prompt_text(request)
+      text = ClaudeCLI.system_prompt(request)
 
       positions =
-        Enum.map(["BLOCK-TOOLS", "BLOCK-DOCTRINE", "BLOCK-INDEX", "REQUEST"], fn mark ->
+        Enum.map(["BLOCK-TOOLS", "BLOCK-DOCTRINE", "BLOCK-INDEX"], fn mark ->
           elem(:binary.match(text, mark), 0)
         end)
 
       assert positions == Enum.sort(positions)
     end
 
-    test "the prefix content never enters the command line — only stdin" do
+    test "the prefix content never enters the command line, only the file path does" do
       without_prefix = %Request{role: "builder", model: "haiku", messages: []}
 
       with_prefix = %{
@@ -1773,14 +1754,11 @@ No findings."
         | prefix: [%Block{text: "DOCTRINE-THAT-MUST-NOT-LEAK-INTO-THE-LINE"}]
       }
 
-      line_without = line!(without_prefix)
-      line_with = line!(with_prefix)
-
-      refute line_with =~ "DOCTRINE-THAT-MUST-NOT-LEAK-INTO-THE-LINE"
-      assert line_without == line_with
+      refute line!(with_prefix) =~ "DOCTRINE-THAT-MUST-NOT-LEAK-INTO-THE-LINE"
+      assert line!(without_prefix) == line!(with_prefix)
     end
 
-    test "with a prefix, the text carries the `report_result` block instruction" do
+    test "with a prefix, the system prompt carries the `report_result` block instruction" do
       request = %Request{
         role: "builder",
         model: "haiku",
@@ -1788,19 +1766,15 @@ No findings."
         messages: [%{role: :user, content: "USER-REQUEST"}]
       }
 
-      text = ClaudeCLI.prompt_text(request)
+      text = ClaudeCLI.system_prompt(request)
 
       assert text =~ "```report_result"
-
-      doctrine_at = :binary.match(text, "ROLE-DOCTRINE") |> elem(0)
-      instruction_at = :binary.match(text, "```report_result") |> elem(0)
-      request_at = :binary.match(text, "USER-REQUEST") |> elem(0)
-
-      assert doctrine_at < instruction_at
-      assert instruction_at < request_at
+      doctrine_at = elem(:binary.match(text, "ROLE-DOCTRINE"), 0)
+      assert doctrine_at < elem(:binary.match(text, "```report_result"), 0)
+      refute ClaudeCLI.prompt_text(request) =~ "report_result"
     end
 
-    test "without a prefix, the `report_result` instruction does not enter — it is just the conversation" do
+    test "without a prefix, the `report_result` instruction does not enter" do
       request = %Request{
         role: "builder",
         model: "haiku",
@@ -1808,6 +1782,7 @@ No findings."
       }
 
       refute ClaudeCLI.prompt_text(request) =~ "report_result"
+      refute ClaudeCLI.system_prompt(request) =~ "report_result"
     end
 
     test "an explicit vocabulary WITHOUT `report_result` gets no block instruction" do
@@ -1819,7 +1794,7 @@ No findings."
         messages: [%{role: :user, content: "REQUEST"}]
       }
 
-      refute ClaudeCLI.prompt_text(request) =~ "report_result"
+      refute ClaudeCLI.system_prompt(request) =~ "report_result"
     end
 
     test "an explicit vocabulary WITH `report_result` gets the block instruction" do
@@ -1831,7 +1806,169 @@ No findings."
         messages: [%{role: :user, content: "REQUEST"}]
       }
 
-      assert ClaudeCLI.prompt_text(request) =~ "```report_result"
+      assert ClaudeCLI.system_prompt(request) =~ "```report_result"
+    end
+  end
+
+  describe "the doctrine band travels as a system prompt file (R-T1)" do
+    setup do
+      root =
+        Path.join([
+          File.cwd!(),
+          "_build",
+          "test",
+          "tmp",
+          "cli-sysfile-#{System.unique_integer([:positive])}"
+        ])
+
+      File.mkdir_p!(root)
+      original = Application.get_env(:factory, :claude_cli)
+
+      on_exit(fn ->
+        File.rm_rf(root)
+
+        if original,
+          do: Application.put_env(:factory, :claude_cli, original),
+          else: Application.delete_env(:factory, :claude_cli)
+      end)
+
+      {:ok, root: root}
+    end
+
+    # A fake CLI that records, per run, its arguments, the content of the file named by
+    # `--append-system-prompt-file` (read WHILE the session runs) and stdin.
+    defp recording_cli(root, tag) do
+      dest = Path.join(root, tag)
+
+      if match?({:win32, _}, :os.type()) do
+        script = Path.join(root, "rec-#{tag}.ps1")
+        d = String.replace(dest, "/", "\\")
+
+        File.write!(script, """
+        $all = $args
+        $i = [Array]::IndexOf($all, '--append-system-prompt-file')
+        if ($i -ge 0) { Copy-Item $all[$i + 1] '#{d}.file' }
+        [IO.File]::WriteAllText('#{d}.args', ($all -join "`n"))
+        $in = [Console]::OpenStandardInput()
+        $out = [IO.File]::Create('#{d}.stdin')
+        $in.CopyTo($out)
+        $out.Close()
+        """)
+
+        ~s(powershell -NoProfile -ExecutionPolicy Bypass -File "#{String.replace(script, "/", "\\")}")
+      else
+        script = Path.join(root, "rec-#{tag}.sh")
+
+        File.write!(script, """
+        #!/bin/sh
+        prev=""
+        for a in "$@"; do
+          if [ "$prev" = "--append-system-prompt-file" ]; then cp "$a" "#{dest}.file"; fi
+          prev="$a"
+        done
+        printf '%s\\n' "$@" > "#{dest}.args"
+        cat > "#{dest}.stdin"
+        """)
+
+        File.chmod!(script, 0o755)
+        script
+      end
+    end
+
+    defp run_recorded(root, tag, request) do
+      Application.put_env(:factory, :claude_cli, recording_cli(root, tag))
+      ClaudeCLI.chat(request, root: root, timeout: 30_000)
+      dest = Path.join(root, tag)
+
+      %{
+        args: File.read!(dest <> ".args"),
+        file: File.read(dest <> ".file"),
+        stdin: File.read!(dest <> ".stdin")
+      }
+    end
+
+    defp request_for(doctrine, task) do
+      %Request{
+        role: "planner",
+        model: "haiku",
+        prefix: [%Block{text: doctrine, cache_breakpoint: true}],
+        messages: [%{role: :user, content: task}]
+      }
+    end
+
+    defp flag_path(args) do
+      [_, rest] = String.split(args, "--append-system-prompt-file\n", parts: 2)
+      rest |> String.split("\n", parts: 2) |> hd() |> String.trim()
+    end
+
+    test "two tasks of the same role: same path, same bytes in the file, different prompts",
+         %{root: root} do
+      one = run_recorded(root, "one", request_for("STABLE-DOCTRINE", "task ONE"))
+      two = run_recorded(root, "two", request_for("STABLE-DOCTRINE", "task TWO"))
+
+      assert flag_path(one.args) == flag_path(two.args)
+      assert {:ok, file_one} = one.file
+      assert {:ok, ^file_one} = two.file
+      assert file_one =~ "STABLE-DOCTRINE"
+      assert one.stdin == "task ONE"
+      assert two.stdin == "task TWO"
+    end
+
+    test "a different specialist block gives a different file", %{root: root} do
+      base = run_recorded(root, "base", request_for("DOCTRINE", "t"))
+
+      other =
+        run_recorded(root, "other", request_for("DOCTRINE\n\n<specialist>x</specialist>", "t"))
+
+      refute flag_path(base.args) == flag_path(other.args)
+    end
+
+    test "the prompt no longer holds the doctrine band but keeps the task and the rework",
+         %{root: root} do
+      run = run_recorded(root, "split", request_for("DOCTRINE-BAND", "REWORK-NOTE and the TASK"))
+
+      refute run.stdin =~ "DOCTRINE-BAND"
+      assert run.stdin =~ "REWORK-NOTE"
+      assert run.stdin =~ "TASK"
+    end
+
+    test "the flags appear exactly once and the file exists while the session runs",
+         %{root: root} do
+      run = run_recorded(root, "once", request_for("DOCTRINE", "t"))
+
+      assert length(String.split(run.args, "--append-system-prompt-file")) == 2
+      assert length(String.split(run.args, "--exclude-dynamic-system-prompt-sections")) == 2
+      assert {:ok, _content} = run.file
+    end
+
+    test "without a prefix there is no system prompt file and no extra flag" do
+      request = %Request{
+        role: "planner",
+        model: "haiku",
+        messages: [%{role: :user, content: "t"}]
+      }
+
+      {:ok, line} = ClaudeCLI.command_line(request, platform: {:unix, :linux})
+
+      refute line =~ "--append-system-prompt-file"
+      refute line =~ "--exclude-dynamic-system-prompt-sections"
+    end
+
+    test "the sweep removes only the file older than the age" do
+      {:ok, fresh} = ClaudeCLI.system_file("SWEEP-FRESH-#{System.unique_integer()}")
+      {:ok, old} = ClaudeCLI.system_file("SWEEP-OLD-#{System.unique_integer()}")
+      File.touch!(old, System.os_time(:second) - 3 * 86_400)
+
+      assert ClaudeCLI.sweep_system_files(86_400) >= 1
+      assert File.exists?(fresh)
+      refute File.exists?(old)
+    end
+
+    test "the file is never rewritten: same content, same path, name is the sha256" do
+      {:ok, path} = ClaudeCLI.system_file("IMMUTABLE-DOCTRINE")
+      assert {:ok, ^path} = ClaudeCLI.system_file("IMMUTABLE-DOCTRINE")
+      assert File.read!(path) == "IMMUTABLE-DOCTRINE"
+      assert Path.basename(path) =~ ~r/^[0-9a-f]{64}\.md$/
     end
   end
 

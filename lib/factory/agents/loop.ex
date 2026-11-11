@@ -296,6 +296,7 @@ defmodule Factory.Agents.Loop do
       model: state.model,
       role: state.role,
       vocabulary: state.vocabulary,
+      prefix: state.prefix,
       messages: state.messages,
       tools: request_tools(family, state),
       max_turns: state.max_turns
