@@ -66,7 +66,7 @@ defmodule Factory.Tools.Command do
         ])
 
       pid = os_pid(port)
-      collect(port, pid, timeout, start, [])
+      guarded(pid, [], fn -> collect(port, pid, timeout, start, []) end)
     end
   end
 
@@ -140,7 +140,9 @@ defmodule Factory.Tools.Command do
       {program, prefix} = shell()
 
       response =
-        run_raw(dir, program, prefix ++ [for_shell(script)], opts)
+        run_raw(dir, program, prefix ++ [for_shell(script)], [
+          {:cleanup, [script, out, err | Keyword.get(opts, :cleanup, [])]} | opts
+        ])
 
       remove(script)
 
@@ -212,7 +214,54 @@ defmodule Factory.Tools.Command do
           cd: dir
         ])
 
-      collect(port, os_pid(port), timeout, start, [])
+      pid = os_pid(port)
+
+      guarded(pid, Keyword.get(opts, :cleanup, []), fn ->
+        collect(port, pid, timeout, start, [])
+      end)
+    end
+  end
+
+  # The owner of a command is the process that called `run`. If it dies (the Stop button kills
+  # the loop, the agent crashes) the port closes but the OS tree does not die with it, and the
+  # temporary files stay. A guardian per command holds the OS pid and the files, monitors the
+  # owner, and on `:DOWN` kills the tree and removes the files. A normal end releases it.
+  defp guarded(os_pid, files, fun) do
+    guardian = spawn(__MODULE__, :guard, [self(), os_pid, files])
+
+    try do
+      fun.()
+    after
+      send(guardian, :release)
+    end
+  end
+
+  @doc false
+  @spec guard(pid(), integer() | nil, [Path.t()]) :: :ok
+  def guard(owner, os_pid, files) do
+    # Visible to tests (no leaked guardians) without registering a name.
+    Process.put(:guarded_owner, owner)
+    ref = Process.monitor(owner)
+
+    receive do
+      :release ->
+        :ok
+
+      {:DOWN, ^ref, :process, _owner, _reason} ->
+        _ = if os_pid, do: ProcessTree.kill(os_pid)
+        Enum.each(files, &remove_after_kill/1)
+    end
+  end
+
+  # The killed tree may hold the file for a moment on Windows.
+  defp remove_after_kill(path, attempts \\ 20) do
+    case File.rm(path) do
+      {:error, reason} when reason not in [:enoent] and attempts > 0 ->
+        Process.sleep(100)
+        remove_after_kill(path, attempts - 1)
+
+      _ ->
+        :ok
     end
   end
 

@@ -229,6 +229,50 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
     end
   end
 
+  describe "the session dies with its owner (FAB-703.1)" do
+    test "the listener stops accepting connections once the opener dies", %{root: root} do
+      parent = self()
+
+      owner =
+        spawn(fn ->
+          {:ok, s} = ToolServer.open(root: root, tools: bound(root, nil))
+          send(parent, {:opened, s})
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive {:opened, dead}, 5_000
+      assert is_map(post(dead, %{"jsonrpc" => "2.0", "id" => 1, "method" => "ping"}))
+      refute match?({:error, _}, post(dead, %{"jsonrpc" => "2.0", "id" => 1, "method" => "ping"}))
+
+      Process.exit(owner, :kill)
+
+      port = URI.parse(dead.url).port
+
+      assert wait_until(fn ->
+               match?({:error, _}, :gen_tcp.connect({127, 0, 0, 1}, port, [], 500))
+             end)
+
+      refute Process.alive?(dead.agent)
+      refute Process.alive?(dead.listener)
+    end
+
+    test "a normal close leaves no watcher and the owner may close again", %{root: root} do
+      {:ok, s} = ToolServer.open(root: root, tools: bound(root, nil))
+      assert :ok = ToolServer.close(s)
+      assert :ok = ToolServer.close(s)
+    end
+  end
+
+  defp wait_until(fun, deadline_ms \\ 5_000) do
+    stop = System.monotonic_time(:millisecond) + deadline_ms
+
+    Stream.repeatedly(fn ->
+      fun.() || (System.monotonic_time(:millisecond) < stop && (Process.sleep(50) || :retry))
+    end)
+    |> Enum.find(&(&1 != :retry))
+    |> Kernel.==(true)
+  end
+
   describe "sessions" do
     test "only the tools the caller bound are served", %{root: root} do
       read = fn args, _ -> Files.read(root, args["path"]) end

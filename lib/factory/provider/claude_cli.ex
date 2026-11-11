@@ -282,10 +282,12 @@ defmodule Factory.Provider.ClaudeCLI do
 
       prompt_file = write_prompt(prompt_text(request))
 
+      # `cleanup:` is what the command's guardian removes if the owner dies mid-run.
       result =
         Command.run_split_streams(root, line,
           timeout: timeout,
-          stdin: {:file, prompt_file}
+          stdin: {:file, prompt_file},
+          cleanup: [prompt_file | served_config(served)]
         )
 
       remove_prompt(prompt_file)
@@ -329,6 +331,9 @@ defmodule Factory.Provider.ClaudeCLI do
       {:ok, nil}
     end
   end
+
+  defp served_config(nil), do: []
+  defp served_config(%{config: config}), do: [config]
 
   defp close_tool_server(nil), do: []
 

@@ -167,7 +167,15 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
       {:ok, listener} ->
         Process.unlink(listener)
         {:ok, {_ip, port}} = ThousandIsland.listener_info(listener)
-        {:ok, %{agent: agent, listener: listener, url: "http://127.0.0.1:#{port}/mcp/#{secret}"}}
+
+        session = %{
+          agent: agent,
+          listener: listener,
+          url: "http://127.0.0.1:#{port}/mcp/#{secret}"
+        }
+
+        spawn(__MODULE__, :watch, [self(), session])
+        {:ok, session}
 
       {:error, reason} ->
         Agent.stop(agent)
@@ -221,11 +229,34 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   @spec cap_hit?(session()) :: boolean()
   def cap_hit?(session), do: Enum.any?(calls(session), &(&1.content =~ "action_cap"))
 
+  # The watcher and an explicit `close/1` may race; the loser finds the process already gone.
+  defp stop_quietly(stop, pid) do
+    if Process.alive?(pid), do: stop.()
+    :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc false
+  # Closes the session when the process that opened it dies without closing it (the Stop
+  # button kills the loop): otherwise the listener stays up and the CLI keeps acting through it.
+  # A normal `close/1` stops the agent, which ends the watcher.
+  @spec watch(pid(), session()) :: :ok
+  def watch(owner, %{agent: agent} = session) do
+    owner_ref = Process.monitor(owner)
+    agent_ref = Process.monitor(agent)
+
+    receive do
+      {:DOWN, ^owner_ref, :process, _pid, _reason} -> close(session)
+      {:DOWN, ^agent_ref, :process, _pid, _reason} -> :ok
+    end
+  end
+
   @doc "Stops the listener and the session state. Idempotent."
   @spec close(session()) :: :ok
   def close(%{agent: agent, listener: listener}) do
-    if Process.alive?(listener), do: Supervisor.stop(listener, :normal)
-    if Process.alive?(agent), do: Agent.stop(agent)
+    stop_quietly(fn -> Supervisor.stop(listener, :normal) end, listener)
+    stop_quietly(fn -> Agent.stop(agent) end, agent)
     :ok
   end
 
