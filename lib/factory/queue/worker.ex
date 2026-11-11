@@ -843,9 +843,20 @@ defmodule Factory.Queue.Worker do
         ""
       end
 
+    foreign =
+      case diff.foreign do
+        [] ->
+          ""
+
+        hashes ->
+          "[other commits changed these paths between this task's commits (" <>
+            Enum.join(hashes, " ") <>
+            "); the patch shows this task's commits one by one]\n\n"
+      end
+
     "\n\n" <>
       ~s(<diff commits="#{commits}" truncated="#{diff.truncated?}">\n) <>
-      diff.stat <> "\n\n" <> diff.patch <> note <> "\n</diff>"
+      diff.stat <> "\n\n" <> foreign <> diff.patch <> note <> "\n</diff>"
   end
 
   defp verifier_agent_mode(opts) do

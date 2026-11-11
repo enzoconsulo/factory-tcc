@@ -221,6 +221,10 @@ defmodule Factory.Publishing.Git do
   `opts[:max_bytes]` (default #{@default_max_bytes}) caps the patch: above it the patch is cut at
   the boundary of a whole file (never inside a hunk), `truncated?` is `true` and `omitted` lists
   the files left out. No commit of the task gives the empty result.
+
+  When another task's commit touched the same `paths` between the task's own, the range would
+  show that code as the task's: the patch and the stat are then built commit by commit (only the
+  task's own) and `foreign` lists the short hashes of the other commits. Otherwise `foreign` is `[]`.
   """
   @spec task_diff(Path.t(), String.t(), [path()], keyword()) ::
           {:ok,
@@ -229,7 +233,8 @@ defmodule Factory.Publishing.Git do
              patch: String.t(),
              commits: [String.t()],
              truncated?: boolean(),
-             omitted: [path()]
+             omitted: [path()],
+             foreign: [String.t()]
            }}
           | {:error, term()}
   def task_diff(root, code, paths, opts \\ []) do
@@ -237,8 +242,11 @@ defmodule Factory.Publishing.Git do
 
     with {:ok, commits} <- task_commits(root, code) do
       case commits do
-        [] -> {:ok, %{stat: "", patch: "", commits: [], truncated?: false, omitted: []}}
-        _ -> range_diff(root, commits, Enum.map(paths, &normalize/1), max_bytes)
+        [] ->
+          {:ok, %{stat: "", patch: "", commits: [], truncated?: false, omitted: [], foreign: []}}
+
+        _ ->
+          range_diff(root, commits, Enum.map(paths, &normalize/1), max_bytes)
       end
     end
   end
@@ -276,8 +284,8 @@ defmodule Factory.Publishing.Git do
     pathspec = if paths == [], do: [], else: ["--" | paths]
 
     with {:ok, base} <- base_of(root, first),
-         {:ok, stat} <- run_diff(root, ["--stat", base, last] ++ pathspec),
-         {:ok, patch} <- run_diff(root, ["--unified=3", base, last] ++ pathspec) do
+         {:ok, foreign} <- foreign_commits(root, base, last, commits, pathspec),
+         {:ok, stat, patch} <- diff_text(root, base, last, commits, foreign, pathspec) do
       {patch, omitted} = cut(patch, max_bytes)
 
       {:ok,
@@ -286,8 +294,84 @@ defmodule Factory.Publishing.Git do
          patch: patch,
          commits: commits,
          truncated?: omitted != [],
-         omitted: omitted
+         omitted: omitted,
+         foreign: Enum.map(foreign, &String.slice(&1, 0, 7))
        }}
+    end
+  end
+
+  # The commits in the range that touch `pathspec` and are NOT the task's: the range diff would
+  # show their code as the task's.
+  @empty_tree "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+  defp foreign_commits(root, base, last, commits, pathspec) do
+    range = if base == @empty_tree, do: last, else: base <> ".." <> last
+
+    case Command.run(root, "git", ["rev-list", "--reverse", range] ++ pathspec) do
+      {:ok, %{code: 0, stdout: output}} ->
+        {:ok, output |> String.split(~r/\s+/, trim: true) |> Enum.reject(&(&1 in commits))}
+
+      {:ok, result} ->
+        {:error, {:git_failed, result}}
+
+      error ->
+        error
+    end
+  end
+
+  defp diff_text(root, base, last, _commits, [], pathspec) do
+    with {:ok, stat} <- run_diff(root, ["--stat", base, last] ++ pathspec),
+         {:ok, patch} <- run_diff(root, ["--unified=3", base, last] ++ pathspec) do
+      {:ok, stat, patch}
+    end
+  end
+
+  defp diff_text(root, _base, _last, commits, _foreign, pathspec) do
+    Enum.reduce_while(commits, {:ok, [], []}, fn commit, {:ok, stats, patches} ->
+      with {:ok, stat} <- run_show(root, ["--stat", "--format=%h %s", commit] ++ pathspec),
+           {:ok, patch} <-
+             run_show(
+               root,
+               ["--unified=3", "--format=commit %h %s", commit] ++ pathspec
+             ) do
+        {:cont, {:ok, [String.trim(stat) | stats], [patch_of_commit(patch) | patches]}}
+      else
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, stats, patches} ->
+        {:ok, stats |> Enum.reverse() |> Enum.reject(&(&1 == "")) |> Enum.join("\n\n"),
+         patches |> Enum.reverse() |> Enum.join()}
+
+      error ->
+        error
+    end
+  end
+
+  # `git show` prints the `commit <hash> <subject>` line, a blank line and the patch; a commit
+  # with no change inside the paths prints the line alone and contributes nothing.
+  defp patch_of_commit(shown) do
+    case String.split(shown, "\n", parts: 2) do
+      [header, rest] ->
+        if String.trim(rest) == "",
+          do: "",
+          else: header <> "\n" <> String.trim_leading(rest, "\n")
+
+      _ ->
+        ""
+    end
+  end
+
+  defp run_show(root, args) do
+    case Command.run(
+           root,
+           "git",
+           ["-c", "core.quotepath=off", "show", "--no-color", "--no-ext-diff"] ++ args
+         ) do
+      {:ok, %{code: 0, stdout: output}} -> {:ok, output}
+      {:ok, result} -> {:error, {:git_failed, result}}
+      error -> error
     end
   end
 
@@ -334,7 +418,7 @@ defmodule Factory.Publishing.Git do
   defp cut(patch, max_bytes) when byte_size(patch) <= max_bytes, do: {patch, []}
 
   defp cut(patch, max_bytes) do
-    files = Regex.split(~r/(?=^diff --git )/m, patch, trim: true)
+    files = patch |> then(&Regex.split(~r/(?=^diff --git )/m, &1, trim: true)) |> with_headers()
 
     {kept, _size, left_out} =
       Enum.reduce(files, {[], 0, []}, fn file, {kept, size, left_out} ->
@@ -346,6 +430,30 @@ defmodule Factory.Publishing.Git do
       end)
 
     {kept |> Enum.reverse() |> Enum.join(), left_out |> Enum.reverse() |> Enum.map(&file_name/1)}
+  end
+
+  # Per-commit patches carry a `commit <hash> <subject>` line before their first `diff --git`; the
+  # split above leaves it at the end of the previous chunk (or alone). It belongs to the next one.
+  defp with_headers(chunks) do
+    {done, carry} =
+      Enum.reduce(chunks, {[], ""}, fn chunk, {done, carry} ->
+        chunk = carry <> chunk
+
+        case Regex.run(
+               ~r/(?:\A|(?<=\n))(commit [0-9a-f]+ [^\n]*\n)\z/,
+               chunk,
+               return: :index
+             ) do
+          [{at, _}, _] ->
+            {head, header} = String.split_at(chunk, at)
+            {if(head == "", do: done, else: [head | done]), header}
+
+          _ ->
+            {[chunk | done], ""}
+        end
+      end)
+
+    Enum.reverse(done) ++ if(carry == "", do: [], else: [carry])
   end
 
   # The header is `diff --git a/x b/x`; a name with a trailing space, a quote or a backslash comes

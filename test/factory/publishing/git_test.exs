@@ -83,6 +83,46 @@ defmodule Factory.Publishing.GitTest do
       refute diff.patch =~ "bravo"
     end
 
+    test "another task's commit between the task's own is left out of the patch and reported",
+         %{root: root} do
+      lines = fn a, b, c -> Enum.join([a, "keep 1", "keep 2", b, "keep 3", c], "\n") <> "\n" end
+      write(root, "lib/a.ex", lines.("a0", "b0", "c0"))
+      commit!(root, ["lib/a.ex"], "T-001: base")
+      write(root, "lib/a.ex", lines.("a1", "b0", "c0"))
+      commit!(root, ["lib/a.ex"], "T-001: first change")
+      write(root, "lib/a.ex", lines.("a1", "b9-OTHER-TASK", "c0"))
+      commit!(root, ["lib/a.ex"], "T-009: someone else, same file")
+      {:ok, %{stdout: full}} = git(root, ["rev-parse", "HEAD"])
+      write(root, "lib/a.ex", lines.("a1", "b9-OTHER-TASK", "c2"))
+      commit!(root, ["lib/a.ex"], "T-001: second change")
+
+      assert {:ok, diff} = Git.task_diff(root, "T-001", ["lib/a.ex"])
+
+      assert length(diff.commits) == 3
+      assert diff.patch =~ "+a1"
+      assert diff.patch =~ "+c2"
+      refute diff.patch =~ "+b9-OTHER-TASK"
+      assert [short] = diff.foreign
+      assert String.starts_with?(String.trim(full), short)
+      assert diff.stat =~ "lib/a.ex"
+    end
+
+    test "no other commit in the paths: foreign is empty and the range diff is kept", %{
+      root: root
+    } do
+      write(root, "lib/a.ex", "one\n")
+      commit!(root, ["lib/a.ex"], "T-001: first")
+      write(root, "lib/b.ex", "other file\n")
+      commit!(root, ["lib/b.ex"], "T-009: elsewhere")
+      write(root, "lib/a.ex", "two\n")
+      commit!(root, ["lib/a.ex"], "T-001: second")
+
+      assert {:ok, diff} = Git.task_diff(root, "T-001", ["lib/a.ex"])
+      assert diff.foreign == []
+      assert diff.patch =~ "+two"
+      assert diff.patch =~ "diff --git"
+    end
+
     test "a patch above max_bytes is cut at a file boundary and the omitted files are listed",
          %{root: root} do
       write(

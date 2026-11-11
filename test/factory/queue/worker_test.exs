@@ -1073,6 +1073,35 @@ defmodule Factory.Queue.WorkerTest do
       refute message2.content =~ "<diff commits="
     end
 
+    test "the reviewer's diff leaves out another task's commit in the same file and says so" do
+      root = git_root!()
+
+      commit_file = fn content, subject ->
+        write(root, "lib/a.ex", content)
+        assert {:ok, %{code: 0}} = git(root, ["add", "--", "lib/a.ex"])
+        assert {:ok, %{code: 0}} = git(root, ["commit", "-m", subject])
+      end
+
+      commit_file.("x0\nkeep\nkeep\ny0\n", "T-310: base")
+      commit_file.("x1\nkeep\nkeep\ny0\n", "T-310: first")
+      commit_file.("x1\nkeep\nkeep\ny-FROM-T-311\n", "T-311: other task")
+      commit_file.("x2\nkeep\nkeep\ny-FROM-T-311\n", "T-310: second")
+
+      project = project_at!(root)
+      task = task!(project, %{status: :in_review, code: "T-310", title: "first"})
+      area!(task, "lib/a.ex")
+      {:ok, needle} = Fake.start(script: approving_reviewer())
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert [request | _] = Fake.seen(needle)
+      [message] = request.messages
+      assert message.content =~ "[other commits changed these paths"
+      assert message.content =~ "+x2"
+      refute message.content =~ "+y-FROM-T-311"
+    end
+
     test "the reviewer really fails when the agent declares nonconformance",
          %{project: project} do
       {:ok, needle} =
