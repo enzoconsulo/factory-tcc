@@ -12,7 +12,7 @@ defmodule Factory.Queue.Integration do
 
   `chain/3` replays each task's commits on top of the bench's head with `git rebase --onto`,
   naming the commits by hash: the branch of a task is never moved. A conflict aborts that task's
-  rebase and leaves it out of the chain, with the files. `landed?/2` is the idempotence test: a
+  rebase and leaves it out of the chain, with the files (`chain/4` says when that is a verdict). `landed?/2` is the idempotence test: a
   task whose commits are already on the main (patch by patch) needs no battery.
 
   Nothing here changes the database or the main tree; the worker decides, and fast-forwards.
@@ -113,26 +113,39 @@ defmodule Factory.Queue.Integration do
   end
 
   @doc """
-  Replays the commits of each task (`task/<code>`) on top of the bench's head, in order. A task
-  whose rebase conflicts is left out (`conflicts`, with the files) and the chain goes on without
-  it. Each chained task carries `commit`, the bench's head right after it, and `count`, how many
-  commits it brought. A git failure that is not a conflict is `{:error, reason}`.
+  Replays the commits of each task (`task/<code>`) on top of the bench's head, in order, with the
+  conflict rule of the plain rebase (`Worktree.settle_rebase/2`: a conflict only in lockfiles keeps
+  the version underneath and goes on). Each chained task carries `commit`, the bench's head right
+  after it, and `count`, how many commits it brought (0 when they became empty).
+
+  A task whose commits conflict with the ones chained before it is not judged by that: the same
+  rebase is tried straight onto `main`. It conflicts there too, then it is `conflicts` (with the
+  files of that attempt: a verdict); it applies there, then it is `deferred` (the conflict is with
+  a neighbour that is not proven yet, so the task leaves the lot without a verdict and is verified
+  in its own job). Both are left out and the chain goes on; the bench goes back to where it was.
+  A git failure that is not a conflict is `{:error, reason}`.
   """
   @spec chain(Path.t(), Path.t(), String.t(), [String.t()]) ::
           {:ok,
            %{
              chained: [map()],
              conflicts: [%{code: String.t(), files: [Path.t()]}],
+             deferred: [%{code: String.t(), files: [Path.t()]}],
              top: String.t()
            }}
           | {:error, term()}
   def chain(bench, root, main, codes) do
-    initial = %{chained: [], conflicts: []}
+    initial = %{chained: [], conflicts: [], deferred: []}
 
     with {:ok, acc} <- chain_each(codes, bench, root, main, initial),
          {:ok, top} <- git(bench, ["rev-parse", "HEAD"]) do
       {:ok,
-       %{chained: Enum.reverse(acc.chained), conflicts: Enum.reverse(acc.conflicts), top: top}}
+       %{
+         chained: Enum.reverse(acc.chained),
+         conflicts: Enum.reverse(acc.conflicts),
+         deferred: Enum.reverse(acc.deferred),
+         top: top
+       }}
     end
   end
 
@@ -144,10 +157,12 @@ defmodule Factory.Queue.Integration do
         chain_each(rest, bench, root, main, %{acc | chained: [member | acc.chained]})
 
       {:conflict, files} ->
-        chain_each(rest, bench, root, main, %{
-          acc
-          | conflicts: [%{code: code, files: files} | acc.conflicts]
-        })
+        left_out = %{code: code, files: files}
+        chain_each(rest, bench, root, main, %{acc | conflicts: [left_out | acc.conflicts]})
+
+      {:deferred, files} ->
+        left_out = %{code: code, files: files}
+        chain_each(rest, bench, root, main, %{acc | deferred: [left_out | acc.deferred]})
 
       {:error, _} = error ->
         error
@@ -163,35 +178,62 @@ defmodule Factory.Queue.Integration do
       if tip == base do
         {:ok, %{code: code, commit: onto, count: 0}}
       else
-        replay(code, bench, onto, base, tip)
+        code |> replay(bench, onto, base, tip) |> against_main(bench, onto, main, base, tip)
       end
     end
+  end
+
+  # A conflict is a verdict only against the main. Behind other members of the chain it is not:
+  # the same replay straight onto the main says whose it is.
+  defp against_main({:conflict, _files} = conflict, _bench, onto, onto, _base, _tip), do: conflict
+
+  defp against_main({:conflict, files}, bench, onto, main, base, tip) do
+    case try_onto(bench, main, base, tip) do
+      :clean -> restore(bench, onto, {:deferred, files})
+      {:conflict, own} -> restore(bench, onto, {:conflict, own})
+      {:error, _} = error -> error
+    end
+  end
+
+  defp against_main(other, _bench, _onto, _main, _base, _tip), do: other
+
+  defp try_onto(bench, main, base, tip) do
+    case git(bench, ["rebase", "--onto", main, base, tip]) do
+      {:ok, _} -> :clean
+      {:error, {:git_failed, _} = failure} -> settled(Worktree.settle_rebase(bench, failure))
+      error -> error
+    end
+  end
+
+  defp settled(:ok), do: :clean
+  defp settled({:error, {:conflict, files}}), do: {:conflict, files}
+  defp settled(error), do: error
+
+  defp restore(bench, onto, answer) do
+    with {:ok, _} <- git(bench, ["checkout", "-f", "--detach", onto]), do: answer
   end
 
   defp replay(code, bench, onto, base, tip) do
     case git(bench, ["rebase", "--onto", onto, base, tip]) do
       {:ok, _} ->
-        with {:ok, commit} <- git(bench, ["rev-parse", "HEAD"]),
-             {:ok, count} <- git(bench, ["rev-list", "--count", onto <> ".." <> commit]) do
-          {:ok, %{code: code, commit: commit, count: String.to_integer(count)}}
-        end
+        chained(code, bench, onto)
 
       {:error, {:git_failed, _} = failure} ->
-        files = unmerged(bench)
-        _ = git(bench, ["rebase", "--abort"])
-        _ = git(bench, ["checkout", "-f", "--detach", onto])
-
-        if files == [], do: {:error, failure}, else: {:conflict, files}
+        case Worktree.settle_rebase(bench, failure) do
+          :ok -> chained(code, bench, onto)
+          {:error, {:conflict, files}} -> restore(bench, onto, {:conflict, files})
+          {:error, _} = error -> error
+        end
 
       error ->
         error
     end
   end
 
-  defp unmerged(bench) do
-    case git(bench, ["diff", "--name-only", "--diff-filter=U"]) do
-      {:ok, output} -> output |> String.split(~r/\r?\n/, trim: true) |> Enum.sort()
-      _ -> []
+  defp chained(code, bench, onto) do
+    with {:ok, commit} <- git(bench, ["rev-parse", "HEAD"]),
+         {:ok, count} <- git(bench, ["rev-list", "--count", onto <> ".." <> commit]) do
+      {:ok, %{code: code, commit: commit, count: String.to_integer(count)}}
     end
   end
 

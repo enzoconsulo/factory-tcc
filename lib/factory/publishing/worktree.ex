@@ -638,6 +638,16 @@ defmodule Factory.Publishing.Worktree do
     end
   end
 
+  @doc """
+  Settles a rebase that stopped in `tree` after `failure` (the failed `git rebase`), with the rule
+  of the plain rebase: a conflict only in lockfiles keeps the version underneath and goes on
+  (a commit that became empty is dropped). Returns `:ok` when the rebase ended, `{:error,
+  {:conflict, files}}` when a real conflict remains and `{:error, reason}` for any other failure;
+  in both errors the rebase is aborted.
+  """
+  @spec settle_rebase(Path.t(), term()) :: :ok | {:error, term()}
+  def settle_rebase(tree, failure), do: settle_conflicts(tree, @max_lockfile_rounds, failure)
+
   # `failure` is the last git failure: it is what is reported when there is no conflict to blame.
   defp settle_conflicts(tree, 0, failure), do: abort_failed(tree, failure)
 

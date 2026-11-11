@@ -23,6 +23,9 @@ defmodule Factory.Queue.IntegrationTest do
     String.trim(out)
   end
 
+  # The checkout may turn line endings (autocrlf): compare words, not bytes.
+  defp lines(path), do: path |> File.read!() |> String.split()
+
   defp write(root, path, content) do
     absolute = Path.join(root, path)
     File.mkdir_p!(Path.dirname(absolute))
@@ -60,6 +63,16 @@ defmodule Factory.Queue.IntegrationTest do
     git!(root, ["rev-parse", "task/" <> code])
   end
 
+  # A branch `task/<code>` with one commit that writes every `path => content` of `files`.
+  defp branch_with!(root, base, code, files) do
+    tree = Path.join(base, "tree-#{code}")
+    git!(root, ["worktree", "add", "-b", "task/" <> code, tree, "main"])
+    Enum.each(files, fn {path, content} -> write(tree, path, content) end)
+    git!(tree, ["add", "-A"])
+    git!(tree, ["commit", "-m", "#{code}: #{Enum.join(Map.keys(files), ", ")}"])
+    git!(root, ["rev-parse", "task/" <> code])
+  end
+
   test "chains the commits of several tasks without moving their branches",
        %{root: root, base: base, project: project, wt_opts: wt_opts} do
     tip_a = branch!(root, base, "T-001", "a.txt", "a")
@@ -81,7 +94,7 @@ defmodule Factory.Queue.IntegrationTest do
     assert git!(root, ["rev-parse", "task/T-002"]) == tip_b
   end
 
-  test "a conflicting task is left out with its files and the chain goes on",
+  test "a task that conflicts only with its neighbour is deferred, unjudged, and the chain goes on",
        %{root: root, base: base, project: project, wt_opts: wt_opts} do
     branch!(root, base, "T-001", "shared.txt", "from-1")
     branch!(root, base, "T-002", "shared.txt", "from-2")
@@ -89,12 +102,58 @@ defmodule Factory.Queue.IntegrationTest do
 
     {:ok, bench, head} = Integration.start(root, project.id, wt_opts)
 
-    assert {:ok, %{chained: [first, last], conflicts: [conflict]}} =
+    assert {:ok, %{chained: [first, last], conflicts: [], deferred: [deferred]}} =
+             Integration.chain(bench, root, head, ["T-001", "T-002", "T-003"])
+
+    assert [first.code, last.code] == ["T-001", "T-003"]
+    assert deferred == %{code: "T-002", files: ["shared.txt"]}
+    assert File.read!(Path.join(bench, "shared.txt")) == "from-1"
+    assert git!(bench, ["status", "--porcelain"]) == ""
+  end
+
+  test "a task that conflicts with the main itself is a conflict, with the files of that attempt",
+       %{root: root, base: base, project: project, wt_opts: wt_opts} do
+    branch!(root, base, "T-001", "a.txt", "a")
+    branch!(root, base, "T-002", "shared.txt", "from-2")
+    branch!(root, base, "T-003", "c.txt", "c")
+    write(root, "shared.txt", "moved on the main")
+    git!(root, ["commit", "-am", "main moves"])
+
+    {:ok, bench, head} = Integration.start(root, project.id, wt_opts)
+
+    assert {:ok, %{chained: [first, last], conflicts: [conflict], deferred: []}} =
              Integration.chain(bench, root, head, ["T-001", "T-002", "T-003"])
 
     assert [first.code, last.code] == ["T-001", "T-003"]
     assert conflict == %{code: "T-002", files: ["shared.txt"]}
-    assert File.read!(Path.join(bench, "shared.txt")) == "from-1"
+    assert File.read!(Path.join(bench, "shared.txt")) == "moved on the main"
+  end
+
+  test "a conflict only in a lockfile keeps the version underneath and the chain goes on",
+       %{root: root, base: base, project: project, wt_opts: wt_opts} do
+    write(root, "app/package-lock.json", "one\ntwo\nthree\n")
+    git!(root, ["add", "-A"])
+    git!(root, ["commit", "-m", "lockfile"])
+
+    branch_with!(root, base, "T-001", %{
+      "app/package-lock.json" => "one\nfrom-1\nthree\n",
+      "a.txt" => "a"
+    })
+
+    branch_with!(root, base, "T-002", %{
+      "app/package-lock.json" => "one\nfrom-2\nthree\n",
+      "b.txt" => "b"
+    })
+
+    {:ok, bench, head} = Integration.start(root, project.id, wt_opts)
+
+    assert {:ok, %{chained: [one, two], conflicts: [], deferred: [], top: top}} =
+             Integration.chain(bench, root, head, ["T-001", "T-002"])
+
+    assert [one.count, two.count] == [1, 1]
+    assert two.commit == top
+    assert lines(Path.join(bench, "app/package-lock.json")) == ["one", "from-1", "three"]
+    assert File.read!(Path.join(bench, "b.txt")) == "b"
   end
 
   test "every start puts the bench back on the main and drops what is untracked",

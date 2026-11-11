@@ -1025,6 +1025,8 @@ defmodule Factory.Queue.Worker do
 
     case Integration.chain(built.bench, main_root, built.head, codes) do
       {:ok, %{chained: chained, conflicts: conflicts, top: top}} ->
+        # `deferred` is not settled here: that task conflicts only with a neighbour not proven yet,
+        # so it stays in `in_testing` for its own job, with no cycle and no event.
         by_code = Map.new(members, &{&1.task.code, &1})
 
         for %{code: code, files: files} <- conflicts do
@@ -1158,11 +1160,11 @@ defmodule Factory.Queue.Worker do
 
     with {:ok, bench, head} <-
            Integration.start(main_root, lead.project_id, Workspace.worktree_opts(opts)),
-         {:ok, %{chained: chained, conflicts: [], top: top}} <-
+         {:ok, %{chained: chained, conflicts: [], deferred: [], top: top}} <-
            Integration.chain(bench, main_root, head, codes) do
       {:ok, %{top: top, commits: Map.new(chained, &{&1.code, &1.commit})}}
     else
-      {:ok, %{conflicts: [_ | _]}} -> {:wall, @integration_wall_seconds}
+      {:ok, _left_out} -> {:wall, @integration_wall_seconds}
       error -> error
     end
   end

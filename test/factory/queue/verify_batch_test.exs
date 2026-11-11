@@ -62,6 +62,9 @@ defmodule Factory.Queue.VerifyBatchTest do
     String.trim(out)
   end
 
+  # The checkout may turn line endings (autocrlf): compare words, not bytes.
+  defp lines(path), do: path |> File.read!() |> String.split()
+
   defp write(root, path, content) do
     absolute = Path.join(root, path)
     File.mkdir_p!(Path.dirname(absolute))
@@ -139,6 +142,40 @@ defmodule Factory.Queue.VerifyBatchTest do
     })
 
     build!(ctx, task, file, content)
+    task
+  end
+
+  # Like `built_task!/5`, with several files in the one commit and the `area` the task declares;
+  # the proof is the first file that is not a lockfile.
+  defp built_with!(ctx, code, area, files) do
+    task =
+      %TaskSchema{}
+      |> TaskSchema.changeset(%{
+        project_id: ctx.project.id,
+        code: code,
+        title: "write #{area}",
+        status: :in_testing
+      })
+      |> Repo.insert!()
+
+    Repo.insert!(%Area{task_id: task.id, path: area})
+
+    {file, content} =
+      files |> Enum.reject(&String.ends_with?(elem(&1, 0), "lock.json")) |> Enum.min()
+
+    Repo.insert!(%Criterion{
+      task_id: task.id,
+      text: "#{file} holds #{content}",
+      command: "node tools/expect.js #{file} #{content}",
+      level: :executed
+    })
+
+    {:ok, %{root: tree}} =
+      Workspace.for_task(%{task | project: ctx.project}, :builder, ctx.opts)
+
+    Enum.each(files, fn {path, text} -> write(tree, path, text) end)
+    git!(tree, ["add", "-A"])
+    git!(tree, ["commit", "-m", "#{code}: #{task.title}"])
     task
   end
 
@@ -303,16 +340,84 @@ defmodule Factory.Queue.VerifyBatchTest do
       assert Enum.all?(~w(T-601 T-602 T-603), &ancestor?(root, &1))
     end
 
-    test "a rebase conflict rejects that task with the files; the others are integrated",
+    test "a task that conflicts with the main itself is rejected with the files; the others are integrated",
          %{root: root, opts: opts} = ctx do
-      a = built_task!(ctx, "T-601", "shared.txt", "from-a")
       b = built_task!(ctx, "T-602", "shared.txt", "from-b")
+      write(root, "shared.txt", "moved")
+      git!(root, ["commit", "-am", "main moves"])
+      a = built_task!(ctx, "T-601", "a.txt", "a")
       c = built_task!(ctx, "T-603", "c.txt", "c")
 
       assert :ok = Worker.execute(a.id, :verifier, opts)
 
       assert [status(a), status(b), status(c)] == [:in_review, :in_progress, :in_review]
-      assert subjects(root) == ["T-603: write c.txt", "T-601: write shared.txt", "initial"]
+      assert [cycle] = cycles(b)
+      assert cycle.report =~ "conflict with the main in: shared.txt"
+    end
+
+    test "two tasks carrying the same lockfile: ONE battery, both integrated, the first lockfile stays",
+         %{root: root, opts: opts, counter: counter} = ctx do
+      write(root, "app/package-lock.json", "one\ntwo\nthree\n")
+      git!(root, ["add", "-A"])
+      git!(root, ["commit", "-m", "lockfile"])
+
+      a =
+        built_with!(ctx, "T-601", "app", %{
+          "app/package-lock.json" => "one\nfrom-a\nthree\n",
+          "app/a.txt" => "a"
+        })
+
+      b =
+        built_with!(ctx, "T-602", "app/package.json", %{
+          "app/package-lock.json" => "one\nfrom-b\nthree\n",
+          "app/b.txt" => "b"
+        })
+
+      assert :ok = Worker.execute(a.id, :verifier, opts)
+
+      assert [status(a), status(b)] == [:in_review, :in_review]
+      assert batteries(counter) == 1
+      assert git!(root, ["rev-list", "--merges", "HEAD"]) == ""
+      assert Enum.all?(~w(T-601 T-602), &ancestor?(root, &1))
+      assert lines(Path.join(root, "app/package-lock.json")) == ["one", "from-a", "three"]
+      assert File.read!(Path.join(root, "app/b.txt")) == "b"
+      assert Enum.all?([a, b], &(Repo.get!(TaskSchema, &1.id).attempts == 0))
+    end
+
+    test "the neighbour that conflicts with it fails: it leaves the lot unjudged, then integrates",
+         %{root: root, opts: opts} = ctx do
+      a = built_task!(ctx, "T-601", "shared.txt", "from-a", {"shared.txt", "wrong"})
+      b = built_task!(ctx, "T-602", "shared.txt", "from-b")
+
+      assert :ok = Worker.execute(a.id, :verifier, opts)
+
+      assert [status(a), status(b)] == [:in_progress, :in_testing]
+      assert [cycle] = cycles(a)
+      assert cycle.report =~ "shared.txt is from-a, wanted wrong"
+      assert cycles(b) == []
+      assert Repo.get!(TaskSchema, b.id).attempts == 0
+      assert subjects(root) == ["initial"]
+
+      assert :ok = Worker.execute(b.id, :verifier, opts)
+
+      assert status(b) == :in_review
+      assert subjects(root) == ["T-602: write shared.txt", "initial"]
+    end
+
+    test "the neighbour that conflicts with it is green: it stays in testing, then conflicts with the main",
+         %{root: root, opts: opts} = ctx do
+      a = built_task!(ctx, "T-601", "shared.txt", "from-a")
+      b = built_task!(ctx, "T-602", "shared.txt", "from-b")
+
+      assert :ok = Worker.execute(a.id, :verifier, opts)
+
+      assert [status(a), status(b)] == [:in_review, :in_testing]
+      assert cycles(b) == []
+      assert subjects(root) == ["T-601: write shared.txt", "initial"]
+
+      assert :ok = Worker.execute(b.id, :verifier, opts)
+
+      assert status(b) == :in_progress
       assert [cycle] = cycles(b)
       assert cycle.report =~ "conflict with the main in: shared.txt"
     end
