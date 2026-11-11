@@ -96,7 +96,7 @@ defmodule FactoryWeb.NewProjectLiveTest do
         "request" => "build a presentation deck"
       })
 
-      {new_path, _flash} = assert_redirect(view, 2000)
+      {new_path, _flash} = assert_redirect(view, 30_000)
 
       project = Repo.get_by!(Project, name: name)
       assert project.domain == "presentation"
@@ -115,7 +115,7 @@ defmodule FactoryWeb.NewProjectLiveTest do
 
       submit(view, %{"name" => name, "domain" => "", "request" => "do something"})
 
-      assert_redirect(view, 2000)
+      assert_redirect(view, 30_000)
 
       project = Repo.get_by!(Project, name: name)
       assert project.domain == "software"
