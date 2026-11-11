@@ -24,18 +24,35 @@ defmodule FactoryWeb.Components.Queues do
     assign(socket, queues: queues, paused?: paused?(queues))
   end
 
+  # Pause and resume only post a signal to the notifier and return: the producers apply it a
+  # moment later, so reading the state right after showed the OLD one (the badge contradicted the
+  # click). Wait, with a deadline, until the queues report the state that was asked for.
+  @settle_tries 100
+  @settle_step_ms 10
+
+  defp settle(socket, expected, tries \\ @settle_tries) do
+    socket = refresh_state(socket)
+
+    if socket.assigns.paused? == expected or tries == 0 do
+      socket
+    else
+      Process.sleep(@settle_step_ms)
+      settle(socket, expected, tries - 1)
+    end
+  end
+
   defp paused?([]), do: false
   defp paused?(queues), do: Enum.all?(queues, & &1.paused)
 
   @impl true
   def handle_event("pause", _params, socket) do
     :ok = Oban.pause_all_queues(socket.assigns.oban)
-    {:noreply, refresh_state(socket)}
+    {:noreply, settle(socket, true)}
   end
 
   def handle_event("resume", _params, socket) do
     :ok = Oban.resume_all_queues(socket.assigns.oban)
-    {:noreply, refresh_state(socket)}
+    {:noreply, settle(socket, false)}
   end
 
   @impl true

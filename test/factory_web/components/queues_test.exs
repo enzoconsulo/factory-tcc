@@ -71,4 +71,16 @@ defmodule FactoryWeb.Components.QueuesTest do
     assert has_element?(view, "#queues-status", "Active")
     assert %{paused: false} = Oban.check_queue(name, queue: :general)
   end
+
+  test "the badge reflects each click at once, 100 times in a row", %{conn: conn} do
+    name = start_oban()
+    {:ok, view, _html} = mount_host(conn, name)
+
+    for _ <- 1..100 do
+      view |> element("#queues-pause") |> render_click()
+      assert has_element?(view, "#queues-status", "Paused")
+      view |> element("#queues-resume") |> render_click()
+      assert has_element?(view, "#queues-status", "Active")
+    end
+  end
 end
