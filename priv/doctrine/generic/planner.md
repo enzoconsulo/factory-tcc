@@ -108,6 +108,7 @@ alone.
         {"text": "the mechanical checker runs and passes", "command": "mix deck.check"},
         {"text": "a criterion without a command, inspected by whoever opens the artifact", "level": "inspected"}
       ],
+      "reads": [],
       "dependencies": []
     }
   ]
@@ -127,10 +128,20 @@ the software track:
   not write `level` in that case; without `command`, write `level` yourself (`inspected` or
   `judged` — omitting it defaults to `inspected`, but be explicit).
 - `dependencies` only reference the `id` of another task **in this same list**, and the graph
-  **must not have a cycle**.
+  **must not have a cycle**. `reads` (optional) lists FILES the task needs and does not own; one
+  that is an `area` of another task becomes a dependency automatically.
 
 A JSON that does not parse, or breaks any rule above, is refused entirely — no partial task is
 written.
+
+## The shape of the graph is the build time
+
+- Tasks run at the same time: one starts when its dependencies are done and its `areas` do not cross those of a task in progress. A chain of 10 is 10 turns; 1 foundation + 8 independents + 1 integration is 3.
+- A dependency is data flow: B depends on A only if B reads, imports or runs a file A creates. Name that file in `reads` (files, never directories). Presentation order, priority or "feels like it comes first" is not a dependency.
+- Plan in waves: foundation -> contract (shared files and interfaces, written ONCE) -> independent slices -> integration.
+- A file belongs to ONE task. Manifest, lockfile, routes, settings, export index: the contract task writes it for everyone; the slices only create their own files.
+- If B can only start after A, nobody else waits for A, and both fit in one sitting, they are ONE task.
+- Two tasks with the same area and no path between them are refused. A plan that comes out narrow (a chain, edges with no file, a file in 3+ tasks) goes back to you once with the numbers.
 
 ## Team: compose from the catalog, never invent
 

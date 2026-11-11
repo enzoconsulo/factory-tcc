@@ -96,7 +96,8 @@ alone: it only receives your proposal.
         {"text": "what proves the task is done", "command": "mix test test/path/file_test.exs"},
         {"text": "a criterion without an automatic verification command"}
       ],
-      "dependencies": [2, 3]
+      "reads": ["lib/path/contract.ex"],
+      "dependencies": [2]
     }
   ]
 }
@@ -114,10 +115,20 @@ The code that reads this JSON **checks these rules and refuses violations**:
 - Each criterion needs `text`; `command` is optional, and when present the criterion becomes
   level `executed` automatically — do not write `level` yourself in that case.
 - `dependencies` only reference the `id` of another task **in this same list**, and the graph
-  **must not have a cycle**. Think about build order: what must exist first?
+  **must not have a cycle**. `reads` (optional) lists FILES the task needs and does not own; one
+  that is an `area` of another task becomes a dependency automatically. A dependency exists only when this task reads a file the other creates (list it in `reads`).
 
 A JSON that does not parse, or breaks any rule above, is refused entirely — no partial task is
 written. Prefer a smaller coherent plan to a large one with a circular dependency.
+
+## The shape of the graph is the build time
+
+- Tasks run at the same time: one starts when its dependencies are done and its `areas` do not cross those of a task in progress. A chain of 10 is 10 turns; 1 foundation + 8 independents + 1 integration is 3.
+- A dependency is data flow: B depends on A only if B reads, imports or runs a file A creates. Name that file in `reads` (files, never directories). Presentation order, priority or "feels like it comes first" is not a dependency.
+- Plan in waves: foundation -> contract (shared files and interfaces, written ONCE) -> independent slices -> integration.
+- A file belongs to ONE task. Manifest, lockfile, routes, settings, export index: the contract task writes it for everyone; the slices only create their own files.
+- If B can only start after A, nobody else waits for A, and both fit in one sitting, they are ONE task.
+- Two tasks with the same area and no path between them are refused. A plan that comes out narrow (a chain, edges with no file, a file in 3+ tasks) goes back to you once with the numbers.
 
 ## Team: compose from the catalog, never invent
 
