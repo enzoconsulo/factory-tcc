@@ -392,6 +392,29 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
       assert refused =~ "mix test, git status"
     end
 
+    test "a pipe in the arguments of a .cmd is refused with a sentence, nothing launched", %{
+      root: root
+    } do
+      if match?({:win32, _}, :os.type()) do
+        # Forward slashes: the line is split as a shell would, and `\` would be an escape.
+        shim = root |> Path.join("shim-a7b.cmd") |> String.replace("\\", "/")
+        File.write!(shim, "@echo off\r\necho ran > ran.txt\r\n")
+        {:ok, collector} = Agent.start_link(fn -> [] end)
+        {:ok, tools} = Factory.Agents.Tools.build("builder", root, [], collector)
+
+        {:ok, session} =
+          ToolServer.open(root: root, tools: tools, run_prefixes: [shim], max_actions: 2)
+
+        on_exit(fn -> ToolServer.close(session) end)
+
+        assert %{"isError" => true, "content" => [%{"text" => text}]} =
+                 call(session, "run", %{"program" => shim, "args" => "test | tail"})
+
+        assert text =~ "runs through cmd on Windows"
+        refute File.exists?(Path.join(root, "ran.txt"))
+      end
+    end
+
     test "commands count in the action cap like any other action", %{root: root} do
       session = shell_session(root)
       call(session, "run", %{"program" => "git status"})

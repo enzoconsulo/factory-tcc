@@ -495,6 +495,57 @@ exit /b 4
     end
   end
 
+  describe "a .cmd shim never turns an argument into cmd syntax" do
+    defp echo_shim(root) do
+      shim = Path.join(root, "shim-a7b.cmd")
+      File.write!(shim, "@echo off\r\necho SHIM %*\r\n")
+      shim
+    end
+
+    test "& | > < ^ % and quotes are refused before the port opens", %{root: root} do
+      if windows?() do
+        shim = echo_shim(root)
+
+        assert {:error, {:shell_metacharacters, "&"}} =
+                 Command.run(root, shim, ["test", "&", "echo", "INJECTED", ">", "planted.txt"])
+
+        refute File.exists?(Path.join(root, "planted.txt"))
+
+        for bad <- ["|", "<", ">", "^", "%PATH%", "a\"b", "x\ny"] do
+          assert {:error, {:shell_metacharacters, ^bad}} = Command.run(root, shim, ["t", bad])
+        end
+      end
+    end
+
+    test "an argument with spaces still arrives whole", %{root: root} do
+      if windows?() do
+        assert {:ok, %{code: 0, stdout: stdout}} =
+                 Command.run(root, echo_shim(root), ["test", "--", "-t", "retries on x"])
+
+        assert String.trim(stdout) == ~s(SHIM test -- -t "retries on x")
+      end
+    end
+
+    test "a real executable keeps % in its arguments", %{root: root} do
+      System.cmd("git", ["init", "-q"], cd: root)
+
+      System.cmd(
+        "git",
+        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"],
+        cd: root
+      )
+
+      assert {:ok, %{code: 0}} = Command.run(root, "git", ["log", "--format=%H"])
+    end
+
+    test "the refusal has a sentence" do
+      text = Factory.Tools.Refusal.message({:shell_metacharacters, "|"}, nil)
+
+      assert text =~ "runs through cmd on Windows"
+      assert text =~ "got |"
+    end
+  end
+
   describe "the temporary script" do
     test "runs without depending on the file's execute bit", %{root: root} do
       # Proves both halves: the command ran AND the file the shell read was not executable.

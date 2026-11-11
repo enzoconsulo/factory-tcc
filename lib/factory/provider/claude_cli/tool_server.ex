@@ -29,6 +29,8 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   and was already limited to `Bash(<prefix>:*)` rules. A command cannot be judged by path, so
   it is judged by the SAME prefix list, token by token, and it runs through
   `Factory.Tools.Command` with no shell in between (`&&`, `|` and `>` are plain arguments).
+  The one exception is a `.cmd`/`.bat` (`npm`, `npx`, `mix.bat`), which Windows can only run
+  through `cmd`: there an argument with `& | < > ^ %`, a quote or a line break is refused.
   What serving adds is the cap and the record: every command counts against `max_actions`
   and is in `calls/1`. Elsewhere the shell stays the CLI's `Bash`, inside the OS sandbox,
   which `Factory.Tools.Command` does not have.

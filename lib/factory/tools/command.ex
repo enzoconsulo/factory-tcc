@@ -50,7 +50,8 @@ defmodule Factory.Tools.Command do
 
     with {:ok, dir} <- Confinement.resolve(root, Keyword.get(opts, :dir, ".")),
          path = activated_path(root, opts),
-         {:ok, executable} <- locate(program, path) do
+         {:ok, executable} <- locate(program, path),
+         :ok <- check_batch_arguments(executable, args) do
       case file_capture_line(executable, args, path) do
         {:ok, line} -> run_captured(root, line, opts, timeout)
         :pipe -> run_piped(executable, args, dir, path, timeout)
@@ -422,11 +423,31 @@ defmodule Factory.Tools.Command do
   # criterion and suite failed in the verifier before the command ran (Q10b, p1). The shim
   # goes through `cmd /c` instead.
   defp batch_through_cmd(executable, args) do
-    if match?({:win32, _}, :os.type()) and
-         String.downcase(Path.extname(executable)) in [".cmd", ".bat"] do
+    if batch?(executable) do
       {System.find_executable("cmd") || "cmd.exe", ["/c", executable | args]}
     else
       {executable, args}
+    end
+  end
+
+  defp batch?(executable),
+    do: windows?() and String.downcase(Path.extname(executable)) in [".cmd", ".bat"]
+
+  # `cmd` re-reads the line the port builds, so an argument is syntax there (`&`, `|`, `>`
+  # chain, pipe or redirect; `%VAR%` expands). The tool server promises "no shell": a
+  # `.cmd`/`.bat` keeps that promise by refusing, before the port opens, any argument `cmd`
+  # would interpret. Real executables get their arguments literally and are not checked.
+  defp check_batch_arguments(executable, args) do
+    if batch?(executable) do
+      case Enum.find(
+             args,
+             &String.contains?(&1, ["&", "|", "<", ">", "^", "%", "\"", "\r", "\n"])
+           ) do
+        nil -> :ok
+        arg -> {:error, {:shell_metacharacters, arg}}
+      end
+    else
+      :ok
     end
   end
 

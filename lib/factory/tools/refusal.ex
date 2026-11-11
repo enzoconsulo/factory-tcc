@@ -40,6 +40,12 @@ defmodule Factory.Tools.Refusal do
 
   def message({:binary_file, size}, _root), do: "binary file, #{size} bytes; not shown"
 
+  def message({:shell_metacharacters, arg}, _root),
+    do:
+      "this program runs through cmd on Windows: arguments cannot carry & | < > ^ % or quotes " <>
+        "(got #{arg}); run one plain command and read its output instead of piping or " <>
+        "redirecting it"
+
   def message(text, _root) when is_binary(text), do: text
   def message(reason, _root), do: inspect(reason)
 end
