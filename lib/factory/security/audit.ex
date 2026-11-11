@@ -299,14 +299,16 @@ defmodule Factory.Security.Audit do
     with {:ok, response} <- chat(project, message, opts) do
       case decode(response, "verdicts") do
         {:ok, %{"verdicts" => list}} when is_list(list) ->
-          {:ok, for(%{"id" => id} = verdict <- list, into: %{}, do: {to_string(id), verdict}),
-           nil}
+          {:ok, verdicts_by_id(list), nil}
 
         _other ->
           {:ok, %{}, refuter_unreadable(project, phase, response)}
       end
     end
   end
+
+  defp verdicts_by_id(list),
+    do: for(%{"id" => id} = verdict <- list, into: %{}, do: {to_string(id), verdict})
 
   # The finder's work is paid for: a finding with no verdict survives (see `judge/5`), so the
   # audit finishes with all of them listed instead of failing and re-running the finder.
