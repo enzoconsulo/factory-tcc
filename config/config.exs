@@ -64,6 +64,10 @@ config :factory, :isolation, :shared
 # megabytes of `:worktree_min_free_mb`.
 config :factory, :worktree_root, nil
 config :factory, :worktree_min_free_mb, 1024
+# Byte budget of the code map in the dispatch prefix (`Factory.Index.CodeMap.render/2`): over it,
+# the file tree stays whole and the symbol blocks enter by priority, the task's areas first.
+# `nil` means no budget (the whole map).
+config :factory, :code_map_budget_bytes, 24_000
 # Seconds a job refused by the project gate waits before trying again.
 config :factory, :gate_retry_seconds, 10
 

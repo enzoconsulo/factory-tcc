@@ -10,6 +10,7 @@ defmodule Factory.DispatchIndexTest do
   alias Factory.Dispatch
   alias Factory.Projects.Project
   alias Factory.Repo
+  alias Factory.Tasks.Area
   alias Factory.Tasks.Task
 
   @preloads [:project, :specialist, :areas, :criteria]
@@ -89,6 +90,69 @@ defmodule Factory.DispatchIndexTest do
     for role <- [:builder, :verifier, :reviewer] do
       assert doctrine(task, role) =~ "<catalog-index>"
     end
+  end
+
+  describe "code map budget (FAB-303.1)" do
+    setup %{project: project} do
+      for n <- 1..60 do
+        pad = String.pad_leading("#{n}", 2, "0")
+        path = Path.join([project.path, "lib", "m#{pad}.ex"])
+        File.mkdir_p!(Path.dirname(path))
+
+        funs =
+          Enum.map_join(1..8, "\n", fn f ->
+            "  @doc \"Function #{f} of #{pad} does a thing.\"\n  def f#{f}, do: :ok"
+          end)
+
+        File.write!(path, "defmodule M#{pad} do\n  @moduledoc \"M #{pad}.\"\n#{funs}\nend\n")
+      end
+
+      :ok
+    end
+
+    defp map_text(task, opts \\ []) do
+      {:ok, prefix} =
+        Dispatch.build(
+          task,
+          :builder,
+          "role",
+          [memory: false, profile: :none, gap: :none] ++ opts
+        )
+
+      Enum.find(prefix.blocks, &(&1.kind == :index)).text
+    end
+
+    test "the default budget keeps the map under 24 KB with the task's area first", %{
+      project: project
+    } do
+      task = task!(project)
+
+      %Area{}
+      |> Area.changeset(%{task_id: task.id, path: "lib/m60.ex"})
+      |> Repo.insert!()
+
+      task = Repo.preload(task, :areas, force: true)
+
+      text = map_text(task)
+
+      assert byte_size(text) <= 24_000
+      assert text =~ "### `M60`"
+      assert text =~ "more files omitted; use search/read]"
+    end
+
+    test "budget nil restores the whole map", %{project: project} do
+      previous = Application.get_env(:factory, :code_map_budget_bytes)
+      Application.put_env(:factory, :code_map_budget_bytes, nil)
+      on_exit(fn -> restore(previous) end)
+
+      text = project |> task!() |> map_text()
+
+      assert byte_size(text) > 24_000
+      refute text =~ "omitted"
+    end
+
+    defp restore(nil), do: Application.delete_env(:factory, :code_map_budget_bytes)
+    defp restore(value), do: Application.put_env(:factory, :code_map_budget_bytes, value)
   end
 
   test "opts[:index]: :none leaves it out", %{project: project} do

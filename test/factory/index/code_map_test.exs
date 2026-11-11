@@ -291,6 +291,103 @@ defmodule Factory.Index.CodeMapTest do
     end
   end
 
+  describe "byte budget (FAB-303.1)" do
+    # 60 modules, 5 documented functions each; `Mod07` also cites `Mod33` by name.
+    defp big_project(root) do
+      for n <- 1..60 do
+        pad = String.pad_leading("#{n}", 2, "0")
+        cites = if n == 7, do: "  def link, do: Mod33.f1()\n", else: ""
+
+        funs =
+          Enum.map_join(1..5, "\n", fn f ->
+            "  @doc \"Function #{f} of module #{pad} does a thing.\"\n  def f#{f}, do: :ok"
+          end)
+
+        source(
+          root,
+          "d#{rem(n, 3)}/mod#{pad}.ex",
+          "defmodule Mod#{pad} do\n  @moduledoc \"Module #{pad}.\"\n#{funs}\n#{cites}end\n"
+        )
+      end
+    end
+
+    defp render_with(root, opts) do
+      [root: root] |> CodeMap.extract() |> CodeMap.render(Keyword.put_new(opts, :root, root))
+    end
+
+    test "above the budget the map fits, keeps the whole tree, the focus and says what it cut",
+         %{root: root} do
+      big_project(root)
+      full = render_with(root, budget: nil)
+      assert byte_size(full) > 12_000
+
+      map = render_with(root, budget: 12_000, focus: ["lib/d1/mod01.ex"])
+
+      assert byte_size(map) <= 12_000
+      assert map =~ "### `Mod01`"
+      assert map =~ "[symbols of "
+      assert map =~ " more files omitted; use search/read]"
+
+      for n <- 1..60 do
+        assert map =~ "- `lib/d#{rem(n, 3)}/mod#{String.pad_leading("#{n}", 2, "0")}.ex`"
+      end
+    end
+
+    test "priority: focus, then same directory, then cited, then the rest", %{root: root} do
+      big_project(root)
+      # room for the header+tree plus a handful of blocks
+      map = render_with(root, budget: 10_500, focus: ["lib/d1/mod01.ex"])
+
+      assert map =~ "### `Mod01`"
+      # same directory (d1) files come before files of other directories
+      assert map =~ "### `Mod04`"
+      # cited by the focus file? Mod07 is in d1; Mod33 (d0) is cited only by Mod07, not by focus
+      refute map =~ "### `Mod60`"
+    end
+
+    test "a file cited by name from a focus file beats the path order", %{root: root} do
+      big_project(root)
+      map = render_with(root, budget: 9_800, focus: ["lib/d1/mod07.ex"])
+
+      assert map =~ "### `Mod07`"
+      assert map =~ "### `Mod33`"
+      refute map =~ "### `Mod02`"
+    end
+
+    test "an area given as a directory focuses every file under it", %{root: root} do
+      big_project(root)
+      map = render_with(root, budget: 9_800, focus: ["lib/d2/"])
+
+      assert map =~ "### `Mod02`"
+      assert map =~ "### `Mod05`"
+    end
+
+    test "below the budget the output is byte for byte the unbudgeted one", %{root: root} do
+      source(root, "a.ex", "defmodule A do\n  @moduledoc \"a\"\n  def f, do: 1\nend\n")
+      modules = CodeMap.extract(root: root)
+
+      assert CodeMap.render(modules, budget: 24_000, focus: ["lib/a.ex"]) ==
+               CodeMap.render(modules)
+
+      refute CodeMap.render(modules, budget: 24_000) =~ "omitted"
+    end
+
+    test "same input, same bytes", %{root: root} do
+      big_project(root)
+      opts = [budget: 9_000, focus: ["lib/d1/mod07.ex", "lib/d0/"]]
+
+      assert render_with(root, opts) == render_with(root, opts)
+    end
+
+    test "budget nil never cuts", %{root: root} do
+      big_project(root)
+      map = render_with(root, budget: nil, focus: ["lib/d1/mod01.ex"])
+
+      refute map =~ "omitted"
+      assert map =~ "### `Mod60`"
+    end
+  end
+
   describe "size" do
     test "the map is a small fraction of the source", %{root: root} do
       # Proves the order of magnitude: a map close to the source size is a copy, not an index.
