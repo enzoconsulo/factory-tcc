@@ -41,14 +41,17 @@ defmodule Factory.Conception.Roadmap do
       |> Enum.reverse()
       |> Enum.find(fn [_, body] -> match?({:ok, %{"phases" => _}}, Jason.decode(body)) end)
 
-    chosen = with_phases || loose(text) || List.last(blocks)
+    # `JsonAnswer` first: its balanced-brace scan survives a ``` inside a string, which cuts the
+    # fence regex short. The fence regex stays as the fallback (and for the invalid-block error).
+    chosen = loose(text) || with_phases || List.last(blocks)
 
     case chosen do
       nil ->
         {:error, :response_without_json}
 
       {map, source} ->
-        {:ok, map, text |> String.replace(source, "", global: false) |> String.trim()}
+        prose = text |> String.replace(source, "", global: false) |> drop_empty_fences()
+        {:ok, map, String.trim(prose)}
 
       [whole, body] ->
         case Jason.decode(body) do
@@ -63,6 +66,9 @@ defmodule Factory.Conception.Roadmap do
         end
     end
   end
+
+  # Taking the JSON out of its fence leaves the fence behind.
+  defp drop_empty_fences(text), do: Regex.replace(~r/```[a-zA-Z]*\s*```/, text, "")
 
   # No fenced block carries `phases`: the roadmap may be unfenced or buried in prose
   # (`Factory.JsonAnswer`, FAB-407.4).
