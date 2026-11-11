@@ -74,17 +74,29 @@ defmodule Factory.Publishing.Worktree do
   earlier work) and adds the worktree.
   """
   @spec ensure(root(), term(), code(), keyword()) ::
-          {:ok, Path.t()} | {:error, {:low_disk, non_neg_integer()}} | {:error, term()}
+          {:ok, Path.t()}
+          | {:ok, Path.t(), :created | :reused}
+          | {:error, {:low_disk, non_neg_integer()}}
+          | {:error, term()}
   def ensure(root, project_key, code, opts \\ []) do
     target = path(project_key, code, opts)
 
-    with {:ok, entries} <- list(root) do
-      if registered?(entries, target) and File.dir?(target) do
-        {:ok, target}
-      else
-        create(root, target, code, opts)
-      end
+    with {:ok, entries} <- list(root),
+         {:ok, outcome} <- reuse_or_create(root, entries, target, code, opts) do
+      reply(target, outcome, opts)
     end
+  end
+
+  defp reuse_or_create(root, entries, target, code, opts) do
+    if registered?(entries, target) and File.dir?(target) do
+      {:ok, :reused}
+    else
+      with {:ok, _} <- create(root, target, code, opts), do: {:ok, :created}
+    end
+  end
+
+  defp reply(target, outcome, opts) do
+    if Keyword.get(opts, :report, false), do: {:ok, target, outcome}, else: {:ok, target}
   end
 
   defp create(root, target, code, opts) do
@@ -94,8 +106,63 @@ defmodule Factory.Publishing.Worktree do
          :ok <- ensure_branch(root, branch(code), main),
          :ok <- prune(root),
          :ok <- File.mkdir_p(Path.dirname(target)),
+         :ok <- clear_orphan(target),
          {:ok, _} <- git(root, ["worktree", "add", target, branch(code)]) do
       {:ok, target}
+    end
+  end
+
+  # The path is free to `worktree add` only if nothing is there. A directory git does not know
+  # (the registry was dropped while files stayed) is renamed out of the way, never deleted here.
+  defp clear_orphan(target) do
+    if File.exists?(target) do
+      case set_aside(target) do
+        {:ok, aside} ->
+          Logger.warning("worktree: unregistered leftover at #{target} set aside as #{aside}")
+          :ok
+
+        {:error, _} ->
+          {:error, {:path_busy, target}}
+      end
+    else
+      :ok
+    end
+  end
+
+  @doc """
+  Renames `path` to `<path>.removing-<n>` (what `discard_leftovers/2` deletes later). Returns the
+  new path, or `{:error, reason}` when the rename is refused (a file open).
+  """
+  @spec set_aside(Path.t()) :: {:ok, Path.t()} | {:error, term()}
+  def set_aside(path) do
+    aside = "#{path}.removing-#{System.unique_integer([:positive])}"
+
+    case File.rename(path, aside) do
+      :ok -> {:ok, aside}
+      {:error, _} = error -> error
+    end
+  end
+
+  @doc """
+  The directories of the project's worktrees directory that are no worktree of this repository
+  (`entries` from `list/1`) and are not a `*.removing-<n>` leftover: `[%{code:, tree:}]`.
+  """
+  @spec orphans(term(), [entry()], keyword()) :: [%{code: code(), tree: Path.t()}]
+  def orphans(project_key, entries, opts \\ []) do
+    dir = Path.dirname(path(project_key, "x", opts))
+
+    case File.ls(dir) do
+      {:ok, names} ->
+        for name <- names,
+            not Regex.match?(~r/\.removing-\d+$/, name),
+            tree = Path.join(dir, name),
+            File.dir?(tree),
+            not registered?(entries, tree) do
+          %{code: name, tree: tree}
+        end
+
+      {:error, _} ->
+        []
     end
   end
 

@@ -183,6 +183,35 @@ defmodule Factory.Publishing.WorktreeTest do
     refute git!(root, ["stash", "show", "-p", "stash@{0}"]) =~ "_management"
   end
 
+  describe "an unregistered leftover at the worktree path (FAB-503.1)" do
+    test "ensure/4 sets it aside, creates the worktree and the leftover is discarded later",
+         %{root: root, opts: opts} do
+      target = Worktree.path(7, "T-001", opts)
+      write(target, "stale.txt", "left by a dead tree\n")
+
+      assert {:ok, ^target} = Worktree.ensure(root, 7, "T-001", opts)
+      assert {:ok, entries} = Worktree.list(root)
+      assert Enum.any?(entries, &(Path.expand(&1.path) == Path.expand(target)))
+      refute File.exists?(Path.join(target, "stale.txt"))
+      assert File.exists?(Path.join(target, "a.txt"))
+
+      dir = Path.dirname(target)
+      assert Enum.any?(File.ls!(dir), &String.contains?(&1, ".removing-"))
+
+      assert :ok = Worktree.discard_leftovers(7, opts)
+      refute Enum.any?(File.ls!(dir), &String.contains?(&1, ".removing-"))
+    end
+
+    test "ensure/4 with report: true says whether it created or reused", %{root: root, opts: opts} do
+      target = Worktree.path(7, "T-001", opts)
+      write(target, "stale.txt", "x")
+      opts = Keyword.put(opts, :report, true)
+
+      assert {:ok, ^target, :created} = Worktree.ensure(root, 7, "T-001", opts)
+      assert {:ok, ^target, :reused} = Worktree.ensure(root, 7, "T-001", opts)
+    end
+  end
+
   describe "a stale index.lock (FAB-503.1)" do
     test "rebase/4 removes an old lock of the task's tree and goes on", %{root: root, opts: opts} do
       {:ok, tree} = Worktree.ensure(root, 1, "T-001", opts)
