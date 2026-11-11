@@ -58,4 +58,58 @@ defmodule Factory.Criteria.FailureClassHeadTest do
 
     assert FailureClass.classify(ctx) == :delivery
   end
+
+  describe "resource-exhaustion words only count at the tail (FAB-404.6)" do
+    test "ECONNRESET in a test name in the middle of a 40-line failing suite is :delivery" do
+      output =
+        Enum.map_join(1..40, "\n", fn
+          20 -> "  ✕ retries on ECONNRESET (12 ms)"
+          40 -> "Tests: 1 failed, 39 passed"
+          n -> "line #{n}: ordinary suite output"
+        end)
+
+      assert FailureClass.classify(context(output: output)) == :delivery
+    end
+
+    test "an out-of-memory crash at the end of a long output is :environment" do
+      output =
+        Enum.map_join(1..40, "\n", fn
+          40 ->
+            "FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory"
+
+          n ->
+            "line #{n}: ordinary suite output"
+        end)
+
+      assert FailureClass.classify(context(output: output, code: 134)) == :environment
+    end
+
+    test "a short output carrying the signal stays :environment" do
+      ctx = context(output: "Error: listen EADDRINUSE: address already in use :::3000
+")
+
+      assert FailureClass.classify(ctx) == :environment
+    end
+
+    test "a Jest suite left hanging is the delivery's, even on timeout" do
+      output = "Jest did not exit one second after the test run has completed.
+"
+
+      assert FailureClass.classify(context(output: output, code: nil, timed_out: true)) ==
+               :delivery
+    end
+
+    test "--detectOpenHandles advice is the delivery's too" do
+      output = "Try running with --detectOpenHandles to find leaks.
+"
+
+      assert FailureClass.classify(context(output: output, code: nil, timed_out: true)) ==
+               :delivery
+    end
+
+    test "a plain timeout stays :environment" do
+      assert FailureClass.classify(context(output: "", code: nil, timed_out: true)) ==
+               :environment
+    end
+  end
 end

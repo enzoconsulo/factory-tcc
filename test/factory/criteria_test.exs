@@ -560,4 +560,56 @@ more text"
       assert [%{text: "fails"}] = Criteria.failed_from_report(text)
     end
   end
+
+  describe "a suite that times out is not rerun in the same job (FAB-404.6)" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "timeout-rerun-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf(dir) end)
+
+      File.write!(Path.join(dir, "slow.js"), """
+      const fs = require('fs');
+      fs.appendFileSync(process.argv[2], 'run\\n');
+      setTimeout(() => {}, 6000);
+      """)
+
+      File.write!(Path.join(dir, "hang.js"), """
+      console.log('Jest did not exit one second after the test run has completed.');
+      setTimeout(() => {}, 6000);
+      """)
+
+      %{dir: dir, counter: Path.join(dir, "counter")}
+    end
+
+    defp runs(counter), do: counter |> File.read!() |> String.split("\n", trim: true) |> length()
+
+    test "a criterion with its own :timeout runs once and is inconclusive/environment",
+         %{dir: dir, counter: counter} do
+      crit = Map.put(criterion("slow", "node slow.js #{counter}"), :timeout, 1500)
+
+      assert [result] = Criteria.run([crit], dir)
+
+      assert result.state == :inconclusive
+      assert result.class == :environment
+      assert runs(counter) == 1
+    end
+
+    test "a criterion without its own :timeout still gets the single rerun",
+         %{dir: dir, counter: counter} do
+      assert [result] =
+               Criteria.run([criterion("slow", "node slow.js #{counter}")], dir, timeout: 1500)
+
+      assert result.rerun
+      assert runs(counter) == 2
+    end
+
+    test "a suite left hanging with the Jest warning is :failed with the output", %{dir: dir} do
+      crit = Map.put(criterion("hang", "node hang.js"), :timeout, 1500)
+
+      assert [result] = Criteria.run([crit], dir)
+
+      assert result.state == :failed
+      assert result.output =~ "did not exit one second"
+    end
+  end
 end

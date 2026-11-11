@@ -113,9 +113,11 @@ defmodule Factory.Criteria.FailureClass do
   @doc """
   Classifies why the command did not pass.
 
-  The order of the checks is part of the rule: unambiguous environment signals come first, and
-  resource exhaustion comes last, because its message can appear inside the output of a suite
-  that ran fully and failed for another reason.
+  The order of the checks is part of the rule: a suite left hanging by its own test is the
+  delivery's and comes before everything; unambiguous environment signals come next; resource
+  exhaustion comes last and only reads the TAIL of the output (it kills the process, so it is the
+  last thing printed), because the same words in the middle of a long output are the suite's own
+  text.
   """
   @spec classify(context()) :: t()
   def classify(context) do
@@ -123,6 +125,7 @@ defmodule Factory.Criteria.FailureClass do
 
     cond do
       Map.get(context, :output_cap, false) -> :delivery
+      hung_by_open_handle?(context) -> :delivery
       unambiguous_environment?(context) -> :environment
       missing_binary?(context) -> :broken_tool
       misuse?(context) -> :broken_tool
@@ -132,6 +135,15 @@ defmodule Factory.Criteria.FailureClass do
       true -> :delivery
     end
   end
+
+  # Jest prints these when a test leaves a server or connection open and the run never ends: the
+  # timeout that follows is the delivery's doing, not the machine's.
+  @open_handle_signals [
+    ~r/did not exit one second after the test run has completed/i,
+    ~r/--detectOpenHandles/
+  ]
+
+  defp hung_by_open_handle?(context), do: matches_any?(context.output, @open_handle_signals)
 
   # Our own timeout, a killing signal, or an error NTSTATUS: none of these is a matter of opinion.
   defp unambiguous_environment?(context) do
@@ -165,17 +177,20 @@ defmodule Factory.Criteria.FailureClass do
   # it is short — and only on a non-zero exit.
   @head_lines 5
 
-  defp head(output) do
+  defp head(output), do: output |> non_empty_lines() |> Enum.take(@head_lines) |> Enum.join("\n")
+
+  # The mirror of `head/1`: resource exhaustion kills the process, so it is the LAST thing printed.
+  defp tail(output), do: output |> non_empty_lines() |> Enum.take(-@head_lines) |> Enum.join("\n")
+
+  defp non_empty_lines(output) do
     (output || "")
     |> String.split(~r/\r?\n/)
     |> Enum.reject(&(String.trim(&1) == ""))
-    |> Enum.take(@head_lines)
-    |> Enum.join("\n")
   end
 
   defp nonzero?(code), do: code != 0
 
-  defp resource_exhausted?(context), do: matches_any?(context.output, @environment_signals)
+  defp resource_exhausted?(context), do: matches_any?(tail(context.output), @environment_signals)
 
   defp target_exists_but_fails_to_load?(context) do
     case first_target(context.output) do
