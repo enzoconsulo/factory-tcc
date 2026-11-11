@@ -193,6 +193,7 @@ defmodule Factory.Tools.CommandTest do
       port = make_ref()
       send(self(), {port, {:exit_status, 0}})
       send(self(), {port, {:data, "late-output"}})
+      send(self(), {port, :eof})
 
       assert {:ok, result} = Command.collect(port, nil, 5_000, fake_start(), [])
 
@@ -207,6 +208,7 @@ defmodule Factory.Tools.CommandTest do
       send(self(), {port, {:exit_status, 0}})
       send(self(), {port, {:data, "second-"}})
       send(self(), {port, {:data, "third"}})
+      send(self(), {port, :eof})
 
       assert {:ok, result} = Command.collect(port, nil, 5_000, fake_start(), [])
 
@@ -216,11 +218,41 @@ defmodule Factory.Tools.CommandTest do
     test "with no late data, the result is still correct" do
       port = make_ref()
       send(self(), {port, {:data, "single"}})
+      send(self(), {port, :eof})
       send(self(), {port, {:exit_status, 0}})
 
       assert {:ok, result} = Command.collect(port, nil, 5_000, fake_start(), [])
 
       assert result.stdout == "single"
+    end
+
+    test "data arriving long after exit_status (past any fixed window) is not lost" do
+      port = make_ref()
+      me = self()
+      send(me, {port, {:exit_status, 0}})
+
+      spawn_link(fn ->
+        Process.sleep(300)
+        send(me, {port, {:data, "very-late"}})
+        send(me, {port, :eof})
+      end)
+
+      assert {:ok, result} = Command.collect(port, nil, 5_000, fake_start(), [])
+
+      assert result.reason == :normal
+      assert result.code == 0
+      assert result.stdout == "very-late"
+    end
+
+    test "exit_status without eof waits for the pipe to close, bounded by the timeout" do
+      port = make_ref()
+      send(self(), {port, {:data, "partial"}})
+      send(self(), {port, {:exit_status, 0}})
+
+      assert {:ok, result} = Command.collect(port, nil, 100, fake_start(), [])
+
+      assert result.reason == :timeout
+      assert result.stdout == "partial"
     end
   end
 
@@ -257,6 +289,45 @@ defmodule Factory.Tools.CommandTest do
       assert Enum.all?(results, fn {:ok, result} ->
                result.stdout <> result.stderr =~ "unrecognized argument"
              end)
+    end
+  end
+
+  describe "run/4 under load" do
+    test "150 commands in parallel never lose their output", %{root: root} do
+      {program, args} =
+        if windows?(),
+          do: {"cmd", ["/c", "echo", "known-output"]},
+          else: {"echo", ["known-output"]}
+
+      results =
+        1..150
+        |> Task.async_stream(fn _ -> Command.run(root, program, args) end,
+          max_concurrency: 50,
+          timeout: 60_000
+        )
+        |> Enum.map(fn {:ok, result} -> result end)
+
+      bad =
+        Enum.reject(results, fn
+          {:ok, %{code: 0, reason: :normal, stdout: out}} -> String.trim(out) == "known-output"
+          _ -> false
+        end)
+
+      assert bad == [], "#{length(bad)} of 150 runs lost or corrupted: #{inspect(bad)}"
+    end
+  end
+
+  describe "run/4 arguments" do
+    test "arguments with spaces, & | ^ and a trailing backslash arrive literal", %{root: root} do
+      {program, prefix} = if windows?(), do: {"cmd", ["/c", "echo"]}, else: {"echo", []}
+      assert {:ok, %{stdout: out}} = Command.run(root, program, prefix ++ ["a b&c|d^e\\"])
+      assert out =~ "a b&c|d^e"
+    end
+
+    test "arguments with quotes or percent signs still work (pipe fallback)", %{root: root} do
+      {program, prefix} = if windows?(), do: {"cmd", ["/c", "echo"]}, else: {"echo", []}
+      assert {:ok, %{stdout: out, code: 0}} = Command.run(root, program, prefix ++ ["50%x"])
+      assert out =~ "50"
     end
   end
 

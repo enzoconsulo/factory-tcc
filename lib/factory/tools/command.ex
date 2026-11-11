@@ -51,22 +51,81 @@ defmodule Factory.Tools.Command do
     with {:ok, dir} <- Confinement.resolve(root, Keyword.get(opts, :dir, ".")),
          path = activated_path(root, opts),
          {:ok, executable} <- locate(program, path) do
-      start = System.monotonic_time(:millisecond)
-      {executable, args} = batch_through_cmd(executable, args)
+      case file_capture_line(executable, args, path) do
+        {:ok, line} -> run_captured(root, line, opts, timeout)
+        :pipe -> run_piped(executable, args, dir, path, timeout)
+      end
+    end
+  end
 
-      port =
-        Port.open({:spawn_executable, executable}, [
-          :binary,
-          :exit_status,
-          :hide,
-          :stderr_to_stdout,
-          args: args,
-          cd: dir,
-          env: env_for(path)
-        ])
+  defp run_piped(executable, args, dir, path, timeout) do
+    start = System.monotonic_time(:millisecond)
+    {executable, args} = batch_through_cmd(executable, args)
 
-      pid = os_pid(port)
-      guarded(pid, [], fn -> collect(port, pid, timeout, start, []) end)
+    port =
+      Port.open({:spawn_executable, executable}, [
+        :binary,
+        :exit_status,
+        :eof,
+        :hide,
+        :stderr_to_stdout,
+        args: args,
+        cd: dir,
+        env: env_for(path)
+      ])
+
+    pid = os_pid(port)
+    guarded(pid, [], fn -> collect(port, pid, timeout, start, []) end)
+  end
+
+  # On Windows the OTP port driver can close the pipe on process exit BEFORE it has read the
+  # last bytes: the output is lost for good (measured: ~1 in 100 `cmd /c echo` under load, with
+  # `exit_status`, `eof` and the port monitor all agreeing the command ended). No wait can
+  # recover bytes that never arrive, so the output goes to a FILE, which is complete the moment
+  # the process ends (the same mechanism as `run_split_streams/3`). Unix pipes are reliable.
+  #
+  # The command line is built only from arguments that stay literal inside double quotes in a
+  # batch file (no `"`, `%`, line breaks); any other falls back to the pipe.
+  defp file_capture_line(executable, args, path) do
+    if windows?() and Enum.all?([executable, path || "" | args], &literal_in_batch?/1) and
+         Enum.all?(args, &bare_safe?/1) do
+      quoted = Enum.map_join(args, " ", &quote_batch_arg/1)
+
+      call =
+        if String.downcase(Path.extname(executable)) in [".cmd", ".bat"], do: "call ", else: ""
+
+      env = if path, do: "set \"PATH=#{native(path)}\" & ", else: ""
+      {:ok, "#{env}#{call}\"#{native(executable)}\" #{quoted} 2>&1"}
+    else
+      :pipe
+    end
+  end
+
+  defp windows?, do: match?({:win32, _}, :os.type())
+
+  # Text that stays literal inside double quotes in a batch file.
+  defp literal_in_batch?(text), do: not String.contains?(text, ["\"", "%", "\n", "\r", <<0>>])
+
+  # An argument with no whitespace is written bare, so cmd metacharacters would act.
+  defp bare_safe?(text),
+    do: text =~ ~r/\s/ or not String.contains?(text, ["&", "|", "<", ">", "(", ")", "^"])
+
+  # Quoted only when needed, exactly like the port driver does (`cmd /c "echo hi"` and
+  # `cmd "/c" "echo hi"` are different commands to cmd). A trailing backslash would escape the
+  # closing quote, so it is doubled.
+  defp quote_batch_arg(arg) do
+    if arg != "" and not (arg =~ ~r/\s/) do
+      arg
+    else
+      trailing = arg |> String.graphemes() |> Enum.reverse() |> Enum.take_while(&(&1 == "\\"))
+      "\"#{arg}#{Enum.join(trailing)}\""
+    end
+  end
+
+  defp run_captured(root, line, opts, timeout) do
+    case run_split_streams(root, line, dir: Keyword.get(opts, :dir, "."), timeout: timeout) do
+      {:ok, result} -> {:ok, %{result | stdout: result.stdout <> result.stderr, stderr: ""}}
+      other -> other
     end
   end
 
@@ -209,6 +268,7 @@ defmodule Factory.Tools.Command do
         Port.open({:spawn_executable, executable}, [
           :binary,
           :exit_status,
+          :eof,
           :hide,
           args: args,
           cd: dir
@@ -268,37 +328,64 @@ defmodule Factory.Tools.Command do
   # The collection loop. The `after` makes the timeout belong to the system, not the command:
   # a stuck command never sends `exit_status`.
   #
+  # The command is finished when BOTH `exit_status` and `eof` have arrived, in either order.
+  # The port driver may deliver the last data chunk after `exit_status` (on Windows, under
+  # load); `eof` is the driver saying the pipe is closed and nothing else will come, so the
+  # output is complete without guessing a time window. The overall timeout still bounds the
+  # wait (a background process that inherited the pipe delays `eof` until it ends).
+  #
   # Public (but `@doc false`) only so the message-ordering behaviour can be tested by building
   # the mailbox by hand.
   @doc false
   @spec collect(port() | reference(), integer() | nil, non_neg_integer(), integer(), [binary()]) ::
           {:ok, result()}
   def collect(port, pid, timeout, start, chunks) do
+    deadline = System.monotonic_time(:millisecond) + timeout
+    collect(port, pid, deadline, start, chunks, nil, false)
+  end
+
+  defp collect(port, pid, deadline, start, chunks, code, eof?) do
     receive do
       {^port, {:data, data}} ->
-        collect(port, pid, timeout, start, [data | chunks])
+        collect(port, pid, deadline, start, [data | chunks], code, eof?)
 
-      {^port, {:exit_status, code}} ->
-        {:ok, build(code, drain(port, chunks), start, :normal)}
+      {^port, {:exit_status, status}} ->
+        finish_or_wait(port, pid, deadline, start, chunks, status, eof?)
+
+      {^port, :eof} ->
+        finish_or_wait(port, pid, deadline, start, chunks, code, true)
     after
-      timeout ->
+      max(deadline - System.monotonic_time(:millisecond), 0) ->
         chunks = drain(port, chunks)
         kill(port, pid)
         {:ok, build(nil, chunks, start, :timeout)}
     end
   end
 
-  # On Windows the port driver does not guarantee that the last data chunk arrives before
-  # `exit_status`; under load stdout came back empty. This short window always ends.
-  @drain_window_ms 50
+  defp finish_or_wait(port, _pid, _deadline, start, chunks, code, true) when code != nil do
+    close(port)
+    {:ok, build(code, chunks, start, :normal)}
+  end
 
+  defp finish_or_wait(port, pid, deadline, start, chunks, code, eof?),
+    do: collect(port, pid, deadline, start, chunks, code, eof?)
+
+  # What is already in the mailbox, with no waiting: used only when the timeout cuts the
+  # command, so what was written before the kill is not lost.
   defp drain(port, chunks) do
     receive do
-      {^port, {:data, data}} ->
-        drain(port, [data | chunks])
+      {^port, {:data, data}} -> drain(port, [data | chunks])
     after
-      @drain_window_ms -> chunks
+      0 -> chunks
     end
+  end
+
+  # With the `eof` option the port stays open after the command ends.
+  defp close(port) do
+    if is_port(port) and Port.info(port), do: Port.close(port)
+    :ok
+  rescue
+    ArgumentError -> :ok
   end
 
   defp kill(port, pid) do
