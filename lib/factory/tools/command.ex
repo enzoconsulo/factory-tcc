@@ -203,6 +203,10 @@ defmodule Factory.Tools.Command do
   defp native(dir),
     do: if(match?({:win32, _}, :os.type()), do: String.replace(dir, "/", "\\"), else: dir)
 
+  # Extra variables for the child (`env:` of `run_split_streams/3`), as the port wants them.
+  defp port_env(env),
+    do: for({name, value} <- env, do: {String.to_charlist(name), String.to_charlist(value)})
+
   defp env_for(nil), do: []
   defp env_for(path), do: [{~c"PATH", String.to_charlist(path)}]
 
@@ -309,7 +313,8 @@ defmodule Factory.Tools.Command do
           :eof,
           :hide,
           args: args,
-          cd: dir
+          cd: dir,
+          env: port_env(Keyword.get(opts, :env, []))
         ])
 
       pid = os_pid(port)

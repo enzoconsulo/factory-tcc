@@ -10,7 +10,8 @@ defmodule Factory.Provider.ClaudeCLI do
   real binary:
 
     * **No cache control.** It does not place cache breakpoints: the CLI manages the cache and
-      exposes neither `cache_control` nor a TTL choice. It does *report* the TTL it used
+      exposes no `cache_control`. The TTL is chosen by environment (`cache_env/0`: five minutes
+      unless `config :factory, :cli_cache_ttl, :one_hour`). It does *report* the TTL it used
       (`usage.cache_creation`), which sets the cache-write multiplier. Explicit cache control
       is the reason `MessagesAPI` exists.
     * **Quota hit.** Structural under a subscription: a quota hit becomes
@@ -299,6 +300,7 @@ defmodule Factory.Provider.ClaudeCLI do
         Command.run_split_streams(root, line,
           timeout: timeout,
           stdin: {:file, prompt_file},
+          env: cache_env(),
           cleanup: [prompt_file | served_config(served)]
         )
 
@@ -309,6 +311,18 @@ defmodule Factory.Provider.ClaudeCLI do
         {:ok, output} -> output |> build_response(root) |> with_action_cap(calls, served)
         {:error, reason} -> {:error, reason}
       end
+    end
+  end
+
+  # The cache-write TTL of the dispatched session. The default is five minutes
+  # (`FORCE_PROMPT_CACHING_5M=1`, which the R-T0 probe measured turning every write into
+  # `ephemeral_5m`): sibling sessions of a round come seconds apart, so the one-hour write
+  # (2.0x against 1.25x) buys nothing. `config :factory, :cli_cache_ttl, :one_hour` leaves the
+  # CLI's own choice alone.
+  defp cache_env do
+    case Application.get_env(:factory, :cli_cache_ttl, :five_minutes) do
+      :one_hour -> []
+      _five_minutes -> [{"FORCE_PROMPT_CACHING_5M", "1"}]
     end
   end
 

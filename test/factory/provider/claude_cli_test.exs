@@ -1972,6 +1972,85 @@ No findings."
     end
   end
 
+  describe "dispatched sessions write the five-minute cache (R-T2)" do
+    setup do
+      root =
+        Path.join([
+          File.cwd!(),
+          "_build",
+          "test",
+          "tmp",
+          "cli-ttl-#{System.unique_integer([:positive])}"
+        ])
+
+      File.mkdir_p!(root)
+      original = Application.get_env(:factory, :claude_cli)
+      ttl = Application.get_env(:factory, :cli_cache_ttl)
+
+      on_exit(fn ->
+        File.rm_rf(root)
+        restore(:claude_cli, original)
+        restore(:cli_cache_ttl, ttl)
+      end)
+
+      {:ok, root: root}
+    end
+
+    defp restore(key, nil), do: Application.delete_env(:factory, key)
+    defp restore(key, value), do: Application.put_env(:factory, key, value)
+
+    # A fake CLI that prints, into `dest`, the value its environment has for the variable.
+    defp env_cli(root, dest) do
+      if match?({:win32, _}, :os.type()) do
+        script = Path.join(root, "env.ps1")
+        d = String.replace(dest, "/", "\\")
+
+        File.write!(
+          script,
+          "[IO.File]::WriteAllText('#{d}', \"[$env:FORCE_PROMPT_CACHING_5M]\")\n"
+        )
+
+        ~s(powershell -NoProfile -ExecutionPolicy Bypass -File "#{String.replace(script, "/", "\\")}")
+      else
+        script = Path.join(root, "env.sh")
+
+        File.write!(
+          script,
+          "#!/bin/sh\nprintf '[%s]' \"$FORCE_PROMPT_CACHING_5M\" > \"#{dest}\"\n"
+        )
+
+        File.chmod!(script, 0o755)
+        script
+      end
+    end
+
+    defp env_seen(root) do
+      dest = Path.join(root, "env-seen.txt")
+      Application.put_env(:factory, :claude_cli, env_cli(root, dest))
+
+      request = %Request{
+        role: "builder",
+        model: "haiku",
+        messages: [%{role: :user, content: "t"}]
+      }
+
+      ClaudeCLI.chat(request, root: root, timeout: 30_000)
+      File.read!(dest)
+    end
+
+    test "by default the session runs with FORCE_PROMPT_CACHING_5M=1", %{root: root} do
+      Application.delete_env(:factory, :cli_cache_ttl)
+
+      assert env_seen(root) == "[1]"
+    end
+
+    test ":one_hour gives the CLI's own behaviour back: the variable is absent", %{root: root} do
+      Application.put_env(:factory, :cli_cache_ttl, :one_hour)
+
+      assert env_seen(root) == "[]"
+    end
+  end
+
   describe "the catalogue translation into the CLI vocabulary" do
     test "is TOTAL: every role of Catalog.roles/0 has a translation" do
       for role <- Catalog.roles() do
