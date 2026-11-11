@@ -33,6 +33,9 @@ defmodule Factory.Application do
       {DynamicSupervisor, strategy: :one_for_one, name: Factory.Autopilot.Supervisor},
       # Same Postgres as the tasks, so enqueuing and changing status share one transaction.
       {Oban, Application.fetch_env!(:factory, Oban)},
+      # Once, right after Oban and before anything enqueues: derives builders and reviewers from
+      # the machine (or from `FACTORY_MAX_BUILDERS`) and scales those two queues. No process stays.
+      Factory.Capacity,
       # Quota wall as system state. Starts after Oban because hitting the wall pauses its
       # queues and rearming resumes them.
       Factory.Quota,

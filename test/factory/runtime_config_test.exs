@@ -1,7 +1,8 @@
 defmodule Factory.RuntimeConfigTest do
   @moduledoc """
   `FACTORY_MAX_BUILDERS` moves the builder cap and the widths of the `builder` AND `reviewer`
-  queues together (the reviewer's queue is as wide as the builders that feed it).
+  queues together (the reviewer's queue is as wide as the builders that feed it). Without it the
+  cap stays `:auto` and `Factory.Capacity` sizes both queues at boot (see `capacity_test.exs`).
   """
 
   use ExUnit.Case, async: false
@@ -12,7 +13,10 @@ defmodule Factory.RuntimeConfigTest do
 
   defp read_with(value) do
     previous = System.get_env("FACTORY_MAX_BUILDERS")
-    System.put_env("FACTORY_MAX_BUILDERS", value)
+
+    if value,
+      do: System.put_env("FACTORY_MAX_BUILDERS", value),
+      else: System.delete_env("FACTORY_MAX_BUILDERS")
 
     try do
       result = Config.Reader.read!(@runtime, env: :test, target: :host)
@@ -25,13 +29,8 @@ defmodule Factory.RuntimeConfigTest do
     end
   end
 
-  test "the default queues give the reviewer the builders' width" do
-    queues = Application.fetch_env!(:factory, Oban)[:queues]
-    max = Application.fetch_env!(:factory, :max_builders)
-
-    assert queues[:builder] == max
-    assert queues[:reviewer] == max
-    assert queues[:verifier] == 1
+  test "without FACTORY_MAX_BUILDERS, runtime.exs leaves the cap and the queues alone (:auto)" do
+    assert {nil, nil} = read_with(nil)
   end
 
   test "FACTORY_MAX_BUILDERS=6 sets builder and reviewer to 6" do

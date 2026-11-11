@@ -32,12 +32,17 @@ config :factory, FactoryWeb.Endpoint,
 # The verifier queue is 1-wide: running the full suite on a tree that another agent is editing
 # produces false failures.
 #
-# `max_builders` is the single source of the builder concurrency limit: it sizes the Oban queue
-# here and is read at runtime by `Factory.Tasks.Scheduler.default_max_builders/0` (and,
-# through it, by `Factory.Queue.Exclusion`). The default is 3; the 8 GB profile runs with
-# `FACTORY_MAX_BUILDERS=2` (config/runtime.exs overrides both this and the Oban queue).
-max_builders = 3
-config :factory, :max_builders, max_builders
+# `max_builders` is the single source of the builder concurrency limit, read at runtime by
+# `Factory.Tasks.Scheduler.default_max_builders/0` (and, through it, by `Factory.Queue.Exclusion`).
+# `:auto` (the default): at boot `Factory.Capacity` derives builders and reviewers from the
+# machine's RAM and cores and scales the `builder` and `reviewer` queues to them (8 GB → 2 and 1,
+# 16 GB → 7 and 3). An integer — what `FACTORY_MAX_BUILDERS` sets in config/runtime.exs — still
+# rules, for the scheduler and both queues.
+config :factory, :max_builders, :auto
+
+# The plan's knobs (see `Factory.Capacity.plan/2`): RAM kept for the system and the factory
+# itself, RAM per agent session, and the builders' ceiling.
+config :factory, Factory.Capacity, reserve_mb: 3_500, session_mb: 1_200, ceiling: 12
 
 # Once after start, orphaned jobs return to the queue and enabled autopilots restart.
 config :factory, :boot_recovery, true
@@ -47,10 +52,13 @@ config :factory, Oban,
   notifier: Oban.Notifiers.PG,
   peer: Oban.Peers.Global,
   plugins: [Factory.Queue.Rescue],
+  # `builder` and `reviewer` boot with the 8 GB plan (`Factory.Capacity.boot_plan/0`) and are
+  # scaled by `Factory.Capacity` right after Oban starts. `verifier` stays 1-wide: the lot's
+  # integration bench is one per project, without a lock of its own.
   queues: [
-    builder: max_builders,
+    builder: 2,
     verifier: 1,
-    reviewer: max_builders,
+    reviewer: 1,
     security: 1,
     planning: 1
   ]

@@ -58,11 +58,18 @@ defmodule Factory.Tasks.Scheduler do
   def role_by_status, do: @role_by_status
 
   @doc """
-  Default limit of parallel builders, read from `config :factory, :max_builders` — the single
-  source shared by `next_steps/2` and `Factory.Queue.Exclusion.batch/2`.
+  Default limit of parallel builders — the single source shared by `next_steps/2` and
+  `Factory.Queue.Exclusion.batch/2`. `config :factory, :max_builders` as an integer
+  (`FACTORY_MAX_BUILDERS`) rules; `:auto` (the default) reads the plan `Factory.Capacity`
+  derived from the machine at boot.
   """
   @spec default_max_builders() :: pos_integer()
-  def default_max_builders, do: Application.get_env(:factory, :max_builders, 3)
+  def default_max_builders do
+    case Application.get_env(:factory, :max_builders, :auto) do
+      cap when is_integer(cap) -> cap
+      _auto -> Factory.Capacity.current().builders
+    end
+  end
 
   @doc """
   Which `backlog` tasks can become `ready`, and why the others cannot.

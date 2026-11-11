@@ -85,12 +85,10 @@ defmodule Factory.Queue.ExclusionTest do
   end
 
   describe "the builder cap has a single source" do
-    test "by default, Scheduler and Exclusion use the same value as the Oban queue" do
-      queues = Application.fetch_env!(:factory, Oban)[:queues]
-
+    test "by default, Scheduler and Exclusion use the configured cap (the suite pins 3)" do
+      # The queue widths follow `Factory.Capacity.apply/1` (see `capacity_test.exs`).
       assert Scheduler.default_max_builders() == 3
       assert Scheduler.default_max_builders() == Application.fetch_env!(:factory, :max_builders)
-      assert queues[:builder] == Application.fetch_env!(:factory, :max_builders)
     end
 
     test "configuring :max_builders to 2 makes Scheduler and Exclusion run 2 together (the 8 GB profile)" do
