@@ -104,6 +104,7 @@ defmodule Factory.Autopilot.Server do
   alias Factory.Queue.Workspace
   alias Factory.Repo
   alias Factory.Tasks.Task
+  alias Factory.Tasks.Transition
 
   @default_directory "priv/autopilot"
   # Includes `:in_progress`: the worker transitions a task out of it BEFORE emitting the stop
@@ -153,6 +154,7 @@ defmodule Factory.Autopilot.Server do
             refill_pending?: false,
             # Test seams: the function that builds a round and the delays of `:retry`/`:reconcile`.
             build_fun: &__MODULE__.build_round/2,
+            promote_fun: &Transition.promote_ready/1,
             retry_ms: @mutex_wait_ms,
             reconcile_ms: @reconcile_ms
 
@@ -314,6 +316,7 @@ defmodule Factory.Autopilot.Server do
         directory: directory,
         min_rewake_ms: min_rewake_ms,
         build_fun: Keyword.get(opts, :build_fun, &__MODULE__.build_round/2),
+        promote_fun: Keyword.get(opts, :promote_fun, &Transition.promote_ready/1),
         retry_ms: Keyword.get(opts, :retry_ms, @mutex_wait_ms),
         reconcile_ms: Keyword.get(opts, :reconcile_ms, @reconcile_ms)
       }
@@ -627,6 +630,7 @@ defmodule Factory.Autopilot.Server do
   defp drop_in_flight(in_flight, task_id), do: MapSet.delete(in_flight, task_id)
 
   defp evaluate_and_act(state, result \\ %{}) do
+    promote_promotable(state)
     situation = build_situation(state, result)
 
     case Decision.decide(situation) do
@@ -636,6 +640,23 @@ defmodule Factory.Autopilot.Server do
       {:stop, :budget} -> stop(state, :budget, Decision.budget_message(situation))
       {:stop, reason} -> stop(state, reason)
     end
+  end
+
+  # What is promotable is promoted BEFORE deciding (same rule as `after_done/2`, which can lose
+  # the race or fail): without it a dependent one step from `ready` counts as "no work" and the
+  # autopilot stops with `:no_ready_task`. Idempotent; a failure only warns.
+  defp promote_promotable(state) do
+    state.promote_fun.(load_tasks(state.project_id))
+  rescue
+    error ->
+      Logger.warning(
+        "autopilot: promoting before the decision failed: #{Exception.message(error)}"
+      )
+  catch
+    kind, reason ->
+      Logger.warning(
+        "autopilot: promoting before the decision failed: #{inspect({kind, reason})}"
+      )
   end
 
   defp build_situation(state, result) do

@@ -519,8 +519,11 @@ defmodule Factory.Autopilot.ServerTest do
       project: project,
       directory: directory
     } do
-      task!(project, %{status: :backlog, code: "T-562"})
-      task!(project, %{status: :blocked, code: "T-563"})
+      # The backlog task waits for a blocked one: a free backlog task is promoted (FAB-704.5).
+      blocked = task!(project, %{status: :blocked, code: "T-563"})
+      waiting = task!(project, %{status: :backlog, code: "T-562"})
+
+      Repo.insert!(%Factory.Tasks.Dependency{task_id: waiting.id, depends_on_id: blocked.id})
       task!(project, %{status: :done, code: "T-564"})
 
       pid = autopilot!(project, directory)
@@ -1480,6 +1483,126 @@ defmodule Factory.Autopilot.ServerTest do
 
       # The wall is recorded in the application's `Factory.Quota`, as the loop left it.
       assert %{hit?: true, reopens_at: ^reopens_at} = Quota.state(Factory.Quota)
+    end
+  end
+
+  describe "the autopilot sees the work that is about to exist (FAB-704.5)" do
+    alias Factory.Tasks.Dependency
+
+    # An autopilot held open by an `in_progress` anchor and a spy builder that finds nothing:
+    # the test then arranges the database by hand and sends `:retry`.
+    defp held!(project, directory, opts \\ []) do
+      test_pid = self()
+      anchor = task!(project, %{status: :in_progress, code: "T-900"})
+
+      build_fun = fn _id, _opts ->
+        send(test_pid, :built)
+        :no_work
+      end
+
+      pid =
+        autopilot!(
+          project,
+          directory,
+          Keyword.merge([build_fun: build_fun, retry_ms: 60_000, reconcile_ms: 60_000], opts)
+        )
+
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      assert_receive :built
+      {pid, anchor}
+    end
+
+    defp dependent!(project, on, status) do
+      task = task!(project, %{status: status})
+      Repo.insert!(%Dependency{task_id: task.id, depends_on_id: on.id})
+      task
+    end
+
+    defp flush_built do
+      receive do
+        :built -> flush_built()
+      after
+        0 -> :ok
+      end
+    end
+
+    defp retry!(pid) do
+      send(pid, :retry)
+      :sys.get_state(pid)
+      Server.state(pid)
+    end
+
+    test "1: a dependent whose dependency is done is promoted before the decision", %{
+      project: project,
+      directory: directory
+    } do
+      {pid, anchor} = held!(project, directory)
+      first = task!(project, %{status: :done, code: "T-001"})
+      second = dependent!(project, first, :backlog)
+      finish!(anchor)
+      flush_built()
+
+      public = retry!(pid)
+
+      assert Repo.get!(Task, second.id).status == :ready
+      assert_received :built
+      assert public.enabled?
+      assert public.stop_reason == nil
+    end
+
+    test "2: a dependent of a blocked task stays in backlog and the autopilot stops", %{
+      project: project,
+      directory: directory
+    } do
+      {pid, anchor} = held!(project, directory)
+      first = task!(project, %{status: :blocked, code: "T-001"})
+      second = dependent!(project, first, :backlog)
+      finish!(anchor)
+
+      public = retry!(pid)
+
+      assert public.stop_reason == :no_ready_task
+      assert Repo.get!(Task, second.id).status == :backlog
+    end
+
+    test "3: a lost promotion is cured while the project is moving", %{
+      project: project,
+      directory: directory
+    } do
+      {pid, anchor} = held!(project, directory)
+      first = task!(project, %{status: :done, code: "T-001"})
+      second = dependent!(project, first, :backlog)
+      task!(project, %{status: :in_review, code: "T-003"})
+      finish!(anchor)
+      flush_built()
+
+      _ = retry!(pid)
+
+      assert Repo.get!(Task, second.id).status == :ready
+      assert_received :built
+    end
+
+    @tag :capture_log
+    test "4: a promotion that raises does not take the evaluation down", %{
+      project: project,
+      directory: directory
+    } do
+      test_pid = self()
+
+      promote_fun = fn _tasks ->
+        send(test_pid, :promoted)
+        raise "boom"
+      end
+
+      {pid, _anchor} = held!(project, directory, promote_fun: promote_fun)
+      assert_received :promoted
+
+      public = retry!(pid)
+      assert_received :promoted
+
+      assert Process.alive?(pid)
+      assert public.enabled?
+      assert public.stop_reason == nil
     end
   end
 end
