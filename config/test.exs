@@ -56,3 +56,8 @@ config :factory, :catalog_levers, []
 # The boot recovery (`Factory.Boot`) touches the queue and the autopilot files of the whole
 # database; the suite turns it off and the tests call `Factory.Boot.run/1` on purpose.
 config :factory, :boot_recovery, false
+
+# The verification lot (`Factory.Queue.Integration`) is off in the suite: the tests of the plain
+# worktree verifier keep asserting it as it was, and the ones that cover the lot (and the
+# milestone) turn it on with `verify_batch:` or `Application.put_env/3`.
+config :factory, :verify_batch, 1

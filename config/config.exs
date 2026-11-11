@@ -64,6 +64,10 @@ config :factory, :isolation, :shared
 # megabytes of `:worktree_min_free_mb`.
 config :factory, :worktree_root, nil
 config :factory, :worktree_min_free_mb, 1024
+# How many tasks the verifier of a task may verify and integrate TOGETHER in `:worktree`, with one
+# battery on the integration bench (`Factory.Queue.Integration`). 1 is the plain path: one battery
+# per task.
+config :factory, :verify_batch, 8
 # Byte budget of the code map in the dispatch prefix (`Factory.Index.CodeMap.render/2`): over it,
 # the file tree stays whole and the symbol blocks enter by priority, the task's areas first.
 # `nil` means no budget (the whole map).

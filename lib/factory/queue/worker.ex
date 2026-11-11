@@ -101,6 +101,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Publishing.Git
   alias Factory.Publishing.Worktree
   alias Factory.Queue.Battery
+  alias Factory.Queue.Integration
   alias Factory.Queue.ProjectGate
   alias Factory.Queue.Workspace
   alias Factory.Recovery
@@ -118,6 +119,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Team
   alias Factory.Team.Resolution
   alias Factory.Tools.CatalogEntry
+  alias Factory.Tools.Command
   alias Factory.Tools.ReportResult
   alias Factory.Tracks
 
@@ -291,6 +293,16 @@ defmodule Factory.Queue.Worker do
   @spec execute(integer(), atom(), keyword()) :: :ok | {:wall, pos_integer()}
   def execute(task_id, role, opts \\ []) when role in @roles do
     task = load(task_id)
+
+    # A verifier job whose task already left `in_testing` (a lot verified it along with another
+    # task) has nothing to do: no transition, no event.
+    if lot_mode?(role, opts) and task.status != :in_testing,
+      do: :ok,
+      else: execute_loaded(task, role, opts)
+  end
+
+  defp execute_loaded(task, role, opts) do
+    task_id = task.id
     track = Tracks.for_domain(task.project.domain)
     Logger.info("queue: starting #{role} agent (#{track}) for task #{task_id}")
 
@@ -318,7 +330,10 @@ defmodule Factory.Queue.Worker do
   defp in_workspace(task, role, plan, opts) do
     with_workspace(task, role, opts, fn work, work_opts ->
       _ = ensure_in_progress(task, role)
-      run_and_judge(work, role, plan, work_opts, &plan_in(&1, task, work, work_opts))
+
+      if lot_mode?(role, work_opts) and Keyword.has_key?(work_opts, :main_root),
+        do: verify_in_lots(task, work, plan, work_opts),
+        else: run_and_judge(work, role, plan, work_opts, &plan_in(&1, task, work, work_opts))
     end)
   end
 
@@ -624,16 +639,19 @@ defmodule Factory.Queue.Worker do
   # In `:worktree` the battery (the criteria and the suite) takes the project's battery slot: a
   # builder's rehearsal of the same commands in another tree would share ports, databases and
   # caches with it. A slot that does not come free in time is a wall, not an attempt.
-  defp run_criteria(task, opts) do
+  defp run_criteria(task, opts), do: with_battery(task, opts, fn -> run_criteria(task) end)
+
+  # Runs `fun` holding the project's battery slot (`:worktree` only; `:shared` runs it bare).
+  defp with_battery(task, opts, fun) do
     case battery_slot(opts) do
       nil ->
-        run_criteria(task)
+        fun.()
 
       slot ->
         case Battery.enter(task.project_id, slot) do
           :ok ->
             try do
-              run_criteria(task)
+              fun.()
             after
               Battery.leave(task.project_id, slot)
             end
@@ -786,6 +804,387 @@ defmodule Factory.Queue.Worker do
       # The main moved in more than management files: only a new verification can tell.
       false -> {:wall, @integration_wall_seconds}
       error -> error
+    end
+  end
+
+  # --- The verification LOT (`Factory.Queue.Integration`) ---------------------------------------
+  #
+  # In `:worktree` the verifier of a task also verifies, with ONE battery, the other mechanical
+  # tasks waiting in `in_testing`: their commits are chained on the integration bench, the
+  # criteria and the suite run once on the top, and a green top is fast-forwarded into the main
+  # in one go. A red top is never judged: the lot is split in halves, each a new lot. A lot of one
+  # is the plain path (`run_and_judge/5`). `config :factory, :verify_batch` is its size (1 = off).
+
+  defp lot_mode?(role, opts) do
+    role == :verifier and Workspace.isolation(opts) == :worktree and Integration.limit(opts) > 1
+  end
+
+  defp verify_in_lots(task, work, plan, opts) do
+    lead = %{task: task, work: work, plan: plan}
+
+    if Integration.mechanical?(task, verifier_agent_mode(opts)) and not loose_work?(work) do
+      opts = Keyword.put(opts, :lot_lead, task)
+
+      lot_guarded(task, fn ->
+        run_members([lead | lot_companions(task, opts)], opts)
+      end)
+    else
+      run_and_judge(work, :verifier, plan, opts, &plan_in(&1, task, work, opts))
+    end
+  end
+
+  # Work still loose in the areas means the builder's commit was refused: the plain path repeats it.
+  defp loose_work?(work) do
+    match?({:ok, [_ | _]}, Git.uncommitted(work.project.path, Enum.map(work.areas, & &1.path)))
+  end
+
+  defp lot_companions(lead, opts) do
+    lead
+    |> Integration.companions(Integration.limit(opts) - 1, verifier_agent_mode(opts))
+    |> Enum.flat_map(&companion_member(&1, opts))
+  end
+
+  defp companion_member(other, opts) do
+    with {:ok, %{mode: :worktree, root: tree}} <- Workspace.for_task(other, :verifier, opts),
+         work = put_in(other.project.path, tree),
+         false <- loose_work?(work) do
+      [%{task: other, work: work, plan: nil}]
+    else
+      _not_ready_or_loose -> []
+    end
+  end
+
+  # An exception while the lot runs is the factory's failure, never a rejection. It is the lead's
+  # job that carries it (a counted wall); when the lead is already settled the others are not
+  # touched and the error is only logged.
+  defp lot_guarded(lead, fun) do
+    fun.()
+  rescue
+    exception ->
+      if Repo.get!(Task, lead.id).status == :in_testing do
+        Events.dispatch_start(%{task_id: lead.id, role: :verifier, model: "none"})
+
+        case recover_from_exception(lead, :verifier, exception, __STACKTRACE__) do
+          :reraise -> reraise exception, __STACKTRACE__
+          outcome -> outcome
+        end
+      else
+        Logger.error(
+          "queue: a verification lot raised after the lead settled: " <>
+            Exception.message(exception)
+        )
+
+        :ok
+      end
+  end
+
+  defp run_members(members, opts) do
+    {landed, pending} = Enum.split_with(members, &landed?(&1, opts))
+    Enum.each(landed, &settle_landed(&1, opts))
+    run_group(pending, opts)
+  end
+
+  defp run_group([], _opts), do: :ok
+  defp run_group([member], opts), do: single(member, opts)
+  defp run_group(members, opts), do: run_lot(members, opts)
+
+  # Integrating is idempotent: a task whose commits are already on the main (the verifier died
+  # between the fast-forward and the transition) is approved without a new battery.
+  defp landed?(member, opts), do: Integration.landed?(opts[:main_root], member.task.code)
+
+  defp settle_landed(member, opts) do
+    main_root = opts[:main_root]
+    {:ok, head} = main_head(main_root)
+    reset_branch(member, head)
+
+    results = [
+      %{
+        text: "its commits are already on the main",
+        command: "git cherry main task/#{member.task.code}",
+        state: :passed,
+        refusal: nil,
+        class: nil,
+        rerun: false,
+        implicit: true,
+        output: "",
+        exit_status: 0,
+        mirror: false
+      }
+    ]
+
+    note = "Integrated into #{main_name(main_root)}: `#{head}` (already on the main)"
+    settle_member(member, results, note, opts)
+  end
+
+  defp main_head(main_root) do
+    case Command.run(main_root, "git", ["rev-parse", "HEAD"]) do
+      {:ok, %{code: 0, stdout: out}} -> {:ok, String.trim(out)}
+      other -> {:error, other}
+    end
+  end
+
+  defp single(member, opts) do
+    {:ok, plan} = if member.plan, do: {:ok, member.plan}, else: plan(member.task, :verifier, opts)
+
+    run_and_judge(
+      member.work,
+      :verifier,
+      plan,
+      opts,
+      &plan_in(&1, member.task, member.work, opts)
+    )
+  end
+
+  # The verdict of a member is recorded exactly as the plain path does: its own cycle, its own
+  # dispatch (model "none"), its own start and stop events.
+  defp settle_member(member, results, integrated_note, opts) do
+    Events.dispatch_start(%{task_id: member.task.id, role: :verifier, model: "none"})
+
+    opts =
+      if integrated_note,
+        do: Keyword.put(opts, :pre_integrated, integrated_note),
+        else: opts
+
+    finish(
+      member.work,
+      :verifier,
+      no_session_summary(results),
+      %{model: "none", note: nil},
+      DateTime.utc_now(),
+      opts
+    )
+  end
+
+  defp reset_branch(member, commit) do
+    case Command.run(member.work.project.path, "git", ["reset", "--hard", commit]) do
+      {:ok, %{code: 0}} ->
+        :ok
+
+      other ->
+        Logger.warning(
+          "queue: task #{member.task.code}: its branch stays behind the main: #{inspect(other)}"
+        )
+    end
+  end
+
+  defp run_lot(members, opts) do
+    project_id = hd(members).task.project_id
+    wt_opts = Workspace.worktree_opts(opts)
+
+    case Integration.start(opts[:main_root], project_id, wt_opts) do
+      {:ok, bench, head} ->
+        chain_lot(members, %{bench: bench, head: head}, opts)
+
+      {:error, reason} ->
+        lot_git_failure("the integration bench could not be prepared: " <> inspect(reason), opts)
+    end
+  end
+
+  defp chain_lot(members, built, opts) do
+    main_root = opts[:main_root]
+    codes = Enum.map(members, & &1.task.code)
+
+    case Integration.chain(built.bench, main_root, built.head, codes) do
+      {:ok, %{chained: chained, conflicts: conflicts, top: top}} ->
+        by_code = Map.new(members, &{&1.task.code, &1})
+
+        for %{code: code, files: files} <- conflicts do
+          output = "conflict with the main in: " <> Enum.join(files, ", ")
+
+          settle_member(
+            Map.fetch!(by_code, code),
+            [integration_failure(main_root, output)],
+            nil,
+            opts
+          )
+        end
+
+        survivors = Enum.map(chained, &Map.put(Map.fetch!(by_code, &1.code), :link, &1))
+        prove_lot(survivors, Map.put(built, :top, top), opts)
+
+      {:error, reason} ->
+        lot_git_failure("the chain of the lot failed: " <> inspect(reason), opts)
+    end
+  end
+
+  defp prove_lot(survivors, _built, opts) when length(survivors) < 2,
+    do: run_group(survivors, opts)
+
+  defp prove_lot(survivors, built, opts) do
+    lists =
+      Enum.map(survivors, fn member ->
+        Enum.map(
+          member.task.criteria,
+          &%{text: &1.text, command: &1.command, checked: false, implicit: false}
+        )
+      end)
+
+    lead = Keyword.fetch!(opts, :lot_lead)
+
+    case with_battery(lead, opts, fn -> Integration.run_criteria(lists, built.bench) end) do
+      {:wall, seconds} ->
+        lot_wall(seconds, opts)
+
+      per_task ->
+        proven = Enum.zip(survivors, per_task)
+
+        if Enum.all?(proven, &green?/1),
+          do: integrate_lot(proven, built, opts),
+          else: split_lot(survivors, opts)
+    end
+  end
+
+  defp green?({member, results}) do
+    match?({:in_review, _, _}, judge(:verifier, member.work, no_session_summary(results)))
+  end
+
+  # No verdict comes out of a red top: each half is a lot of its own, the second one rebuilt on
+  # the main the first one left.
+  defp split_lot(survivors, opts) do
+    {first, second} = Enum.split(survivors, div(length(survivors) + 1, 2))
+
+    case run_group(first, opts) do
+      :ok -> run_group(second, opts)
+      wall -> wall
+    end
+  end
+
+  # Under the exclusive gate: the loose management files are committed; if the main moved only in
+  # `_management/` since the bench was built, the chain is rebuilt on it WITHOUT a new battery;
+  # moved in code, the lot starts over (a wall). Then the main fast-forwards to the top.
+  defp integrate_lot(proven, built, opts) do
+    main_root = opts[:main_root]
+    lead = Keyword.fetch!(opts, :lot_lead)
+    wt_opts = Workspace.worktree_opts(opts)
+    gate_opts = Keyword.put_new(opts, :gate_attempts, @integration_gate_attempts)
+
+    result =
+      Workspace.exclusively(lead.project_id, gate_opts, fn ->
+        Worktree.clear_stale_lock(main_root, wt_opts)
+
+        with :ok <- Workspace.sync_management(main_root),
+             {:ok, chain} <- current_chain(proven, built, lead, opts),
+             {:ok, hash} <- Worktree.fast_forward(main_root, "batch", chain.top) do
+          {:ok, hash, chain.commits}
+        end
+      end)
+
+    case result do
+      {:ok, hash, commits} ->
+        settle_lot(proven, hash, commits, opts)
+
+      {:wait, :gate_busy, seconds} ->
+        lot_wall(seconds, opts)
+
+      {:wall, seconds} ->
+        lot_wall(seconds, opts)
+
+      {:error, :not_fast_forward} ->
+        lot_wall(@integration_wall_seconds, opts)
+
+      {:error, reason} ->
+        lot_error("the integration of the lot failed: " <> inspect(reason), opts)
+    end
+  end
+
+  defp current_chain(proven, built, lead, opts) do
+    main_root = opts[:main_root]
+    commits = Map.new(proven, fn {member, _results} -> {member.task.code, member.link.commit} end)
+
+    with {:ok, current} <- main_head(main_root) do
+      cond do
+        current == built.head ->
+          {:ok, %{top: built.top, commits: commits}}
+
+        management_only?(main_root, built.head, current) ->
+          rebuild_chain(proven, lead, opts)
+
+        true ->
+          {:wall, @integration_wall_seconds}
+      end
+    end
+  end
+
+  defp management_only?(main_root, from, to) do
+    case Integration.moved_paths(main_root, from, to) do
+      {:ok, paths} -> Enum.all?(paths, &String.starts_with?(&1, "_management/"))
+      _ -> false
+    end
+  end
+
+  defp rebuild_chain(proven, lead, opts) do
+    main_root = opts[:main_root]
+    codes = Enum.map(proven, fn {member, _results} -> member.task.code end)
+
+    with {:ok, bench, head} <-
+           Integration.start(main_root, lead.project_id, Workspace.worktree_opts(opts)),
+         {:ok, %{chained: chained, conflicts: [], top: top}} <-
+           Integration.chain(bench, main_root, head, codes) do
+      {:ok, %{top: top, commits: Map.new(chained, &{&1.code, &1.commit})}}
+    else
+      {:ok, %{conflicts: [_ | _]}} -> {:wall, @integration_wall_seconds}
+      error -> error
+    end
+  end
+
+  # The main already has the lot. From here a fall is harmless: the next job finds the commits
+  # on the main and approves without a battery. The branches move only now, and the cycles follow.
+  defp settle_lot(proven, hash, commits, opts) do
+    if lot_hook(opts) == :crash do
+      :ok
+    else
+      main_root = opts[:main_root]
+      note = "Integrated into #{main_name(main_root)}: `#{hash}` (batch of #{length(proven)})"
+
+      for {member, results} <- proven do
+        reset_branch(member, Map.fetch!(commits, member.task.code))
+        settle_member(member, results, note, opts)
+      end
+
+      :ok
+    end
+  end
+
+  # A seam for tests: called once the main has the lot; `:crash` stops before any transition.
+  defp lot_hook(opts) do
+    case Keyword.get(opts, :after_ff) do
+      fun when is_function(fun, 0) -> fun.()
+      _none -> :go
+    end
+  end
+
+  # Nothing was judged: the lead's job goes back to the queue (no transition, no attempt). The
+  # stop event is the lead's, and only if the lead was not settled in the meantime.
+  defp lot_wall(seconds, opts) do
+    lead = Keyword.fetch!(opts, :lot_lead)
+
+    if Repo.get!(Task, lead.id).status == :in_testing do
+      Events.dispatch_start(%{task_id: lead.id, role: :verifier, model: "none"})
+
+      Events.dispatch_stop(%{
+        task_id: lead.id,
+        outcome: {:wall, :integration},
+        turns: 0,
+        spent_usd: 0.0
+      })
+    end
+
+    {:wall, seconds}
+  end
+
+  defp lot_git_failure(motive, opts), do: lot_failure(@integration_wall_seconds, motive, opts)
+  defp lot_error(motive, opts), do: lot_failure(@integration_error_wall_seconds, motive, opts)
+
+  defp lot_failure(seconds, motive, opts) do
+    lead = Keyword.fetch!(opts, :lot_lead)
+
+    case integration_wall(lead, :verifier, seconds, motive) do
+      {:halt, reason} ->
+        halt_integration(lead, reason)
+        :ok
+
+      {:wall, seconds} ->
+        lot_wall(seconds, opts)
     end
   end
 
@@ -1315,7 +1714,11 @@ defmodule Factory.Queue.Worker do
   # Only an approved verification in `:worktree` mode integrates (see `integrate/2`); every other
   # verdict, and every verdict in `:shared` mode, goes straight on.
   defp integrate_if_approved(task, :verifier, :in_review, opts) do
-    if Keyword.has_key?(opts, :main_root), do: integrate(task, opts), else: {:ok, nil}
+    cond do
+      Keyword.has_key?(opts, :pre_integrated) -> {:ok, Keyword.fetch!(opts, :pre_integrated)}
+      Keyword.has_key?(opts, :main_root) -> integrate(task, opts)
+      true -> {:ok, nil}
+    end
   end
 
   defp integrate_if_approved(_task, _role, _to, _opts), do: {:ok, nil}

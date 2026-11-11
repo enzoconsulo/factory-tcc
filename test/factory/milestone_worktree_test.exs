@@ -133,13 +133,16 @@ defmodule Factory.MilestoneWorktreeTest do
       |> Repo.insert!()
 
     before =
-      for key <- [:isolation, :worktree_root, :worktree_min_free_mb, :provider],
+      for key <- [:isolation, :worktree_root, :worktree_min_free_mb, :provider, :verify_batch],
           do: {key, Application.fetch_env(:factory, key)}
 
     Application.put_env(:factory, :isolation, :worktree)
     Application.put_env(:factory, :worktree_root, base)
     Application.put_env(:factory, :worktree_min_free_mb, 1)
     Application.put_env(:factory, :provider, MilestoneProvider)
+
+    # The milestone runs the verification lot too: tasks that reach `in_testing` together are verified together.
+    Application.put_env(:factory, :verify_batch, 8)
 
     on_exit(fn ->
       Application.delete_env(:factory, :milestone_script)
