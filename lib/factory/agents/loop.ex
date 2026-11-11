@@ -111,7 +111,7 @@ defmodule Factory.Agents.Loop do
   defp handle_response(:full_agent, state, %Response{} = response, _quota) do
     state
     |> record_usage(response)
-    |> State.put_final(response.blocks)
+    |> State.put_final(response.blocks, response.final_text)
     |> Map.put(:outcome, response.stop_reason)
   end
 
@@ -134,7 +134,7 @@ defmodule Factory.Agents.Loop do
        ) do
     state
     |> record_usage(response)
-    |> State.put_final(response.blocks)
+    |> State.put_final(response.blocks, response.final_text)
     |> Map.put(:outcome, reason)
   end
 

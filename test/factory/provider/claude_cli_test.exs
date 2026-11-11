@@ -38,7 +38,7 @@ defmodule Factory.Provider.ClaudeCLITest do
   end
 
   defp result_event(opts \\ []) do
-    Jason.encode!(%{
+    base = %{
       "type" => "result",
       "subtype" => Keyword.get(opts, :subtype, "success"),
       "is_error" => Keyword.get(opts, :error, false),
@@ -49,7 +49,11 @@ defmodule Factory.Provider.ClaudeCLITest do
         "cache_read_input_tokens" => Keyword.get(opts, :read, 90_000),
         "output_tokens" => Keyword.get(opts, :output, 300)
       }
-    })
+    }
+
+    base
+    |> then(&if(opts[:text], do: Map.put(&1, "result", opts[:text]), else: &1))
+    |> Jason.encode!()
   end
 
   defp output(lines, stderr \\ "") do
@@ -97,6 +101,37 @@ defmodule Factory.Provider.ClaudeCLITest do
       refute inspect(response) =~ ~s("input")
       refute inspect(response) =~ ~s("input_tokens")
       refute inspect(response) =~ "cache_creation_input_tokens"
+    end
+
+    test "final_text is the result event's text, never the narration of earlier turns (FAB-404.6)" do
+      lines = [
+        text_event("- [high] lib/a.ex:3 — draft"),
+        tool_event("read", %{}),
+        text_event("[conformance] conforming
+No findings."),
+        result_event(text: "[conformance] conforming
+No findings.")
+      ]
+
+      assert {:ok, %Response{final_text: final}} = ClaudeCLI.parse(output(lines))
+      assert final == "[conformance] conforming
+No findings."
+    end
+
+    test "without a result text, final_text is the text after the last tool_use (FAB-404.6)" do
+      lines = [
+        text_event("draft before the tool"),
+        tool_event("read", %{}),
+        text_event("the real ending"),
+        result_event()
+      ]
+
+      assert {:ok, %Response{final_text: "the real ending"}} = ClaudeCLI.parse(output(lines))
+
+      assert {:ok, %Response{final_text: ""}} =
+               ClaudeCLI.parse(
+                 output([text_event("draft"), tool_event("read", %{}), result_event()])
+               )
     end
 
     test "several events become several blocks, in order" do

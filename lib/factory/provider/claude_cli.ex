@@ -1015,9 +1015,32 @@ defmodule Factory.Provider.ClaudeCLI do
          %Response{
            blocks: blocks,
            stop_reason: stop_reason(result),
-           usage: usage(result)
+           usage: usage(result),
+           final_text: final_text(result, blocks)
          }}
     end
+  end
+
+  # One CLI response holds the blocks of EVERY turn, so "the agent's last word" must be named:
+  # the `result` event's text when it has one (a failed session's `result` is the error, not a
+  # conclusion), else the text after the last tool call.
+  defp final_text(%{"is_error" => true}, blocks), do: after_last_tool(blocks)
+
+  defp final_text(%{"result" => text}, _blocks) when is_binary(text) and text != "", do: text
+
+  defp final_text(_result, blocks), do: after_last_tool(blocks)
+
+  defp after_last_tool(blocks) do
+    blocks
+    |> Enum.reverse()
+    |> Enum.take_while(&(&1.type != :tool_use))
+    |> Enum.reverse()
+    |> Enum.filter(&(&1.type == :text))
+    |> Enum.map_join(
+      "
+",
+      & &1.text
+    )
   end
 
   # No `result` and no block means the session said nothing readable. The return stays the bare

@@ -105,6 +105,19 @@ defmodule Factory.Queue.WorkerTest do
     end
   end
 
+  # The same double, declared as a `:full_agent` provider (the family of the `claude` CLI): ONE
+  # response per session, whose blocks already hold the tool calls it made.
+  defmodule FullAgentTestProvider do
+    @moduledoc false
+    @behaviour Factory.Provider
+
+    @impl Factory.Provider
+    def family, do: :full_agent
+
+    @impl Factory.Provider
+    def chat(request, opts), do: TestProvider.chat(request, opts)
+  end
+
   setup do
     project =
       %Project{}
@@ -1783,6 +1796,84 @@ defmodule Factory.Queue.WorkerTest do
       assert Repo.get!(TaskSchema, task.id).status == :done
     end
 
+    # FAB-404.6 — under the CLI one response holds every turn's blocks; the conclusion is only
+    # what comes after the last tool call.
+    defp full_agent_session(blocks) do
+      Application.put_env(:factory, :provider, FullAgentTestProvider)
+      {:ok, needle} = Fake.start(script: [Fake.response(blocks: blocks)])
+      Application.put_env(:factory, :test_needle, needle)
+    end
+
+    defp tool_call, do: %{type: :tool_use, id: "9", name: "read", arguments: %{}}
+
+    test "full_agent: a finding drafted before the last tool call and retracted in the final answer approves",
+         %{project: project} do
+      full_agent_session([
+        %{type: :text, text: "- [high] lib/a.ex:3 — a draft I retract"},
+        tool_call(),
+        %{type: :text, text: "[conformance] conforming
+No findings."}
+      ])
+
+      task = task!(project, %{status: :in_review, attempts: 1})
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      reloaded = Repo.get!(TaskSchema, task.id)
+      assert reloaded.status == :done
+      assert reloaded.attempts == 1
+    end
+
+    test "full_agent: a finding in the FINAL answer rejects", %{project: project} do
+      full_agent_session([
+        tool_call(),
+        %{type: :text, text: "- [high] lib/a.ex:3 — real
+[conformance] conforming"}
+      ])
+
+      task = task!(project, %{status: :in_review, attempts: 1})
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+    end
+
+    test "full_agent: the fenced report_result block in the final answer is read; on model_endpoint a mid-session one is not",
+         %{project: project} do
+      fenced = fn marker ->
+        "```report_result
+" <> Jason.encode!(%{"summary" => marker}) <> "
+```"
+      end
+
+      full_agent_session([
+        tool_call(),
+        %{type: :text, text: "[conformance] conforming
+" <> fenced.("FENCED-FINAL")}
+      ])
+
+      task = task!(project, %{status: :in_review, attempts: 1})
+      assert :ok = Worker.execute(task.id, :reviewer)
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.report =~ "FENCED-FINAL"
+
+      Application.put_env(:factory, :provider, TestProvider)
+
+      {:ok, needle} =
+        Fake.start(
+          script:
+            reviewer_script(
+              [%{type: :text, text: fenced.("FENCED-MIDDLE")}, conformance_report()],
+              "[conformance] conforming"
+            )
+        )
+
+      Application.put_env(:factory, :test_needle, needle)
+      other = task!(project, %{status: :in_review, attempts: 1})
+      assert :ok = Worker.execute(other.id, :reviewer)
+      assert [cycle2] = Repo.all(from(c in Cycle, where: c.task_id == ^other.id))
+      refute cycle2.report =~ "FENCED-MIDDLE"
+    end
+
     test "a finding written only in the final message rejects", %{project: project} do
       final = "[high] lib/a.ex:3 — a real defect, in the end"
       {:ok, needle} = Fake.start(script: reviewer_script([conformance_report()], final))
@@ -1860,8 +1951,7 @@ defmodule Factory.Queue.WorkerTest do
       # the agent leaves the report in a fenced block of its final text. The negative pair (the
       # same turn WITHOUT the block fails with missing_label) is the test above.
       #
-      # The text only reaches `summary.messages` in a turn that is NOT the last, so it goes in
-      # the turn that requests a tool.
+      # The family is `:full_agent`, like the CLI: the block is read from the final answer.
       project = generic_project!()
       task = task!(project, %{status: :in_testing})
       criterion_without_command!(task, "the button opens the modal")
@@ -1876,15 +1966,7 @@ defmodule Factory.Queue.WorkerTest do
       ```
       """
 
-      {:ok, needle} =
-        Fake.start(
-          script: [
-            Fake.response(blocks: [text(block_text)], stop_reason: :tool_use),
-            Fake.response()
-          ]
-        )
-
-      Application.put_env(:factory, :test_needle, needle)
+      full_agent_session([tool_call(), text(block_text)])
 
       assert :ok = Worker.execute(task.id, :verifier)
 
@@ -1904,15 +1986,7 @@ defmodule Factory.Queue.WorkerTest do
       ```
       """
 
-      {:ok, needle} =
-        Fake.start(
-          script: [
-            Fake.response(blocks: [text(block_text)], stop_reason: :tool_use),
-            Fake.response()
-          ]
-        )
-
-      Application.put_env(:factory, :test_needle, needle)
+      full_agent_session([tool_call(), text(block_text)])
       task = task!(project, %{status: :in_review})
 
       assert :ok = Worker.execute(task.id, :reviewer)

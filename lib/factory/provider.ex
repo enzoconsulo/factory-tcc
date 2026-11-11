@@ -154,6 +154,10 @@ defmodule Factory.Provider do
     to do before the next turn; the others end it. `:max_tokens` and `:max_turns` are the
     same budget overrun reported by different families: `:max_tokens` by a `:model_endpoint`
     adapter (`MessagesAPI`), `:max_turns` by a `:full_agent` adapter (`ClaudeCLI`).
+
+    `final_text` is what the agent CONCLUDED, when the adapter knows it better than the blocks
+    say: a `:full_agent` response holds the blocks of every turn of the session, so its
+    conclusion is not the join of all the text. `nil` means "derive it from `blocks`".
     """
 
     alias Factory.Provider.Usage
@@ -168,9 +172,10 @@ defmodule Factory.Provider do
     @type t :: %__MODULE__{
             blocks: [map()],
             stop_reason: stop_reason(),
-            usage: Usage.t()
+            usage: Usage.t(),
+            final_text: String.t() | nil
           }
 
-    defstruct blocks: [], stop_reason: :end_turn, usage: %Usage{}
+    defstruct blocks: [], stop_reason: :end_turn, usage: %Usage{}, final_text: nil
   end
 end

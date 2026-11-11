@@ -81,11 +81,24 @@ defmodule Factory.Agents.State do
   Keeps the text of the model's LAST message, the one that ends the loop (`nil` when the loop
   stopped without one: turn cap, error). It is NOT appended to `messages`, whose history only
   holds turns that asked for tools; the gates read the agent's conclusion from here.
+
+  Only the text AFTER the last `:tool_use` block counts: a `:full_agent` response carries the
+  blocks of every turn of the session, and what the agent said between two tool calls is
+  narration, not conclusion. `override` is the adapter's own word for it
+  (`Response.final_text`) and wins when given.
   """
-  @spec put_final(t(), [map()]) :: t()
-  def put_final(state, model_blocks) do
+  @spec put_final(t(), [map()], String.t() | nil) :: t()
+  def put_final(state, model_blocks, override \\ nil)
+
+  def put_final(state, _model_blocks, override) when is_binary(override),
+    do: %{state | final_text: override}
+
+  def put_final(state, model_blocks, nil) do
     text =
       model_blocks
+      |> Enum.reverse()
+      |> Enum.take_while(&(&1[:type] != :tool_use))
+      |> Enum.reverse()
       |> Enum.filter(&(&1[:type] == :text))
       |> Enum.map_join("\n", &(&1[:text] || ""))
 

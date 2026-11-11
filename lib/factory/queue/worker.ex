@@ -1163,7 +1163,7 @@ defmodule Factory.Queue.Worker do
   end
 
   defp reports_from_final_text(summary) do
-    {reports, _warnings} = ReportResult.extract_from_text(agent_report(summary))
+    {reports, _warnings} = ReportResult.extract_from_text(final_message(summary))
     reports
   end
 
@@ -2169,14 +2169,6 @@ defmodule Factory.Queue.Worker do
   defp message_text(%{content: blocks}) do
     blocks
     |> List.wrap()
-    |> Enum.filter(&(&1[:type] == :text))
-    |> Enum.map_join("\n", &(&1[:text] || ""))
-  end
-
-  defp agent_report(summary) do
-    summary.messages
-    |> Enum.filter(&(&1.role == :assistant))
-    |> Enum.flat_map(fn %{content: blocks} -> List.wrap(blocks) end)
     |> Enum.filter(&(&1[:type] == :text))
     |> Enum.map_join("\n", &(&1[:text] || ""))
   end

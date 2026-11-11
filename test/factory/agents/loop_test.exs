@@ -504,6 +504,45 @@ defmodule Factory.Agents.LoopTest do
       assert summary.messages == [], "the full_agent family does not append a new turn"
     end
 
+    test ":full_agent keeps as final_text only what comes after the last tool_use (FAB-404.6)" do
+      blocks = [
+        %{type: :text, text: "- [high] lib/a.ex:3 — draft"},
+        request("read"),
+        %{type: :text, text: "[conformance] conforming"}
+      ]
+
+      {:ok, needle} = Fake.start(script: [Fake.response(blocks: blocks)])
+
+      assert {:ok, summary} =
+               Loop.run(
+                 needle: needle,
+                 tools: tools(),
+                 provider: FullAgentProviderTest,
+                 root: "."
+               )
+
+      assert summary.final_text == "[conformance] conforming"
+    end
+
+    test ":full_agent prefers the response's own final_text when it has one (FAB-404.6)" do
+      response = %{
+        Fake.response(blocks: [%{type: :text, text: "all of it"}])
+        | final_text: "last"
+      }
+
+      {:ok, needle} = Fake.start(script: [response])
+
+      assert {:ok, summary} =
+               Loop.run(
+                 needle: needle,
+                 tools: tools(),
+                 provider: FullAgentProviderTest,
+                 root: "."
+               )
+
+      assert summary.final_text == "last"
+    end
+
     test ":full_agent does NOT send the factory's tool list in the request" do
       {:ok, needle} = Fake.start(script: [finish()])
 
