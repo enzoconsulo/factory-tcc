@@ -388,6 +388,74 @@ defmodule Factory.Index.CodeMapTest do
     end
   end
 
+  describe "a project with no Elixir module (FAB-303.2)" do
+    defp touch(root, relative) do
+      path = Path.join(root, relative)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, "x")
+    end
+
+    defp node_map(root, opts \\ []) do
+      [root: root] |> CodeMap.extract() |> CodeMap.render(Keyword.put_new(opts, :root, root))
+    end
+
+    test "without git, the tree is the files minus the ignored directories", %{root: root} do
+      File.rm_rf!(Path.join(root, "lib"))
+      touch(root, "package.json")
+      touch(root, "src/app.js")
+      touch(root, "node_modules/x/index.js")
+      touch(root, "_management/MAP.md")
+
+      map = node_map(root)
+
+      assert map =~ "- `package.json`\n"
+      assert map =~ "- `src/app.js`\n"
+      refute map =~ "node_modules"
+      refute map =~ "_management"
+    end
+
+    test "with git, the tree respects the project's .gitignore", %{root: root} do
+      File.rm_rf!(Path.join(root, "lib"))
+      System.cmd("git", ["init", "-q"], cd: root)
+      touch(root, "src/app.js")
+      touch(root, "coverage/a.json")
+      touch(root, "secret.txt")
+      File.write!(Path.join(root, ".gitignore"), "coverage/\nsecret.txt\n")
+
+      map = node_map(root)
+
+      assert map =~ "- `src/app.js`\n"
+      refute map =~ "coverage"
+      refute map =~ "secret.txt"
+    end
+
+    test "with Elixir modules the bytes are the ones of the module tree", %{root: root} do
+      source(root, "a.ex", "defmodule A do\n  @moduledoc \"A.\"\n  def f, do: 1\nend\n")
+      touch(root, "package.json")
+
+      modules = CodeMap.extract(root: root)
+
+      assert CodeMap.render(modules, root: root) == CodeMap.render(modules)
+      refute CodeMap.render(modules, root: root) =~ "package.json"
+    end
+
+    test "over the budget the area comes first, the cut is said, and the bytes repeat", %{
+      root: root
+    } do
+      File.rm_rf!(Path.join(root, "lib"))
+      for n <- 1..600, do: touch(root, "pkg/file-#{String.pad_leading("#{n}", 3, "0")}.js")
+      touch(root, "src/routes/users.js")
+
+      opts = [budget: 6_000, focus: ["src/routes/users.js"]]
+      map = node_map(root, opts)
+
+      assert byte_size(map) <= 6_000
+      assert map =~ "- `src/routes/users.js`\n"
+      assert map =~ ~r/\[\d+ more files not listed; use list\]/
+      assert map == node_map(root, opts)
+    end
+  end
+
   describe "size" do
     test "the map is a small fraction of the source", %{root: root} do
       # Proves the order of magnitude: a map close to the source size is a copy, not an index.

@@ -279,13 +279,11 @@ defmodule Factory.Dispatch do
   defp append_block(text, block), do: text <> "\n\n" <> block
 
   defp index(task) do
-    budget = Application.get_env(:factory, :code_map_budget_bytes, 24_000)
-
     [root: task.project.path]
     |> CodeMap.extract()
     |> CodeMap.render(
       root: task.project.path,
-      budget: budget,
+      budget: CodeMap.default_budget(),
       focus: Enum.map(task.areas, & &1.path)
     )
   end

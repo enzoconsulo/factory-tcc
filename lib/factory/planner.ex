@@ -584,7 +584,10 @@ defmodule Factory.Planner do
       |> Kernel.<>("\n\n" <> catalog_block())
       |> append_knowledge(opts)
 
-    index = [root: project.path] |> CodeMap.extract() |> CodeMap.render()
+    index =
+      [root: project.path]
+      |> CodeMap.extract()
+      |> CodeMap.render(root: project.path, budget: CodeMap.default_budget())
 
     model
     |> Prefix.build(tools: role_tools(), doctrine: doctrine, index: index)

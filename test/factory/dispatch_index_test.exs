@@ -155,6 +155,27 @@ defmodule Factory.DispatchIndexTest do
     defp restore(value), do: Application.put_env(:factory, :code_map_budget_bytes, value)
   end
 
+  test "a Node project's index carries its file tree (FAB-303.2)", %{project: project} do
+    System.cmd("git", ["init", "-q"], cd: project.path)
+
+    for file <-
+          ~w(package.json src/app.js src/routes/users.js node_modules/x/index.js coverage/a.json) do
+      path = Path.join(project.path, file)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, "x")
+    end
+
+    File.write!(Path.join(project.path, ".gitignore"), "coverage/\n")
+
+    text = project |> task!() |> map_text()
+
+    assert text =~ "- `src/app.js`"
+    assert text =~ "- `src/routes/users.js`"
+    assert text =~ "- `package.json`"
+    refute text =~ "node_modules"
+    refute text =~ "coverage"
+  end
+
   test "opts[:index]: :none leaves it out", %{project: project} do
     refute project |> task!() |> doctrine(:builder, index: :none) =~ "<catalog-index>"
   end

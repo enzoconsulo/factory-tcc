@@ -25,6 +25,10 @@ defmodule Factory.Tools.Files do
   @ignored_dirs ~w(_build deps node_modules .venv venv dist build target __pycache__
                    .pytest_cache .next coverage)
 
+  @doc "The directory names `list`, `search` and the code map's file tree skip."
+  @spec ignored_dirs() :: [String.t()]
+  def ignored_dirs, do: @ignored_dirs
+
   @max_listed 400
   @max_line 240
   @binary_probe 8_192

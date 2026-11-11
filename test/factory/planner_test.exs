@@ -93,6 +93,18 @@ defmodule Factory.PlannerTest do
     Repo.aggregate(from(t in Task, where: t.project_id == ^project.id), :count)
   end
 
+  describe "the code map of a project that is not Elixir (FAB-303.2)" do
+    test "plan/3 sends the file tree in the prefix", %{project: project} do
+      File.mkdir_p!(Path.join(project.path, "src"))
+      File.write!(Path.join(project.path, "src/app.js"), "x")
+      needle = script!(valid_plan(9))
+
+      assert {:ok, _} = Planner.plan("build X", project, needle: needle)
+
+      assert prefix_text(needle) =~ "- `src/app.js`"
+    end
+  end
+
   describe "role-planner catalog entries" do
     setup do
       directory =
