@@ -19,6 +19,8 @@ defmodule Factory.Bench.ThroughputTest do
       mix test --only bench test/factory/bench/throughput_test.exs
 
   `FACTORY_BENCH_ONLY=<name prefix>` runs only the scenarios whose name starts with it.
+  `FACTORY_BENCH_STALL_S` (default 180) is how long a scenario may go with no task changing state
+  before it FAILS with a snapshot of the pilot, the project gate, the Oban jobs and the tasks.
   `FACTORY_BENCH_OUT=<path>` also writes the results as JSON. `FACTORY_BENCH_DISPATCH=manual`
   swaps the autopilot for a poller that enqueues every ready builder at once (the mutation that
   proves the bench sees the slot refill).
@@ -44,6 +46,7 @@ defmodule Factory.Bench.ThroughputTest do
   alias Factory.Autopilot.Server
   alias Factory.Projects.Project
   alias Factory.Publishing.Worktree
+  alias Factory.Queue.ProjectGate
   alias Factory.Tasks.Area
   alias Factory.Tasks.Criterion
   alias Factory.Tasks.Dependency
@@ -56,6 +59,7 @@ defmodule Factory.Bench.ThroughputTest do
   @criterion_ms 1_500
   @production_retry_ms 5_000
   @deadline_ms :timer.minutes(30)
+  @default_stall_s 180
 
   @env_keys [
     :isolation,
@@ -321,7 +325,7 @@ defmodule Factory.Bench.ThroughputTest do
 
     t0 = now()
     driver = start_driver(project, dir, scale)
-    all_done = await_all_done(tasks)
+    all_done = await_all_done(tasks, project, driver)
     :telemetry.detach(handler)
 
     log = events |> Agent.get(& &1) |> Enum.reverse()
@@ -374,10 +378,71 @@ defmodule Factory.Bench.ThroughputTest do
   defp stop_driver({:poller, pid}), do: send(pid, :stop)
   defp stop_driver({:server, pid}), do: GenServer.stop(pid)
 
-  defp await_all_done(tasks) do
+  defp await_all_done(tasks, project, driver) do
     ids = Enum.map(tasks, & &1.id)
     deadline = now() + @deadline_ms
-    await_until(fn -> done?(ids) end, deadline)
+    {:ok, watch} = Agent.start_link(fn -> {statuses(ids), now()} end)
+
+    await_until(
+      fn ->
+        done?(ids) or stalled!(watch, ids, project, driver)
+      end,
+      deadline
+    )
+  end
+
+  defp statuses(ids),
+    do: Repo.all(from(t in Task, where: t.id in ^ids, order_by: t.id, select: {t.id, t.status}))
+
+  defp stall_ms,
+    do: String.to_integer(System.get_env("FACTORY_BENCH_STALL_S") || "#{@default_stall_s}") * 1000
+
+  # False while some task changed state within the stall window; past it, fails with the picture
+  # of everything that could be holding the scenario, instead of waiting for the 30 min deadline.
+  defp stalled!(watch, ids, project, driver) do
+    current = statuses(ids)
+
+    idle_ms =
+      Agent.get_and_update(watch, fn {previous, since} ->
+        if current == previous,
+          do: {now() - since, {previous, since}},
+          else: {0, {current, now()}}
+      end)
+
+    if idle_ms > stall_ms() do
+      flunk(
+        "no task changed state for #{div(stall_ms(), 1000)} s
+" <>
+          snapshot(project, driver, current)
+      )
+    end
+
+    false
+  end
+
+  defp snapshot(project, driver, current) do
+    jobs =
+      Repo.all(
+        from(j in Oban.Job,
+          group_by: [j.queue, j.state],
+          order_by: [j.queue, j.state],
+          select: {j.queue, j.state, count(j.id)}
+        )
+      )
+
+    pilot =
+      case driver do
+        {:server, pid} -> inspect(Server.state(pid), pretty: true)
+        {:poller, _pid} -> "(manual poller: no pilot)"
+      end
+
+    """
+    pilot: #{pilot}
+    project gate: #{inspect(ProjectGate.state(project.id), pretty: true)}
+    oban jobs (queue, state, count): #{inspect(jobs)}
+    tasks by status: #{inspect(current |> Enum.frequencies_by(&elem(&1, 1)))}
+    tasks: #{inspect(current)}
+    """
   end
 
   defp done?(ids) do
@@ -628,8 +693,25 @@ defmodule Factory.Bench.ThroughputTest do
       assert Enum.all?(decoded, &(&1["scale"] == scale))
     end
 
-    with [chain, fan | _] <- results do
+    with {chain, fan} <- compared(results) do
       assert fan.makespan_ms / fan.tasks < 0.8 * (chain.makespan_ms / chain.tasks)
     end
+  end
+
+  # The fan/chain ratio only means something when both ran (`FACTORY_BENCH_ONLY` may drop one).
+  defp compared(results) do
+    chain = Enum.find(results, &String.starts_with?(&1.scenario, "chain"))
+    fan = Enum.find(results, &String.starts_with?(&1.scenario, "fan"))
+    if chain && fan, do: {chain, fan}
+  end
+
+  test "the fan/chain comparison needs both scenarios" do
+    row = fn name -> %{scenario: name, makespan_ms: 1, tasks: 1} end
+
+    assert compared([row.("fan-12/K3/R1"), row.("fan-12/K8/R1")]) == nil
+    assert compared([row.("chain-10/K3/R1")]) == nil
+
+    assert {%{scenario: "chain-10" <> _}, %{scenario: "fan-12/K3" <> _}} =
+             compared([row.("chain-10/K3/R1"), row.("fan-12/K3/R1")])
   end
 end
