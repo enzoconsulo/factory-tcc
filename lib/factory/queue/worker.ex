@@ -570,6 +570,8 @@ defmodule Factory.Queue.Worker do
 
     result =
       Workspace.exclusively(task.project_id, opts, fn ->
+        Worktree.clear_stale_lock(main_root, Workspace.worktree_opts(opts))
+
         with :ok <- Workspace.sync_management(main_root) do
           fast_forward(main_root, task, Workspace.worktree_opts(opts), @integration_attempts)
         end

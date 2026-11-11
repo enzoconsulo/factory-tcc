@@ -3551,6 +3551,60 @@ defmodule Factory.Queue.WorkerTest do
       assert counter |> File.read!() |> String.split("\n", trim: true) |> length() == 6
     end
 
+    test "a stale index.lock left by a killed git does not stop the integration",
+         %{root: root, project: project, opts: opts} do
+      # The "killed git" leaves its lock while the battery runs: after the dispatch is prepared,
+      # before the integration, so only the integration's own cleanup can save the volta.
+      lock = plant_lock!(root)
+      File.rm!(lock)
+
+      write(
+        root,
+        "tools/kill.js",
+        "const fs = require('fs'); const old = Date.now() / 1000 - 900;\n" <>
+          "fs.writeFileSync(#{Jason.encode!(lock)}, ''); fs.utimesSync(#{Jason.encode!(lock)}, old, old);\n"
+      )
+
+      {:ok, _} = git(root, ["add", "-A"])
+      {:ok, %{code: 0}} = git(root, ["commit", "-m", "the killer"])
+
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-525", title: "add a"},
+          "lib/a.ex",
+          "node tools/kill.js"
+        )
+
+      built!(project, task, opts, "lib/a.ex", "code")
+      quiet_verifier()
+
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_review
+      assert {:ok, %{stdout: log}} = git(root, ["log", "HEAD", "--format=%s"])
+      assert log =~ "T-525"
+      refute File.exists?(lock)
+    end
+
+    test "a recent index.lock is left alone and the volta is a wall",
+         %{root: root, project: project, opts: opts} do
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-526", title: "add a"},
+          "lib/a.ex",
+          "node --version"
+        )
+
+      built!(project, task, opts, "lib/a.ex", "code")
+      quiet_verifier()
+      lock = plant_lock!(root)
+
+      assert {:wall, _} = Worker.execute(task.id, :verifier, opts)
+      assert File.exists?(lock)
+    end
+
     test "a gate busy for a while does not send an approved verification back to the queue",
          %{root: root, project: project, opts: opts} do
       counter = Path.join(System.tmp_dir!(), "suite-runs-#{System.unique_integer([:positive])}")

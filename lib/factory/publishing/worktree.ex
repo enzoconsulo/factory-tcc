@@ -289,6 +289,7 @@ defmodule Factory.Publishing.Worktree do
           | {:error, term()}
   def rebase(root, project_key, code, opts \\ []) do
     tree = path(project_key, code, opts)
+    clear_stale_lock(tree, opts)
 
     with {:ok, main} <- main_branch(root),
          :ok <- recover_kept(tree, code),
@@ -297,6 +298,33 @@ defmodule Factory.Publishing.Worktree do
          {:ok, head} <- git(tree, ["rev-parse", "HEAD"]) do
       {:ok, %{head: head, moved?: moved?}}
     end
+  end
+
+  @stale_lock_seconds 600
+
+  @doc """
+  Removes an `index.lock` that a killed git left in `dir`'s git directory (the main tree or a
+  task's worktree: `git rev-parse --git-path` knows which). Only a lock older than
+  `:stale_lock_seconds` (default 600, five times the command time limit: no git of the factory
+  holds the index that long unless it was killed) is removed, with a warning that tells its age;
+  a newer one may belong to a live git and is left alone. Never raises.
+  """
+  @spec clear_stale_lock(Path.t(), keyword()) :: :ok
+  def clear_stale_lock(dir, opts \\ []) do
+    limit = Keyword.get(opts, :stale_lock_seconds, @stale_lock_seconds)
+
+    with {:ok, lock} <- git(dir, ["rev-parse", "--git-path", "index.lock"]),
+         lock = Path.expand(lock, dir),
+         {:ok, %File.Stat{mtime: mtime}} <- File.stat(lock, time: :posix),
+         age = System.os_time(:second) - mtime,
+         true <- age > limit,
+         :ok <- File.rm(lock) do
+      Logger.warning("worktree: removed a stale index.lock in #{dir} (#{age}s old)")
+    end
+
+    :ok
+  rescue
+    _ -> :ok
   end
 
   defp kept_ref(code), do: "refs/factory/kept/" <> code

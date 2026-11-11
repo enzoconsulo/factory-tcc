@@ -106,6 +106,8 @@ defmodule Factory.Queue.Workspace do
 
     fresh? = not File.dir?(Worktree.path(id, task.code, wt_opts))
 
+    Worktree.clear_stale_lock(root, wt_opts)
+
     with :ok <- sync_management(root),
          {:ok, tree} <- Worktree.ensure(root, id, task.code, wt_opts),
          :ok <- start_on_main(role, root, id, task.code, wt_opts) do

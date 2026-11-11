@@ -183,6 +183,28 @@ defmodule Factory.Publishing.WorktreeTest do
     refute git!(root, ["stash", "show", "-p", "stash@{0}"]) =~ "_management"
   end
 
+  describe "a stale index.lock (FAB-503.1)" do
+    test "rebase/4 removes an old lock of the task's tree and goes on", %{root: root, opts: opts} do
+      {:ok, tree} = Worktree.ensure(root, 1, "T-001", opts)
+      write(root, "other.txt", "o")
+      commit(root, "other")
+      lock = git!(tree, ["rev-parse", "--path-format=absolute", "--git-path", "index.lock"])
+      File.write!(lock, "")
+      File.touch!(lock, System.os_time(:second) - 15 * 60)
+
+      assert {:ok, %{moved?: true}} = Worktree.rebase(root, 1, "T-001", opts)
+      refute File.exists?(lock)
+    end
+
+    test "clear_stale_lock/2 keeps a recent lock", %{root: root} do
+      lock = git!(root, ["rev-parse", "--path-format=absolute", "--git-path", "index.lock"])
+      File.write!(lock, "")
+
+      assert :ok = Worktree.clear_stale_lock(root, [])
+      assert File.exists?(lock)
+    end
+  end
+
   describe "rebase/4 without the shared stash stack (FAB-503.1)" do
     defp stash_create(tree) do
       git!(tree, ["status", "--short"])
