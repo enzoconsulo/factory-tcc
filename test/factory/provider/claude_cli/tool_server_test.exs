@@ -6,7 +6,7 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
   alias Factory.Provider.ClaudeCLI
   alias Factory.Provider.ClaudeCLI.ToolServer
   alias Factory.Provider.Request
-  alias Factory.Agents.Tools, as: AgentTools
+  alias Factory.Provider.Response
   alias Factory.Tools.CatalogEntry
   alias Factory.Tools.Confinement
   alias Factory.Tools.Files
