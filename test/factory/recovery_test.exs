@@ -169,7 +169,9 @@ defmodule Factory.RecoveryTest do
       refute Enum.any?(report.orphans, &(&1.task_id == task.id))
       assert Repo.get!(Task, task.id).status == :in_testing
 
+      ref = Process.monitor(pid)
       send(pid, :finish)
+      assert_receive {:DOWN, ^ref, _, _, _}, 5_000
     end
   end
 

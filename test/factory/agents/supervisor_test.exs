@@ -33,10 +33,12 @@ defmodule Factory.Agents.SupervisorTest do
       {:ok, p2} = Supervisor.start_agent(t2, :builder, wait_for_order())
       {:ok, p3} = Supervisor.start_agent(t3, :builder, wait_for_order())
 
+      ref = Process.monitor(p1)
       Supervisor.stop_agent(t1)
 
-      # p1's death is asynchronous; wait for the Registry to drop its entry.
-      Process.sleep(50)
+      # p1's death is asynchronous: wait for the DOWN, then for the Registry to drop its entry.
+      assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+      wait_until(fn -> t1 not in listed_ids() end)
 
       assert Process.alive?(p2)
       assert Process.alive?(p3)
@@ -128,11 +130,28 @@ defmodule Factory.Agents.SupervisorTest do
     test "an agent that already finished no longer appears in the list" do
       task = task_id()
 
-      {:ok, _pid} = Supervisor.start_agent(task, :builder, fn -> :ok end)
+      {:ok, pid} = Supervisor.start_agent(task, :builder, fn -> :ok end)
+      ref = Process.monitor(pid)
 
-      Process.sleep(50)
+      assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+      wait_until(fn -> task not in listed_ids() end)
+    end
+  end
 
-      refute task in (Supervisor.list() |> Enum.map(& &1.task_id))
+  defp listed_ids, do: Enum.map(Supervisor.list(), & &1.task_id)
+
+  # Polls a condition with a deadline (the Registry drops an entry a moment after the DOWN).
+  defp wait_until(fun, tries \\ 100) do
+    cond do
+      fun.() ->
+        :ok
+
+      tries == 0 ->
+        flunk("condition never became true")
+
+      true ->
+        Process.sleep(20)
+        wait_until(fun, tries - 1)
     end
   end
 
