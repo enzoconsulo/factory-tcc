@@ -1,0 +1,259 @@
+defmodule Factory.Queue.Integration do
+  @moduledoc """
+  The git side of verifying and integrating a LOT of tasks with one battery (`:worktree` only).
+
+  The verifier of a task takes along the other tasks of the project that wait in `in_testing` and
+  are decidable by the machine alone (`batch/3`). Their commits are chained, one task after the
+  other, on the INTEGRATION BENCH: a worktree with a detached head (`bench_path/2`), one per
+  project, created on first use and kept while the project has a task that is not terminal
+  (`Factory.Queue.Workspace.sweep/2` removes it, `live/2` does not list it). The bench never holds
+  work: every lot starts by putting it on the main (`start/3`), and what the `.gitignore` ignores
+  (dependencies, build) stays, which is what keeps it warm.
+
+  `chain/3` replays each task's commits on top of the bench's head with `git rebase --onto`,
+  naming the commits by hash: the branch of a task is never moved. A conflict aborts that task's
+  rebase and leaves it out of the chain, with the files. `landed?/2` is the idempotence test: a
+  task whose commits are already on the main (patch by patch) needs no battery.
+
+  Nothing here changes the database or the main tree; the worker decides, and fast-forwards.
+  """
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Factory.Criteria.Suite
+  alias Factory.Publishing.Worktree
+  alias Factory.Queue.Workspace
+  alias Factory.Repo
+  alias Factory.Tasks.Task
+  alias Factory.Tools.Command
+  alias Factory.Tracks
+
+  @bench "_integration"
+  @default_limit 8
+
+  @type member :: %{code: String.t(), commit: String.t()}
+
+  @doc "The name of the bench in the project's worktrees directory."
+  @spec bench_code() :: String.t()
+  def bench_code, do: @bench
+
+  @doc "The most tasks of a lot: `opts[:verify_batch]`, else `config :factory, :verify_batch` (8)."
+  @spec limit(keyword()) :: pos_integer()
+  def limit(opts \\ []) do
+    case Keyword.get(opts, :verify_batch) || Application.get_env(:factory, :verify_batch) do
+      n when is_integer(n) and n >= 1 -> n
+      _ -> @default_limit
+    end
+  end
+
+  @doc "Where the project's bench lives."
+  @spec bench_path(term(), keyword()) :: Path.t()
+  def bench_path(project_id, wt_opts \\ []), do: Worktree.path(project_id, @bench, wt_opts)
+
+  @doc """
+  Whether the machine alone decides the verifier gate of `task`: software track, every criterion
+  with a command, and the verifier agent not forced (`mode`). The same question as
+  `Factory.Gates.Verifier.agent_needed?/3`, answered without running anything. `task` needs
+  `:project` and `:criteria`.
+  """
+  @spec mechanical?(Task.t(), atom()) :: boolean()
+  def mechanical?(task, mode) do
+    mode != :always and Tracks.for_domain(task.project.domain) == :software and
+      Enum.all?(task.criteria, &command?/1)
+  end
+
+  defp command?(%{command: command}), do: is_binary(command) and String.trim(command) != ""
+
+  @doc """
+  The tasks that may ride along with `task`: the other `in_testing` tasks of its project that are
+  `mechanical?/2`, in the order they arrived there (their last update), at most `count`. Loaded
+  with `:project`, `:specialist`, `:areas` and `:criteria`.
+  """
+  @spec companions(Task.t(), non_neg_integer(), atom()) :: [Task.t()]
+  def companions(_task, 0, _mode), do: []
+
+  def companions(task, count, mode) do
+    Repo.all(
+      from(t in Task,
+        where: t.project_id == ^task.project_id and t.status == :in_testing and t.id != ^task.id,
+        order_by: [asc: t.updated_at, asc: t.id],
+        preload: [:project, :specialist, :areas, :criteria]
+      )
+    )
+    |> Enum.filter(&mechanical?(&1, mode))
+    |> Enum.take(count)
+  end
+
+  @doc """
+  Puts the bench on the main: creates it if needed (the project's `setup` stage runs once, on
+  creation), abandons any rebase a dead process left, then `checkout -f --detach` the main's head
+  and `clean -fd` (ignored files stay). Returns `{:ok, bench, head}`, `head` being the main's
+  commit the lot is built on.
+  """
+  @spec start(Path.t(), term(), keyword()) :: {:ok, Path.t(), String.t()} | {:error, term()}
+  def start(root, project_id, wt_opts) do
+    with {:ok, head} <- git(root, ["rev-parse", "HEAD"]),
+         {:ok, bench, outcome} <-
+           Worktree.ensure_detached(root, project_id, @bench, head, wt_opts) do
+      if outcome == :created, do: Workspace.run_setup(root, bench, @bench)
+      _ = git(bench, ["rebase", "--abort"])
+      _ = Worktree.clear_stale_lock(bench, wt_opts)
+
+      with {:ok, _} <- git(bench, ["checkout", "-f", "--detach", head]),
+           {:ok, _} <- git(bench, ["clean", "-fd"]) do
+        {:ok, bench, head}
+      end
+    end
+  end
+
+  @doc """
+  Replays the commits of each task (`task/<code>`) on top of the bench's head, in order. A task
+  whose rebase conflicts is left out (`conflicts`, with the files) and the chain goes on without
+  it. Each chained task carries `commit`, the bench's head right after it, and `count`, how many
+  commits it brought. A git failure that is not a conflict is `{:error, reason}`.
+  """
+  @spec chain(Path.t(), Path.t(), String.t(), [String.t()]) ::
+          {:ok,
+           %{
+             chained: [map()],
+             conflicts: [%{code: String.t(), files: [Path.t()]}],
+             top: String.t()
+           }}
+          | {:error, term()}
+  def chain(bench, root, main, codes) do
+    initial = %{chained: [], conflicts: []}
+
+    with {:ok, acc} <- chain_each(codes, bench, root, main, initial),
+         {:ok, top} <- git(bench, ["rev-parse", "HEAD"]) do
+      {:ok,
+       %{chained: Enum.reverse(acc.chained), conflicts: Enum.reverse(acc.conflicts), top: top}}
+    end
+  end
+
+  defp chain_each([], _bench, _root, _main, acc), do: {:ok, acc}
+
+  defp chain_each([code | rest], bench, root, main, acc) do
+    case chain_one(code, bench, root, main) do
+      {:ok, member} ->
+        chain_each(rest, bench, root, main, %{acc | chained: [member | acc.chained]})
+
+      {:conflict, files} ->
+        chain_each(rest, bench, root, main, %{
+          acc
+          | conflicts: [%{code: code, files: files} | acc.conflicts]
+        })
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp chain_one(code, bench, root, main) do
+    branch = Worktree.branch(code)
+
+    with {:ok, tip} <- git(root, ["rev-parse", "--verify", "refs/heads/" <> branch]),
+         {:ok, base} <- git(root, ["merge-base", main, tip]),
+         {:ok, onto} <- git(bench, ["rev-parse", "HEAD"]) do
+      if tip == base do
+        {:ok, %{code: code, commit: onto, count: 0}}
+      else
+        replay(code, bench, onto, base, tip)
+      end
+    end
+  end
+
+  defp replay(code, bench, onto, base, tip) do
+    case git(bench, ["rebase", "--onto", onto, base, tip]) do
+      {:ok, _} ->
+        with {:ok, commit} <- git(bench, ["rev-parse", "HEAD"]),
+             {:ok, count} <- git(bench, ["rev-list", "--count", onto <> ".." <> commit]) do
+          {:ok, %{code: code, commit: commit, count: String.to_integer(count)}}
+        end
+
+      {:error, {:git_failed, _} = failure} ->
+        files = unmerged(bench)
+        _ = git(bench, ["rebase", "--abort"])
+        _ = git(bench, ["checkout", "-f", "--detach", onto])
+
+        if files == [], do: {:error, failure}, else: {:conflict, files}
+
+      error ->
+        error
+    end
+  end
+
+  defp unmerged(bench) do
+    case git(bench, ["diff", "--name-only", "--diff-filter=U"]) do
+      {:ok, output} -> output |> String.split(~r/\r?\n/, trim: true) |> Enum.sort()
+      _ -> []
+    end
+  end
+
+  @doc """
+  Whether the work of `task/<code>` is already on the main: every commit it still has beyond the
+  main is a patch the main holds (`git cherry` compares patches, so a rebased copy counts), or it
+  has none left because the main holds the very same commits, and then the main must carry a
+  commit of the task (`<code>: ...`) so that a branch with nothing built yet is not mistaken for
+  one already integrated.
+  """
+  @spec landed?(Path.t(), String.t()) :: boolean()
+  def landed?(root, code) do
+    with {:ok, main} <- Worktree.main_branch(root),
+         {:ok, output} <- git(root, ["cherry", main, Worktree.branch(code)]) do
+      case lines(output) do
+        [] -> task_commit_on?(root, main, code)
+        lines -> Enum.all?(lines, &String.starts_with?(&1, "-"))
+      end
+    else
+      _ -> false
+    end
+  end
+
+  defp task_commit_on?(root, main, code) do
+    case git(root, ["log", "--format=%s", "--fixed-strings", "--grep=" <> code <> ": ", main]) do
+      {:ok, output} -> Enum.any?(lines(output), &String.starts_with?(&1, code <> ": "))
+      _ -> false
+    end
+  end
+
+  defp lines(output), do: String.split(output, ~r/\r?\n/, trim: true)
+
+  @doc "The files that changed in the main between the commits `from` and `to`."
+  @spec moved_paths(Path.t(), String.t(), String.t()) :: {:ok, [Path.t()]} | {:error, term()}
+  def moved_paths(root, from, to) do
+    with {:ok, output} <-
+           git(root, ["-c", "core.quotepath=off", "diff", "--name-only", from <> ".." <> to]) do
+      {:ok, String.split(output, ~r/\r?\n/, trim: true)}
+    end
+  end
+
+  @doc """
+  The criteria of a lot, run once. `lists` holds the criteria of each task (maps with `:text` and
+  `:command`); the result is one list of results per task, in order, each followed by the
+  project's suite result when there is one. A command that appears more than once runs once and
+  its verdict serves all who declared it (`Factory.Criteria.run/3` mirrors it).
+  """
+  @spec run_criteria([[map()]], Path.t()) :: [[map()]]
+  def run_criteria(lists, root) do
+    flat = List.flatten(lists)
+    with_suite = Suite.append(flat, root, detect: false)
+    results = Factory.Criteria.run(with_suite, root)
+    {own, suite} = Enum.split(results, length(flat))
+
+    {per_task, _rest} =
+      Enum.map_reduce(lists, own, fn list, remaining ->
+        {mine, rest} = Enum.split(remaining, length(list))
+        {mine ++ suite, rest}
+      end)
+
+    per_task
+  end
+
+  defp git(dir, args) do
+    case Command.run(dir, "git", ["-c", "core.longpaths=true" | args]) do
+      {:ok, %{code: 0, stdout: output}} -> {:ok, String.trim(output)}
+      {:ok, result} -> {:error, {:git_failed, result}}
+      error -> error
+    end
+  end
+end

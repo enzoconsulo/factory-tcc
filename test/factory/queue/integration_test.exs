@@ -1,0 +1,158 @@
+defmodule Factory.Queue.IntegrationTest do
+  @moduledoc """
+  The integration bench: a worktree with a detached head where the commits of several tasks are
+  chained without their branches being moved. Real git, no model.
+  """
+
+  use Factory.DataCase, async: false
+
+  @moduletag :capture_log
+
+  alias Factory.Projects.Project
+  alias Factory.Publishing.Worktree
+  alias Factory.Queue.Integration
+  alias Factory.Queue.Workspace
+  alias Factory.Tasks.Task, as: TaskSchema
+  alias Factory.Tools.Command
+
+  defp unique, do: System.unique_integer([:positive])
+  defp git(root, args), do: Command.run(root, "git", args)
+
+  defp git!(root, args) do
+    {:ok, %{code: 0, stdout: out}} = git(root, args)
+    String.trim(out)
+  end
+
+  defp write(root, path, content) do
+    absolute = Path.join(root, path)
+    File.mkdir_p!(Path.dirname(absolute))
+    File.write!(absolute, content)
+  end
+
+  setup do
+    base = Path.join(System.tmp_dir!(), "int-wt-#{unique()}")
+    root = Path.join(System.tmp_dir!(), "int-root-#{unique()}")
+    File.mkdir_p!(base)
+    File.mkdir_p!(root)
+    on_exit(fn -> File.rm_rf(base) && File.rm_rf(root) end)
+
+    git!(root, ["init", "-b", "main"])
+    git!(root, ["config", "user.email", "factory@test.local"])
+    git!(root, ["config", "user.name", "Factory Test"])
+    write(root, "shared.txt", "base")
+    git!(root, ["add", "-A"])
+    git!(root, ["commit", "-m", "initial"])
+
+    project =
+      %Project{} |> Project.changeset(%{name: "int-#{unique()}", path: root}) |> Repo.insert!()
+
+    wt_opts = [base: base, free_mb: fn _ -> {:ok, 100_000} end, discard: :sync]
+    %{root: root, base: base, project: project, wt_opts: wt_opts}
+  end
+
+  # A branch `task/<code>` with one commit that writes `file`.
+  defp branch!(root, base, code, file, content) do
+    tree = Path.join(base, "tree-#{code}")
+    git!(root, ["worktree", "add", "-b", "task/" <> code, tree, "main"])
+    write(tree, file, content)
+    git!(tree, ["add", "-A"])
+    git!(tree, ["commit", "-m", "#{code}: #{file}"])
+    git!(root, ["rev-parse", "task/" <> code])
+  end
+
+  test "chains the commits of several tasks without moving their branches",
+       %{root: root, base: base, project: project, wt_opts: wt_opts} do
+    tip_a = branch!(root, base, "T-001", "a.txt", "a")
+    tip_b = branch!(root, base, "T-002", "b.txt", "b")
+
+    assert {:ok, bench, head} = Integration.start(root, project.id, wt_opts)
+    assert bench == Integration.bench_path(project.id, wt_opts)
+
+    assert {:ok, %{chained: [one, two], conflicts: [], top: top}} =
+             Integration.chain(bench, root, head, ["T-001", "T-002"])
+
+    assert [one.count, two.count] == [1, 1]
+    assert two.commit == top
+    assert git!(bench, ["log", "--pretty=%s", "-3"]) == "T-002: b.txt\nT-001: a.txt\ninitial"
+    assert File.read!(Path.join(bench, "b.txt")) == "b"
+
+    # The branches stay where they were.
+    assert git!(root, ["rev-parse", "task/T-001"]) == tip_a
+    assert git!(root, ["rev-parse", "task/T-002"]) == tip_b
+  end
+
+  test "a conflicting task is left out with its files and the chain goes on",
+       %{root: root, base: base, project: project, wt_opts: wt_opts} do
+    branch!(root, base, "T-001", "shared.txt", "from-1")
+    branch!(root, base, "T-002", "shared.txt", "from-2")
+    branch!(root, base, "T-003", "c.txt", "c")
+
+    {:ok, bench, head} = Integration.start(root, project.id, wt_opts)
+
+    assert {:ok, %{chained: [first, last], conflicts: [conflict]}} =
+             Integration.chain(bench, root, head, ["T-001", "T-002", "T-003"])
+
+    assert [first.code, last.code] == ["T-001", "T-003"]
+    assert conflict == %{code: "T-002", files: ["shared.txt"]}
+    assert File.read!(Path.join(bench, "shared.txt")) == "from-1"
+  end
+
+  test "every start puts the bench back on the main and drops what is untracked",
+       %{root: root, base: base, project: project, wt_opts: wt_opts} do
+    branch!(root, base, "T-001", "a.txt", "a")
+    {:ok, bench, head} = Integration.start(root, project.id, wt_opts)
+    {:ok, _} = Integration.chain(bench, root, head, ["T-001"])
+    write(bench, "junk.txt", "junk")
+
+    assert {:ok, ^bench, ^head} = Integration.start(root, project.id, wt_opts)
+    assert git!(bench, ["rev-parse", "HEAD"]) == head
+    refute File.exists?(Path.join(bench, "a.txt"))
+    refute File.exists?(Path.join(bench, "junk.txt"))
+  end
+
+  test "landed? sees a rebased copy and refuses a branch with nothing of its own",
+       %{root: root, base: base, project: project, wt_opts: wt_opts} do
+    branch!(root, base, "T-001", "a.txt", "a")
+    branch!(root, base, "T-002", "b.txt", "b")
+    git!(root, ["branch", "task/T-003", "main"])
+    refute Integration.landed?(root, "T-001")
+
+    # T-2 lands as a rebased copy (T-1 goes first), T-1 as the very same commits.
+    {:ok, bench, head} = Integration.start(root, project.id, wt_opts)
+    {:ok, %{top: top}} = Integration.chain(bench, root, head, ["T-001", "T-002"])
+    git!(root, ["merge", "--ff-only", top])
+
+    assert Integration.landed?(root, "T-001")
+    assert Integration.landed?(root, "T-002")
+    refute Integration.landed?(root, "T-003")
+  end
+
+  describe "the bench and the sweep" do
+    test "it is not a task worktree and goes away with the last non-terminal task",
+         %{root: root, project: project, wt_opts: wt_opts} do
+      task =
+        %TaskSchema{}
+        |> TaskSchema.changeset(%{
+          project_id: project.id,
+          code: "T-001",
+          title: "t",
+          status: :in_testing
+        })
+        |> Repo.insert!()
+
+      {:ok, bench, _head} = Integration.start(root, project.id, wt_opts)
+      assert File.dir?(bench)
+      assert Workspace.live(project) == []
+
+      sweep_opts = [isolation: :worktree, worktree_base: wt_opts[:base], discard: :sync]
+      Workspace.sweep(project, sweep_opts)
+      assert File.dir?(bench)
+
+      Repo.update_all(from(t in TaskSchema, where: t.id == ^task.id), set: [status: :done])
+      Workspace.sweep(project, sweep_opts)
+
+      refute File.exists?(bench)
+      assert {:ok, [_main]} = Worktree.list(root)
+    end
+  end
+end

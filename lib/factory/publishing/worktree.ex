@@ -87,6 +87,34 @@ defmodule Factory.Publishing.Worktree do
     end
   end
 
+  @doc """
+  Makes sure a worktree with a DETACHED head exists at `path(project_key, name)`, creating it at
+  `ref` when it is not there (same disk check as `ensure/4`). No branch is created or touched. An
+  existing one is returned as it is. Returns `{:ok, path, :created | :reused}`.
+  """
+  @spec ensure_detached(root(), term(), String.t(), String.t(), keyword()) ::
+          {:ok, Path.t(), :created | :reused} | {:error, term()}
+  def ensure_detached(root, project_key, name, ref, opts \\ []) do
+    target = path(project_key, name, opts)
+
+    with {:ok, entries} <- list(root) do
+      if registered?(entries, target) and File.dir?(target),
+        do: {:ok, target, :reused},
+        else: add_detached(root, target, ref, opts)
+    end
+  end
+
+  defp add_detached(root, target, ref, opts) do
+    with :ok <- check_disk(opts),
+         {:ok, _} <- git(root, ["config", "core.longpaths", "true"]),
+         :ok <- prune(root),
+         :ok <- File.mkdir_p(Path.dirname(target)),
+         :ok <- clear_orphan(target),
+         {:ok, _} <- git(root, ["worktree", "add", "--detach", target, ref]) do
+      {:ok, target, :created}
+    end
+  end
+
   defp reuse_or_create(root, entries, target, code, opts) do
     if registered?(entries, target) and File.dir?(target) do
       {:ok, :reused}
@@ -717,41 +745,46 @@ defmodule Factory.Publishing.Worktree do
   `_management/` (a by-product of a command run there, e.g. a rewritten lockfile the task also
   changed) to `git stash push -m "factory: main-tree by-products <date>"`. Nothing is deleted:
   `git stash list` shows it.
+
+  `ref` fast-forwards to a commit instead of the branch (`code` then only names the stash): the
+  integration bench's chain of a lot.
   """
-  @spec fast_forward(root(), code()) ::
+  @spec fast_forward(root(), code(), String.t() | nil) ::
           {:ok, String.t()} | {:error, :not_fast_forward} | {:error, term()}
-  def fast_forward(root, code) do
-    case git(root, ["merge", "--ff-only", branch(code)]) do
+  def fast_forward(root, code, ref \\ nil) do
+    ref = ref || branch(code)
+
+    case git(root, ["merge", "--ff-only", ref]) do
       {:ok, _} -> git(root, ["rev-parse", "HEAD"])
-      {:error, {:git_failed, _} = failure} -> classify_merge_failure(root, code, failure)
+      {:error, {:git_failed, _} = failure} -> classify_merge_failure(root, code, ref, failure)
       error -> error
     end
   end
 
-  defp classify_merge_failure(root, code, failure) do
-    case Command.run(root, "git", ["merge-base", "--is-ancestor", "HEAD", branch(code)]) do
+  defp classify_merge_failure(root, code, ref, failure) do
+    case Command.run(root, "git", ["merge-base", "--is-ancestor", "HEAD", ref]) do
       {:ok, %{code: 1}} -> {:error, :not_fast_forward}
-      _ -> retry_after_stash(root, code, failure)
+      _ -> retry_after_stash(root, code, ref, failure)
     end
   end
 
-  defp retry_after_stash(root, code, failure) do
-    with :ok <- set_aside_untracked(root, code, branch(code), "replaced by the task"),
-         {:ok, _} <- git(root, ["merge", "--ff-only", branch(code)]) do
+  defp retry_after_stash(root, code, ref, failure) do
+    with :ok <- set_aside_untracked(root, code, ref, "replaced by the task"),
+         {:ok, _} <- git(root, ["merge", "--ff-only", ref]) do
       git(root, ["rev-parse", "HEAD"])
     else
-      _ -> retry_after_tracked_stash(root, code, failure)
+      _ -> retry_after_tracked_stash(root, ref, failure)
     end
   end
 
-  defp retry_after_tracked_stash(root, code, failure) do
+  defp retry_after_tracked_stash(root, ref, failure) do
     name = "factory: main-tree by-products " <> Date.to_iso8601(Date.utc_today())
 
     with {:ok, changes} <- git(root, ["status", "--porcelain", "--untracked-files=no"]),
          true <- by_products?(changes),
          {:ok, _} <-
            git(root, ["stash", "push", "-m", name, "--", ".", ":(exclude)_management"]),
-         {:ok, _} <- git(root, ["merge", "--ff-only", branch(code)]) do
+         {:ok, _} <- git(root, ["merge", "--ff-only", ref]) do
       Logger.warning("worktree: main-tree by-products set aside in the stash \"#{name}\"")
       git(root, ["rev-parse", "HEAD"])
     else

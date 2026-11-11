@@ -38,10 +38,13 @@ defmodule Factory.Queue.Workspace do
   `sweep/2` is the other end of the life of a worktree: it removes the ones whose task stopped.
   """
 
+  import Ecto.Query, only: [from: 2]
+
   require Logger
 
   alias Factory.Publishing.Git
   alias Factory.Publishing.Worktree
+  alias Factory.Queue.Integration
   alias Factory.Queue.ProjectGate
   alias Factory.Recovery
   alias Factory.Repo
@@ -125,8 +128,9 @@ defmodule Factory.Queue.Workspace do
   end
 
   # The project's `setup` stage (dependency installer), once per created worktree. It never fails
-  # the dispatch: the builder can run the installer itself.
-  defp run_setup(root, tree, code) do
+  # the dispatch: the builder can run the installer itself. Also run by the integration bench.
+  @doc false
+  def run_setup(root, tree, code) do
     with {:ok, text} <- File.read(Path.join(root, "_management/ci.json")),
          {:ok, %{"stages" => stages}} when is_list(stages) <- Jason.decode(text),
          %{"command" => command} when is_binary(command) <-
@@ -290,8 +294,22 @@ defmodule Factory.Queue.Workspace do
           []
       end
 
+    drop_bench(project, wt_opts)
     _ = Worktree.prune(project.path)
     done
+  end
+
+  # The integration bench (`Factory.Queue.Integration`) is kept while the project has a task that
+  # is not terminal; after that it is renamed away like any swept worktree (the slow deletion
+  # happens after the gate is released).
+  defp drop_bench(project, wt_opts) do
+    open? =
+      Repo.exists?(
+        from(t in Task, where: t.project_id == ^project.id and t.status not in ^@stopped)
+      )
+
+    if not open?, do: Worktree.detach(project.path, project.id, Integration.bench_code(), wt_opts)
+    :ok
   end
 
   # Directories git has no record of (a removal that left files behind) whose task stopped or does
