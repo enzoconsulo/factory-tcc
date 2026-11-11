@@ -152,6 +152,8 @@ defmodule Factory.Tasks.Scheduler do
   2. Up to N builders in parallel, with disjoint `areas`. A task without declared `areas`
      may touch anything, so it runs alone among builders.
   3. Reviewers read the committed diff and run alongside anything.
+  4. Tasks already `in_progress` take their slot and areas before any `ready` one; in
+     `:worktree` a task in testing also keeps its areas (without a slot).
 
   Accepts `:max_builders` (defaults to `default_max_builders/0`) and `:isolation` (`:shared` or
   `:worktree`; defaults to `config :factory, :isolation`).
@@ -165,9 +167,14 @@ defmodule Factory.Tasks.Scheduler do
     verifiers = Enum.filter(candidates, &(&1.role == :verifier))
 
     case {verifiers, Keyword.get(opts, :isolation) || Worktree.isolation()} do
-      {[first | _], :shared} -> reviewers ++ [first]
-      {[first | _], :worktree} -> reviewers ++ [first] ++ builders(candidates, max)
-      {[], _isolation} -> reviewers ++ builders(candidates, max)
+      {[first | _], :shared} ->
+        reviewers ++ [first]
+
+      {[first | _], :worktree} ->
+        reviewers ++ [first] ++ builders(candidates, max, held_areas(verifiers))
+
+      {[], _isolation} ->
+        reviewers ++ builders(candidates, max, MapSet.new())
     end
   end
 
@@ -197,14 +204,38 @@ defmodule Factory.Tasks.Scheduler do
     end)
   end
 
-  defp builders(candidates, max) do
-    candidates
-    |> Enum.filter(&(&1.role == :builder))
-    |> Enum.reduce_while({[], MapSet.new()}, fn step, {chosen, taken} ->
-      choose(step, chosen, taken, max)
-    end)
-    |> then(fn {chosen, _taken} -> Enum.reverse(chosen) end)
+  # The areas of tasks in testing: in `:worktree` their branch is not in `main` yet, so a new
+  # builder on the same files would conflict at integration. They hold areas, not a slot.
+  defp held_areas(verifiers) do
+    verifiers
+    |> Enum.flat_map(& &1.task.areas)
+    |> MapSet.new(& &1.path)
   end
+
+  # Tasks already `in_progress` are running: they take their slot and areas BEFORE any `ready`
+  # one, whatever the priority order says. The `ready` ones fill what is left. A running task
+  # without declared `areas` may touch anything, so no `ready` task goes with it.
+  defp builders(candidates, max, held) do
+    {running, waiting} =
+      candidates
+      |> Enum.filter(&(&1.role == :builder))
+      |> Enum.split_with(&(&1.task.status == :in_progress))
+
+    running = Enum.take(running, max)
+    taken = Enum.reduce(running, held, &MapSet.union(&2, step_paths(&1)))
+
+    if Enum.any?(running, &(MapSet.size(step_paths(&1)) == 0)) do
+      running
+    else
+      waiting
+      |> Enum.reduce_while({Enum.reverse(running), taken}, fn step, {chosen, taken} ->
+        choose(step, chosen, taken, max)
+      end)
+      |> then(fn {chosen, _taken} -> Enum.reverse(chosen) end)
+    end
+  end
+
+  defp step_paths(step), do: MapSet.new(step.task.areas, & &1.path)
 
   defp choose(step, chosen, taken, max) do
     paths = MapSet.new(step.task.areas, & &1.path)

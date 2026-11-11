@@ -1159,13 +1159,15 @@ defmodule Factory.Autopilot.ServerTest do
     test "the planner's end lifts the brake: the autopilot takes the substitutes on its own (FAB-405.4)",
          %{project: project, directory: directory} do
       stuck = task!(project, %{status: :cancelled, code: "T-610"})
-      task!(project, %{status: :in_progress, code: "T-620"})
+      # Disjoint areas: a running task without areas may touch anything and holds the batch.
+      area!(task!(project, %{status: :in_progress, code: "T-620"}), "lib/busy.ex")
       pid = autopilot!(project, directory)
       {:ok, _} = Server.enable(pid, 50.0, 10)
       announce(project, stuck, :requested)
       eventually(fn -> Server.state(pid).stop_reason == :replanning end)
 
       substitute = task!(project, %{status: :ready, code: "T-610a"})
+      area!(substitute, "lib/substitute.ex")
       announce(project, stuck, :done)
 
       eventually(fn -> Repo.get!(Task, substitute.id).status == :in_progress end)

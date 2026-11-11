@@ -373,6 +373,71 @@ defmodule Factory.Tasks.SchedulerTest do
     end
   end
 
+  describe "next_steps — running tasks take their slot and areas first (FAB-503.2)" do
+    test "a ready task that shares an area with a running one stays out of the batch" do
+      tasks = [
+        task("T-001", status: :ready, priority: :high, areas: ["a.ex"]),
+        task("T-002", status: :in_progress, priority: :low, areas: ["a.ex"])
+      ]
+
+      assert tasks |> Scheduler.next_steps() |> step_codes() == ["T-002"]
+    end
+
+    test "with the cap full of running tasks, no ready one is picked" do
+      tasks = [
+        task("T-001", status: :ready, areas: ["d.ex"]),
+        task("T-002", status: :ready, areas: ["e.ex"]),
+        task("T-003", status: :ready, areas: ["f.ex"]),
+        task("T-004", status: :in_progress, areas: ["a.ex"]),
+        task("T-005", status: :in_progress, areas: ["b.ex"]),
+        task("T-006", status: :in_progress, areas: ["c.ex"])
+      ]
+
+      steps = Scheduler.next_steps(tasks, max_builders: 3)
+      assert step_codes(steps) == ["T-004", "T-005", "T-006"]
+    end
+
+    test "a free slot goes to the ready tasks, in the usual order" do
+      tasks = [
+        task("T-001", status: :in_progress, areas: ["a.ex"]),
+        task("T-002", status: :ready, areas: ["b.ex"]),
+        task("T-003", status: :ready, areas: ["c.ex"])
+      ]
+
+      steps = Scheduler.next_steps(tasks, max_builders: 2)
+      assert step_codes(steps) == ["T-001", "T-002"]
+    end
+
+    test "a running task without areas leaves no room for a ready one" do
+      tasks = [
+        task("T-001", status: :ready, priority: :high, areas: ["a.ex"]),
+        task("T-002", status: :in_progress)
+      ]
+
+      assert tasks |> Scheduler.next_steps() |> step_codes() == ["T-002"]
+    end
+
+    test "in :worktree a task in testing keeps its areas (without taking a slot)" do
+      tasks = [
+        task("T-001", status: :ready, priority: :high, areas: ["a.ex"]),
+        task("T-002", status: :ready, areas: ["b.ex"]),
+        task("T-003", status: :in_testing, areas: ["a.ex"])
+      ]
+
+      steps = Scheduler.next_steps(tasks, isolation: :worktree, max_builders: 1)
+      assert Enum.map(steps, &{&1.role, &1.task.code}) == [verifier: "T-003", builder: "T-002"]
+    end
+
+    test "in :shared a task in testing changes nothing about the builders (the verifier goes alone)" do
+      tasks = [
+        task("T-001", status: :ready, areas: ["a.ex"]),
+        task("T-003", status: :in_testing, areas: ["a.ex"])
+      ]
+
+      assert [%Step{role: :verifier}] = Scheduler.next_steps(tasks, isolation: :shared)
+    end
+  end
+
   describe "next_steps — queue order" do
     test "priority rules" do
       tasks = [
