@@ -308,7 +308,10 @@ defmodule Factory.Queue.Workspace do
         from(t in Task, where: t.project_id == ^project.id and t.status not in ^@stopped)
       )
 
-    if not open?, do: Worktree.detach(project.path, project.id, Integration.bench_code(), wt_opts)
+    _ =
+      if not open?,
+        do: Worktree.detach(project.path, project.id, Integration.bench_code(), wt_opts)
+
     :ok
   end
 

@@ -996,12 +996,13 @@ defmodule Factory.Queue.Worker do
         for %{code: code, files: files} <- conflicts do
           output = "conflict with the main in: " <> Enum.join(files, ", ")
 
-          settle_member(
-            Map.fetch!(by_code, code),
-            [integration_failure(main_root, output)],
-            nil,
-            opts
-          )
+          _ =
+            settle_member(
+              Map.fetch!(by_code, code),
+              [integration_failure(main_root, output)],
+              nil,
+              opts
+            )
         end
 
         survivors = Enum.map(chained, &Map.put(Map.fetch!(by_code, &1.code), :link, &1))
@@ -1143,7 +1144,7 @@ defmodule Factory.Queue.Worker do
 
       for {member, results} <- proven do
         reset_branch(member, Map.fetch!(commits, member.task.code))
-        settle_member(member, results, note, opts)
+        _ = settle_member(member, results, note, opts)
       end
 
       :ok
