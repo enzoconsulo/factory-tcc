@@ -183,6 +183,133 @@ defmodule Factory.Publishing.WorktreeTest do
     refute git!(root, ["stash", "show", "-p", "stash@{0}"]) =~ "_management"
   end
 
+  describe "rebase/4 without the shared stash stack (FAB-503.1)" do
+    defp stash_create(tree) do
+      git!(tree, ["status", "--short"])
+
+      tree
+      |> git!(["stash", "create", "factory: T-001 by-products"])
+      |> String.split("\n")
+      |> List.last()
+      |> String.trim()
+    end
+
+    defp two_trees(root, opts) do
+      write(root, "a.txt", "a\n")
+      write(root, "b.txt", "b\n")
+      commit(root, "a and b")
+      {:ok, a} = Worktree.ensure(root, 1, "T-001", opts)
+      {:ok, b} = Worktree.ensure(root, 1, "T-002", opts)
+      write(a, "a.txt", "A edit\n")
+      write(b, "b.txt", "B edit\n")
+      {a, b}
+    end
+
+    test "an interleaved stash of another worktree never lands in this one",
+         %{root: root, opts: opts} do
+      {a, b} = two_trees(root, opts)
+
+      hook = Path.join([root, ".git", "hooks", "pre-rebase"])
+
+      File.write!(hook, """
+      #!/bin/sh
+      unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+      git -C "#{b}" stash push -q || true
+      exit 0
+      """)
+
+      File.chmod!(hook, 0o755)
+      write(root, "other.txt", "o")
+      commit(root, "other")
+
+      assert {:ok, %{moved?: true}} = Worktree.rebase(root, 1, "T-001", opts)
+      assert slurp(a, "a.txt") == "A edit\n"
+      assert slurp(a, "b.txt") == "b\n"
+      assert git!(root, ["stash", "list"]) =~ "stash@{0}"
+      assert git!(root, ["for-each-ref", "refs/factory/kept"]) == ""
+    end
+
+    test "a change kept by an interrupted rebase comes back on the next call",
+         %{root: root, opts: opts} do
+      {a, _b} = two_trees(root, opts)
+      hash = stash_create(a)
+      git!(a, ["update-ref", "refs/factory/kept/T-001", hash])
+      git!(a, ["reset", "--hard"])
+      assert slurp(a, "a.txt") == "a\n"
+
+      assert {:ok, %{moved?: false}} = Worktree.rebase(root, 1, "T-001", opts)
+      assert slurp(a, "a.txt") == "A edit\n"
+      assert git!(root, ["for-each-ref", "refs/factory/kept"]) == ""
+    end
+
+    test "a kept change that does not apply is renamed to lost, never an error",
+         %{root: root, opts: opts} do
+      {a, _b} = two_trees(root, opts)
+      hash = stash_create(a)
+      git!(a, ["update-ref", "refs/factory/kept/T-001", hash])
+      # The tree already holds a different edit of the same file: the apply refuses.
+      write(a, "a.txt", "something else\n")
+
+      assert {:ok, %{moved?: false}} = Worktree.rebase(root, 1, "T-001", opts)
+      assert git!(root, ["for-each-ref", "refs/factory/kept"]) == ""
+
+      assert git!(root, ["for-each-ref", "--format=%(refname)", "refs/factory/lost"]) ==
+               "refs/factory/lost/T-001-1"
+    end
+
+    test "a lockfile modified in the tree and changed by the main gives way to the main's",
+         %{root: root, opts: opts} do
+      write(root, "package-lock.json", "base\n")
+      commit(root, "lock")
+      {:ok, path} = Worktree.ensure(root, 1, "T-001", opts)
+      write(path, "package-lock.json", "rewritten by the test run\n")
+      write(root, "package-lock.json", "main version\n")
+      commit(root, "main lock")
+
+      assert {:ok, %{moved?: true}} = Worktree.rebase(root, 1, "T-001", opts)
+      assert slurp(path, "package-lock.json") == "main version\n"
+      assert git!(path, ["status", "--porcelain"]) == ""
+      assert git!(root, ["for-each-ref", "refs/factory/kept"]) == ""
+    end
+
+    test "an untracked file the main starts to track gives way and is stashed by name",
+         %{root: root, opts: opts} do
+      {:ok, path} = Worktree.ensure(root, 1, "T-001", opts)
+      write(path, "package-lock.json", "local untracked\n")
+      write(root, "package-lock.json", "from the main\n")
+      commit(root, "main tracks the lock")
+
+      assert {:ok, %{moved?: true}} = Worktree.rebase(root, 1, "T-001", opts)
+      assert slurp(path, "package-lock.json") == "from the main\n"
+      assert git!(root, ["stash", "list"]) =~ "factory: T-001 untracked replaced by the main"
+      assert git!(root, ["show", "stash@{0}^3:package-lock.json"]) =~ "local untracked"
+    end
+
+    test "fast_forward/2 sets aside an untracked file of the main tree the branch adds",
+         %{root: root, opts: opts} do
+      {:ok, path} = Worktree.ensure(root, 1, "T-001", opts)
+      write(path, "package-lock.json", "task\n")
+      hash = commit(path, "task lock")
+      write(root, "package-lock.json", "untracked in the main tree\n")
+
+      assert {:ok, ^hash} = Worktree.fast_forward(root, "T-001")
+      assert slurp(root, "package-lock.json") == "task\n"
+      assert git!(root, ["stash", "list"]) =~ "untracked"
+    end
+
+    test "a git failure that is not a conflict is reported as such", %{root: root, opts: opts} do
+      {:ok, path} = Worktree.ensure(root, 1, "T-001", opts)
+      write(path, "mine.txt", "m")
+      commit(path, "mine")
+      write(root, "other.txt", "o")
+      commit(root, "other")
+      git_dir = Path.expand(git!(path, ["rev-parse", "--git-dir"]), path)
+      File.write!(Path.join(git_dir, "index.lock"), "")
+
+      assert {:error, {:git_failed, _}} = Worktree.rebase(root, 1, "T-001", opts)
+    end
+  end
+
   test "a conflict in a regular file aborts the rebase and leaves the branch as it was",
        %{root: root, opts: opts} do
     {:ok, path} = Worktree.ensure(root, 1, "T-001", opts)

@@ -4,8 +4,8 @@ defmodule Factory.Publishing.Worktree do
   `task/<code>`, born from the HEAD of the main, and reaches the main only through
   `fast_forward/2`. Stateless: every function takes the repository root and derives the rest.
 
-  Nothing here touches the main tree except `fast_forward/2` (no `checkout`; the only `stash`
-  there is the one of by-products that blocks a fast-forward).
+  Nothing here touches the main tree except `fast_forward/2` (no `checkout`; the only `stash`es
+  there are the ones of by-products and of untracked files that block a fast-forward).
   Worktrees live OUTSIDE the project, under a short base path (`base/0`), so Windows paths stay
   under MAX_PATH and the project's `git status` is never dirtied. Git runs through
   `Factory.Tools.Command`, with `core.longpaths=true` on every call.
@@ -267,13 +267,21 @@ defmodule Factory.Publishing.Worktree do
   Rebases `task/<code>` onto the main INSIDE its worktree.
 
   A conflict only in lockfiles is resolved by keeping the main's version; any other conflict
-  aborts the rebase (the branch stays as it was) and returns the conflicting files.
+  aborts the rebase (the branch stays as it was) and returns the conflicting files. A git failure
+  that is not a conflict is `{:error, {:git_failed, result}}` (never `{:conflict, []}`).
 
   The state of the worktree does not matter when the main did not move (nothing to rebase). When
-  it did, the by-products of a test run do not block: an untracked file never gets in the way,
-  and a modified tracked file is stashed for the rebase and reapplied after it. If the
-  reapplication conflicts, the tree goes back to the state it had (branch head restored, the
-  modification reapplied, nothing lost) and the conflicting files are returned.
+  it did, the by-products of a test run do not block. A modified tracked file is kept for the
+  rebase WITHOUT the stash stack (`refs/stash` is one per repository, shared by every worktree):
+  `git stash create` gives a commit, `refs/factory/kept/<code>` points at it while the rebase
+  runs, and `git stash apply <hash>` reapplies it afterwards. If a process dies in between, the
+  next call applies what the ref points at (or, when it does not apply, renames it to
+  `refs/factory/lost/<code>-<n>`: nothing is deleted). A conflict only in lockfiles at the
+  reapplication keeps the rebased version; any other goes back to the state the tree had (branch
+  head restored, the modification reapplied, nothing lost) and the files are returned.
+  An UNTRACKED file that the main starts to track would stop the rebase: it is set aside with
+  `git stash push --include-untracked -m "factory: <code> untracked replaced by the main"` (only
+  pushed, never popped) and the main's version comes in.
   """
   @spec rebase(root(), term(), code(), keyword()) ::
           {:ok, %{head: String.t(), moved?: boolean()}}
@@ -283,55 +291,167 @@ defmodule Factory.Publishing.Worktree do
     tree = path(project_key, code, opts)
 
     with {:ok, main} <- main_branch(root),
+         :ok <- recover_kept(tree, code),
          {:ok, moved?} <- moved?(tree, main),
-         :ok <- rebase_keeping_changes(tree, main, moved?),
+         :ok <- rebase_keeping_changes(tree, main, code, moved?),
          {:ok, head} <- git(tree, ["rev-parse", "HEAD"]) do
       {:ok, %{head: head, moved?: moved?}}
     end
   end
 
-  defp rebase_keeping_changes(_tree, _main, false), do: :ok
+  defp kept_ref(code), do: "refs/factory/kept/" <> code
 
-  defp rebase_keeping_changes(tree, main, true) do
+  # A change kept by a rebase that did not finish (the process died): put it back.
+  defp recover_kept(tree, code) do
+    case git(tree, ["rev-parse", "--verify", "--quiet", kept_ref(code)]) do
+      {:ok, hash} ->
+        _ = git(tree, ["rebase", "--abort"])
+        apply_recovered(tree, code, hash)
+
+      {:error, {:git_failed, _}} ->
+        :ok
+
+      error ->
+        error
+    end
+  end
+
+  defp apply_recovered(tree, code, hash) do
+    case git(tree, ["stash", "apply", hash]) do
+      {:ok, _} ->
+        drop_kept(tree, code)
+
+      {:error, {:git_failed, _}} ->
+        if unmerged(tree) != [], do: git(tree, ["reset", "--hard", "HEAD"])
+        lose_kept(tree, code, hash)
+
+      error ->
+        error
+    end
+  end
+
+  defp lose_kept(tree, code, hash) do
+    lost = free_lost_ref(tree, code, 1)
+
+    with {:ok, _} <- git(tree, ["update-ref", lost, hash]),
+         :ok <- drop_kept(tree, code) do
+      Logger.warning("worktree: the changes kept for #{code} did not apply; they are in #{lost}")
+      :ok
+    end
+  end
+
+  defp free_lost_ref(tree, code, n) do
+    ref = "refs/factory/lost/#{code}-#{n}"
+
+    case git(tree, ["rev-parse", "--verify", "--quiet", ref]) do
+      {:ok, _} -> free_lost_ref(tree, code, n + 1)
+      _ -> ref
+    end
+  end
+
+  defp drop_kept(tree, code) do
+    with {:ok, _} <- git(tree, ["update-ref", "-d", kept_ref(code)]), do: :ok
+  end
+
+  defp rebase_keeping_changes(_tree, _main, _code, false), do: :ok
+
+  defp rebase_keeping_changes(tree, main, code, true) do
     with {:ok, before} <- git(tree, ["rev-parse", "HEAD"]),
-         {:ok, stashed?} <- stash_tracked(tree) do
+         :ok <- set_aside_untracked(tree, code, main, "replaced by the main"),
+         {:ok, kept} <- keep_tracked(tree, code) do
       case do_rebase(tree, main, true) do
-        :ok -> reapply(tree, stashed?, before)
-        error -> restore_after_failure(tree, stashed?, error)
+        :ok -> reapply(tree, code, kept, before)
+        error -> restore_after_failure(tree, code, kept, error)
       end
     end
   end
 
-  # Only MODIFIED TRACKED files are stashed; untracked ones stay (they do not stop a rebase).
-  defp stash_tracked(tree) do
-    with {:ok, changes} <- git(tree, ["status", "--porcelain", "--untracked-files=no"]) do
-      push_stash(tree, changes)
+  # The untracked files of `tree` that `incoming` ADDS (since the common base) would be
+  # overwritten: they go to the stash by name, which is only pushed to (never popped), so no
+  # other process can be handed the wrong entry.
+  defp set_aside_untracked(tree, code, incoming, why) do
+    with {:ok, untracked} <- git(tree, ["ls-files", "--others", "--exclude-standard"]),
+         true <- untracked != "",
+         {:ok, added} <-
+           git(tree, ["diff", "--name-only", "--diff-filter=A", "HEAD..." <> incoming]),
+         [_ | _] = clash <- intersect(untracked, added),
+         {:ok, _} <- stash_untracked(tree, code, why, clash) do
+      Logger.warning("worktree: #{code}: untracked #{Enum.join(clash, ", ")} #{why}; stashed")
+      :ok
+    else
+      false -> :ok
+      [] -> :ok
+      {:error, _} = error -> error
     end
   end
 
-  defp push_stash(_tree, ""), do: {:ok, false}
-
-  defp push_stash(tree, _changes) do
-    with {:ok, _} <- git(tree, ["stash", "push", "-m", "factory: rebase by-products"]),
-         do: {:ok, true}
+  defp stash_untracked(tree, code, why, files) do
+    message = "factory: #{code} untracked #{why}"
+    git(tree, ["stash", "push", "--include-untracked", "-m", message, "--"] ++ files)
   end
 
-  defp reapply(_tree, false, _before), do: :ok
+  defp intersect(untracked_output, added_output) do
+    added = added_output |> lines() |> MapSet.new()
+    untracked_output |> lines() |> Enum.filter(&MapSet.member?(added, &1))
+  end
 
-  defp reapply(tree, true, before) do
-    case git(tree, ["stash", "pop"]) do
-      {:ok, _} ->
-        :ok
+  defp lines(output), do: String.split(output, ~r/\r?\n/, trim: true)
 
-      {:error, {:git_failed, _}} ->
-        files = unmerged(tree)
-        # The stash is kept by git when its pop conflicts: go back to the old head and pop again.
-        _ = git(tree, ["reset", "--hard", before])
-        _ = git(tree, ["stash", "pop"])
-        {:error, {:conflict, files}}
+  # Only MODIFIED TRACKED files are kept (untracked ones do not stop a rebase). Returns the hash
+  # of the commit holding them, or `nil` when there is nothing to keep.
+  defp keep_tracked(tree, code) do
+    # `status` first: it refreshes the index, and `stash create` on a stale one sees no change.
+    with {:ok, _} <- git(tree, ["status", "--porcelain", "--untracked-files=no"]),
+         {:ok, output} <- git(tree, ["stash", "create", "factory: #{code} by-products"]) do
+      case commit_hash(output) do
+        nil -> {:ok, nil}
+        hash -> pin_and_clean(tree, code, hash)
+      end
+    end
+  end
 
-      error ->
-        error
+  # The output may carry warnings of git (the streams are merged): the hash is the 40-hex word.
+  defp commit_hash(output) do
+    case Regex.run(~r/\b[0-9a-f]{40}\b/, output) do
+      [hash] -> hash
+      nil -> nil
+    end
+  end
+
+  defp pin_and_clean(tree, code, hash) do
+    with {:ok, _} <- git(tree, ["update-ref", kept_ref(code), hash]) do
+      case git(tree, ["reset", "--hard"]) do
+        {:ok, _} ->
+          {:ok, hash}
+
+        error ->
+          _ = drop_kept(tree, code)
+          error
+      end
+    end
+  end
+
+  defp reapply(_tree, _code, nil, _before), do: :ok
+
+  defp reapply(tree, code, hash, before) do
+    case git(tree, ["stash", "apply", hash]) do
+      {:ok, _} -> drop_kept(tree, code)
+      {:error, {:git_failed, _}} -> settle_reapply(tree, code, hash, before)
+      error -> error
+    end
+  end
+
+  defp settle_reapply(tree, code, hash, before) do
+    files = unmerged(tree)
+
+    if files != [] and Enum.all?(files, &lockfile?/1) do
+      # A lockfile rewritten by a run, changed by the main as well: the rebased version stays.
+      with {:ok, _} <- git(tree, ["checkout", "HEAD", "--"] ++ files), do: drop_kept(tree, code)
+    else
+      # Back to the old head, and the modification reapplied from the hash.
+      _ = git(tree, ["reset", "--hard", before])
+      with {:ok, _} <- git(tree, ["stash", "apply", hash]), do: drop_kept(tree, code)
+      {:error, {:conflict, files}}
     end
   end
 
@@ -342,11 +462,11 @@ defmodule Factory.Publishing.Worktree do
     end
   end
 
-  defp restore_after_failure(_tree, false, error), do: error
+  defp restore_after_failure(_tree, _code, nil, error), do: error
 
-  defp restore_after_failure(tree, true, error) do
-    # The rebase ended (aborted or failed): put the modification back; the stash survives a failure.
-    _ = git(tree, ["stash", "pop"])
+  defp restore_after_failure(tree, code, hash, error) do
+    # The rebase ended (aborted or failed): put the modification back; the hash survives.
+    with {:ok, _} <- git(tree, ["stash", "apply", hash]), do: drop_kept(tree, code)
     error
   end
 
@@ -362,22 +482,46 @@ defmodule Factory.Publishing.Worktree do
 
   defp do_rebase(tree, main, true) do
     case git(tree, ["rebase", main]) do
-      {:ok, _} -> :ok
-      {:error, {:git_failed, _}} -> settle_conflicts(tree, @max_lockfile_rounds)
-      error -> error
+      {:ok, _} ->
+        :ok
+
+      {:error, {:git_failed, _} = failure} ->
+        settle_conflicts(tree, @max_lockfile_rounds, failure)
+
+      error ->
+        error
     end
   end
 
-  defp settle_conflicts(tree, 0), do: abort(tree, [])
+  # `failure` is the last git failure: it is what is reported when there is no conflict to blame.
+  defp settle_conflicts(tree, 0, failure), do: abort_failed(tree, failure)
 
-  defp settle_conflicts(tree, rounds) do
-    with {:ok, conflicted} <- conflicted(tree) do
-      cond do
-        conflicted == [] -> continue_or_skip(tree, rounds)
-        Enum.all?(conflicted, &lockfile?/1) -> take_main_version(tree, conflicted, rounds)
-        true -> abort(tree, conflicted)
-      end
+  defp settle_conflicts(tree, rounds, failure) do
+    case conflicted(tree) do
+      {:ok, conflicted} -> settle(tree, conflicted, rounds, failure)
+      error -> abort_with(tree, error)
     end
+  end
+
+  defp settle(tree, [], rounds, failure) do
+    if rebase_in_progress?(tree),
+      do: continue_or_skip(tree, rounds),
+      else: abort_failed(tree, failure)
+  end
+
+  defp settle(tree, conflicted, rounds, _failure) do
+    if Enum.all?(conflicted, &lockfile?/1),
+      do: take_main_version(tree, conflicted, rounds),
+      else: abort(tree, conflicted)
+  end
+
+  defp rebase_in_progress?(tree) do
+    Enum.any?(["rebase-merge", "rebase-apply"], fn name ->
+      case git(tree, ["rev-parse", "--git-path", name]) do
+        {:ok, relative} -> tree |> Path.join(relative) |> Path.expand() |> File.dir?()
+        _ -> false
+      end
+    end)
   end
 
   defp conflicted(tree) do
@@ -408,14 +552,16 @@ defmodule Factory.Publishing.Worktree do
   defp continue_or_skip(tree, rounds) do
     case git(tree, ["-c", "core.editor=true", "rebase", "--continue"]) do
       {:ok, _} -> :ok
-      {:error, {:git_failed, _}} -> after_failed_continue(tree, rounds)
+      {:error, {:git_failed, _} = failed} -> after_failed_continue(tree, rounds, failed)
       error -> error
     end
   end
 
-  defp after_failed_continue(tree, rounds) do
+  defp after_failed_continue(tree, rounds, failed) do
     with {:ok, conflicted} <- conflicted(tree) do
-      if conflicted == [], do: skip_empty(tree, rounds), else: settle_conflicts(tree, rounds - 1)
+      if conflicted == [],
+        do: skip_empty(tree, rounds),
+        else: settle_conflicts(tree, rounds - 1, failed)
     end
   end
 
@@ -423,24 +569,37 @@ defmodule Factory.Publishing.Worktree do
   defp skip_empty(tree, rounds) do
     case git(tree, ["rebase", "--skip"]) do
       {:ok, _} -> :ok
-      {:error, {:git_failed, _}} -> settle_conflicts(tree, rounds - 1)
+      {:error, {:git_failed, _} = skipped} -> settle_conflicts(tree, rounds - 1, skipped)
       error -> error
     end
   end
 
-  defp abort(tree, conflicted) do
+  defp abort(tree, conflicted) when conflicted != [] do
     # The abort result is ignored on purpose: the conflict list is the answer either way.
     _ = git(tree, ["rebase", "--abort"])
     {:error, {:conflict, conflicted}}
   end
 
+  # No file to blame: the rebase did not fail for a conflict.
+  defp abort_failed(tree, failure) do
+    _ = git(tree, ["rebase", "--abort"])
+    {:error, failure}
+  end
+
+  defp abort_with(tree, error) do
+    _ = git(tree, ["rebase", "--abort"])
+    error
+  end
+
   @doc """
   In the MAIN tree: `git merge --ff-only task/<code>`; returns the main's new hash.
 
-  When the merge is refused by a local change in the main tree (a by-product of a command run
-  there, e.g. a rewritten lockfile the task also changed), the tracked changes outside
-  `_management/` are set aside with `git stash push -m "factory: main-tree by-products <date>"`
-  (nothing is deleted: `git stash list` shows it) and the merge is tried once more.
+  When the merge is refused by a local change in the main tree, it is set aside and the merge is
+  tried once more: untracked files the branch adds go to `git stash push --include-untracked
+  -m "factory: <code> untracked replaced by the task"`, and the tracked changes outside
+  `_management/` (a by-product of a command run there, e.g. a rewritten lockfile the task also
+  changed) to `git stash push -m "factory: main-tree by-products <date>"`. Nothing is deleted:
+  `git stash list` shows it.
   """
   @spec fast_forward(root(), code()) ::
           {:ok, String.t()} | {:error, :not_fast_forward} | {:error, term()}
@@ -460,6 +619,15 @@ defmodule Factory.Publishing.Worktree do
   end
 
   defp retry_after_stash(root, code, failure) do
+    with :ok <- set_aside_untracked(root, code, branch(code), "replaced by the task"),
+         {:ok, _} <- git(root, ["merge", "--ff-only", branch(code)]) do
+      git(root, ["rev-parse", "HEAD"])
+    else
+      _ -> retry_after_tracked_stash(root, code, failure)
+    end
+  end
+
+  defp retry_after_tracked_stash(root, code, failure) do
     name = "factory: main-tree by-products " <> Date.to_iso8601(Date.utc_today())
 
     with {:ok, changes} <- git(root, ["status", "--porcelain", "--untracked-files=no"]),
