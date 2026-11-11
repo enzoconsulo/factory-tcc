@@ -676,6 +676,54 @@ defmodule Factory.Autopilot.ServerTest do
     end
   end
 
+  describe "replanning, task spend and wall attempts survive a restart (FAB-505.1)" do
+    test "they are persisted and reloaded, task_spend with integer keys", %{
+      project: project,
+      directory: directory
+    } do
+      task = task!(project, %{status: :ready, code: "T-960"})
+      other = task!(project, %{status: :backlog, code: "T-961"})
+
+      pid = autopilot!(project, directory, build_fun: fn _id, _opts -> {:ok, [task]} end)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+
+      send(
+        pid,
+        {:factory, [:factory, :task, :replan], %{},
+         %{project_id: project.id, task_id: other.id, phase: :requested}}
+      )
+
+      send(
+        pid,
+        {:factory, [:factory, :dispatch, :stop], %{},
+         %{task_id: task.id, outcome: :end_turn, spent_usd: 1.25}}
+      )
+
+      _ = Server.state(pid)
+      GenServer.stop(pid)
+
+      data = directory |> Path.join("#{project.id}.json") |> File.read!() |> Jason.decode!()
+      assert data["replanning"] == [other.id]
+      assert data["task_spend"] == %{"#{task.id}" => 1.25}
+      assert Map.has_key?(data, "wall_attempts")
+
+      reloaded = :sys.get_state(autopilot!(project, directory))
+      assert reloaded.replanning == [other.id]
+      assert reloaded.task_spend == %{task.id => 1.25}
+    end
+
+    test "wall_attempts is reloaded", %{project: project, directory: directory} do
+      File.mkdir_p!(directory)
+
+      File.write!(
+        Path.join(directory, "#{project.id}.json"),
+        Jason.encode!(%{"enabled?" => false, "wall_attempts" => 3})
+      )
+
+      assert :sys.get_state(autopilot!(project, directory)).wall_attempts == 3
+    end
+  end
+
   describe "the state survives an application restart" do
     test "a new process with the same project_id and directory reloads what was persisted",
          %{project: project, directory: directory} do

@@ -63,7 +63,9 @@ defmodule Factory.Autopilot.Server do
   One autopilot per project, registered with `{:global, ...}` (`name/1`) so it can be found
   again between LiveView mounts without a supervised `Registry`; tests pass `name: nil`. State
   is persisted as one JSON file per `project_id` under `directory/0` and reloaded in `init/1`,
-  so it survives restarts.
+  so it survives restarts. That includes the tasks being replanned, the spend per task and the
+  wall attempts: without them a restart during a replan would dispatch while the planner is still
+  splitting the task. `Factory.Boot` restarts the processes whose file says `"enabled?": true`.
   """
 
   use GenServer
@@ -442,7 +444,7 @@ defmodule Factory.Autopilot.Server do
   defp record_task_spend(state, _task_id, _metadata), do: state
 
   defp track_replanning(state, task_id, :requested) do
-    state = %{state | replanning: Enum.uniq([task_id | state.replanning])}
+    state = persist(%{state | replanning: Enum.uniq([task_id | state.replanning])})
 
     if state.enabled? and MapSet.size(state.in_flight) == 0 and is_nil(state.sleeping_until) do
       evaluate_and_act(state)
@@ -455,7 +457,7 @@ defmodule Factory.Autopilot.Server do
   # brake it put on lifts. An autopilot that stopped for `:replanning` and was not disabled by
   # the user since resumes on its own, with the SAME cap and rounds.
   defp track_replanning(state, task_id, _done) do
-    state = %{state | replanning: List.delete(state.replanning, task_id)}
+    state = persist(%{state | replanning: List.delete(state.replanning, task_id)})
 
     if not state.enabled? and state.stop_reason == :replanning and state.replanning == [] do
       evaluate_and_act(%{state | enabled?: true, stop_reason: nil, stop_detail: nil})
@@ -680,7 +682,11 @@ defmodule Factory.Autopilot.Server do
       sleeping_until: state.sleeping_until && DateTime.to_iso8601(state.sleeping_until),
       stop_reason: state.stop_reason,
       stop_detail: state.stop_detail,
-      in_flight: state.in_flight |> MapSet.to_list() |> Enum.sort()
+      in_flight: state.in_flight |> MapSet.to_list() |> Enum.sort(),
+      replanning: state.replanning,
+      # Integer keys become strings in the JSON; `persisted_task_spend/1` converts them back.
+      task_spend: state.task_spend,
+      wall_attempts: state.wall_attempts
     }
   end
 
@@ -705,9 +711,29 @@ defmodule Factory.Autopilot.Server do
         sleeping_until: data |> Map.get("sleeping_until") |> parse_datetime(),
         stop_reason: data |> Map.get("stop_reason") |> parse_reason(),
         stop_detail: Map.get(data, "stop_detail"),
-        in_flight: persisted_in_flight(data)
+        in_flight: persisted_in_flight(data),
+        replanning: persisted_ids(Map.get(data, "replanning")),
+        task_spend: persisted_task_spend(Map.get(data, "task_spend")),
+        wall_attempts: persisted_count(Map.get(data, "wall_attempts"))
     }
   end
+
+  defp persisted_ids(ids) when is_list(ids), do: Enum.filter(ids, &is_integer/1)
+  defp persisted_ids(_other), do: []
+
+  defp persisted_count(count) when is_integer(count) and count >= 0, do: count
+  defp persisted_count(_other), do: 0
+
+  defp persisted_task_spend(spend) when is_map(spend) do
+    for {key, value} <- spend,
+        {id, ""} <- [Integer.parse(to_string(key))],
+        is_number(value),
+        into: %{} do
+      {id, value / 1}
+    end
+  end
+
+  defp persisted_task_spend(_other), do: %{}
 
   # `"in_flight"` is a list; an older file has a single `"in_flight_task_id"`.
   defp persisted_in_flight(%{"in_flight" => ids}) when is_list(ids), do: MapSet.new(ids)
