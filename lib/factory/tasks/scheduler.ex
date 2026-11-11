@@ -17,9 +17,11 @@ defmodule Factory.Tasks.Scheduler do
 
   ## Queue order
 
-  Priority, then how many still-open tasks each one unblocks, then `code`. Without the
-  middle tie-breaker the order falls back to creation order, which in a mature phase puts
-  a task that unblocks others behind them. Only declared dependencies are seen.
+  Priority, then the LONGEST TAIL of still-open dependents (the critical path: how many tasks
+  in a row wait behind this one), then how many tasks it directly unblocks, then `code`. Starting
+  the longest chain first is what shortens the whole build; without it the order falls back to
+  creation order, which puts a task that unblocks others behind them. Only declared
+  dependencies are seen.
   """
 
   alias Factory.Publishing.Worktree
@@ -161,7 +163,8 @@ defmodule Factory.Tasks.Scheduler do
   @spec next_steps([Task.t()], keyword()) :: [Step.t()]
   def next_steps(tasks, opts \\ []) do
     max = Keyword.get(opts, :max_builders, default_max_builders())
-    candidates = tasks |> Enum.flat_map(&step_for/1) |> sort(dependents(tasks))
+    open = Enum.reject(tasks, &(&1.status in [:done, :cancelled]))
+    candidates = tasks |> Enum.flat_map(&step_for/1) |> sort(dependents(open), tails(open))
 
     reviewers = Enum.filter(candidates, &(&1.role == :reviewer))
     verifiers = Enum.filter(candidates, &(&1.role == :verifier))
@@ -187,21 +190,54 @@ defmodule Factory.Tasks.Scheduler do
 
   # How many still-open tasks wait on each task. Done and cancelled tasks do not count, or an
   # old task would look urgent forever.
-  defp dependents(tasks) do
-    tasks
-    |> Enum.reject(&(&1.status in [:done, :cancelled]))
+  defp dependents(open) do
+    open
     |> Enum.flat_map(& &1.dependencies)
     |> Enum.frequencies_by(& &1.depends_on_id)
   end
 
-  defp sort(candidates, dependents) do
+  defp sort(candidates, dependents, tails) do
     Enum.sort_by(candidates, fn %Step{task: task} ->
       {
         Map.get(@priority_order, task.priority, 1),
+        -Map.get(tails, task.id, 0),
         -Map.get(dependents, task.id, 0),
         task.code
       }
     end)
+  end
+
+  # id => length of the longest chain of still-open tasks waiting behind it (0 = nobody waits).
+  # `open` already excludes done and cancelled tasks. A loop in the graph cannot run forever.
+  defp tails(open) do
+    waiting =
+      open
+      |> Enum.flat_map(fn task -> Enum.map(task.dependencies, &{&1.depends_on_id, task.id}) end)
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    Enum.reduce(open, %{}, fn task, memo ->
+      {_known, memo} = tail(task.id, waiting, [], memo)
+      memo
+    end)
+  end
+
+  defp tail(id, waiting, path, memo) do
+    case memo do
+      %{^id => known} ->
+        {known, memo}
+
+      _unknown ->
+        {longest, memo} =
+          waiting
+          |> Map.get(id, [])
+          |> Enum.reject(&(&1 in [id | path]))
+          |> Enum.reduce({0, memo}, fn child, {longest, memo} ->
+            {below, memo} = tail(child, waiting, [id | path], memo)
+            {max(longest, below + 1), memo}
+          end)
+
+        {longest, Map.put(memo, id, longest)}
+    end
   end
 
   # The areas of tasks in testing: in `:worktree` their branch is not in `main` yet, so a new

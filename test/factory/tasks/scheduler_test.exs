@@ -462,6 +462,34 @@ defmodule Factory.Tasks.SchedulerTest do
       assert ["T-002", "T-001"] = step_codes(Scheduler.next_steps(tasks))
     end
 
+    test "among equals, the longest tail of open dependents comes first, even with fewer of them" do
+      tasks = [
+        task("T-001", status: :ready, areas: ["a.ex"]),
+        task("T-002", status: :ready, areas: ["b.ex"]),
+        task("T-003", depends_on: [1]),
+        task("T-004", depends_on: [1]),
+        task("T-005", depends_on: [2]),
+        task("T-006", depends_on: [5]),
+        task("T-007", depends_on: [6])
+      ]
+
+      # T-001 unblocks two tasks (tail 1); T-002 only one, but it opens a chain of three.
+      assert ["T-002", "T-001"] = step_codes(Scheduler.next_steps(tasks))
+    end
+
+    test "a done link does not extend the tail" do
+      tasks = [
+        task("T-001", status: :ready, areas: ["a.ex"]),
+        task("T-002", status: :ready, areas: ["b.ex"]),
+        task("T-003", depends_on: [1]),
+        task("T-004", depends_on: [1]),
+        task("T-005", status: :done, depends_on: [2]),
+        task("T-006", status: :done, depends_on: [5])
+      ]
+
+      assert ["T-001", "T-002"] = step_codes(Scheduler.next_steps(tasks))
+    end
+
     test "priority still rules: high without dependents beats medium with many" do
       tasks = [
         task("T-001", status: :ready, priority: :high, areas: ["a.ex"]),
