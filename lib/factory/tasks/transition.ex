@@ -88,11 +88,14 @@ defmodule Factory.Tasks.Transition do
   `append/4` runs inside someone else's `Ecto.Multi`, so the event cannot leave from here: a
   rollback would announce a change that never happened. Whoever runs the Multi passes the
   `Repo.transaction/1` result through this function, which hands it back unchanged. A result
-  that is an error, or a Multi without a transition step, emits nothing.
+  that is an error, or a Multi without a transition step, emits nothing. The event carries the
+  task's `project_id`, so a listener can tell its own project's transitions without a query.
   """
   @spec announce(term()) :: term()
-  def announce({:ok, %{checked: {from, to}, task: %Task{id: id}}} = result) do
-    Events.task_transition(%{task_id: id, from: from, to: to})
+  def announce(
+        {:ok, %{checked: {from, to}, task: %Task{id: id, project_id: project_id}}} = result
+      ) do
+    Events.task_transition(%{task_id: id, project_id: project_id, from: from, to: to})
     result
   end
 

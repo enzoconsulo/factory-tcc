@@ -379,9 +379,10 @@ defmodule Factory.Tasks.TransitionTest do
       assert {:ok, _} = Transition.apply(task, :ready)
 
       assert_receive {:factory, [:factory, :task, :transition], _,
-                      %{task_id: id, from: :backlog, to: :ready}}
+                      %{task_id: id, project_id: project_id, from: :backlog, to: :ready}}
 
       assert id == task.id
+      assert project_id == project.id
       refute_receive {:factory, [:factory, :task, :transition], _, %{task_id: ^id}}, 50
     end
 

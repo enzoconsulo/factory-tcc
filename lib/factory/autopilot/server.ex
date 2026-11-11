@@ -61,6 +61,14 @@ defmodule Factory.Autopilot.Server do
   the set, only its spend is added and the decision runs again (that is what sleeps on a quota
   hit). Three consecutive `build_round/2` errors stop the autopilot with `:failure`.
 
+  ## A free slot is refilled on the event that freed it (FAB-704.4)
+
+  The server also listens to `[:factory, :task, :transition]` (it carries the `project_id`). A
+  transition of a task of this project, with the autopilot enabled and not sleeping, schedules
+  ONE `:refill` (a flag keeps a burst of promotions to a single `build_round/2`), and `:refill`
+  runs the same `evaluate_and_act/1`. The 5 s `:retry` stays only as the safety net for an empty
+  in-flight set.
+
   ## Waking up after a quota hit, without a hot loop
 
   While sleeping on a quota hit the autopilot wakes either on `[:factory, :quota, :rearm]`
@@ -139,6 +147,7 @@ defmodule Factory.Autopilot.Server do
             wall_attempts: 0,
             build_errors: 0,
             reconcile_timer: nil,
+            refill_pending?: false,
             # Test seams: the function that builds a round and the delays of `:retry`/`:reconcile`.
             build_fun: &__MODULE__.build_round/2,
             retry_ms: @mutex_wait_ms,
@@ -475,7 +484,21 @@ defmodule Factory.Autopilot.Server do
     {:noreply, track_replanning(state, task_id, phase)}
   end
 
+  # A transition of a task of this project may have freed or created a slot (a reviewer's `done`
+  # promotes dependents): re-decide, once per burst. See "A free slot is refilled".
+  def handle_info(
+        {:factory, [:factory, :task, :transition], _measurements, %{project_id: project_id}},
+        %{project_id: project_id, enabled?: true, sleeping_until: nil, refill_pending?: false} =
+          state
+      ) do
+    send(self(), :refill)
+    {:noreply, %{state | refill_pending?: true}}
+  end
+
   def handle_info({:factory, _name, _measurements, _metadata}, state), do: {:noreply, state}
+
+  def handle_info(:refill, state),
+    do: {:noreply, evaluate_and_act(%{state | refill_pending?: false})}
 
   def handle_info(:wake_up, state),
     do: {:noreply, evaluate_and_act(%{state | sleeping_until: nil})}

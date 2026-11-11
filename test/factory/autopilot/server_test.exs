@@ -642,6 +642,98 @@ defmodule Factory.Autopilot.ServerTest do
     end
   end
 
+  describe "a free slot is refilled on the transition that freed it (FAB-704.4)" do
+    alias Factory.Tasks.Transition
+
+    # An autopilot with ONE task in flight and a spy builder: the first call takes `x`, the rest
+    # find nothing. Returns the pid once the first round is in.
+    defp with_one_in_flight!(project, directory) do
+      test_pid = self()
+      x = task!(project, %{status: :in_progress, code: "T-980"})
+      {:ok, agent} = Agent.start_link(fn -> 0 end)
+
+      build_fun = fn _id, _opts ->
+        send(test_pid, :built)
+
+        case Agent.get_and_update(agent, &{&1, &1 + 1}) do
+          0 -> {:ok, [x]}
+          _ -> :no_work
+        end
+      end
+
+      pid =
+        autopilot!(project, directory,
+          build_fun: build_fun,
+          retry_ms: 60_000,
+          reconcile_ms: 60_000
+        )
+
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      assert_receive :built
+      assert :sys.get_state(pid).in_flight == MapSet.new([x.id])
+      pid
+    end
+
+    test "a task of the project becoming ready re-decides once", %{
+      project: project,
+      directory: directory
+    } do
+      _pid = with_one_in_flight!(project, directory)
+      task = task!(project, %{status: :backlog})
+
+      assert {:ok, _} = Transition.apply(task, :ready)
+
+      assert_receive :built
+      refute_receive :built, 100
+    end
+
+    test "a burst of five transitions costs one round", %{project: project, directory: directory} do
+      pid = with_one_in_flight!(project, directory)
+      tasks = for _ <- 1..5, do: task!(project, %{status: :backlog})
+
+      :sys.suspend(pid)
+      for task <- tasks, do: {:ok, _} = Transition.apply(task, :ready)
+      :sys.resume(pid)
+
+      assert_receive :built
+      refute_receive :built, 150
+    end
+
+    test "a transition of another project wakes nobody", %{project: project, directory: directory} do
+      pid = with_one_in_flight!(project, directory)
+
+      other =
+        %Project{}
+        |> Project.changeset(%{
+          name: "other-#{System.unique_integer([:positive])}",
+          path: "C:/tmp/o"
+        })
+        |> Repo.insert!()
+
+      assert {:ok, _} = other |> task!(%{status: :backlog}) |> Transition.apply(:ready)
+
+      :sys.get_state(pid)
+      refute_receive :built, 100
+    end
+
+    test "a sleeping or disabled autopilot ignores the transition", %{
+      project: project,
+      directory: directory
+    } do
+      pid = with_one_in_flight!(project, directory)
+
+      :sys.replace_state(pid, &%{&1 | sleeping_until: DateTime.add(DateTime.utc_now(), 3600)})
+      assert {:ok, _} = project |> task!(%{status: :backlog}) |> Transition.apply(:ready)
+      :sys.get_state(pid)
+      refute_receive :built, 100
+
+      :sys.replace_state(pid, &%{&1 | sleeping_until: nil, enabled?: false})
+      assert {:ok, _} = project |> task!(%{status: :backlog}) |> Transition.apply(:ready)
+      :sys.get_state(pid)
+      refute_receive :built, 100
+    end
+  end
+
   describe "the in-flight set does not depend on never losing an event (FAB-704.3)" do
     test "a heartbeat takes out a task that left in_progress without an event and decides again",
          %{project: project, directory: directory} do
