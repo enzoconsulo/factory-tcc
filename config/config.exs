@@ -123,6 +123,9 @@ config :factory, :conception, %{
   critic: %{model: "opus-5", effort: "high", max_turns: 10}
 }
 
+# Research fronts of the conception (step B) in flight at once; 1 = one at a time (FAB-407.14).
+config :factory, :research_concurrency, 3
+
 # Planner of each roadmap phase (FAB-407.5, `Factory.Conception.Phases`): the first phase in
 # Opus, the others in Sonnet; the critic that rewrites the remaining phases in Opus. The living
 # roadmap is reassessed after `replan_limit` replans or `milestone_failure_limit` failed

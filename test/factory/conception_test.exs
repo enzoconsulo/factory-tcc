@@ -224,6 +224,117 @@ defmodule Factory.ConceptionTest do
     end
   end
 
+  describe "the research fronts run together (FAB-407.14)" do
+    defp front_of(request),
+      do: Regex.run(~r/front: \*\*(\w+)\*\*/, hd(request.messages).content) |> List.last()
+
+    # Answers the researcher requests itself; the rest comes from the script.
+    defp researching(script, on_front) do
+      {:ok, needle} =
+        Fake.start(
+          script: script,
+          responder: fn request ->
+            if request.role == "researcher", do: on_front.(front_of(request)), else: :script
+          end
+        )
+
+      needle
+    end
+
+    defp rendezvous(counters, expected) do
+      :counters.add(counters, 1, 1)
+      now = :counters.get(counters, 1)
+      :counters.put(counters, 2, max(now, :counters.get(counters, 2)))
+      wait_for(counters, expected, 40)
+    end
+
+    defp wait_for(_counters, _expected, 0), do: :timeout
+
+    defp wait_for(counters, expected, left) do
+      if :counters.get(counters, 2) >= expected do
+        :ok
+      else
+        Process.sleep(50)
+        wait_for(counters, expected, left - 1)
+      end
+    end
+
+    test "all three fronts are in flight at the same time", %{root: root, name: name} do
+      counters = :counters.new(2, [])
+
+      needle =
+        researching([hd(upstream())] ++ Enum.drop(full_script(), 4), fn front ->
+          case rendezvous(counters, 3) do
+            :ok -> {:ok, research_json(front)}
+            :timeout -> {:error, :never_met}
+          end
+        end)
+
+      assert {:ok, _} = conceive("a habit tracker", name, root, needle, research_concurrency: 3)
+      assert :counters.get(counters, 2) == 3
+    end
+
+    test "the sections follow @fronts even when the last front finishes first", %{
+      root: root,
+      name: name
+    } do
+      delays = %{"market" => 200, "platform" => 100, "visual" => 0}
+
+      needle =
+        researching([hd(upstream())] ++ Enum.drop(full_script(), 4), fn front ->
+          Process.sleep(delays[front])
+          {:ok, research_json(front)}
+        end)
+
+      {:ok, %{project: project}} =
+        conceive("a habit tracker", name, root, needle, research_concurrency: 3)
+
+      doc = File.read!(Path.join(Conception.directory(project), "B-research.md"))
+      fronts = ~r/## Front: (\w+)/ |> Regex.scan(doc) |> Enum.map(&List.last/1)
+      assert fronts == ~w[market platform visual]
+    end
+
+    test "a failing front fails the step with the first error in order; the others are still paid",
+         %{root: root, name: name} do
+      needle =
+        researching([hd(upstream())], fn
+          "platform" ->
+            {:ok, text("no json for platform")}
+
+          front ->
+            Process.sleep(100)
+            {:ok, research_json(front)}
+        end)
+
+      assert {:error, {"B", {:invalid_research, "platform"}}} =
+               conceive("a habit tracker", name, root, needle, research_concurrency: 3)
+
+      project = project!(name)
+      failed = steps(project)["B"]
+      assert failed.status == "failed"
+      assert failed.output_tokens == 3 * 210
+      dir = Conception.directory(project)
+      assert File.exists?(Path.join(dir, "B-research-market.md"))
+      assert File.exists?(Path.join(dir, "B-research-visual.md"))
+    end
+
+    test "research_concurrency: 1 researches one front at a time", %{root: root, name: name} do
+      counters = :counters.new(2, [])
+
+      needle =
+        researching([hd(upstream())] ++ Enum.drop(full_script(), 4), fn front ->
+          :counters.add(counters, 1, 1)
+          :counters.put(counters, 2, max(:counters.get(counters, 1), :counters.get(counters, 2)))
+          Process.sleep(50)
+          :counters.sub(counters, 1, 1)
+          {:ok, research_json(front)}
+        end)
+
+      assert {:ok, _} = conceive("a habit tracker", name, root, needle, research_concurrency: 1)
+      assert :counters.get(counters, 2) == 1
+    end
+  end
+
   # --- criterion 5: config -----------------------------------------------------------------
 
   describe "model per step" do

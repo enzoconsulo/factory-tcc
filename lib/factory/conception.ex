@@ -311,7 +311,9 @@ defmodule Factory.Conception do
 
   Options: `:path`, `:domain` (only for a project that does not exist yet), `:needle` (the
   `Factory.Provider.Fake` needle, required in tests), `:capture` (a function
-  `(html_path, png_path)` replacing `Factory.Conception.Capture.png/2`, for tests). A project that was approved, or that
+  `(html_path, png_path)` replacing `Factory.Conception.Capture.png/2`, for tests),
+  `:research_concurrency` (fronts of step B in flight at once; default `config :factory,
+  :research_concurrency`, 3; 1 runs one at a time). A project that was approved, or that
   already has tasks, is refused.
 
   Returns `{:ok, %{project: project, state: "awaiting_approval", steps: [step]}}` or
@@ -470,6 +472,17 @@ defmodule Factory.Conception do
 
   # --- the steps ------------------------------------------------------------------------
 
+  defp result_spend({:ok, _section, spend}), do: spend
+  defp result_spend({:error, _reason, %{spend: spend}}), do: spend
+  defp result_spend({:error, _reason}), do: zero()
+
+  defp research_concurrency(ctx) do
+    max(
+      1,
+      ctx.opts[:research_concurrency] || Application.get_env(:factory, :research_concurrency, 3)
+    )
+  end
+
   defp perform(:briefing, ctx) do
     config = step_config(:briefing)
     text = template("briefing", %{"request" => ctx.request})
@@ -483,33 +496,46 @@ defmodule Factory.Conception do
     config = step_config(:research)
     briefing = read!(ctx, "A-briefing.md")
 
-    @fronts
-    |> Enum.reduce_while({:ok, [], zero()}, fn {front, focus}, {:ok, sections, spent} ->
-      text =
-        template("research", %{
-          "front" => front,
-          "focus" => focus,
-          "request" => ctx.request,
-          "briefing" => briefing
-        })
+    # The fronts read only `request` and `briefing`, never each other, so they run together
+    # (FAB-407.14). `ordered: true` keeps the sections in the order of `@fronts`, and every front
+    # is awaited: a failed one does not cut the spend of the ones that finished.
+    results =
+      Elixir.Task.async_stream(
+        @fronts,
+        fn {front, focus} ->
+          text =
+            template("research", %{
+              "front" => front,
+              "focus" => focus,
+              "request" => ctx.request,
+              "briefing" => briefing
+            })
 
-      case cached_or_researched(ctx, config, front, text) do
-        {:ok, section, spend} ->
-          {:cont, {:ok, [section | sections], add(spent, spend)}}
+          cached_or_researched(ctx, config, front, text)
+        end,
+        max_concurrency: research_concurrency(ctx),
+        ordered: true,
+        timeout: :infinity
+      )
+      |> Enum.map(fn
+        {:ok, result} -> result
+        {:exit, reason} -> {:error, {:research_crashed, reason}}
+      end)
 
-        {:error, reason, %{spend: spend} = info} ->
-          {:halt, {:error, reason, %{info | spend: add(spent, spend)}}}
+    spent = Enum.reduce(results, zero(), fn result, acc -> add(acc, result_spend(result)) end)
 
-        {:error, _reason} = error ->
-          {:halt, error}
-      end
-    end)
-    |> case do
-      {:ok, sections, spend} ->
-        path = write!(ctx, "B-research.md", sections |> Enum.reverse() |> Enum.join("\n\n"))
-        {:ok, output(config, path, spend)}
+    case Enum.find(results, &(elem(&1, 0) == :error)) do
+      nil ->
+        sections = Enum.map(results, fn {:ok, section, _spend} -> section end)
+        path = write!(ctx, "B-research.md", Enum.join(sections, "
 
-      error ->
+"))
+        {:ok, output(config, path, spent)}
+
+      {:error, reason, %{spend: _} = info} ->
+        {:error, reason, %{info | spend: spent}}
+
+      {:error, _reason} = error ->
         error
     end
   end

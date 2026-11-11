@@ -61,3 +61,7 @@ config :factory, :boot_recovery, false
 # worktree verifier keep asserting it as it was, and the ones that cover the lot (and the
 # milestone) turn it on with `verify_batch:` or `Application.put_env/3`.
 config :factory, :verify_batch, 1
+
+# The scripted fake answers in arrival order, so the suite researches one front at a time;
+# the tests of the parallel step B ask for more through the `:research_concurrency` option.
+config :factory, :research_concurrency, 1
