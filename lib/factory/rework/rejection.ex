@@ -3,6 +3,8 @@ defmodule Factory.Rework.Rejection do
   The `<last-rejection>` block of a rework message: what the gate that rejected the task wrote,
   so the builder does not redo the work blind. Pure.
 
+  After a refused commit (`:commit`) the block is the refusal line and one fixed sentence.
+
   The block is bounded (`limit/0`, ~6 KB): a stored report can be arbitrarily large, and the
   builder's context is not the place to pour it. For the verifier, each failed criterion keeps
   its command and the TAIL of its output, because a failing run says what failed at the end;
@@ -14,6 +16,7 @@ defmodule Factory.Rework.Rejection do
   @limit 6_000
   @min_output 150
   @cut_mark "[... cut ...]"
+  @commit_advice "Only the task's areas may change: revert the other files, or report a `blocker` if the task needs them."
 
   @doc "The size bound of the block's body, in bytes."
   @spec limit() :: pos_integer()
@@ -23,7 +26,8 @@ defmodule Factory.Rework.Rejection do
   The block for the rejection of `gate` at cycle `number`, from the gate's recorded `report`.
   `nil` when there is nothing to show.
   """
-  @spec block(:verifier | :reviewer, integer() | nil, String.t() | nil) :: String.t() | nil
+  @spec block(:verifier | :reviewer | :commit, integer() | nil, String.t() | nil) ::
+          String.t() | nil
   def block(gate, number, report) when is_binary(report) do
     case String.trim(report) do
       "" -> nil
@@ -45,6 +49,17 @@ defmodule Factory.Rework.Rejection do
   end
 
   defp body(:reviewer, text), do: head(text)
+
+  # A refused commit: only the line that says which files were outside the areas.
+  defp body(:commit, text) do
+    lines =
+      text
+      |> String.split("\n")
+      |> Enum.filter(&String.starts_with?(&1, "commit refused"))
+      |> Enum.join("\n")
+
+    head(lines) <> "\n" <> @commit_advice
+  end
 
   defp head(text) do
     if byte_size(text) <= @limit do

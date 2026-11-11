@@ -24,6 +24,22 @@ defmodule Factory.Rework.RejectionTest do
     }
   end
 
+  describe "block/3 — commit" do
+    test "keeps only the refusal line and the fixed sentence" do
+      report =
+        "## summary\nDid things\n\ncommit refused: changes outside the task's areas: package.json\n\n## notes\nunrelated NOISE-LINE"
+
+      block = Rejection.block(:commit, 2, report)
+
+      assert String.starts_with?(block, ~s(<last-rejection gate="commit" cycle="2">))
+      assert block =~ "commit refused: changes outside the task's areas: package.json"
+      assert block =~ "Only the task's areas may change"
+      assert block =~ "report a `blocker`"
+      refute block =~ "NOISE-LINE"
+      refute block =~ "Did things"
+    end
+  end
+
   describe "block/3 — verifier" do
     test "carries the gate, the cycle, the command and the output of each failed criterion" do
       report =

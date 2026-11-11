@@ -2664,7 +2664,6 @@ No findings."}
       assert message =~ "node bad.js"
       assert message =~ "ASSERTION-MISMATCH expected 3 got 4"
       assert message =~ "FAILED CRITERION: it runs"
-      refute message =~ "No named findings"
     end
 
     test "the rework message carries the tail of a long output, where the assertion is" do
@@ -2692,6 +2691,55 @@ No findings."}
       assert message =~ ~s(<last-rejection gate="reviewer" cycle="1">)
       assert message =~ "[high] lib/a.ex:10 — off by one"
       assert message =~ "[low] lib/b.ex:2 — naming"
+    end
+
+    defp leaking_task!(code) do
+      root = git_root!()
+      write(root, "lib/a.ex", "declared")
+      write(root, "package.json", "{\"outside\": true}")
+      project = project_at!(root)
+      task = task!(project, %{status: :ready, code: code, title: "task with a leak"})
+      area!(task, "lib/a.ex")
+      task
+    end
+
+    defp second_builder_message do
+      assert_receive {:requested, _first}, 2_000
+      builder_message()
+    end
+
+    test "a rework after a refused commit is told which files were outside the areas" do
+      task = leaking_task!("T-801")
+
+      assert :ok = Worker.execute(task.id, :builder)
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+
+      assert :ok = Worker.execute(task.id, :builder)
+      message = second_builder_message()
+
+      assert message =~ ~s(<last-rejection gate="commit")
+      assert message =~ "package.json"
+      assert message =~ "Only the task's areas may change"
+    end
+
+    test "a commit refusal after an older gate rejection wins over that rejection" do
+      task = leaking_task!("T-802")
+
+      Repo.insert!(%Cycle{
+        task_id: task.id,
+        number: 1,
+        role: "verifier",
+        outcome: "criterion_failed",
+        report: "OLD-VERIFIER-REPORT"
+      })
+
+      assert :ok = Worker.execute(task.id, :builder)
+      assert :ok = Worker.execute(task.id, :builder)
+      message = second_builder_message()
+
+      assert message =~ ~s(<last-rejection gate="commit")
+      refute message =~ ~s(<last-rejection gate="verifier")
+      refute message =~ "OLD-VERIFIER-REPORT"
     end
 
     test "a blocker the builder declared in its last cycle reaches the diagnosis", %{

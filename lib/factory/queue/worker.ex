@@ -1489,13 +1489,16 @@ defmodule Factory.Queue.Worker do
     List.duplicate(identifier, finished)
   end
 
-  # The gate cycle that rejected the task last (verifier or reviewer): an approval is not a
-  # rejection, and a builder cycle is not a gate.
+  # The cycle that sent the task back last: a verifier or reviewer that did not approve, or a
+  # builder whose commit was refused (changes outside the areas). An approval is not a
+  # rejection, and any other builder cycle is not a gate.
   defp last_gate_cycle(task) do
     Repo.one(
       from c in Cycle,
         where:
-          c.task_id == ^task.id and c.role in ["verifier", "reviewer"] and c.outcome != "approved",
+          c.task_id == ^task.id and
+            ((c.role in ["verifier", "reviewer"] and c.outcome != "approved") or
+               (c.role == "builder" and c.outcome == "commit_refused")),
         order_by: [desc: c.id],
         limit: 1
     )
@@ -1503,6 +1506,7 @@ defmodule Factory.Queue.Worker do
 
   defp gate_of(%Cycle{role: "verifier"}), do: :verifier
   defp gate_of(%Cycle{role: "reviewer"}), do: :reviewer
+  defp gate_of(%Cycle{role: "builder"}), do: :commit
 
   # The failure of the last gate, read from its recorded report: the findings and conformance
   # the reviewer wrote, the criteria the verifier's command pass failed, and the blocker the
