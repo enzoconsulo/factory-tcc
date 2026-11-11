@@ -75,6 +75,7 @@ defmodule Factory.Planner do
   alias Factory.Criteria.ProofLevel
   alias Factory.Dispatch, as: PromptDispatch
   alias Factory.Index.CodeMap
+  alias Factory.Planner.Graph
   alias Factory.Profile
   alias Factory.Projects.Milestone
   alias Factory.Projects.Phase
@@ -111,12 +112,14 @@ defmodule Factory.Planner do
   @report_chars 1_500
   @reports_kept 9
   @valid_levels ~w[executed inspected judged]
+  @review_from 8
 
   @doc """
   Plans `request` for `project` (new or existing) by dispatching the `"planner"` role.
 
   Options: `:model` (default `#{inspect(@default_model)}`), `:max_turns` (default
-  #{@default_max_turns}), `:needle` (the `Factory.Provider.Fake` needle, required in tests) and
+  #{@default_max_turns}), `:width_review` (default `true`; `false` skips the one extra answer a
+  narrow plan of 8+ tasks gets - the canary measures the FIRST answer), `:needle` (the `Factory.Provider.Fake` needle, required in tests) and
   `:root` (default `project.path`, passed to the `Factory.Provider.ClaudeCLI` confinement audit).
 
   The plan has 8 to 12 tasks, **unless `project` already has at least one `done` task** - then
@@ -140,7 +143,9 @@ defmodule Factory.Planner do
         {:ok, plan, responses} ->
           notify_response(opts, responses)
 
-          write_or_record(request, project, plan, responses, model)
+          request
+          |> write_or_record(project, plan, responses, model)
+          |> attach_shape(plan)
 
         {:error, error, responses} ->
           notify_invalid(opts, error, responses)
@@ -149,6 +154,21 @@ defmodule Factory.Planner do
       end
     end
   end
+
+  # The shape of the graph that was written, and how much of the width review is still open: the
+  # caller records both (the state of the roadmap phase) and the log keeps a line.
+  defp attach_shape({:ok, written}, %{shape: shape, review: review}) do
+    left = review_count(review)
+
+    Logger.info(
+      "Planner: graph of #{shape.tasks} task(s), depth #{shape.depth}, width #{shape.width}, " <>
+        "speedup #{shape.speedup}; #{left} width issue(s) left."
+    )
+
+    {:ok, Map.merge(written, %{shape: shape, width_left: left})}
+  end
+
+  defp attach_shape(failed, _plan), do: failed
 
   # A plan that validated can still fail to write: its paid responses are recorded all the same.
   defp write_or_record(request, project, plan, responses, model) do
@@ -245,10 +265,84 @@ defmodule Factory.Planner do
 
       {:ok, first} ->
         case parse(first, range) do
-          {:ok, plan} -> {:ok, plan, [first]}
+          {:ok, plan} -> widen(plan, content, first, project, opts, range)
           {:error, error} -> retry(content, first, error, project, opts, range)
         end
     end
+  end
+
+  # A NEW plan of 8+ tasks that comes back narrow goes to the planner ONCE more, with every
+  # occurrence and the numbers in one message. Unlike a refusal, whatever the second answer is
+  # (even as narrow, even refused, or no answer at all) the plan is not lost: the first valid
+  # plan stands, and what is left narrow is recorded.
+  defp widen(plan, content, first, project, opts, range) do
+    if Keyword.get(opts, :phase) == :plan and Keyword.get(opts, :width_review, true) and
+         plan.shape.tasks >= @review_from and review_count(plan.review) > 0 do
+      messages = [
+        %{role: :user, content: content},
+        %{role: :assistant, content: response_text(first.blocks)},
+        %{role: :user, content: width_message(plan)}
+      ]
+
+      messages |> ask(project, opts) |> second_answer(plan, first, range)
+    else
+      {:ok, plan, [first]}
+    end
+  end
+
+  defp second_answer({:error, _transport}, plan, first, _range), do: {:ok, plan, [first]}
+
+  defp second_answer({:ok, second}, plan, first, range) do
+    case parse(second, range) do
+      {:ok, wider} -> {:ok, wider, [first, second]}
+      {:error, _refused} -> {:ok, plan, [first, second]}
+    end
+  end
+
+  defp width_message(%{shape: shape, review: review}) do
+    lines =
+      Enum.map(review.edges, fn {b, a} ->
+        "- task #{b} depends on task #{a}, but task #{b} reads no file task #{a} owns and " <>
+          "they share no area. Name the file in `reads`, or drop the dependency."
+      end) ++
+        Enum.map(review.hubs, fn {path, ids} ->
+          "- `#{path}` is an area of tasks #{Enum.join(ids, ", ")}: a file belongs to ONE " <>
+            "task. Let a contract task write it for everyone."
+        end) ++
+        Enum.map(review.chains, fn ids ->
+          "- tasks #{Enum.join(ids, " -> ")} form a chain where nobody else waits for each " <>
+            "link: merge them into one task, or cut the dependencies."
+        end) ++
+        if(review.narrow, do: ["- the shape is narrow (see the numbers above)."], else: [])
+
+    Enum.join(
+      [
+        "The plan is valid but NARROW: #{shape.tasks} tasks, depth #{shape.depth}, " <>
+          "width #{shape.width}, speedup #{shape.speedup} (tasks / depth). The build time is " <>
+          "the depth of the graph: tasks whose dependencies are done and whose areas do not " <>
+          "cross run at the same time.",
+        Enum.join(lines, "\n"),
+        "Answer again with the WHOLE plan in a JSON block, wider. If it genuinely cannot be " <>
+          "wider, answer with the same plan."
+      ],
+      "\n\n"
+    )
+  end
+
+  defp review(tasks) do
+    shape = Graph.shape(tasks)
+
+    %{
+      edges: Graph.unjustified_edges(tasks),
+      hubs: Graph.hub_files(tasks),
+      chains: Graph.chains(tasks),
+      narrow: shape.depth > 0.6 * shape.tasks or shape.width < 2
+    }
+  end
+
+  defp review_count(review) do
+    length(review.edges) + length(review.hubs) + length(review.chains) +
+      if(review.narrow, do: 1, else: 0)
   end
 
   defp retry(content, first, error, project, opts, range) do
@@ -358,6 +452,17 @@ defmodule Factory.Planner do
   defp describe({:unknown_specialist, id}, _range),
     do: "a task names the specialist #{inspect(id)}, which is not in `team`."
 
+  defp describe({:shared_without_path, a, b, path}, _range),
+    do:
+      "tasks #{a} and #{b} both list the area #{inspect(path)} and neither depends on the " <>
+        "other (directly or not): their order would be left to chance. Make one depend on " <>
+        "the other, or give the file to ONE task."
+
+  defp describe({:reads_cycle, path}, _range),
+    do:
+      "a task reads a file another task owns, which makes it depend on that task, and that " <>
+        "closes a cycle: #{Enum.join(path, " -> ")}. Fix `reads` or drop a dependency."
+
   defp describe(:incomplete_phase, _range),
     do: "a phase lacks a string `version`, or one of its milestones lacks a `title` or a `task`."
 
@@ -386,7 +491,9 @@ defmodule Factory.Planner do
     :unknown_base,
     :unknown_specialist,
     :unknown_milestone_task,
-    :criteria_refused
+    :criteria_refused,
+    :shared_without_path,
+    :reads_cycle
   ]
 
   @doc """
@@ -618,17 +725,52 @@ defmodule Factory.Planner do
         {:error, {:criteria_refused, refusals}}
 
       true ->
-        {:ok,
-         %{
-           tasks: normalize(tasks),
-           team: normalize_team(team),
-           phases: normalize_phases(phases),
-           stack_proposal: stack_proposal(raw)
-         }}
+        finish_plan(raw, tasks, team, phases)
     end
   end
 
   defp validate_plan(_other, _range), do: {:error, {:invalid_plan, :tasks_field_missing}}
+
+  # What a task reads and does not own is a dependency (the missing ones are added here; one
+  # that closes a cycle is refused). Two tasks on the same file with no order are refused.
+  defp finish_plan(raw, tasks, team, phases) do
+    with {:ok, tasks} <- add_missing_edges(tasks),
+         :ok <- no_shared_without_path(tasks) do
+      {:ok,
+       %{
+         tasks: normalize(tasks),
+         team: normalize_team(team),
+         phases: normalize_phases(phases),
+         stack_proposal: stack_proposal(raw),
+         shape: Graph.shape(tasks),
+         review: review(tasks)
+       }}
+    end
+  end
+
+  defp add_missing_edges(tasks) do
+    added = Enum.group_by(Graph.missing_edges(tasks), &elem(&1, 0), &elem(&1, 1))
+
+    tasks =
+      Enum.map(tasks, fn task ->
+        extra = Map.get(added, task["id"], [])
+        Map.put(task, "dependencies", Enum.uniq(List.wrap(task["dependencies"]) ++ extra))
+      end)
+
+    graph = Map.new(tasks, &{&1["id"], &1["dependencies"]})
+
+    case cycle_path(graph) do
+      nil -> {:ok, tasks}
+      path -> {:error, {:reads_cycle, path}}
+    end
+  end
+
+  defp no_shared_without_path(tasks) do
+    case Graph.shared_without_path(tasks) do
+      [] -> :ok
+      [{a, b, path} | _] -> {:error, {:shared_without_path, a, b, path}}
+    end
+  end
 
   defp validate_tasks(tasks) do
     ids = Enum.map(tasks, & &1["id"])
@@ -654,12 +796,22 @@ defmodule Factory.Planner do
         end,
         fn -> required.(valid_list(task["areas"]), "at least one area (a file path)") end,
         fn -> directory_fault(id, task["areas"]) end,
+        fn -> reads_fault(id, task["reads"]) end,
         fn -> required.(valid_list(task["criteria"]), "at least one criterion") end,
         fn -> criterion_fault(task) end
       ],
       & &1.()
     )
   end
+
+  defp reads_fault(id, reads) do
+    unless valid_reads?(reads),
+      do: incomplete(id, "`reads` to be a list of file paths, never directories")
+  end
+
+  defp valid_reads?(nil), do: true
+  defp valid_reads?(reads) when is_list(reads), do: Enum.all?(reads, &valid_area?/1)
+  defp valid_reads?(_reads), do: false
 
   defp valid_list(list) when is_list(list), do: list
   defp valid_list(_other), do: nil
@@ -706,7 +858,8 @@ defmodule Factory.Planner do
 
   defp invalid_task?(task) do
     blank?(task["id"]) or blank?(task["title"]) or blank?(task["goal"]) or
-      not valid_areas?(task["areas"]) or not valid_criteria?(task["criteria"])
+      not valid_areas?(task["areas"]) or not valid_criteria?(task["criteria"]) or
+      not valid_reads?(task["reads"])
   end
 
   defp blank?(nil), do: true
@@ -967,12 +1120,23 @@ defmodule Factory.Planner do
       id: task["id"],
       title: String.trim(task["title"]),
       goal: String.trim(task["goal"]),
-      context: task["context"] |> text_or_empty() |> String.trim(),
+      context: context_with_reads(task["context"], task["reads"]),
       areas: task["areas"] |> Enum.map(&String.trim/1) |> Enum.uniq(),
       criteria: Enum.map(task["criteria"], &normalize_criterion/1),
       dependencies: task["dependencies"] |> List.wrap() |> Enum.uniq(),
       specialist: specialist_or_nil(task["specialist"])
     }
+  end
+
+  # What the task reads and does not own travels in its context, as the LAST line.
+  defp context_with_reads(context, reads) do
+    context = context |> text_or_empty() |> String.trim()
+
+    case reads |> List.wrap() |> Enum.map(&String.trim/1) |> Enum.uniq() do
+      [] -> context
+      files when context == "" -> "Reads: " <> Enum.join(files, ", ")
+      files -> context <> "\n\nReads: " <> Enum.join(files, ", ")
+    end
   end
 
   defp specialist_or_nil(nil), do: nil

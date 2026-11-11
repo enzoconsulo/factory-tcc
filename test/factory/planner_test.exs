@@ -997,7 +997,7 @@ mix test
       text = prefix_text(needle)
       assert text =~ "generation TOOL"
       assert text =~ "mechanical CHECKER"
-      refute text =~ "Think about build order"
+      refute text =~ "Phoenix/Elixir is the default of no type"
     end
 
     test "the default software domain gets priv/doctrine/planner.md, untouched", %{
@@ -1008,7 +1008,7 @@ mix test
       assert {:ok, _} = Planner.plan("build module W", project, needle: needle)
 
       text = prefix_text(needle)
-      assert text =~ "Think about build order"
+      assert text =~ "Phoenix/Elixir is the default of no type"
       refute text =~ "generation TOOL"
       refute text =~ "mechanical CHECKER"
     end

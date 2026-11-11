@@ -73,7 +73,9 @@ defmodule Factory.Conception.PhasesTest do
           "context" => "c",
           "areas" => ["lib/#{String.downcase(version)}_#{id}.ex"],
           "criteria" => [%{"text" => "ok", "command" => "mix test test/x_#{id}_test.exs"}],
-          "dependencies" => Map.get(deps, id, [])
+          "dependencies" => Map.get(deps, id, []),
+          "reads" =>
+            for(dep <- Map.get(deps, id, []), do: "lib/#{String.downcase(version)}_#{dep}.ex")
         }
       end
 
@@ -237,6 +239,20 @@ defmodule Factory.Conception.PhasesTest do
                Phases.close_phase(approved, phase, needle: needle, milestone: &passed/2)
 
       assert statuses(approved, "P2 ") == %{ready: 6, backlog: 2}
+    end
+
+    test "the state of the phase records the shape of the graph and the width issues left", %{
+      project: project
+    } do
+      approved = approve!(project)
+      needle = script([plan_answer("P1", @deps)])
+
+      assert {:ok, _} = Phases.plan_phase(approved, "P1", needle: needle)
+
+      assert %{"shape" => shape, "width_issues_left" => 0} =
+               get_in(Phases.state(approved), ["phases", "P1"])
+
+      assert %{"tasks" => 8, "depth" => 3, "width" => 6} = shape
     end
 
     test "promote_ready is idempotent and releases a phase left in backlog", %{project: project} do

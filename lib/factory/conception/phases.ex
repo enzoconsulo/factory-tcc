@@ -211,9 +211,9 @@ defmodule Factory.Conception.Phases do
       model = Keyword.get(opts, :model) || model_for(roadmap, phase_id)
       plan_opts = Keyword.merge(Keyword.take(opts, [:needle, :root]), model: model)
 
-      with {:ok, %{tasks: tasks}} <-
+      with {:ok, %{tasks: tasks} = planned} <-
              Planner.plan(request(project, entry, state), project, plan_opts) do
-        record_planned(project, phase_id, model, tasks)
+        record_planned(project, phase_id, model, tasks, planned)
         promote_ready(project)
         {:ok, %{phase: phase_id, model: model, tasks: tasks}}
       end
@@ -232,16 +232,25 @@ defmodule Factory.Conception.Phases do
     |> Transition.promote_ready()
   end
 
-  defp record_planned(project, phase_id, model, tasks) do
+  # The shape of the written graph (`Factory.Planner.Graph.shape/1`) and how many width issues
+  # the planner left standing after its one revision.
+  defp record_planned(project, phase_id, model, tasks, planned) do
     update_phase(project, phase_id, fn _ ->
       %{
         "status" => "planned",
         "model" => model,
         "tasks" => Enum.map(tasks, & &1.code),
-        "milestone_failures" => 0
+        "milestone_failures" => 0,
+        "shape" => shape_entry(planned[:shape]),
+        "width_issues_left" => Map.get(planned, :width_left, 0)
       }
     end)
   end
+
+  defp shape_entry(nil), do: nil
+
+  defp shape_entry(shape),
+    do: Map.new(shape, fn {key, value} -> {Atom.to_string(key), value} end)
 
   defp find_phase(%{"phases" => phases}, id) do
     case Enum.find(phases, &(&1["id"] == id)) do

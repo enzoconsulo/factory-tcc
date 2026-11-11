@@ -1,0 +1,182 @@
+defmodule Factory.Planner.Graph do
+  @moduledoc """
+  The shape of a plan's dependency graph, read off the task maps of the plan JSON (string keys:
+  `"id"`, `"areas"`, `"dependencies"`, optional `"reads"`). Pure.
+
+  The build time of a project is the DEPTH of this graph, not the number of tasks: tasks run at
+  the same time when their dependencies are done and their `areas` do not cross. A dependency
+  is data flow - B depends on A only if B reads, imports or runs a file A creates - so an edge
+  with no such file behind it is a lost turn.
+
+      iex> tasks = [
+      ...>   %{"id" => 1, "areas" => ["a"]},
+      ...>   %{"id" => 2, "areas" => ["b"], "dependencies" => [1]}
+      ...> ]
+      iex> Factory.Planner.Graph.shape(tasks)
+      %{tasks: 2, width: 1, depth: 2, speedup: 1.0}
+      iex> Factory.Planner.Graph.unjustified_edges(tasks)
+      [{2, 1}]
+  """
+
+  @ci_file "_management/ci.json"
+
+  @type task :: map()
+  @type id :: term()
+
+  @doc """
+  `%{tasks, width, depth, speedup}`: Kahn levels (`depth` levels, `width` the biggest one);
+  `speedup = tasks / depth`. Tasks caught in a cycle are not counted in the levels.
+  """
+  @spec shape([task()]) :: %{
+          tasks: non_neg_integer(),
+          width: non_neg_integer(),
+          depth: non_neg_integer(),
+          speedup: float()
+        }
+  def shape(tasks) do
+    sizes = tasks |> levels() |> Enum.map(&length/1)
+    depth = length(sizes)
+
+    %{
+      tasks: length(tasks),
+      width: Enum.max(sizes, fn -> 0 end),
+      depth: depth,
+      speedup: if(depth == 0, do: 0.0, else: Float.round(length(tasks) / depth, 2))
+    }
+  end
+
+  defp levels(tasks) do
+    deps = Map.new(tasks, &{&1["id"], dependencies(&1)})
+    peel(Map.keys(deps), deps, MapSet.new(), [])
+  end
+
+  defp peel([], _deps, _done, acc), do: Enum.reverse(acc)
+
+  defp peel(pending, deps, done, acc) do
+    {ready, rest} =
+      Enum.split_with(pending, fn id -> Enum.all?(Map.fetch!(deps, id), &(&1 in done)) end)
+
+    if ready == [],
+      do: Enum.reverse(acc),
+      else: peel(rest, deps, MapSet.union(done, MapSet.new(ready)), [ready | acc])
+  end
+
+  @doc """
+  The edges `{b, a}` (b depends on a) with no file behind them: `areas(a)` shares nothing with
+  `reads(b)` plus `areas(b)`. The edge to the owner of `_management/ci.json` (the foundation)
+  is exempt.
+  """
+  @spec unjustified_edges([task()]) :: [{id(), id()}]
+  def unjustified_edges(tasks) do
+    by_id = Map.new(tasks, &{&1["id"], &1})
+
+    for b <- tasks,
+        a_id <- dependencies(b),
+        a = Map.get(by_id, a_id),
+        not justified?(a, b) do
+      {b["id"], a_id}
+    end
+  end
+
+  defp justified?(a, b) do
+    owned = areas(a)
+    @ci_file in owned or not MapSet.disjoint?(owned, MapSet.union(reads(b), areas(b)))
+  end
+
+  @doc "Paths in the `areas` of 3 or more tasks: `[{path, [ids]}]`, sorted by path."
+  @spec hub_files([task()]) :: [{String.t(), [id()]}]
+  def hub_files(tasks) do
+    tasks
+    |> Enum.flat_map(fn task -> Enum.map(areas(task), &{&1, task["id"]}) end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.filter(fn {_path, ids} -> length(ids) >= 3 end)
+    |> Enum.sort()
+  end
+
+  @doc """
+  Maximal chains of 3 or more tasks in which each link has a single dependent (and the
+  dependent a single dependency): what waits for A is only B, so they fit in one sitting.
+  """
+  @spec chains([task()]) :: [[id()]]
+  def chains(tasks) do
+    deps = Map.new(tasks, &{&1["id"], dependencies(&1)})
+
+    dependents =
+      Enum.reduce(deps, %{}, fn {b, as}, acc ->
+        Enum.reduce(as, acc, fn a, acc -> Map.update(acc, a, [b], &[b | &1]) end)
+      end)
+
+    next = for {a, [b]} <- dependents, Map.get(deps, b) == [a], into: %{}, do: {a, b}
+    linked = Map.values(next)
+
+    tasks
+    |> Enum.map(& &1["id"])
+    |> Enum.reject(&(&1 in linked))
+    |> Enum.map(&follow(&1, next, [&1]))
+    |> Enum.filter(&(length(&1) >= 3))
+  end
+
+  defp follow(id, next, acc) do
+    case Map.fetch(next, id) do
+      {:ok, b} -> if b in acc, do: Enum.reverse(acc), else: follow(b, next, [b | acc])
+      :error -> Enum.reverse(acc)
+    end
+  end
+
+  @doc """
+  `{b, a}` where b reads a file in the areas of a and has no path (direct or transitive) to a:
+  the dependency the plan forgot to declare.
+  """
+  @spec missing_edges([task()]) :: [{id(), id()}]
+  def missing_edges(tasks) do
+    ancestors = ancestors(tasks)
+
+    for b <- tasks,
+        a <- tasks,
+        a["id"] != b["id"],
+        not MapSet.disjoint?(reads(b), areas(a)),
+        a["id"] not in Map.fetch!(ancestors, b["id"]) do
+      {b["id"], a["id"]}
+    end
+  end
+
+  @doc """
+  `{a, b, path}`: two tasks with the same area and no path between them (either way), in the
+  order they appear in the plan.
+  """
+  @spec shared_without_path([task()]) :: [{id(), id(), String.t()}]
+  def shared_without_path(tasks) do
+    ancestors = ancestors(tasks)
+
+    for {a, index} <- Enum.with_index(tasks),
+        b <- Enum.drop(tasks, index + 1),
+        shared = a |> areas() |> MapSet.intersection(areas(b)) |> Enum.min(fn -> nil end),
+        shared != nil,
+        b["id"] not in Map.fetch!(ancestors, a["id"]),
+        a["id"] not in Map.fetch!(ancestors, b["id"]) do
+      {a["id"], b["id"], shared}
+    end
+  end
+
+  # id => MapSet of every task it depends on, transitively. A cycle cannot loop it.
+  defp ancestors(tasks) do
+    deps = Map.new(tasks, &{&1["id"], dependencies(&1)})
+    Map.new(Map.keys(deps), &{&1, reach(&1, deps, MapSet.new())})
+  end
+
+  defp reach(id, deps, seen) do
+    deps
+    |> Map.get(id, [])
+    |> Enum.reduce(seen, fn dep, seen ->
+      if dep in seen, do: seen, else: reach(dep, deps, MapSet.put(seen, dep))
+    end)
+  end
+
+  defp dependencies(task), do: task |> Map.get("dependencies") |> List.wrap() |> Enum.uniq()
+  defp areas(task), do: task |> Map.get("areas") |> paths()
+  defp reads(task), do: task |> Map.get("reads") |> paths()
+
+  defp paths(list) do
+    list |> List.wrap() |> Enum.filter(&is_binary/1) |> MapSet.new(&String.trim/1)
+  end
+end

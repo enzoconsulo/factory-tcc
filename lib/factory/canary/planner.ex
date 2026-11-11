@@ -52,7 +52,11 @@ defmodule Factory.Canary.Planner do
     File.mkdir_p!(root)
 
     plan_opts =
-      [entries: entries, directory: Keyword.get(opts, :catalog, "priv/specialists")] ++
+      [
+        entries: entries,
+        directory: Keyword.get(opts, :catalog, "priv/specialists"),
+        width_review: false
+      ] ++
         Keyword.take(opts, [:needle, :model, :max_turns])
 
     try do
