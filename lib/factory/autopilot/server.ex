@@ -13,6 +13,8 @@ defmodule Factory.Autopilot.Server do
   `:limit`), not just the first. There is no second scheduling algorithm here. It is public and
   callable outside any process; the server calls the same function when the decision is to
   continue. Later steps (`in_testing`/`in_review`) are enqueued by the transitions themselves.
+  The worktree sweep it starts first (`Factory.Queue.Workspace.sweep/2`, git) runs in
+  `Factory.TaskSupervisor` and is not waited for, so the server never blocks on git (FAB-505.1).
 
   ## End of round: the `[:factory, :dispatch, :stop]` event
 
@@ -275,14 +277,21 @@ defmodule Factory.Autopilot.Server do
     end
   end
 
-  # Before a batch is built, the worktrees of tasks that stopped are gone (a no-op in `:shared`).
-  # `opts[:sweep]` carries the `Workspace.sweep/2` options. Never stops the round.
+  # Before a batch is built, the sweep of the worktrees of tasks that stopped is STARTED (a no-op in
+  # `:shared`), in `Factory.TaskSupervisor`, and the round does not wait for it (FAB-505.1): the
+  # sweep is git under the project gate and passed 5 s on a loaded disk; run here it held the
+  # autopilot's process, and every `state/1` (the UI, `History`) timed out. The order with the
+  # launch is not needed: the sweep never touches the worktree of a live task, it and the job
+  # take turns at the project gate, and a dispatch that finds the disk still low waits (a wall,
+  # no attempt). `opts[:sweep]` carries the `Workspace.sweep/2` options. Never stops the round.
   defp sweep_worktrees(project_id, opts) do
-    _ =
-      case Repo.get(Project, project_id) do
-        nil -> :ok
-        project -> Workspace.sweep(project, Keyword.get(opts, :sweep, []))
-      end
+    sweep_opts = Keyword.get(opts, :sweep, [])
+
+    with :worktree <- Workspace.isolation(sweep_opts),
+         %Project{} = project <- Repo.get(Project, project_id) do
+      sweep = fn -> Workspace.sweep(project, sweep_opts) end
+      _ = Elixir.Task.Supervisor.start_child(Factory.TaskSupervisor, sweep)
+    end
 
     :ok
   end

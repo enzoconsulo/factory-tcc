@@ -2092,4 +2092,70 @@ defmodule Factory.Autopilot.ServerTest do
       assert :sys.get_state(again).wall_slots == 1
     end
   end
+
+  describe "the worktree sweep runs outside the server's process (FAB-505.1)" do
+    # A project gate whose `enter` sleeps 6 s (or until the test sends `:release`): the sweep's git
+    # under the gate made slow, past `GenServer.call/2`'s default 5 s. It reports both ends of the
+    # sweep to the test.
+    defp slow_gate(test_pid), do: spawn_link(fn -> slow_gate_loop(test_pid) end)
+
+    defp slow_gate_loop(test_pid) do
+      receive do
+        {:"$gen_call", from, {:enter, _project, _mode, _pid, _ttl, _wait}} ->
+          send(test_pid, :sweeping)
+
+          receive do
+            :release -> :ok
+          after
+            6_000 -> :ok
+          end
+
+          GenServer.reply(from, :ok)
+          slow_gate_loop(test_pid)
+
+        {:"$gen_call", from, {:leave, _project, _pid}} ->
+          GenServer.reply(from, :ok)
+          send(test_pid, :swept)
+          slow_gate_loop(test_pid)
+      end
+    end
+
+    @tag :capture_log
+    test "state/1 answers within 100 ms while a 6 s sweep is in progress", %{
+      project: project,
+      directory: directory
+    } do
+      # A real directory (not a repository): the sweep's git fails and only warns.
+      root = Path.join(directory, "repo")
+      File.mkdir_p!(root)
+      project = project |> Project.changeset(%{path: root}) |> Repo.update!()
+      task = ready!(project, 98)
+      gate = slow_gate(self())
+      base = Path.join(directory, "worktrees")
+
+      sweep = [
+        isolation: :worktree,
+        worktree_base: base,
+        gate_opts: [server: gate],
+        gate_wait_ms: 10_000
+      ]
+
+      build_fun = fn id, opts -> Server.build_round(id, Keyword.put(opts, :sweep, sweep)) end
+      pid = autopilot!(project, directory, build_fun: build_fun)
+
+      assert {:ok, %{enabled?: true}} = Server.enable(pid, 50.0, 10)
+      assert_receive :sweeping, 2_000
+
+      {micros, public} = :timer.tc(fn -> Server.state(pid) end)
+      assert public.enabled?
+      assert micros < 100_000
+
+      # The round did not wait for the sweep: the batch is already dispatched.
+      assert Repo.get!(Task, task.id).status == :in_progress
+      assert MapSet.member?(:sys.get_state(pid).in_flight, task.id)
+
+      send(gate, :release)
+      assert_receive :swept, 10_000
+    end
+  end
 end
