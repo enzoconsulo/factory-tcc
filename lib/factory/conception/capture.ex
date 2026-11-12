@@ -1,7 +1,9 @@
 defmodule Factory.Conception.Capture do
   @moduledoc """
   Renders a local HTML file to a PNG with a headless Chromium-family browser (Edge or Chrome),
-  for the style tiles of the conception summary (FAB-407.4, step F).
+  for the style tiles of the conception summary (FAB-407.4, step F). `png/3` also renders a URL
+  at a given viewport: the milestone review captures the running app at every width of the
+  roadmap's `quality` (FAB-705.3).
 
   The project had no capture tool of its own (the only browser use is the Playwright canary,
   which is a fixture, not a service), so this is the smallest one that works with what a
@@ -14,7 +16,7 @@ defmodule Factory.Conception.Capture do
   a missing preview never fails the conception.
   """
 
-  @viewport "1280,800"
+  @viewport {1280, 800}
   @timeout_ms 60_000
 
   @candidates [
@@ -45,30 +47,56 @@ defmodule Factory.Conception.Capture do
 
   @doc "Renders `html_path` to `png_path` (1280x800). The PNG must exist and be non-empty."
   @spec png(Path.t(), Path.t()) :: {:ok, Path.t()} | {:error, term()}
-  def png(html_path, png_path) do
+  def png(html_path, png_path), do: png(html_path, png_path, [])
+
+  @doc """
+  Renders `target` to `png_path`. `target` is a local file (as in `png/2`) or an `http(s)://`
+  URL, which goes as it is (the milestone review captures the running app, FAB-705.3). Option
+  `viewport: {width, height}` (default `{1280, 800}`).
+  """
+  @spec png(Path.t() | String.t(), Path.t(), keyword()) :: {:ok, Path.t()} | {:error, term()}
+  def png(target, png_path, opts) do
     case browser() do
       nil -> {:error, :browser_unavailable}
-      exe -> render(exe, html_path, png_path)
+      exe -> render(exe, target, png_path, opts)
     end
   end
 
-  defp render(exe, html_path, png_path) do
-    profile =
-      Path.join(System.tmp_dir!(), "factory-capture-#{System.unique_integer([:positive])}")
+  @doc """
+  The browser's arguments to render `target` to `png_path` (pure, for tests). Options:
+  `viewport: {width, height}` (default `{1280, 800}`) and `profile`, the throwaway user-data
+  directory.
+  """
+  @spec args(Path.t() | String.t(), Path.t(), keyword()) :: [String.t()]
+  def args(target, png_path, opts) do
+    {width, height} = Keyword.get(opts, :viewport, @viewport)
 
-    _ = File.rm(png_path)
-
-    args = [
+    [
       "--headless",
       "--disable-gpu",
       "--hide-scrollbars",
       "--no-first-run",
-      "--window-size=#{@viewport}",
-      "--user-data-dir=#{profile}",
+      "--window-size=#{width},#{height}",
+      "--user-data-dir=#{Keyword.get(opts, :profile, "")}",
       "--screenshot=#{Path.expand(png_path)}",
-      "file:///" <>
-        (html_path |> Path.expand() |> String.replace("\\", "/") |> String.trim_leading("/"))
+      location(target)
     ]
+  end
+
+  defp location("http://" <> _ = url), do: url
+  defp location("https://" <> _ = url), do: url
+
+  defp location(path),
+    do:
+      "file:///" <>
+        (path |> Path.expand() |> String.replace("\\", "/") |> String.trim_leading("/"))
+
+  defp render(exe, target, png_path, opts) do
+    profile =
+      Path.join(System.tmp_dir!(), "factory-capture-#{System.unique_integer([:positive])}")
+
+    _ = File.rm(png_path)
+    args = args(target, png_path, Keyword.put(opts, :profile, profile))
 
     task = Task.async(fn -> System.cmd(exe, args, stderr_to_stdout: true) end)
 

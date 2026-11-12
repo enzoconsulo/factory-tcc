@@ -1381,9 +1381,21 @@ exit 1
     end
 
     # One closing for two facts: each closing boots eight Elixir VMs (~3 s each on Windows).
+    # The milestone reviewer (R-E3c) runs after the gates: a capture seam and an approval.
     test "every gate passing leaves the phase done; the scripts' contract is committed", ctx do
+      approved = "```json
+{\"verdict\": \"approved\", \"findings\": []}
+```"
+
+      needle =
+        script([Fake.response(blocks: [%{type: :text, text: approved}]), plan_answer("P2")])
+
+      capture = fn _url, png, _opts -> {File.write!(png, "PNG"), png} end
+
       assert {:ok, :planned, %{phase: "P2"}} =
-               Phases.close_phase(ctx.project, ctx.phase, needle: script([plan_answer("P2")]))
+               Phases.close_phase(ctx.project, ctx.phase, needle: needle, capture: capture)
+
+      assert [%{role: "reviewer"}, %{role: "planner"}] = Fake.seen(needle)
 
       assert Phases.state(ctx.project)["phases"]["P1"]["status"] == "done"
       assert Enum.sort(ran(ctx.project)) == Enum.sort(@quality_gates)

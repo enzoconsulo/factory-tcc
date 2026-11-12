@@ -154,6 +154,11 @@ config :factory, :phase_planner, %{
   milestone_failure_limit: 2
 }
 
+# Reviewer of an interface phase's milestone (FAB-705.3, `Factory.Milestone.Review`): ONE paid
+# call in Opus judges the screens at every width against the rubric and the chosen tile, after
+# the mechanical pass approved. `enabled: false` approves without calling.
+config :factory, :milestone_review, %{model: "opus-5", enabled: true}
+
 # Configure LiveView
 config :phoenix_live_view,
   # the attribute set on all root tags. Used for Phoenix.LiveView.ColocatedCSS.

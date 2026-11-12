@@ -44,6 +44,16 @@ defmodule Factory.Conception.Phases do
   gate is a failure of the SAME milestone: the failure counts once and each gate gets its own
   corrective task.
 
+  ## The milestone review (FAB-705.3)
+
+  Only after that whole mechanical pass approved an interface phase (and while the app is still
+  up), its screens are captured at every page and width of `quality` (`Capture.png/3`, height
+  900) into `_management/conception/milestones/<phase>/screens/`; with the app down, ONE paid
+  reviewer (`Factory.Milestone.Review`) judges them against the rubric and the chosen tile.
+  Anchored findings fail the milestone like a gate, with at most two correctives (one `visual`,
+  one `architecture`, a `:judged` criterion per finding); no server, no browser, a failed
+  capture, an unreadable answer or a provider error leave it inconclusive.
+
   ## The end
 
   The milestone of the LAST phase of a software roadmap also checks the delivery package
@@ -60,6 +70,7 @@ defmodule Factory.Conception.Phases do
   import Ecto.Query, only: [from: 2]
 
   alias Factory.Conception
+  alias Factory.Conception.Capture
   alias Factory.Conception.Phases.Worker
   alias Factory.Conception.Roadmap
   alias Factory.Criteria
@@ -68,6 +79,7 @@ defmodule Factory.Conception.Phases do
   alias Factory.Events
   alias Factory.JsonAnswer
   alias Factory.Milestone.Gates
+  alias Factory.Milestone.Review
   alias Factory.Milestone.Server
   alias Factory.Planner
   alias Factory.Projects.Milestone
@@ -579,17 +591,23 @@ defmodule Factory.Conception.Phases do
     end
   end
 
+  @screen_widths [375, 768, 1280]
+  @screen_height 900
+
   # The milestone runs with the app the project declares up (`Factory.Milestone.Server`; without
   # a `serve` stage nothing starts): the roadmap command; if it passed, the quality gates of an
   # interface phase (`Factory.Milestone.Gates`) and, at the end of the roadmap, the delivery
   # package. Any failure or missing gate fails the milestone with the LIST of failures; otherwise
   # an inconclusive gate leaves it inconclusive; otherwise it is approved. An app that does not
   # start fails it; a server that cannot be judged (busy port, refused declaration) is
-  # inconclusive. Options `:probe_ms` and `:stop_wait_ms` go to the server, for tests.
+  # inconclusive. Options `:probe_ms` and `:stop_wait_ms` go to the server, for tests. When all
+  # of that approved an interface phase, its screens are captured with the app still up and the
+  # milestone reviewer judges them after the app is down (`screens/5`, `review/4`).
   defp verdict(project, roadmap, entry, opts) do
     run = fn server -> {:verdict, inside_server(project, roadmap, entry, server, opts)} end
 
     case Server.with_server(project.path, run, Keyword.take(opts, [:probe_ms, :stop_wait_ms])) do
+      {:verdict, {:screens, screens}} -> review(project, entry, screens, opts)
       {:verdict, verdict} -> verdict
       {:failed, result} -> {:failures, [{:server, result}]}
       {:inconclusive, _result} = inconclusive -> inconclusive
@@ -617,7 +635,82 @@ defmodule Factory.Conception.Phases do
     cond do
       failures != [] -> {:failures, failures}
       unproven != [] -> {:inconclusive, hd(unproven)}
-      true -> :passed
+      true -> screens(project, roadmap, entry, server, opts)
+    end
+  end
+
+  # The screens the milestone reviewer judges (`Factory.Milestone.Review`), captured ONLY after
+  # the whole mechanical pass approved and while the app is still up: one per page and width of
+  # the roadmap's `quality` (height 900 px), in
+  # `_management/conception/milestones/<phase>/screens/<page>-<width>.png`. A phase with no
+  # interface, a roadmap with no `quality` or a disabled review passes here; no server (no
+  # `serve` stage), no browser or a failed capture leaves the milestone inconclusive. Option
+  # `:capture` (`(target, png, opts) -> {:ok, png} | {:error, reason}`) replaces
+  # `Capture.png/3`, for tests.
+  defp screens(
+         project,
+         %{"quality" => %{} = quality},
+         %{"interface" => true} = entry,
+         server,
+         opts
+       ) do
+    cond do
+      not Review.enabled?() -> :passed
+      server == nil -> {:review_inconclusive, :no_server}
+      true -> capture_screens(project, quality, entry, server.url, opts)
+    end
+  end
+
+  defp screens(_project, _roadmap, _entry, _server, _opts), do: :passed
+
+  defp capture_screens(project, quality, entry, url, opts) do
+    capture = Keyword.get(opts, :capture, &Capture.png/3)
+    dir = Path.join(Review.directory(project, entry["id"]), "screens")
+    File.mkdir_p!(dir)
+
+    shots =
+      for page <- List.wrap(quality["pages"] || "/"),
+          width <- quality["widths"] || @screen_widths,
+          do: %{page: page, width: width, path: Path.join(dir, "#{page_slug(page)}-#{width}.png")}
+
+    Enum.reduce_while(shots, {:screens, []}, fn shot, {:screens, done} ->
+      case capture.(url <> page_path(shot.page), shot.path,
+             viewport: {shot.width, @screen_height}
+           ) do
+        {:ok, _png} -> {:cont, {:screens, done ++ [shot]}}
+        {:error, reason} -> {:halt, {:review_inconclusive, {:capture, reason}}}
+      end
+    end)
+  end
+
+  defp page_path("/" <> _ = page), do: page
+  defp page_path(page), do: "/" <> page
+
+  defp page_slug(page) do
+    case page |> String.replace(~r/[^A-Za-z0-9]+/, "-") |> String.trim("-") do
+      "" -> "index"
+      slug -> slug
+    end
+  end
+
+  # The paid review, with the app already down. Anchored findings fail the milestone through the
+  # same path as a gate: at most two correctives, one per kind (visual first).
+  defp review(project, entry, screens, opts) do
+    case Review.run(project, entry, screens, Keyword.take(opts, [:needle])) do
+      :approved ->
+        :passed
+
+      {:rejected, findings} ->
+        failures =
+          for kind <- ~w(visual architecture),
+              of_kind = Enum.filter(findings, &(&1.kind == kind)),
+              of_kind != [],
+              do: {:review, kind, of_kind, screens}
+
+        {:failures, failures}
+
+      {:inconclusive, reason} ->
+        {:review_inconclusive, reason}
     end
   end
 
@@ -793,6 +886,20 @@ defmodule Factory.Conception.Phases do
     }
   end
 
+  # One corrective per kind of anchored finding, one `:judged` criterion per finding; the rubric
+  # the verifier closes them against is the findings' anchors, with the screens in the context.
+  defp fix(entry, {:review, kind, findings, screens}, _record) do
+    %{
+      title: "#{entry["id"]} fix: #{kind} review",
+      milestone_title: "fix: #{kind} review",
+      goal: "Fix what the #{kind} review of phase #{entry["id"]}'s milestone found.",
+      context: review_context(entry, kind, findings, screens),
+      criteria:
+        Enum.map(findings, &%{text: "#{&1.what} Fix: #{&1.fix}", command: nil, level: :judged}),
+      extra_areas: []
+    }
+  end
+
   defp fix(entry, _failure, record) do
     criterion = entry["milestone"]["criterion"]
 
@@ -874,6 +981,33 @@ defmodule Factory.Conception.Phases do
     Last output:
     #{record["output_tail"]}
     """
+  end
+
+  defp review_context(entry, kind, findings, screens) do
+    """
+    The #{kind} review of the milestone of phase #{entry["id"]} rejected it. Its report is
+    `_management/conception/milestones/#{entry["id"]}/review.md`; the doctrine it judged with is
+    the milestone review rubric (hierarchy, spacing, palette, typography and components of the
+    chosen tile, empty/loading/error states, coherence between widths; layers and decisions
+    respected, nothing reimplemented of what the MAPA says exists).
+
+    Findings:
+    #{Enum.map_join(findings, "
+", &review_finding/1)}
+
+    Screens:
+    #{Enum.map_join(screens, "
+", &"- `#{&1.page}` at #{&1.width} px: #{&1.path}")}
+
+    ## Rubric
+    #{Enum.map_join(findings, "
+", &"- #{&1.anchor}: #{&1.what}")}
+    """
+  end
+
+  defp review_finding(f) do
+    where = if f.width, do: "`#{f.page}` at #{f.width} px", else: "`#{f.page}`"
+    "- #{where}: #{f.what} Fix: #{f.fix} (anchor: #{f.anchor})"
   end
 
   defp gate_context(entry, criterion, record) do
@@ -969,6 +1103,27 @@ defmodule Factory.Conception.Phases do
 
   defp failure_record(entry, {:server, result}),
     do: entry |> failure_record({:failed, result}) |> Map.put("gate", "serve")
+
+  defp failure_record(_entry, {:review, kind, findings, _screens}) do
+    %{
+      "gate" => "review:" <> kind,
+      "command" => nil,
+      "exit_status" => nil,
+      "output_tail" => Enum.map_join(findings, "
+", &"#{&1.what} (anchor: #{&1.anchor})"),
+      "at" => DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+    }
+  end
+
+  defp failure_record(_entry, {:review_inconclusive, reason}) do
+    %{
+      "gate" => "review",
+      "command" => nil,
+      "exit_status" => nil,
+      "output_tail" => "the milestone review could not decide: #{inspect(reason)}",
+      "at" => DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+    }
+  end
 
   defp failure_record(_entry, {:missing_gate, criterion}) do
     %{
