@@ -274,7 +274,10 @@ defmodule Factory.Gates.Reviewer do
 
   @conformance_line ~r/^\s*(?:[-*\x{2022}]\s+|\d+[.)]\s+)?\**\[conformance\]\**:?\s*(?<rest>.*?)\s*$/iu
   # The first verdict word of the line, with its prefix: `non` (glued, spaced, `-`, `_`) or `un`.
-  @verdict_word ~r/\b(?<prefix>non[\s_-]*|un)?conform\w*/iu
+  # Both are named: `Regex.run/3` captures only binaries or atoms (an integer `0` for the whole
+  # match works at runtime but breaks the spec, and Dialyzer then reads the caller as never
+  # returning), and `capture: :all` would drop the unset `prefix` instead of giving `{-1, 0}`.
+  @verdict_word ~r/\b(?<word>(?<prefix>non[\s_-]*|un)?conform\w*)/iu
   # A negation BEFORE the verdict word turns it into nonconforming.
   @negation ~r/\b(?:not|never|no\s+longer|fail(?:s|ed)?\s+to|partial(?:ly)?)\b|n['\x{2019}]t\b/iu
   @reason_separator ~r/[\x{2014}\x{2013}:,]|(?:^|\s)-(?:\s|$)/u
@@ -287,7 +290,7 @@ defmodule Factory.Gates.Reviewer do
   end
 
   defp classify_conformance(rest, raw) do
-    case Regex.run(@verdict_word, rest, return: :index, capture: [0, :prefix]) do
+    case Regex.run(@verdict_word, rest, return: :index, capture: [:word, :prefix]) do
       nil ->
         {:unreadable, raw}
 
