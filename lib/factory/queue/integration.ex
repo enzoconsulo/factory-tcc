@@ -22,6 +22,7 @@ defmodule Factory.Queue.Integration do
 
   alias Factory.Criteria.Suite
   alias Factory.Publishing.Worktree
+  alias Factory.Queue.Setup
   alias Factory.Queue.Workspace
   alias Factory.Repo
   alias Factory.Tasks.Task
@@ -85,9 +86,9 @@ defmodule Factory.Queue.Integration do
   end
 
   @doc """
-  Puts the bench on the main: creates it if needed (the project's `setup` stage runs once, on
-  creation), abandons any rebase a dead process left, then `checkout -f --detach` the main's head
-  and `clean -fd` (ignored files stay). Returns `{:ok, bench, head}`, `head` being the main's
+  Puts the bench on the main: creates it if needed (its dependencies are set up on creation,
+  `Factory.Queue.Setup`; `refresh_setup/3` keeps them in step with each lot), abandons any
+  rebase a dead process left, then `checkout -f --detach` the main's head and `clean -fd` (ignored files stay). Returns `{:ok, bench, head}`, `head` being the main's
   commit the lot is built on.
 
   `guard` wraps the creation of the worktree (a function that receives the work as a function):
@@ -101,7 +102,9 @@ defmodule Factory.Queue.Integration do
     with {:ok, head} <- git(root, ["rev-parse", "HEAD"]),
          {:ok, bench, outcome} <-
            guard.(fn -> Worktree.ensure_detached(root, project_id, @bench, head, wt_opts) end) do
-      if outcome == :created, do: Workspace.run_setup(root, bench, @bench)
+      if outcome == :created,
+        do: Setup.refresh(root, bench, @bench, Workspace.setup_opts(wt_opts, []))
+
       _ = git(bench, ["rebase", "--abort"])
       _ = Worktree.clear_stale_lock(bench, wt_opts)
 
@@ -235,6 +238,23 @@ defmodule Factory.Queue.Integration do
          {:ok, count} <- git(bench, ["rev-list", "--count", onto <> ".." <> commit]) do
       {:ok, %{code: code, commit: commit, count: String.to_integer(count)}}
     end
+  end
+
+  @doc """
+  Brings the bench's dependencies in step with the lockfiles of the TOP of the chain (`built`:
+  `bench`, `head`, `top`), after the chain and before the lot's battery (FAB-503.5): a lockfile
+  some task of the lot brought installs again; the same lockfile does nothing. The main's
+  dependencies are shared only when no commit of the lot touches a manifest or a lockfile.
+  """
+  @spec refresh_setup(Path.t(), map(), keyword()) :: Setup.outcome()
+  def refresh_setup(root, %{bench: bench, head: head, top: top}, wt_opts) do
+    touched =
+      case moved_paths(bench, head, top) do
+        {:ok, paths} -> paths
+        {:error, _} -> :unknown
+      end
+
+    Setup.refresh(root, bench, @bench, Workspace.setup_opts(wt_opts, touched))
   end
 
   @doc """

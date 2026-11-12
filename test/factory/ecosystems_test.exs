@@ -1,0 +1,77 @@
+defmodule Factory.EcosystemsTest do
+  @moduledoc """
+  `Factory.Ecosystems`: the lockfiles of each ecosystem and the installer that a worktree gets
+  when `_management/ci.json` declares no `setup` stage (FAB-503.5).
+  """
+
+  use ExUnit.Case, async: true
+
+  alias Factory.Ecosystems
+
+  setup do
+    dir = Path.join(System.tmp_dir!(), "eco-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf(dir) end)
+    %{dir: dir}
+  end
+
+  defp touch(dir, names), do: Enum.each(names, &File.write!(Path.join(dir, &1), "x"))
+  defp commands(dir), do: dir |> Ecosystems.setup() |> Enum.map(& &1.command)
+
+  test "every entry declares its lockfiles and its setup" do
+    for ecosystem <- Ecosystems.catalog() do
+      assert is_list(ecosystem.lockfiles)
+      assert is_list(ecosystem.setup)
+
+      assert Enum.all?(ecosystem.setup, fn {lockfile, _command} ->
+               lockfile in ecosystem.lockfiles
+             end)
+    end
+  end
+
+  test "the default installer follows the lockfile at the root", %{dir: dir} do
+    cases = [
+      {"package-lock.json", "npm ci --prefer-offline --no-audit --no-fund"},
+      {"pnpm-lock.yaml", "pnpm install --frozen-lockfile"},
+      {"uv.lock", "uv sync"},
+      {"mix.lock", "mix deps.get"}
+    ]
+
+    for {lockfile, command} <- cases do
+      sub = Path.join(dir, lockfile)
+      File.mkdir_p!(sub)
+      touch(sub, [lockfile])
+      assert commands(sub) == [command], lockfile
+    end
+  end
+
+  test "no lockfile, no installer; a lockfile without an installer neither", %{dir: dir} do
+    assert Ecosystems.setup(dir) == []
+    touch(dir, ["Cargo.lock"])
+    assert Ecosystems.setup(dir) == []
+  end
+
+  test "one installer per ecosystem: an Elixir project with npm assets gets both", %{dir: dir} do
+    touch(dir, ["mix.lock", "package-lock.json", "pnpm-lock.yaml"])
+
+    assert commands(dir) == [
+             "mix deps.get",
+             "npm ci --prefer-offline --no-audit --no-fund"
+           ]
+  end
+
+  test "what may be shared instead of installed" do
+    assert Ecosystems.by_id(:node).share == {:link, ["node_modules"]}
+    assert Ecosystems.by_id(:elixir).share == {:copy, ["deps", "_build"]}
+    assert Ecosystems.by_id(:python).share == :none
+  end
+
+  test "lockfiles/0 and manifests/0 cover every entry" do
+    assert "package-lock.json" in Ecosystems.lockfiles()
+    assert "uv.lock" in Ecosystems.lockfiles()
+    assert "mix.lock" in Ecosystems.lockfiles()
+    assert "package.json" in Ecosystems.manifests()
+    assert "mix.exs" in Ecosystems.manifests()
+    refute ".csproj" in Ecosystems.manifests()
+  end
+end

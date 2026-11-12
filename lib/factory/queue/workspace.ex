@@ -30,10 +30,14 @@ defmodule Factory.Queue.Workspace do
 
   The result is `{:wait, reason, seconds}` for what is not the work's fault (low disk, busy gate,
   git unavailable): the worker turns it into a wall, with no transition and no attempt.
-  A project may declare a stage named `setup` in `_management/ci.json` (e.g. `uv sync`): it runs
-  once, when the worktree is CREATED (not when it is reused), AFTER the gate is released (the
-  result carries `created?: true`), with a 10 minute limit; a failure
-  only warns. It is not part of the verification battery.
+  The dependencies (`Factory.Queue.Setup`, FAB-503.5): AFTER the gate is released, when the
+  worktree is CREATED (the result carries `created?: true`) and before every builder and verifier
+  dispatch, the tree's lockfiles are compared with the ones it was last set up for; a different
+  fingerprint installs again (the `setup` stage of `_management/ci.json`, else the default of the
+  ecosystem), or links/copies the main's dependencies when the task's areas touch no manifest.
+  The reviewer only reads: it never installs on a reused tree. A failure only warns. The `setup`
+  stage is not part of the verification battery. Options: `:setup_runner` (a double of the
+  installer) and `:share_deps` (overrides `config :factory, :worktree_share_deps`).
 
   `sweep/2` is the other end of the life of a worktree: it removes the ones whose task stopped.
   """
@@ -46,6 +50,7 @@ defmodule Factory.Queue.Workspace do
   alias Factory.Publishing.Worktree
   alias Factory.Queue.Integration
   alias Factory.Queue.ProjectGate
+  alias Factory.Queue.Setup
   alias Factory.Recovery
   alias Factory.Repo
   alias Factory.Tasks.Task
@@ -62,7 +67,6 @@ defmodule Factory.Queue.Workspace do
   @default_gate_wait_ms 60_000
   @legacy_gate_attempts 20
   @legacy_gate_sleep_ms 500
-  @setup_timeout_ms 600_000
   @stopped [:done, :cancelled, :blocked]
 
   @doc "The isolation mode of this dispatch: `opts[:isolation]`, else the config."
@@ -82,7 +86,9 @@ defmodule Factory.Queue.Workspace do
       free_mb: Keyword.get(opts, :free_mb),
       min_free_mb: Keyword.get(opts, :min_free_mb),
       discard: Keyword.get(opts, :discard),
-      discard_fun: Keyword.get(opts, :discard_fun)
+      discard_fun: Keyword.get(opts, :discard_fun),
+      setup_runner: Keyword.get(opts, :setup_runner),
+      share_deps: Keyword.get(opts, :share_deps)
     ]
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
   end
@@ -98,17 +104,37 @@ defmodule Factory.Queue.Workspace do
   end
 
   # The gate is held for the git work only; the `setup` (minutes, in the worst case) runs after it
-  # is released, once per created worktree.
+  # is released: on a created worktree, and before a builder (after its rebase) or a verifier.
   defp in_worktree(task, role, opts) do
     case exclusively(task.project.id, opts, fn -> prepare(task, role, opts) end) do
-      {:ok, %{created?: true, root: tree}} = ready ->
-        run_setup(task.project.path, tree, task.code)
+      {:ok, %{created?: created?, root: tree}} = ready ->
+        if created? or role in [:builder, :verifier],
+          do: Setup.refresh(task.project.path, tree, task.code, setup_opts(opts, touched(task)))
+
         ready
 
       other ->
         other
     end
   end
+
+  @doc """
+  The `Factory.Queue.Setup.refresh/4` options for a dispatch with `opts` whose work touches
+  `touched` (paths, or `:unknown`).
+  """
+  @spec setup_opts(keyword(), [Path.t()] | :unknown) :: keyword()
+  def setup_opts(opts, touched) do
+    [
+      touched: touched,
+      runner: Keyword.get(opts, :setup_runner),
+      share: Keyword.get(opts, :share_deps)
+    ]
+    |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+  end
+
+  # The task's areas; not loaded counts as touching the manifest (installs, never shares).
+  defp touched(%{areas: areas}) when is_list(areas), do: Enum.map(areas, & &1.path)
+  defp touched(_task), do: :unknown
 
   defp prepare(task, role, opts) do
     root = task.project.path
@@ -124,27 +150,6 @@ defmodule Factory.Queue.Workspace do
       {:ok, %{root: tree, mode: :worktree, created?: outcome == :created}}
     else
       {:error, reason} -> wait_for(reason, task)
-    end
-  end
-
-  # The project's `setup` stage (dependency installer), once per created worktree. It never fails
-  # the dispatch: the builder can run the installer itself. Also run by the integration bench.
-  @doc false
-  def run_setup(root, tree, code) do
-    with {:ok, text} <- File.read(Path.join(root, "_management/ci.json")),
-         {:ok, %{"stages" => stages}} when is_list(stages) <- Jason.decode(text),
-         %{"command" => command} when is_binary(command) <-
-           Enum.find(stages, &match?(%{"name" => "setup"}, &1)),
-         [program | args] <- String.split(command, " ", trim: true) do
-      case Command.run(tree, program, args, timeout: @setup_timeout_ms) do
-        {:ok, %{code: 0}} ->
-          :ok
-
-        other ->
-          Logger.warning("workspace: setup of #{code} failed (#{command}): #{inspect(other)}")
-      end
-    else
-      _not_declared -> :ok
     end
   end
 

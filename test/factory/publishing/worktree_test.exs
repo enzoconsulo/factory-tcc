@@ -56,6 +56,36 @@ defmodule Factory.Publishing.WorktreeTest do
     git!(root, ["rev-parse", "HEAD"])
   end
 
+  describe "git hygiene (FAB-503.5)" do
+    test "creating a worktree turns the repository's automatic gc off", %{root: root, opts: opts} do
+      assert {:ok, _} = Worktree.ensure(root, 7, "T-001", opts)
+      assert git!(root, ["config", "--get", "gc.auto"]) == "0"
+    end
+
+    test "a transient lock is retried: the second attempt passes", %{root: root, opts: opts} do
+      lock = Path.join(root, ".git/config.lock")
+      File.write!(lock, "")
+
+      releaser =
+        Task.async(fn ->
+          # Longer than the git calls before the first `git config` (so the first try meets the
+          # lock), shorter than the retries (200 + 400 + 800 ms).
+          Process.sleep(1_000)
+          File.rm!(lock)
+        end)
+
+      assert {:ok, path} = Worktree.ensure(root, 7, "T-001", opts)
+      Task.await(releaser)
+      assert File.dir?(path)
+    end
+
+    test "a lock that does not go away is still an error", %{root: root, opts: opts} do
+      File.write!(Path.join(root, ".git/config.lock"), "")
+      assert {:error, {:git_failed, %{stdout: out}}} = Worktree.ensure(root, 7, "T-001", opts)
+      assert out =~ "lock"
+    end
+  end
+
   test "ensure/4 creates the worktree on task/T-001 and is idempotent", %{root: root, opts: opts} do
     assert {:ok, path} = Worktree.ensure(root, 7, "T-001", opts)
     assert path == Worktree.path(7, "T-001", opts)

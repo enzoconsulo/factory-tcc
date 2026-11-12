@@ -316,4 +316,207 @@ defmodule Factory.Queue.WorkspaceTest do
       assert {:ok, "git status", _origin} = Suite.command(root, detect: false)
     end
   end
+
+  # FAB-503.5: the worktree is born with its dependencies and reinstalls only when the lockfile
+  # changes. The installer is a double (`:setup_runner`) that records what it was asked to run.
+  describe "the dependencies of the worktree" do
+    @npm_ci ["ci", "--prefer-offline", "--no-audit", "--no-fund"]
+
+    defp node_project!(root) do
+      write(root, ".gitignore", "node_modules/\ndeps/\n_build/\n")
+      write(root, "package.json", ~s({"name": "x"}\n))
+      write(root, "package-lock.json", ~s({"lockfileVersion": 3}\n))
+      git!(root, ["add", "-A"])
+      git!(root, ["commit", "-m", "node project"])
+    end
+
+    defp recorder(result \\ {:ok, %{code: 0, stdout: ""}}) do
+      {:ok, log} = Agent.start_link(fn -> [] end)
+
+      runner = fn tree, program, args ->
+        Agent.update(log, &(&1 ++ [{tree, program, args}]))
+        result
+      end
+
+      {runner, fn -> Agent.get(log, & &1) end}
+    end
+
+    defp with_areas(task, paths), do: Map.put(task, :areas, Enum.map(paths, &%{path: &1}))
+
+    defp link?(path), do: match?({:ok, %File.Stat{type: :symlink}}, File.lstat(path))
+
+    defp main_node_modules!(root) do
+      write(root, "node_modules/pkg-a/index.js", "module.exports = 1\n")
+      write(root, "node_modules/@scope/pkg-b/index.js", "module.exports = 2\n")
+      write(root, "node_modules/.package-lock.json", "{}\n")
+      write(root, "node_modules/.cache/main-only.txt", "main\n")
+      write(root, "node_modules/.vite/main-only.txt", "main\n")
+    end
+
+    test "a package-lock.json and no declared setup: the default npm ci runs", ctx do
+      %{task: task, root: root, opts: opts} = ctx
+      node_project!(root)
+      {runner, runs} = recorder()
+
+      assert {:ok, %{root: tree}} =
+               Workspace.for_task(task, :builder, [setup_runner: runner] ++ opts)
+
+      assert runs.() == [{tree, "npm", @npm_ci}]
+    end
+
+    test "the same lockfile: the next builder and verifier do not install again", ctx do
+      %{task: task, root: root, opts: opts} = ctx
+      node_project!(root)
+      {runner, runs} = recorder()
+      opts = [setup_runner: runner] ++ opts
+
+      for role <- [:builder, :verifier, :builder],
+          do: {:ok, _} = Workspace.for_task(task, role, opts)
+
+      assert length(runs.()) == 1
+    end
+
+    test "a rebase that brings a new lockfile installs again; the reviewer never does", ctx do
+      %{task: task, root: root, opts: opts} = ctx
+      node_project!(root)
+      {runner, runs} = recorder()
+      opts = [setup_runner: runner] ++ opts
+
+      assert {:ok, %{root: tree}} = Workspace.for_task(task, :builder, opts)
+
+      write(root, "package-lock.json", ~s({"lockfileVersion": 3, "packages": {"a": {}}}\n))
+      git!(root, ["commit", "-am", "new dependency"])
+
+      assert {:ok, _} = Workspace.for_task(task, :reviewer, opts)
+      assert length(runs.()) == 1
+
+      assert {:ok, _} = Workspace.for_task(task, :builder, opts)
+      assert read(tree, "package-lock.json") =~ "packages"
+      assert length(runs.()) == 2
+    end
+
+    test "an install that failed is tried again on the next dispatch", ctx do
+      %{task: task, root: root, opts: opts} = ctx
+      node_project!(root)
+      {runner, runs} = recorder({:ok, %{code: 1, stdout: "network"}})
+      opts = [setup_runner: runner] ++ opts
+
+      assert {:ok, _} = Workspace.for_task(task, :builder, opts)
+      assert {:ok, _} = Workspace.for_task(task, :verifier, opts)
+      assert length(runs.()) == 2
+    end
+
+    test "a setup declared in ci.json wins over the default", ctx do
+      %{task: task, root: root, opts: opts} = ctx
+      node_project!(root)
+      declare_setup(root, "npm install --legacy-peer-deps")
+      main_node_modules!(root)
+      {runner, runs} = recorder()
+
+      task = with_areas(task, ["src/a.js"])
+
+      assert {:ok, %{root: tree}} =
+               Workspace.for_task(task, :builder, [setup_runner: runner] ++ opts)
+
+      assert runs.() == [{tree, "npm", ["install", "--legacy-peer-deps"]}]
+    end
+
+    test "a task without manifest in its areas links the main's node_modules; removal keeps them",
+         ctx do
+      %{task: task, root: root, opts: opts, wt: wt} = ctx
+      node_project!(root)
+      main_node_modules!(root)
+      {runner, runs} = recorder()
+      task = with_areas(task, ["src/a.js", "test/a.test.js"])
+
+      assert {:ok, %{root: tree}} =
+               Workspace.for_task(task, :builder, [setup_runner: runner] ++ opts)
+
+      assert runs.() == []
+      modules = Path.join(tree, "node_modules")
+      assert link?(Path.join(modules, "pkg-a"))
+      assert link?(Path.join(modules, "@scope"))
+      assert read(modules, "pkg-a/index.js") == "module.exports = 1"
+      assert read(modules, "@scope/pkg-b/index.js") == "module.exports = 2"
+      assert File.regular?(Path.join(modules, ".package-lock.json"))
+      refute File.exists?(Path.join(modules, ".cache/main-only.txt"))
+      refute File.exists?(Path.join(modules, ".vite/main-only.txt"))
+
+      # What the battery writes in `.cache` stays in the worktree.
+      write(modules, ".cache/tree-only.txt", "tree\n")
+      refute File.exists?(Path.join(root, "node_modules/.cache/tree-only.txt"))
+
+      # The same lockfile again: nothing to do.
+      assert {:ok, _} = Workspace.for_task(task, :verifier, [setup_runner: runner] ++ opts)
+      assert runs.() == []
+
+      assert {:ok, aside} = Worktree.detach(root, task.project.id, "T-001", base: wt)
+      assert :ok = Worktree.discard(aside)
+      refute File.exists?(tree)
+      assert read(root, "node_modules/pkg-a/index.js") == "module.exports = 1"
+      assert read(root, "node_modules/@scope/pkg-b/index.js") == "module.exports = 2"
+    end
+
+    test "the task that owns the manifest installs its own", ctx do
+      %{task: task, root: root, opts: opts} = ctx
+      node_project!(root)
+      main_node_modules!(root)
+
+      for areas <- [["package.json"], ["src/", "package-lock.json"], ["."]] do
+        {runner, runs} = recorder()
+        task = with_areas(%{task | code: "T-#{System.unique_integer([:positive])}"}, areas)
+
+        assert {:ok, %{root: tree}} =
+                 Workspace.for_task(task, :builder, [setup_runner: runner] ++ opts)
+
+        assert runs.() == [{tree, "npm", @npm_ci}], inspect(areas)
+        refute File.exists?(Path.join(tree, "node_modules"))
+      end
+    end
+
+    test "a different lockfile in the main, or sharing turned off: install", ctx do
+      %{task: task, root: root, opts: opts} = ctx
+      node_project!(root)
+      main_node_modules!(root)
+      task = with_areas(task, ["src/a.js"])
+
+      {runner, runs} = recorder()
+      opts_off = [setup_runner: runner, share_deps: false] ++ opts
+      assert {:ok, %{root: tree}} = Workspace.for_task(task, :builder, opts_off)
+      assert runs.() == [{tree, "npm", @npm_ci}]
+
+      write(root, "package-lock.json", ~s({"lockfileVersion": 3, "loose": true}\n))
+      other = %{task | code: "T-002"}
+      {runner, runs} = recorder()
+
+      assert {:ok, %{root: tree}} =
+               Workspace.for_task(other, :builder, [setup_runner: runner] ++ opts)
+
+      assert runs.() == [{tree, "npm", @npm_ci}]
+    end
+
+    test "Elixir: deps and _build of the main are copied, never shared", ctx do
+      %{task: task, root: root, opts: opts} = ctx
+      write(root, ".gitignore", "deps/\n_build/\n")
+      write(root, "mix.exs", "defmodule X.MixProject do\nend\n")
+      write(root, "mix.lock", "%{}\n")
+      git!(root, ["add", "-A"])
+      git!(root, ["commit", "-m", "elixir project"])
+      write(root, "deps/jason/mix.exs", "jason\n")
+      write(root, "_build/test/lib/jason/ebin/x.beam", "beam\n")
+      {runner, runs} = recorder()
+      task = with_areas(task, ["lib/a.ex"])
+
+      assert {:ok, %{root: tree}} =
+               Workspace.for_task(task, :builder, [setup_runner: runner] ++ opts)
+
+      assert runs.() == []
+      refute link?(Path.join(tree, "deps"))
+      assert read(tree, "deps/jason/mix.exs") == "jason"
+      assert read(tree, "_build/test/lib/jason/ebin/x.beam") == "beam"
+
+      write(tree, "deps/jason/mix.exs", "changed\n")
+      assert read(root, "deps/jason/mix.exs") == "jason"
+    end
+  end
 end

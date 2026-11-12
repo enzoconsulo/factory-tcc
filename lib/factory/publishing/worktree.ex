@@ -8,7 +8,10 @@ defmodule Factory.Publishing.Worktree do
   there are the ones of by-products and of untracked files that block a fast-forward).
   Worktrees live OUTSIDE the project, under a short base path (`base/0`), so Windows paths stay
   under MAX_PATH and the project's `git status` is never dirtied. Git runs through
-  `Factory.Tools.Command`, with `core.longpaths=true` on every call.
+  `Factory.Tools.Command`, with `core.longpaths=true` on every call. A transient lock
+  (`index.lock`, `config.lock`, `packed-refs.lock`, "another git process") is retried 3 times
+  (200, 400 and 800 ms) before it becomes an error; creating a worktree sets `gc.auto=0` on the
+  repository, so an automatic gc never runs under a dispatch (FAB-503.5).
 
   Options shared by the functions that take `opts`: `:base` (overrides `base/0`).
   """
@@ -24,6 +27,10 @@ defmodule Factory.Publishing.Worktree do
 
   # Safety bound on lockfile-only conflicts resolved in one rebase (one per replayed commit).
   @max_lockfile_rounds 100
+
+  # The waits before each retry of a git command that met a transient lock.
+  @lock_retries_ms [200, 400, 800]
+  @transient_lock ~r/index\.lock|config\.lock|packed-refs\.lock|could not lock config file|another git process/i
 
   @doc "How agents share a project tree: `:shared` (default) or `:worktree`."
   @spec isolation() :: :shared | :worktree
@@ -106,7 +113,7 @@ defmodule Factory.Publishing.Worktree do
 
   defp add_detached(root, target, ref, opts) do
     with :ok <- check_disk(opts),
-         {:ok, _} <- git(root, ["config", "core.longpaths", "true"]),
+         :ok <- configure(root),
          :ok <- prune(root),
          :ok <- File.mkdir_p(Path.dirname(target)),
          :ok <- clear_orphan(target),
@@ -130,13 +137,21 @@ defmodule Factory.Publishing.Worktree do
   defp create(root, target, code, opts) do
     with :ok <- check_disk(opts),
          {:ok, main} <- main_branch(root),
-         {:ok, _} <- git(root, ["config", "core.longpaths", "true"]),
+         :ok <- configure(root),
          :ok <- ensure_branch(root, branch(code), main),
          :ok <- prune(root),
          :ok <- File.mkdir_p(Path.dirname(target)),
          :ok <- clear_orphan(target),
          {:ok, _} <- git(root, ["worktree", "add", target, branch(code)]) do
       {:ok, target}
+    end
+  end
+
+  # Long paths on Windows, and no automatic gc under a dispatch (it would race the worktrees).
+  defp configure(root) do
+    with {:ok, _} <- git(root, ["config", "core.longpaths", "true"]),
+         {:ok, _} <- git(root, ["config", "gc.auto", "0"]) do
+      :ok
     end
   end
 
@@ -852,11 +867,30 @@ defmodule Factory.Publishing.Worktree do
     if File.exists?(path) or path == "/", do: path, else: existing_ancestor(Path.dirname(path))
   end
 
-  defp git(dir, args) do
+  defp git(dir, args), do: git(dir, args, @lock_retries_ms)
+
+  defp git(dir, args, waits) do
     case Command.run(dir, "git", ["-c", "core.longpaths=true" | args]) do
-      {:ok, %{code: 0, stdout: output}} -> {:ok, String.trim(output)}
-      {:ok, result} -> {:error, {:git_failed, result}}
-      error -> error
+      {:ok, %{code: 0, stdout: output}} ->
+        {:ok, String.trim(output)}
+
+      {:ok, result} ->
+        case {waits, transient_lock?(result)} do
+          {[wait | rest], true} ->
+            Process.sleep(wait)
+            git(dir, args, rest)
+
+          _final ->
+            {:error, {:git_failed, result}}
+        end
+
+      error ->
+        error
     end
   end
+
+  defp transient_lock?(%{stdout: output}) when is_binary(output),
+    do: Regex.match?(@transient_lock, output)
+
+  defp transient_lock?(_result), do: false
 end

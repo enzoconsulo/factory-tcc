@@ -39,6 +39,8 @@ The file declares:
 - `"ecosystem"`: `"node"`, `"elixir"`, `"python"`, `"rust"`, `"go"` or `"dotnet"`;
 - `"stages"`: a list of `{"name", "command"}`, with at least the `"tests"` stage, whose
   `command` is the project's test runner (e.g. `npm test`).
+  Declare a `"setup"` stage only when installing takes more than the lockfile's own installer:
+  without it every worktree runs `npm ci`, `pnpm install`, `uv sync` or `mix deps.get` by itself.
   A stage may add `"timeout_ms"` (integer): the limit for that command; the implicit suite gets 10
   minutes without it, any other criterion 2 minutes.
 

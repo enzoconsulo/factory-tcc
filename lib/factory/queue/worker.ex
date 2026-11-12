@@ -1071,6 +1071,9 @@ defmodule Factory.Queue.Worker do
 
     lead = Keyword.fetch!(opts, :lot_lead)
 
+    # The chain may bring the lockfile of a task not integrated yet: the bench installs again.
+    _ = Integration.refresh_setup(opts[:main_root], built, Workspace.worktree_opts(opts))
+
     case with_battery(lead, opts, fn -> Integration.run_criteria(lists, built.bench) end) do
       {:wall, seconds} ->
         lot_wall(seconds, opts)

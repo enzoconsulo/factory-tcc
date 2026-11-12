@@ -1,6 +1,7 @@
 defmodule Factory.Ecosystems do
   @moduledoc """
-  Detects a project's language and the command that runs its test suite.
+  Detects a project's language, the command that runs its test suite, its lockfiles and the
+  installer a worktree runs when `_management/ci.json` declares no `setup` stage.
 
   Detection by marker file is a heuristic: a repository may contain several markers (an
   Elixir project with npm assets, a Python API with a Node frontend). The first catalog entry
@@ -15,30 +16,81 @@ defmodule Factory.Ecosystems do
   @typedoc """
   A recognized ecosystem. `markers` starting with a dot are extensions (`.csproj` matches
   `Api.csproj`); the others are exact file names at the root.
+
+  `lockfiles` are the files whose content fixes the installed dependencies; `setup` is the
+  installer a worktree runs when `_management/ci.json` declares no `setup` stage, one
+  `{lockfile, command}` per lockfile that has one (the first present at the root wins);
+  `share` is what a worktree may take from the main tree instead of installing
+  (`Factory.Queue.Setup`): `{:link, dirs}` (one directory link per entry), `{:copy, dirs}`, or
+  `:none` (FAB-503.5).
   """
   @type t :: %{
           id: atom(),
           label: String.t(),
           markers: [String.t()],
-          test_command: String.t()
+          test_command: String.t(),
+          lockfiles: [String.t()],
+          setup: [{String.t(), String.t()}],
+          share: {:link | :copy, [String.t()]} | :none
         }
 
   @catalog [
-    %{id: :elixir, label: "Elixir / Mix", markers: ["mix.exs"], test_command: "mix test"},
-    %{id: :node, label: "Node.js / npm", markers: ["package.json"], test_command: "npm test"},
+    %{
+      id: :elixir,
+      label: "Elixir / Mix",
+      markers: ["mix.exs"],
+      test_command: "mix test",
+      lockfiles: ["mix.lock"],
+      setup: [{"mix.lock", "mix deps.get"}],
+      share: {:copy, ["deps", "_build"]}
+    },
+    %{
+      id: :node,
+      label: "Node.js / npm",
+      markers: ["package.json"],
+      test_command: "npm test",
+      lockfiles: ["package-lock.json", "pnpm-lock.yaml", "yarn.lock"],
+      setup: [
+        {"package-lock.json", "npm ci --prefer-offline --no-audit --no-fund"},
+        {"pnpm-lock.yaml", "pnpm install --frozen-lockfile"}
+      ],
+      share: {:link, ["node_modules"]}
+    },
     %{
       id: :python,
       label: "Python",
       markers: ["pyproject.toml", "requirements.txt", "setup.py"],
-      test_command: "pytest"
+      test_command: "pytest",
+      lockfiles: ["uv.lock", "poetry.lock"],
+      setup: [{"uv.lock", "uv sync"}],
+      share: :none
     },
-    %{id: :rust, label: "Rust / Cargo", markers: ["Cargo.toml"], test_command: "cargo test"},
-    %{id: :go, label: "Go", markers: ["go.mod"], test_command: "go test ./..."},
+    %{
+      id: :rust,
+      label: "Rust / Cargo",
+      markers: ["Cargo.toml"],
+      test_command: "cargo test",
+      lockfiles: ["Cargo.lock"],
+      setup: [],
+      share: :none
+    },
+    %{
+      id: :go,
+      label: "Go",
+      markers: ["go.mod"],
+      test_command: "go test ./...",
+      lockfiles: ["go.sum"],
+      setup: [],
+      share: :none
+    },
     %{
       id: :dotnet,
       label: ".NET",
       markers: [".csproj", ".fsproj", ".vbproj", ".sln"],
-      test_command: "dotnet test"
+      test_command: "dotnet test",
+      lockfiles: ["packages.lock.json"],
+      setup: [],
+      share: :none
     }
   ]
 
@@ -49,6 +101,36 @@ defmodule Factory.Ecosystems do
   @doc "The ecosystem with this id, or `nil`."
   @spec by_id(atom()) :: t() | nil
   def by_id(id), do: Enum.find(@catalog, &(&1.id == id))
+
+  @doc "Every lockfile of the catalog."
+  @spec lockfiles() :: [String.t()]
+  def lockfiles, do: Enum.flat_map(@catalog, & &1.lockfiles)
+
+  @doc "Every manifest of the catalog named by its exact file name (the extensions are left out)."
+  @spec manifests() :: [String.t()]
+  def manifests,
+    do: @catalog |> Enum.flat_map(& &1.markers) |> Enum.reject(&String.starts_with?(&1, "."))
+
+  @doc """
+  The default installers for the tree at `dir`: for each ecosystem, in catalog order, the first
+  `setup` entry whose lockfile is at the root. Each is `%{id:, lockfile:, command:, share:}`.
+  """
+  @spec setup(Path.t()) :: [
+          %{id: atom(), lockfile: String.t(), command: String.t(), share: term()}
+        ]
+  def setup(dir) do
+    Enum.flat_map(@catalog, fn ecosystem ->
+      ecosystem.setup
+      |> Enum.find(fn {lockfile, _command} -> File.regular?(Path.join(dir, lockfile)) end)
+      |> case do
+        {lockfile, command} ->
+          [%{id: ecosystem.id, lockfile: lockfile, command: command, share: ecosystem.share}]
+
+        nil ->
+          []
+      end
+    end)
+  end
 
   @doc """
   Detects the ecosystem from the files at the root. Returns `nil` when nothing is recognized

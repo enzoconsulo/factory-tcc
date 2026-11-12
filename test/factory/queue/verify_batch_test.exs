@@ -447,6 +447,55 @@ defmodule Factory.Queue.VerifyBatchTest do
     end
   end
 
+  # FAB-503.5 (rev-lote, P5+): the bench follows the fingerprint of the lockfiles of the TOP, after
+  # the chain and before the lot's battery. The installer is a double that records where it ran.
+  describe "the dependencies of the integration bench" do
+    test "a lot that adds a dependency installs again on the bench and closes with ONE battery; the next lot does not",
+         %{root: root, project: project, base: base, counter: counter} = ctx do
+      write(root, "package.json", ~s({"name": "x"}\n))
+      write(root, "package-lock.json", ~s({"lockfileVersion": 3}\n))
+      git!(root, ["add", "-A"])
+      git!(root, ["commit", "-m", "node project"])
+
+      {:ok, log} = Agent.start_link(fn -> [] end)
+
+      runner = fn tree, program, _args ->
+        Agent.update(log, &[{Path.expand(tree), program} | &1])
+        {:ok, %{code: 0, stdout: ""}}
+      end
+
+      opts = Keyword.put(ctx.opts, :setup_runner, runner)
+      ctx = %{ctx | opts: opts}
+      bench = Path.expand(Worktree.path(project.id, "_integration", base: base))
+      on_bench = fn -> Agent.get(log, &Enum.count(&1, fn {tree, _} -> tree == bench end)) end
+
+      a =
+        built_with!(ctx, "T-611", "package.json", %{
+          "package.json" => ~s({"name": "x", "dependencies": {"left-pad": "1"}}\n),
+          "package-lock.json" => ~s({"lockfileVersion": 3, "packages": {"left-pad": {}}}\n),
+          "a.txt" => "a"
+        })
+
+      b = built_task!(ctx, "T-612", "b.txt", "b")
+
+      assert :ok = Worker.execute(a.id, :verifier, opts)
+
+      assert [status(a), status(b)] == [:in_review, :in_review]
+      assert batteries(counter) == 1
+      assert on_bench.() == 2, "installed on creation and again for the lockfile of the top"
+
+      c = built_task!(ctx, "T-613", "c.txt", "c")
+      d = built_task!(ctx, "T-614", "d.txt", "d")
+
+      assert :ok = Worker.execute(c.id, :verifier, opts)
+
+      assert [status(c), status(d)] == [:in_review, :in_review]
+      assert batteries(counter) == 2
+      assert on_bench.() == 2, "same lockfile on the top: no install"
+      assert Agent.get(log, &Enum.all?(&1, fn {_tree, program} -> program == "npm" end))
+    end
+  end
+
   describe "an integration bench that cannot be prepared" do
     defp low_disk(opts),
       do: Keyword.merge(opts, free_mb: fn _ -> {:ok, 10} end, min_free_mb: 1024)
