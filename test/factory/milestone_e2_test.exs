@@ -38,6 +38,10 @@ defmodule Factory.MilestoneE2Test do
     "lib/factory/embedder/ollama.ex"
   ]
 
+  # Sockets to the loopback only: the milestone waits for the port of the app it started itself.
+  # Listed here, they may use `:gen_tcp`, and a test below holds them to `{127, 0, 0, 1}`.
+  @loopback_probes ["lib/factory/milestone/server.ex"]
+
   defp production_sources, do: Path.wildcard("lib/**/*.ex")
 
   # Code only: an environment variable cited in prose documents, it does not read.
@@ -86,9 +90,22 @@ defmodule Factory.MilestoneE2Test do
     end
 
     test "no production source opens a socket by hand" do
-      for file <- production_sources(), forbidden <- ~w[gen_tcp httpc inets] do
+      for file <- production_sources(),
+          forbidden <- ~w[gen_tcp httpc inets],
+          not (forbidden == "gen_tcp" and file in @loopback_probes) do
         refute Regex.match?(~r/:#{forbidden}\b/, code_only(file)),
                "#{file} uses :#{forbidden}"
+      end
+    end
+
+    test "the loopback probes connect to 127.0.0.1 and nowhere else" do
+      for file <- @loopback_probes do
+        connects = Regex.scan(~r/:gen_tcp\.connect\((\{[^}]*\}|[^,]+),/, code_only(file))
+        assert connects != [], "#{file} is listed as a loopback probe and opens no socket"
+
+        for [_, host] <- connects do
+          assert host == "{127, 0, 0, 1}", "#{file} connects to #{host}, not the loopback"
+        end
       end
     end
 
