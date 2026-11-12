@@ -11,6 +11,7 @@ defmodule Factory.Index.FileServerCallsTest do
 
   use ExUnit.Case, async: false
 
+  alias Factory.Catalog
   alias Factory.Index.CodeMap
 
   setup do
@@ -26,6 +27,23 @@ defmodule Factory.Index.FileServerCallsTest do
     File.mkdir_p!(root)
     on_exit(fn -> File.rm_rf(root) end)
     {:ok, root: root}
+  end
+
+  # Measured before FAB-503.5: 38 calls for 12 entries, a cold list and a cached one (a stat per
+  # file each time, a read per file the first). A non-raw `file_stamp` alone puts back 24.
+  test "listing the catalog, cold and cached, makes no file_server call", %{root: root} do
+    for n <- 1..12 do
+      File.write!(Path.join(root, "entry-#{n}.md"), "---\nid: entry-#{n}\n---\nbody #{n}\n")
+    end
+
+    File.write!(Path.join(root, "INDEX.md"), "| `entry-1` | x |\n")
+
+    {calls, {cold, cached}} =
+      file_server_calls(fn -> {Catalog.list(directory: root), Catalog.list(directory: root)} end)
+
+    assert length(cold) == 12
+    assert cached == cold
+    assert calls <= 2, "Catalog.list made #{calls} file_server calls"
   end
 
   # Measured before FAB-503.5: 118 calls for 24 modules in 4 directories plus a module-less map.

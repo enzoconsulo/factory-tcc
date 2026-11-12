@@ -9,6 +9,8 @@ defmodule Factory.Catalog do
   the tests point at a `tmp` directory without touching the real catalog (Plus FAB-707.6).
   """
 
+  alias Factory.Index.RawWildcard
+
   @default_directory "priv/specialists"
   @index_file "INDEX.md"
 
@@ -34,15 +36,19 @@ defmodule Factory.Catalog do
   def list(opts \\ []) do
     directory = directory(opts)
 
+    # Raw, off `file_server_2`: every dispatch lists the catalog several times, and each listing
+    # was a directory walk plus one server call per file, queued behind the whole VM (FAB-503.5).
     files =
       directory
       |> Path.join("*.md")
-      |> Path.wildcard()
+      |> RawWildcard.wildcard()
       |> Enum.reject(&(Path.basename(&1) == @index_file))
 
     # One dispatch asks for the list many times (`get/2` per id, the index, the selection):
     # parsing 30+ files each time is waste. The cache is per directory and valid while every
-    # file keeps its name, size and mtime.
+    # file keeps its name, size and mtime. Still one stat per file: no portable call returns
+    # the mtimes of a whole directory, and the directory's own mtime does not move when a file
+    # is edited in place; raw, a stat is a system call, not a message.
     stamp = Enum.map(files, &{&1, file_stamp(&1)})
     key = {__MODULE__, :list, directory}
 
@@ -58,8 +64,8 @@ defmodule Factory.Catalog do
   end
 
   defp file_stamp(path) do
-    case File.stat(path, time: :posix) do
-      {:ok, %{mtime: mtime, size: size}} -> {mtime, size}
+    case :file.read_file_info(path, [:raw, time: :posix]) do
+      {:ok, info} -> info |> File.Stat.from_record() |> then(&{&1.mtime, &1.size})
       {:error, _reason} -> nil
     end
   end
@@ -110,7 +116,7 @@ defmodule Factory.Catalog do
   end
 
   defp index_rows(opts) do
-    case File.read(Path.join(directory(opts), @index_file)) do
+    case read(Path.join(directory(opts), @index_file)) do
       {:ok, content} ->
         @row_in_table
         |> Regex.scan(content)
@@ -168,7 +174,7 @@ defmodule Factory.Catalog do
   def index_ids(opts \\ []) do
     path = Path.join(directory(opts), @index_file)
 
-    case File.read(path) do
+    case read(path) do
       {:ok, content} -> extract_ids_from_table(content)
       {:error, _reason} -> []
     end
@@ -176,8 +182,17 @@ defmodule Factory.Catalog do
 
   # --- reading --------------------------------------------------------------------------
 
+  # `File.read/1` with `[:raw]` (FAB-503.5): `validate_catalog/1` reads the INDEX once per entry.
+  defp read(path), do: :file.read_file(path, [:raw])
+
   defp load(path) do
-    {fields, body} = path |> File.read!() |> split_frontmatter()
+    content =
+      case read(path) do
+        {:ok, content} -> content
+        {:error, reason} -> raise File.Error, reason: reason, action: "read file", path: path
+      end
+
+    {fields, body} = split_frontmatter(content)
 
     %{
       id: fields["id"] || id_from_file(path),
