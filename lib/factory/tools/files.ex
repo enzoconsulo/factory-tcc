@@ -219,10 +219,12 @@ defmodule Factory.Tools.Files do
   """
   @spec list(Path.t(), String.t()) :: {:ok, [Path.t() | String.t()]} | {:error, error()}
   def list(root, pattern \\ "**/*") do
-    with {:ok, files} <- scan(root, pattern) do
+    with {:ok, files} <- scan(root, pattern),
+         {:ok, real_root} <- Confinement.real_root(root) do
       {shown, rest} = Enum.split(files, @max_listed)
-      # A symlink may point outside the root: only what resolves inside is named.
-      shown = Enum.filter(shown, &match?({:ok, _}, Confinement.resolve(root, &1)))
+      # A symlink may point outside the root: only what resolves inside is named. The root's
+      # links are followed once for the whole listing, not once per path.
+      shown = Enum.filter(shown, &match?({:ok, _}, Confinement.resolve(root, &1, real_root)))
 
       if rest == [],
         do: {:ok, shown},
@@ -246,7 +248,7 @@ defmodule Factory.Tools.Files do
         |> Path.join(pattern)
         |> String.replace("\\", "/")
         |> Path.wildcard()
-        |> Enum.filter(&File.regular?/1)
+        |> Enum.filter(&File.regular?(&1, [:raw]))
         |> Enum.map(&relative(absolute, &1))
         |> Enum.reject(&ignored?(&1, named))
         |> Enum.sort()
