@@ -150,7 +150,7 @@ defmodule Factory.Queue.Setup do
 
   # An installer that empties `node_modules` must not walk into the main's through a link.
   defp unlink(%{share: {:link, dirs}}, tree) do
-    for dir <- dirs, target = Path.join(tree, dir), links?(target), do: File.rm_rf(target)
+    for dir <- dirs, target = Path.join(tree, dir), links?(target), do: _ = File.rm_rf(target)
     :ok
   end
 

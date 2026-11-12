@@ -320,10 +320,8 @@ defmodule Factory.Provider.ClaudeCLI do
 
   # The utilisation the session reported goes to `Factory.Quota` (`opts[:quota]`, default the
   # registered one), which the autopilot reads before launching (FAB-503.4).
-  defp record_quota_windows(%{stdout: stdout}, opts) when is_binary(stdout),
+  defp record_quota_windows(%{stdout: stdout}, opts),
     do: Quota.record_windows(Keyword.get(opts, :quota, Quota), quota_windows(stdout))
-
-  defp record_quota_windows(_output, _opts), do: :ok
 
   # The cache-write TTL of the dispatched session. The default is five minutes
   # (`FORCE_PROMPT_CACHING_5M=1`, which the R-T0 probe measured turning every write into

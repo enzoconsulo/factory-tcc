@@ -974,8 +974,5 @@ defmodule Factory.Publishing.Worktree do
     end
   end
 
-  defp transient_lock?(%{stdout: output}) when is_binary(output),
-    do: Regex.match?(@transient_lock, output)
-
-  defp transient_lock?(_result), do: false
+  defp transient_lock?(%{stdout: output}), do: Regex.match?(@transient_lock, output)
 end

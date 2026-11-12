@@ -48,7 +48,7 @@ defmodule Factory.Capacity do
   @doc "Runs `apply/1` once under the supervisor and leaves no process behind."
   @spec start_link(keyword()) :: :ignore
   def start_link(opts) do
-    apply(opts)
+    _ = apply(opts)
     :ignore
   end
 
