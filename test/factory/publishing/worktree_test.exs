@@ -271,12 +271,29 @@ defmodule Factory.Publishing.WorktreeTest do
       clone = Worktree.path(7, "T-008", opts)
       write(clone, ".git/HEAD", "ref: refs/heads/main\n")
       write(Path.dirname(clone), "T-009.removing-12/x.txt", "old suffix\n")
+      write(Path.dirname(clone), "T-010.removing-34-56/x.txt", "pid suffix\n")
       {:ok, entries} = Worktree.list(root)
 
       {orphans, log} = with_log(fn -> Worktree.orphans(root, 7, entries, opts) end)
 
       assert Enum.map(orphans, & &1.code) == ["T-007"]
       assert log =~ "another repository"
+    end
+
+    test "set_aside/1 names carry the OS pid and do not collide with an older VM's", %{
+      opts: opts
+    } do
+      target = Worktree.path(7, "T-011", opts)
+      write(target, "stale.txt", "x\n")
+      # What a fresh VM would generate again: the bare integer suffix.
+      for n <- 1..64, do: write(target <> ".removing-#{n}", "keep.txt", "travado\n")
+
+      assert {:ok, aside} = Worktree.set_aside(target)
+      assert Path.basename(aside) =~ ~r/^T-011\.removing-#{System.pid()}-\d+$/
+      assert File.read!(Path.join(aside, "stale.txt")) == "x\n"
+
+      assert :ok = Worktree.discard_leftovers(7, opts)
+      assert File.ls!(Path.dirname(target)) == []
     end
 
     test "ensure/4 with report: true says whether it created or reused", %{root: root, opts: opts} do

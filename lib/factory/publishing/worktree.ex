@@ -189,8 +189,9 @@ defmodule Factory.Publishing.Worktree do
   end
 
   @doc """
-  Renames `path` to `<path>.removing-<n>` (what `discard_leftovers/2` deletes later). Returns the
-  new path, or `{:error, reason}` when the rename is refused (a file open).
+  Renames `path` to `<path>.removing-<pid>-<n>` (what `discard_leftovers/2` deletes later; the OS
+  pid keeps a new VM from reusing the name a stuck leftover of the previous one still holds).
+  Returns the new path, or `{:error, reason}` when the rename is refused (a file open).
   """
   @spec set_aside(Path.t()) :: {:ok, Path.t()} | {:error, term()}
   def set_aside(path) do
@@ -203,10 +204,10 @@ defmodule Factory.Publishing.Worktree do
   end
 
   defp aside_name(path),
-    do: "#{path}.removing-#{System.unique_integer([:positive])}"
+    do: "#{path}.removing-#{System.pid()}-#{System.unique_integer([:positive])}"
 
-  # A leftover being deleted: `.removing-<n>`.
-  @removing ~r/\.removing-\d+$/
+  # A leftover being deleted: `.removing-<n>` (older) or `.removing-<pid>-<n>`.
+  @removing ~r/\.removing-\d+(-\d+)?$/
 
   @doc """
   The directories of the project's worktrees directory that are no worktree of this repository
@@ -341,7 +342,7 @@ defmodule Factory.Publishing.Worktree do
 
   @doc """
   First half of a removal that does not hold the caller for long: the directory of the worktree
-  is RENAMED to `<path>.removing-<n>` and git forgets it (`worktree prune`). Returns the renamed
+  is RENAMED to `<path>.removing-<pid>-<n>` and git forgets it (`worktree prune`). Returns the renamed
   path, which `discard/1` deletes later (outside whatever lock the caller holds), or `nil` when
   nothing is left to delete. If the rename fails (a file open), it removes as `remove/4` does.
   """

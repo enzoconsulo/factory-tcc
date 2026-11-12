@@ -199,10 +199,15 @@ defmodule Factory.Queue.Workspace do
     end
   end
 
-  # Deletes the `*.removing-<n>` directories of the project (the swept worktrees, the set-aside
+  # Deletes the `*.removing-*` directories of the project (the swept worktrees, the set-aside
   # orphans, a restarted tree) in `Factory.TaskSupervisor`, so neither the caller (the autopilot,
   # the job that finished the task) nor the gate waits for the slow `rm_rf`. If the background task
   # dies, the next sweep deletes what is left. `discard: :sync` waits for it.
+  #
+  # ONE discard per project at a time: the one running holds the name `{:factory_discard, dir}`
+  # (`:global`, freed when the process dies; `dir` is the project's worktrees directory, so two
+  # bases never share it); a request that finds it marks "again" (a message) and the running one
+  # does ONE more round at the end, however many requests came meanwhile.
   defp discard_leftovers(project_id, wt_opts) do
     run = fn -> Worktree.discard_leftovers(project_id, wt_opts) end
 
@@ -211,10 +216,62 @@ defmodule Factory.Queue.Workspace do
         run.()
 
       _async ->
-        case Elixir.Task.Supervisor.start_child(Factory.TaskSupervisor, run) do
+        dir = project_id |> Worktree.path("x", wt_opts) |> Path.dirname() |> Path.expand()
+        start = fn -> discard_once({:factory_discard, dir}, run) end
+
+        case Elixir.Task.Supervisor.start_child(Factory.TaskSupervisor, start) do
           {:ok, _pid} -> :ok
           _not_started -> :ok
         end
+    end
+  end
+
+  defp discard_once(key, run) do
+    case :global.register_name(key, self()) do
+      :yes -> discard_rounds(key, run)
+      :no -> ask_again(key, run)
+    end
+  end
+
+  # The holder may end between the lookup and the message: then try to become the holder.
+  defp ask_again(key, run) do
+    case :global.whereis_name(key) do
+      :undefined -> discard_once(key, run)
+      holder -> send(holder, {:discard_again, key})
+    end
+
+    :ok
+  end
+
+  defp discard_rounds(key, run) do
+    run.()
+
+    if again?(key) do
+      discard_rounds(key, run)
+    else
+      :global.unregister_name(key)
+      # A request that came between the check and the release still gets its round.
+      if again?(key), do: run.()
+      :ok
+    end
+  end
+
+  # Takes every "again" waiting in the mailbox: they all ask for the same single round.
+  defp again?(key) do
+    receive do
+      {:discard_again, ^key} ->
+        flush_again(key)
+        true
+    after
+      0 -> false
+    end
+  end
+
+  defp flush_again(key) do
+    receive do
+      {:discard_again, ^key} -> flush_again(key)
+    after
+      0 -> :ok
     end
   end
 

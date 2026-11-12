@@ -274,6 +274,43 @@ defmodule Factory.Queue.SweepTest do
       assert eventually(fn -> leftovers(Path.join(wt, to_string(project.id))) == [] end)
     end
 
+    test "one background discard per project: later sweeps ask for ONE more round", ctx do
+      %{project: project, opts: opts, wt: wt} = ctx
+      dir = Path.join(wt, to_string(project.id))
+      first = Path.join(dir, "T-30.removing-1")
+      write(first, "node_modules/a.js", "a")
+      test = self()
+
+      held = fn path ->
+        send(test, {:discarding, self(), path})
+
+        receive do
+          :go -> Worktree.discard(path)
+        after
+          # longer than three sweeps on Windows (a dozen git commands each)
+          60_000 -> :timeout
+        end
+      end
+
+      sweep = fn -> Workspace.sweep(project, [{:discard_fun, held} | opts]) end
+      sweep.()
+      assert_receive {:discarding, pid, path}, 2_000
+      assert Path.basename(path) == Path.basename(first)
+      sweep.()
+      sweep.()
+      refute_receive {:discarding, _, _}, 300
+
+      second = Path.join(dir, "T-31.removing-2")
+      write(second, "b.txt", "b")
+      send(pid, :go)
+
+      assert_receive {:discarding, ^pid, path}, 2_000
+      assert Path.basename(path) == Path.basename(second)
+      send(pid, :go)
+      refute_receive {:discarding, _, _}, 300
+      assert eventually(fn -> leftovers(dir) == [] end)
+    end
+
     test "a sweep does not wait for a busy gate", ctx do
       %{root: root, project: project, opts: opts} = ctx
       start_supervised!({ProjectGate, name: :sweep_gate})
