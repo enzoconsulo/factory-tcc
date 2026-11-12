@@ -69,7 +69,9 @@ defmodule Factory.Queue.Worker do
   whose `project.path` is that tree, while the verdict's consequences (promotion, memory, audit)
   use the real project root. The project gate is not held for the dispatch. The verifier rebases
   the branch on the main before the criteria and, only when it approves, fast-forwards the main to
-  it under the gate: a task never reaches `in_review` without being on the main.
+  it under the gate: a task never reaches `in_review` without being on the main. A reviewer that
+  refuses it takes it back out: the main receives the revert of the task's commits under the same
+  gate, and the branch keeps the refused code as the base of the rework (R-W2).
 
   When a task completes, the `backlog` tasks of the same project whose dependencies are now
   satisfied are promoted to `ready` BEFORE the stop event, since the autopilot reacts to that
@@ -787,8 +789,12 @@ defmodule Factory.Queue.Worker do
       Workspace.exclusively(task.project_id, opts, fn ->
         Worktree.clear_stale_lock(main_root, Workspace.worktree_opts(opts))
 
-        with :ok <- Workspace.sync_management(main_root) do
-          fast_forward(main_root, task, Workspace.worktree_opts(opts), @integration_attempts)
+        with :ok <- Workspace.sync_management(main_root),
+             {:ok, from} <- main_head(main_root),
+             {:ok, hash} <-
+               fast_forward(main_root, task, Workspace.worktree_opts(opts), @integration_attempts) do
+          record_range(main_root, task.code, from, hash)
+          {:ok, hash}
         end
       end)
 
@@ -811,6 +817,87 @@ defmodule Factory.Queue.Worker do
           @integration_error_wall_seconds,
           "the integration failed: " <> inspect(reason)
         )
+    end
+  end
+
+  # Which of the main's commits are the task's, for a reviewer that refuses it (`revert/2`). A
+  # range that cannot be written only warns: the task is on the main all the same.
+  defp record_range(main_root, code, from, to) do
+    case Integration.record(main_root, code, from, to) do
+      :ok ->
+        :ok
+
+      error ->
+        Logger.warning(
+          "queue: #{code} - the integrated range could not be recorded (a refusal will not " <>
+            "revert it): #{inspect(error)}"
+        )
+    end
+  end
+
+  # The main receives a task at the verifier's gate (`integrate/2`), before the reviewer reads it.
+  # A reviewer that refuses it takes the task's commits back out of the main (R-W2), by the same
+  # route and under the same gate: the revert is made in the task's tree (`Integration.undo/3`)
+  # and the main fast-forwards to it; the branch keeps the refused code as the declared base of
+  # the rework. A revert that conflicts with later work leaves the main as it is, marked
+  # (`refs/factory/refused/<code>`), and the rework starts from the code the main holds.
+  defp revert(task, opts) do
+    {:ok, main_root} = Keyword.fetch(opts, :main_root)
+    opts = Keyword.put_new(opts, :gate_attempts, @integration_gate_attempts)
+
+    result =
+      Workspace.exclusively(task.project_id, opts, fn ->
+        Worktree.clear_stale_lock(main_root, Workspace.worktree_opts(opts))
+
+        with :ok <- Workspace.sync_management(main_root),
+             do: undo(main_root, task)
+      end)
+
+    case result do
+      {:ok, note} ->
+        {:ok, note}
+
+      {:wait, :gate_busy, seconds} ->
+        {:wall, seconds}
+
+      {:error, reason} ->
+        Logger.warning("queue: task #{task.id} - the revert failed: #{inspect(reason)}")
+
+        integration_wall(
+          task,
+          :reviewer,
+          @integration_error_wall_seconds,
+          "the revert of the refused work failed: " <> inspect(reason)
+        )
+    end
+  end
+
+  defp undo(main_root, task) do
+    main = main_name(main_root)
+
+    case Integration.undo(main_root, task.project.path, task.code) do
+      :none ->
+        {:ok, nil}
+
+      {:ok, %{revert: revert, base: base, range: range}} ->
+        with {:ok, hash} <- Worktree.fast_forward(main_root, task.code, revert) do
+          Integration.forget(main_root, task.code)
+
+          {:ok,
+           "Reverted from #{main}: `#{hash}` (the reviewer refused `#{range}`); the rework " <>
+             "starts from `#{base}`, which applies the refused work again on top of #{main}."}
+        end
+
+      {:conflict, files, range} ->
+        _ = Integration.mark_refused(main_root, task.code)
+
+        {:ok,
+         "The revert of `#{range}` conflicts on #{main} in: #{Enum.join(files, ", ")}; #{main} " <>
+           "keeps the refused work (marked `refs/factory/refused/#{task.code}`) and the rework " <>
+           "starts from it."}
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -1140,7 +1227,9 @@ defmodule Factory.Queue.Worker do
 
         with :ok <- Workspace.sync_management(main_root),
              {:ok, chain} <- current_chain(proven, built, lead, opts),
+             {:ok, from} <- main_head(main_root),
              {:ok, hash} <- Worktree.fast_forward(main_root, "batch", chain.top) do
+          record_lot(main_root, proven, from, chain.commits)
           {:ok, hash, chain.commits}
         end
       end)
@@ -1161,6 +1250,15 @@ defmodule Factory.Queue.Worker do
       {:error, reason} ->
         lot_error("the integration of the lot failed: " <> inspect(reason), opts)
     end
+  end
+
+  # The chain is linear: each member's commits sit between the previous member's and its own.
+  defp record_lot(main_root, proven, from, commits) do
+    Enum.reduce(proven, from, fn {member, _results}, previous ->
+      to = Map.fetch!(commits, member.task.code)
+      record_range(main_root, member.task.code, previous, to)
+      to
+    end)
   end
 
   defp current_chain(proven, built, lead, opts) do
@@ -1861,7 +1959,7 @@ defmodule Factory.Queue.Worker do
         retry_reviewer(task, role, summary, motive)
 
       {to, gate_reason, gate_report} ->
-        case integrate_if_approved(task, role, to, opts) do
+        case gate_git(task, role, to, opts) do
           {:ok, note} ->
             report = join_reports(join_reports(gate_report, opts[:commit_retry_note]), note)
             verdict = {to, gate_reason, report, false}
@@ -1892,8 +1990,15 @@ defmodule Factory.Queue.Worker do
     end
   end
 
-  # Only an approved verification in `:worktree` mode integrates (see `integrate/2`); every other
-  # verdict, and every verdict in `:shared` mode, goes straight on.
+  # The git side of a verdict in `:worktree` mode: an approved verification integrates
+  # (`integrate/2`), a refused review reverts it (`revert/2`). Every other verdict, and every
+  # verdict in `:shared` mode, goes straight on.
+  defp gate_git(task, :reviewer, to, opts) when to != :done do
+    if Keyword.has_key?(opts, :main_root), do: revert(task, opts), else: {:ok, nil}
+  end
+
+  defp gate_git(task, role, to, opts), do: integrate_if_approved(task, role, to, opts)
+
   defp integrate_if_approved(task, :verifier, :in_review, opts) do
     cond do
       Keyword.has_key?(opts, :pre_integrated) -> {:ok, Keyword.fetch!(opts, :pre_integrated)}

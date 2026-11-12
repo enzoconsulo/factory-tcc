@@ -15,6 +15,10 @@ defmodule Factory.Queue.Integration do
   rebase and leaves it out of the chain, with the files (`chain/4` says when that is a verdict). `landed?/2` is the idempotence test: a
   task whose commits are already on the main (patch by patch) needs no battery.
 
+  The main receives a task at the verifier's gate, before the reviewer reads it: `record/4` keeps
+  which of the main's commits are the task's, and `undo/3` prepares the revert the main takes when
+  the reviewer refuses the task (R-W2).
+
   Nothing here changes the database or the main tree; the worker decides, and fast-forwards.
   """
 
@@ -286,6 +290,185 @@ defmodule Factory.Queue.Integration do
   end
 
   defp lines(output), do: String.split(output, ~r/\r?\n/, trim: true)
+
+  @doc """
+  Records, right after the main fast-forwarded, which of its commits are the task's: `from` is the
+  main's head before them and `to` the task's last one (`refs/factory/integrated/<code>/from` and
+  `/to`, shared by every worktree). The integration happens at the verifier's gate, BEFORE the
+  reviewer reads the work; `undo/3` reads these refs when the reviewer refuses it (R-W2). A task
+  integrated again (its rework) overwrites them.
+  """
+  @spec record(Path.t(), String.t(), String.t(), String.t()) :: :ok | {:error, term()}
+  def record(root, code, from, to) do
+    with {:ok, _} <- git(root, ["update-ref", integrated_ref(code, "from"), from]),
+         {:ok, _} <- git(root, ["update-ref", integrated_ref(code, "to"), to]) do
+      :ok
+    end
+  end
+
+  @doc "Forgets the range `record/4` wrote for `code` (its work is out of the main again)."
+  @spec forget(Path.t(), String.t()) :: :ok
+  def forget(root, code) do
+    for side <- ["from", "to"], do: git(root, ["update-ref", "-d", integrated_ref(code, side)])
+    :ok
+  end
+
+  @doc """
+  Prepares, in the task's own tree (`tree`, on `task/<code>`), the undoing of the task's work the
+  main received at the verifier's gate (`record/4`), for the worker to fast-forward the main to,
+  under the project gate:
+
+    * `revert`: a commit on top of the main's head that brings every path outside `_management/`
+      back to `from` (the files the task added are removed). It is made as a revert is, with a
+      3-way merge: the inverse of the task's range, built on `to`, replayed onto the main's head.
+      `_management/` is left alone: since the integration the system wrote there (task markdown,
+      reports), and that history is not the task's work.
+    * `base`: one commit after `revert` that applies the refused work again (`<code>: ...`).
+      The branch `task/<code>` is left there, so the rework starts from a main without the
+      refused code and has that code, explicitly, as its base. Integrated again, the main
+      receives `base` and the fixes together.
+
+  `:none` when there is nothing to undo: no range recorded (`:shared`, never integrated), a main
+  that no longer descends from `to`, or a range that touched only `_management/`.
+  `{:conflict, files, range}` when the replay onto the main conflicts (a later task changed the
+  same lines): the tree goes back to where it was and nothing moved. Any other git failure is
+  `{:error, reason}`, the tree also put back.
+  """
+  @spec undo(Path.t(), Path.t(), String.t()) ::
+          {:ok, %{revert: String.t(), base: String.t(), range: String.t()}}
+          | {:conflict, [Path.t()], String.t()}
+          | :none
+          | {:error, term()}
+  def undo(root, tree, code) do
+    with {:ok, from} <- recorded(root, code, "from"),
+         {:ok, to} <- recorded(root, code, "to"),
+         {:ok, head} <- git(root, ["rev-parse", "HEAD"]),
+         true <- ancestor?(root, to, head),
+         {:ok, tip} <- git(tree, ["rev-parse", "HEAD"]) do
+      range = short(root, from) <> ".." <> short(root, to)
+
+      tree
+      |> inverse_onto(code, from, to, head)
+      |> with_base(tree, code)
+      |> undone(tree, tip, range)
+    else
+      false -> :none
+      :none -> :none
+      {:error, _} = error -> error
+    end
+  end
+
+  defp with_base({:ok, revert}, tree, code) do
+    with {:ok, base} <- reapply(tree, code), do: {:ok, revert, base}
+  end
+
+  defp with_base(other, _tree, _code), do: other
+
+  defp undone({:ok, revert, base}, _tree, _tip, range),
+    do: {:ok, %{revert: revert, base: base, range: range}}
+
+  defp undone({:conflict, files}, tree, tip, range) do
+    _ = put_back(tree, tip)
+    {:conflict, files, range}
+  end
+
+  defp undone(other, tree, tip, _range) do
+    _ = put_back(tree, tip)
+    other
+  end
+
+  @doc "Marks the main's commit `to` as holding work the reviewer refused (`refs/factory/refused/<code>`)."
+  @spec mark_refused(Path.t(), String.t()) :: :ok | {:error, term()}
+  def mark_refused(root, code) do
+    with {:ok, to} <- recorded(root, code, "to"),
+         {:ok, _} <- git(root, ["update-ref", "refs/factory/refused/" <> code, to]) do
+      :ok
+    else
+      :none -> :ok
+      error -> error
+    end
+  end
+
+  defp integrated_ref(code, side), do: "refs/factory/integrated/" <> code <> "/" <> side
+
+  defp recorded(root, code, side) do
+    case git(root, ["rev-parse", "--verify", "--quiet", integrated_ref(code, side)]) do
+      {:ok, hash} when hash != "" -> {:ok, hash}
+      _ -> :none
+    end
+  end
+
+  defp ancestor?(root, commit, head) do
+    match?({:ok, _}, git(root, ["merge-base", "--is-ancestor", commit, head]))
+  end
+
+  defp short(root, hash) do
+    case git(root, ["rev-parse", "--short", hash]) do
+      {:ok, short} -> short
+      _ -> hash
+    end
+  end
+
+  # The inverse of `from..to` outside `_management/`, as one commit on `to`, then replayed onto
+  # the main's head: the 3-way merge of a `git revert`, without the files the system owns.
+  defp inverse_onto(tree, code, from, to, head) do
+    paths = ["--", ".", ":(exclude)_management"]
+
+    with {:ok, _} <- git(tree, ["reset", "-q", "--hard", to]),
+         {:ok, _} <- git(tree, ["restore", "--source=" <> from, "--staged", "--worktree" | paths]),
+         {:ok, staged} <- git(tree, ["diff", "--cached", "--name-only"]) do
+      commit_inverse(staged, tree, code, to, head)
+    end
+  end
+
+  defp commit_inverse("", _tree, _code, _to, _head), do: :none
+
+  defp commit_inverse(_staged, tree, code, to, head) do
+    message = "Revert #{code}: the reviewer refused it"
+    with {:ok, _} <- git(tree, ["commit", "-q", "-m", message]), do: replay_onto(tree, to, head)
+  end
+
+  defp replay_onto(tree, to, head) do
+    case git(tree, ["rebase", "--onto", head, to]) do
+      {:ok, _} -> replayed(tree, head)
+      {:error, {:git_failed, _}} = failure -> replay_failed(tree, failure)
+      error -> error
+    end
+  end
+
+  # A replay that left nothing: the main has the revert already (a retry after a fall).
+  defp replayed(tree, head) do
+    case git(tree, ["rev-parse", "HEAD"]) do
+      {:ok, ^head} -> :none
+      {:ok, revert} -> {:ok, revert}
+      error -> error
+    end
+  end
+
+  defp replay_failed(tree, failure) do
+    conflicted = git(tree, ["diff", "--name-only", "--diff-filter=U"])
+    _ = git(tree, ["rebase", "--abort"])
+
+    case conflicted do
+      {:ok, files} when files != "" -> {:conflict, lines(files)}
+      _ -> failure
+    end
+  end
+
+  defp reapply(tree, code) do
+    message = "#{code}: reapply the refused work as the base of its rework"
+
+    with {:ok, _} <- git(tree, ["revert", "--no-commit", "HEAD"]),
+         {:ok, _} <- git(tree, ["commit", "-q", "-m", message]) do
+      git(tree, ["rev-parse", "HEAD"])
+    end
+  end
+
+  defp put_back(tree, tip) do
+    _ = git(tree, ["rebase", "--abort"])
+    _ = git(tree, ["revert", "--abort"])
+    git(tree, ["reset", "-q", "--hard", tip])
+  end
 
   @doc "The files that changed in the main between the commits `from` and `to`."
   @spec moved_paths(Path.t(), String.t(), String.t()) :: {:ok, [Path.t()]} | {:error, term()}

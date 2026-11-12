@@ -3881,6 +3881,146 @@ No findings."}
       refute File.exists?(Path.join(root, "lib/a.ex"))
     end
 
+    # --- R-W2: the main receives the task at the verifier's gate; a refusal takes it back out ----
+
+    defp refusing_reviewer do
+      [
+        Fake.response(
+          blocks: [
+            %{
+              type: :tool_use,
+              id: "1",
+              name: "report_result",
+              arguments: %{
+                "summary" =>
+                  "[conformance] nonconforming — built search, the task asked for sorting"
+              }
+            }
+          ],
+          stop_reason: :tool_use
+        ),
+        Fake.response()
+      ]
+    end
+
+    defp refuse!(task, opts) do
+      {:ok, needle} = Fake.start(script: refusing_reviewer())
+      Application.put_env(:factory, :test_needle, needle)
+      assert :ok = Worker.execute(task.id, :reviewer, opts)
+    end
+
+    defp tracked?(root, ref, path) do
+      match?({:ok, %{code: 0}}, git(root, ["cat-file", "-e", ref <> ":" <> path]))
+    end
+
+    defp review_cycle(task) do
+      Repo.one!(from(c in Cycle, where: c.task_id == ^task.id and c.role == "reviewer"))
+    end
+
+    test "the verifier integrates, the reviewer refuses: the main is reverted and the branch keeps the code as its base",
+         %{root: root, project: project, opts: opts} do
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-541", title: "add a"},
+          "lib/a.ex",
+          "ls lib/a.ex"
+        )
+
+      built!(project, task, opts, "lib/a.ex", "refused code")
+      quiet_verifier()
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+      assert Repo.get!(TaskSchema, task.id).status == :in_review
+      assert tracked?(root, "HEAD", "lib/a.ex")
+
+      refuse!(task, opts)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+      refute tracked?(root, "HEAD", "lib/a.ex")
+      refute File.exists?(Path.join(root, "lib/a.ex"))
+      assert hd(commit_subjects(root, "HEAD")) == "Revert T-541: the reviewer refused it"
+      # The rework's base: the main without the code, plus one commit that applies it again.
+      assert tracked?(root, "task/T-541", "lib/a.ex")
+      assert head(root, "task/T-541~1") == main_head(root)
+      assert review_cycle(task).report =~ "Reverted from"
+
+      # The rework starts there: the builder's tree is on top of the main, with the code.
+      {:ok, %{root: tree}} = Workspace.for_task(%{task | project: project}, :builder, opts)
+      assert File.read!(Path.join(tree, "lib/a.ex")) == "refused code"
+    end
+
+    # Three builds, a lot and a review: slow on Windows, not stuck.
+    @tag timeout: 240_000
+    test "in a lot, the refused task leaves the main and the task chained after it stays",
+         %{root: root, project: project, opts: opts} do
+      a =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-542", title: "add a"},
+          "lib/a.ex",
+          "ls lib/a.ex"
+        )
+
+      b =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-543", title: "add b"},
+          "lib/b.ex",
+          "ls lib/b.ex"
+        )
+
+      c =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-544", title: "add c"},
+          "lib/c.ex",
+          "ls lib/c.ex"
+        )
+
+      for {task, path} <- [{a, "lib/a.ex"}, {b, "lib/b.ex"}, {c, "lib/c.ex"}],
+          do: built!(project, task, opts, path, "code")
+
+      lot = Keyword.put(opts, :verify_batch, 8)
+      assert :ok = Worker.execute(a.id, :verifier, lot)
+
+      assert Enum.map([a, b, c], &Repo.get!(TaskSchema, &1.id).status) ==
+               List.duplicate(:in_review, 3)
+
+      refuse!(b, lot)
+
+      assert tracked?(root, "HEAD", "lib/a.ex")
+      refute tracked?(root, "HEAD", "lib/b.ex")
+      assert tracked?(root, "HEAD", "lib/c.ex")
+      assert tracked?(root, "task/T-543", "lib/b.ex")
+    end
+
+    test "a revert that conflicts with later work leaves the main marked and the task in rework",
+         %{root: root, project: project, opts: opts} do
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-545", title: "add a"},
+          "lib/a.ex",
+          "ls lib/a.ex"
+        )
+
+      built!(project, task, opts, "lib/a.ex", "refused code")
+      quiet_verifier()
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+
+      # Later work on the main built on the same lines.
+      write(root, "lib/a.ex", "refused code, then improved")
+      {:ok, %{code: 0}} = git(root, ["commit", "-am", "T-546: improve a"])
+
+      refuse!(task, opts)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+      assert File.read!(Path.join(root, "lib/a.ex")) == "refused code, then improved"
+      refute Enum.any?(commit_subjects(root, "HEAD"), &String.starts_with?(&1, "Revert"))
+      assert head(root, "refs/factory/refused/T-545") == head(root, "task/T-545")
+      assert review_cycle(task).report =~ "conflicts on"
+    end
+
     test "when the task completes its worktree is swept; a stopped task's is too",
          %{root: root, project: project, opts: opts, base: base} do
       done =
