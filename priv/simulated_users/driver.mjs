@@ -160,6 +160,21 @@ async function reachable(url) {
   }
 }
 
+function filled(value) {
+  return typeof value === "string" && value.trim() !== "";
+}
+
+function missingFields(task) {
+  const success = task.success || {};
+  const missing = [];
+  if (!filled(task.goal)) missing.push("goal");
+  if (!filled(task.start_path)) missing.push("start_path");
+  if (!filled(success.role)) missing.push("success.role");
+  if (!filled(success.name)) missing.push("success.name");
+  if (task.reference.length === 0) missing.push("reference");
+  return missing;
+}
+
 async function replay(id) {
   const file = readJson(join("_management", "simulated_users", "tasks.json"));
   const tasks = Array.isArray(file) ? file : (file && file.tasks) || [];
@@ -167,6 +182,13 @@ async function replay(id) {
 
   if (!task || !Array.isArray(task.reference)) {
     console.error(`simulated task ${id} has no reference path in _management/simulated_users/tasks.json`);
+    return 1;
+  }
+
+  // The shape of the entry is proved here, before any app (FAB-705.4).
+  const missing = missingFields(task);
+  if (missing.length > 0) {
+    console.error(`simulated task ${id} is incomplete: needs ${missing.join(", ")}`);
     return 1;
   }
 

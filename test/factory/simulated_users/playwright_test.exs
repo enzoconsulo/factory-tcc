@@ -134,7 +134,15 @@ defmodule Factory.SimulatedUsers.Browser.PlaywrightTest do
 
     File.write!(
       Path.join(simulated, "tasks.json"),
-      Jason.encode!([%{"id" => "T1", "reference" => reference}])
+      Jason.encode!([
+        %{
+          "id" => "T1",
+          "goal" => "go",
+          "start_path" => "/",
+          "success" => %{"role" => "heading", "name" => "Gone"},
+          "reference" => reference
+        }
+      ])
     )
 
     assert {output, 2} =

@@ -111,6 +111,99 @@ defmodule Factory.SimulatedUsers do
   @spec replay_command(String.t()) :: String.t()
   def replay_command(id), do: "node " <> Path.join(@dir ++ ["driver.mjs"]) <> " replay #{id}"
 
+  @doc """
+  The id of a replay criterion command, the inverse of `replay_command/1` (exact match, one id
+  without spaces); `:error` for any other command.
+
+  ## Examples
+
+      iex> Factory.SimulatedUsers.replay_id("node _management/simulated_users/driver.mjs replay P1-U1")
+      {:ok, "P1-U1"}
+
+      iex> Factory.SimulatedUsers.replay_id("node x.mjs replay P1-U1")
+      :error
+  """
+  @spec replay_id(String.t()) :: {:ok, String.t()} | :error
+  def replay_id(command) when is_binary(command) do
+    prefix = replay_command("")
+
+    with true <- String.starts_with?(command, prefix),
+         id = String.replace_prefix(command, prefix, ""),
+         true <- id =~ ~r/^\S+$/ do
+      {:ok, id}
+    else
+      _other -> :error
+    end
+  end
+
+  def replay_id(_command), do: :error
+
+  @doc """
+  Whether the plan of the roadmap phase `entry` must carry the task that writes its usage tasks
+  (FAB-705.4): the simulation is on and the phase has a screen (`"interface": true`).
+  """
+  @spec required_in_plan?(map()) :: boolean()
+  def required_in_plan?(entry) when is_map(entry),
+    do: enabled?() and entry["interface"] == true
+
+  def required_in_plan?(_entry), do: false
+
+  @doc """
+  The body of the `<usage-tasks>` section of the request of an interface phase plan
+  (`version`, wrapped by `Factory.Conception.Phases`): the task
+  that writes 3 to 5 simulated tasks to `tasks.json`, each `goal` from one of the roadmap's
+  `flows` (`quality.flows`), each proved by its replay criterion with the app up.
+  """
+  @spec planning_brief(String.t(), [String.t()] | nil) :: String.t()
+  def planning_brief(version, flows) do
+    file = Path.join(@dir ++ ["tasks.json"])
+
+    flow_lines =
+      case flows |> List.wrap() |> Enum.map(&to_string/1) |> Enum.reject(&(&1 == "")) do
+        [] -> ["- (the roadmap declares no flow: take each goal from this phase's deliverables)"]
+        list -> Enum.map(list, &("- " <> &1))
+      end
+
+    Enum.join(
+      [
+        "The simulated users drive this phase's screens after its milestone. Plan ONE task " <>
+          "(and only one) with `#{file}` in its `areas`: it writes 3 to 5 NEW entries to " <>
+          "that file and keeps every entry already in it. An entry is",
+        "",
+        ~s(    {"id": "#{version}-U<n>", "goal": "...", "start_path": "/...", ) <>
+          ~s("success": {"role": "...", "name": "..."}, "reference": [action, ...]}),
+        "",
+        ~s(and an action is `{"kind": "click"|"fill"|"press"|"type", "role": "...", ) <>
+          ~s("name": "...", "value": "..."}`. Each `goal` comes from one of these flows of ) <>
+          "the roadmap:",
+        ""
+      ] ++
+        flow_lines ++
+        [
+          "",
+          "Its builder writes the roles and names READING the screens already built (real " <>
+            "accessible names, nothing invented): give the task `reads` with the files of " <>
+            "those screens (or `dependencies` on the tasks that build them). One `executed` " <>
+            "criterion per entry, whose command is exactly `#{replay_command("<id>")}` " <>
+            "(e.g. `#{replay_command("#{version}-U1")}`). A milestone of phase #{version} " <>
+            "cites this task. Put the entry format above in the task's `context`."
+        ],
+      "\n"
+    )
+  end
+
+  @doc """
+  Installs the browser driver in the project (`_management/simulated_users/driver.mjs`) and
+  returns its path: the run uses it, and so does the replay criterion of a usage task.
+  """
+  @spec install_driver(Project.t()) :: Path.t()
+  def install_driver(%Project{} = project) do
+    target = Path.join(directory(project), "driver.mjs")
+    File.mkdir_p!(Path.dirname(target))
+    File.cp!(Application.app_dir(:factory, @driver), target)
+    target
+  end
+
   # --- the trigger ------------------------------------------------------------------------
 
   @doc """
@@ -175,7 +268,7 @@ defmodule Factory.SimulatedUsers do
   @spec run(Project.t(), Phase.t(), keyword()) :: {:ok, result()}
   def run(%Project{} = project, %Phase{} = phase, opts \\ []) do
     cfg = Map.merge(config(), Map.new(Keyword.get(opts, :config, %{})))
-    driver = copy_driver(project)
+    driver = install_driver(project)
 
     ctx = %{
       project: project,
@@ -193,13 +286,6 @@ defmodule Factory.SimulatedUsers do
       end
 
     {:ok, finish(ctx, outcome)}
-  end
-
-  defp copy_driver(project) do
-    target = Path.join(directory(project), "driver.mjs")
-    File.mkdir_p!(Path.dirname(target))
-    File.cp!(Application.app_dir(:factory, @driver), target)
-    target
   end
 
   defp read_tasks(project) do
