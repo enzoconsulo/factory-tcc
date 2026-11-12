@@ -4474,13 +4474,14 @@ exit 1
     end
   end
 
-  describe "queue config (verifier 1-wide, builder 3 by default)" do
-    test "by default the queues start with builder: 3, verifier: 1, reviewer: 3" do
+  describe "queue config (verifier 1-wide, builder and reviewer boot with the 8 GB plan)" do
+    test "the queues start with the boot plan; Factory.Capacity scales builder and reviewer later" do
       queues = Application.fetch_env!(:factory, Oban)[:queues]
+      plan = Factory.Capacity.boot_plan()
 
       assert queues[:verifier] == 1
-      assert queues[:builder] == 3
-      assert queues[:reviewer] == 3
+      assert queues[:builder] == plan.builders
+      assert queues[:reviewer] == plan.reviewers
     end
   end
 
