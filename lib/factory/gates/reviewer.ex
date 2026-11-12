@@ -236,11 +236,16 @@ defmodule Factory.Gates.Reviewer do
       [conformance] conforming
       [conformance] nonconforming — reason here
 
-    * the rest of the line has `non[ _-]conform` in it: `{:nonconforming, reason}`, the reason
-      being the text after the separator (`— – - : ,`), or `"no reason given"`;
-    * else it has `conform` in it: `:conforming`, and whatever follows is a justification;
-    * else the line is unreadable, and an unreadable verdict never approves: it is
-      `{:nonconforming, "unreadable conformance line: <raw>"}`, with a warning in the log.
+    * the FIRST verdict word of the rest of the line (`conform…`, with or without a glued
+      `non`/`un`) decides, and whatever follows it is a justification (a "nonconforming" quoted
+      after `conforming` does not flip it);
+    * that word starts with `non`/`un` (`non-conforming`, `unconforming`), or a negation comes
+      before it (`not`, `n't`, `never`, `no longer`, `fails to`, `failed to`, `partial`,
+      `partially`): `{:nonconforming, reason}`, the reason being the text after the first
+      separator (`— – - : ,`) past the word, else the whole rest, else `"no reason given"`;
+    * else: `:conforming`;
+    * no verdict word at all: the line is unreadable, and an unreadable verdict never approves:
+      it is `{:nonconforming, "unreadable conformance line: <raw>"}`, with a warning in the log.
 
   With several lines the LAST wins. Text with no such line is `:conforming`: only a declaration
   fails the task on conformance (the worker separately refuses a review that declared none).
@@ -268,9 +273,11 @@ defmodule Factory.Gates.Reviewer do
   end
 
   @conformance_line ~r/^\s*(?:[-*\x{2022}]\s+|\d+[.)]\s+)?\**\[conformance\]\**:?\s*(?<rest>.*?)\s*$/iu
-  @nonconforming_word ~r/non[\s_-]*conform\w*/iu
-  @conforming_word ~r/\bconform/iu
-  @reason_lead ~r/^[\s\x{2014}\x{2013}\-:,]+/u
+  # The first verdict word of the line, with its prefix: `non` (glued, spaced, `-`, `_`) or `un`.
+  @verdict_word ~r/\b(?<prefix>non[\s_-]*|un)?conform\w*/iu
+  # A negation BEFORE the verdict word turns it into nonconforming.
+  @negation ~r/\b(?:not|never|no\s+longer|fail(?:s|ed)?\s+to|partial(?:ly)?)\b|n['\x{2019}]t\b/iu
+  @reason_separator ~r/[\x{2014}\x{2013}:,]|(?:^|\s)-(?:\s|$)/u
 
   defp conformance_from_line(line) do
     case Regex.named_captures(@conformance_line, line) do
@@ -280,21 +287,35 @@ defmodule Factory.Gates.Reviewer do
   end
 
   defp classify_conformance(rest, raw) do
-    cond do
-      Regex.match?(@nonconforming_word, rest) ->
-        [_before, after_word] = Regex.split(@nonconforming_word, rest, parts: 2)
-        {:nonconforming, reason_from(after_word)}
-
-      Regex.match?(@conforming_word, rest) ->
-        :conforming
-
-      true ->
+    case Regex.run(@verdict_word, rest, return: :index, capture: [0, :prefix]) do
+      nil ->
         {:unreadable, raw}
+
+      [{start, length}, prefix] ->
+        before = binary_part(rest, 0, start)
+        after_word = binary_part(rest, start + length, byte_size(rest) - start - length)
+
+        if prefixed?(prefix) or Regex.match?(@negation, before) do
+          {:nonconforming, reason_from(after_word, rest)}
+        else
+          :conforming
+        end
     end
   end
 
-  defp reason_from(text) do
-    case text |> String.replace(@reason_lead, "") |> String.trim() do
+  defp prefixed?({_start, length}), do: length > 0
+
+  # The text after the first separator past the verdict word; with no separator, the whole rest
+  # of the line (`does not conform to the task`), or "no reason given" when nothing follows.
+  defp reason_from(after_word, rest) do
+    case Regex.split(@reason_separator, after_word, parts: 2) do
+      [_word_tail, reason] -> reason_or_default(reason)
+      [tail] -> if String.trim(tail) == "", do: "no reason given", else: String.trim(rest)
+    end
+  end
+
+  defp reason_or_default(reason) do
+    case String.trim(reason) do
       "" -> "no reason given"
       reason -> reason
     end

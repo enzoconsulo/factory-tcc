@@ -2028,6 +2028,25 @@ No findings."}
       assert Repo.get!(TaskSchema, task.id).status == :in_progress
     end
 
+    test "a negated conformance line with no finding rejects, and its reason reaches the cycle report (FAB-404.6)",
+         %{project: project} do
+      script =
+        reviewer_script(
+          [conformance_report("[conformance] not conforming — returns 200, asked 201")],
+          "done"
+        )
+
+      {:ok, needle} = Fake.start(script: script)
+      Application.put_env(:factory, :test_needle, needle)
+      task = task!(project, %{status: :in_review, attempts: 1})
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+      cycles = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert Enum.any?(cycles, &(&1.report =~ "returns 200, asked 201"))
+    end
+
     test "a conforming line with a justification approves in the first session (FAB-404.6)",
          %{project: project} do
       script =

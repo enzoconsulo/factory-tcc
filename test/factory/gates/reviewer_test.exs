@@ -118,6 +118,36 @@ defmodule Factory.Gates.ReviewerTest do
     end
   end
 
+  describe "a negated verdict rejects; the first verdict word on the line decides (FAB-404.6)" do
+    @negated [
+      {"[conformance] not conforming — x", "x"},
+      {"[conformance] NOT conforming: x", "x"},
+      {"[conformance] does not conform to the task — x", "x"},
+      {"[conformance] doesn't conform", "no reason given"},
+      {"[conformance] fails to conform — x", "x"},
+      {"[conformance] partially conforming — x", "x"},
+      {"[conformance] unconforming", "no reason given"}
+    ]
+
+    for {line, reason} <- @negated do
+      test "#{inspect(line)} is nonconforming" do
+        assert {:nonconforming, unquote(reason)} = Reviewer.parse_conformance(unquote(line))
+      end
+    end
+
+    @affirmed [
+      "[conformance] conforming — nothing nonconforming found",
+      "[conformance] conforming — matches the criteria",
+      "[conformance] conforming (not a single gap)"
+    ]
+
+    for line <- @affirmed do
+      test "#{inspect(line)} is conforming" do
+        assert Reviewer.parse_conformance(unquote(line)) == :conforming
+      end
+    end
+  end
+
   describe "several matching lines: the LAST wins" do
     test "the agent may restate its verdict later in the same report" do
       text = """
