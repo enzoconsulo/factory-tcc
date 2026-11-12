@@ -90,6 +90,7 @@ defmodule Factory.Conception.Phases do
   alias Factory.Provider.Request
   alias Factory.Repo
   alias Factory.Security.Audit
+  alias Factory.SimulatedUsers
   alias Factory.Tasks.Area
   alias Factory.Tasks.Criterion
   alias Factory.Tasks.Task
@@ -581,6 +582,7 @@ defmodule Factory.Conception.Phases do
     case verdict(project, roadmap, entry, opts) do
       :passed ->
         update_phase(project, entry["id"], &Map.put(&1, "status", "done"))
+        _ = SimulatedUsers.maybe_enqueue(project, roadmap, entry)
         advance(project, roadmap, entry, opts)
 
       {:failures, failures} ->

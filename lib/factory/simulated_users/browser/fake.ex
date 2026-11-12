@@ -12,7 +12,9 @@ defmodule Factory.SimulatedUsers.Browser.Fake do
 
   `goto/2` takes a screen name as the path; an action `{kind, name}` listed in the current
   screen's `on:` moves to its screen, any other is `{:error, :no_such_element}`. `success` is
-  a screen name: `satisfied?/2` is true when the current screen is it. With
+  a screen name: `satisfied?/2` is true when the current screen is it; a `%{"role", "name"}`
+  success (the shape of `tasks.json`, which the real browser checks) is true when the current
+  screen's snapshot has the line `role "name"`. With
   `raise_on_act: true`, `act/2` raises (a browser that crashes mid-session).
 
   Every `open`, `goto`, `act` and `close` lands in `log/1`, so the test can check that what
@@ -85,6 +87,13 @@ defmodule Factory.SimulatedUsers.Browser.Fake do
   end
 
   @impl true
+  def satisfied?(fake, %{"role" => role, "name" => name}) do
+    Agent.get(fake, fn
+      %{current: nil} -> false
+      state -> String.contains?(state.screens[state.current].snapshot, ~s(#{role} "#{name}"))
+    end)
+  end
+
   def satisfied?(fake, success), do: Agent.get(fake, &(&1.current == success))
 
   @impl true

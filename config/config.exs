@@ -68,6 +68,7 @@ config :factory, Oban,
     verifier: 1,
     reviewer: 1,
     security: 1,
+    simulated_users: 1,
     planning: 1
   ]
 
@@ -94,6 +95,22 @@ config :factory, :gate_retry_seconds, 10
 # The security audit at each plan phase milestone (`Factory.Security.Audit`): a finder pass and a
 # refuter pass over the code of a finished phase. Set `enabled: false` to turn it off.
 config :factory, :security_audit, enabled: true
+
+# Simulated users after an approved phase milestone (`Factory.SimulatedUsers`, FAB-705.4): personas
+# drive the running app through Playwright and what they trip on becomes corrective tasks. Off by
+# default: each milestone costs an estimated US$ 4-10. `at:` picks the roadmap's first and/or last
+# phase; layer (b) runs only with `_management/simulated_users/variants.json`.
+config :factory, :simulated_users, %{
+  enabled: false,
+  at: [:first, :last],
+  personas: 6,
+  tasks_per_persona: 5,
+  usability_model: "sonnet-5",
+  scale_models: ["haiku-4.5"],
+  sessions_per_variant: 40,
+  max_steps: 25,
+  max_tokens_per_persona: 200_000
+}
 
 # Catalog levers (FAB-707.23), on by default after the n=8 canary: with the index as a trigger
 # (:l1), the doctrine line (:l2) and the contextual hint (:l3) the agent called catalog(id) in
