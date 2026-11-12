@@ -61,7 +61,9 @@ defmodule Factory.Tools.FileServerLoadTest do
 
   # Measured before FAB-503.5: `System.tmp_dir!/0` stat'd TMPDIR, TEMP and TMP through the server
   # for every temporary path, and a command builds two or three; 27k calls in the whole suite.
+  # The first path of the VM keeps the directory; the next ones only check it, raw.
   test "a temporary path makes no server call" do
+    Command.temp_path("fsload", ".txt")
     {calls, path} = file_server_calls(fn -> Command.temp_path("fsload", ".txt") end)
 
     assert path == Path.join(System.tmp_dir!(), Path.basename(path))

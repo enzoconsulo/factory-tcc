@@ -63,31 +63,34 @@ defmodule Factory.Tools.Command do
     )
   end
 
-  # `System.tmp_dir!/0` with a raw stat: the same choice (TMPDIR, TEMP, TMP, /tmp, the cwd; the
-  # first writable directory), but `System.tmp_dir!/0` asks `file_server_2` for each candidate,
-  # and it was the second caller of the server in the whole suite, 27k calls (FAB-503.5).
+  # `System.tmp_dir!/0` stats its candidates (TMPDIR, TEMP, TMP...) through `file_server_2`, and
+  # every command builds two or three temporary paths: the second caller of the server in the
+  # whole suite, 27k calls (FAB-503.5). Its answer is kept for the VM and checked again with a raw
+  # stat on each use; only a directory that stopped being writable asks `System.tmp_dir!/0` again.
+  # The variables are not read here: the environment belongs to the network adapter alone.
   defp tmp_dir! do
-    Enum.find_value(["TMPDIR", "TEMP", "TMP"], &writable_dir(System.get_env(&1))) ||
-      writable_dir("/tmp") || writable_dir(cwd()) ||
-      raise "could not get a writable temporary directory, please set the TMPDIR environment variable"
-  end
+    key = {__MODULE__, :tmp_dir}
+    kept = :persistent_term.get(key, nil)
 
-  defp writable_dir(nil), do: nil
-
-  defp writable_dir(dir) do
-    with {:ok, info} <- :file.read_file_info(dir, [:raw]),
-         %{type: :directory, access: access} when access in [:read_write, :write] <-
-           File.Stat.from_record(info) do
-      dir
+    if is_binary(kept) and writable_dir?(kept) do
+      kept
     else
-      _ -> nil
+      dir = System.tmp_dir!()
+      :persistent_term.put(key, dir)
+      dir
     end
   end
 
-  defp cwd do
-    case File.cwd() do
-      {:ok, cwd} -> cwd
-      _error -> nil
+  defp writable_dir?(dir) do
+    case :file.read_file_info(dir, [:raw]) do
+      {:ok, info} ->
+        match?(
+          %{type: :directory, access: access} when access in [:read_write, :write],
+          File.Stat.from_record(info)
+        )
+
+      {:error, _reason} ->
+        false
     end
   end
 
