@@ -112,4 +112,72 @@ defmodule Factory.Criteria.FailureClassHeadTest do
                :environment
     end
   end
+
+  describe "a system error in the runtime's format counts on any line (FAB-404.6)" do
+    # What Jest prints when a test hits a port someone else holds: the error is on line 2 and
+    # the last five non-empty lines are the run summary.
+    defp jest_failure(error_line) do
+      Enum.join(
+        [
+          "● server › listens on the configured port",
+          error_line,
+          "    at Server.setupListenHandle [as _listen2] (node:net:1872:16)",
+          "Test Suites: 1 failed, 1 total",
+          "Tests:       1 failed, 3 passed, 4 total",
+          "Snapshots:   0 total",
+          "Time:        2.1 s",
+          "Ran all test suites."
+        ],
+        "\n"
+      )
+    end
+
+    test "EADDRINUSE above Jest's five-line summary is :environment" do
+      output = jest_failure("  listen EADDRINUSE: address already in use :::3000")
+
+      assert FailureClass.classify(context(output: output)) == :environment
+    end
+
+    test "an EPERM error in Node's format in the middle is :environment" do
+      output =
+        jest_failure("  Error: EPERM: operation not permitted, unlink 'C:\\x\\db.sqlite'")
+
+      assert FailureClass.classify(context(output: output)) == :environment
+    end
+
+    test "Node's error object fields count too" do
+      output = jest_failure("    code: 'ECONNRESET',")
+
+      assert FailureClass.classify(context(output: output)) == :environment
+    end
+
+    test "the bare word in a test name in the middle is still :delivery" do
+      output =
+        Enum.map_join(1..40, "\n", fn
+          20 -> "  ✕ retries on ECONNRESET (12 ms)"
+          n -> "line #{n}: ordinary suite output"
+        end)
+
+      assert FailureClass.classify(context(output: output)) == :delivery
+    end
+
+    test "heap exhaustion only counts at the tail" do
+      heap = "  ✕ survives JavaScript heap out of memory (3 ms)"
+
+      middle =
+        Enum.map_join(1..40, "\n", fn
+          20 -> heap
+          n -> "line #{n}: ordinary suite output"
+        end)
+
+      last =
+        Enum.map_join(1..40, "\n", fn
+          40 -> heap
+          n -> "line #{n}: ordinary suite output"
+        end)
+
+      assert FailureClass.classify(context(output: middle)) == :delivery
+      assert FailureClass.classify(context(output: last)) == :environment
+    end
+  end
 end

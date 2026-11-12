@@ -54,21 +54,36 @@ defmodule Factory.Criteria.FailureClass do
   # 0xC0000409 (stack buffer overrun) and 0xC0000005 (access violation).
   @ntstatus_floor 0xC0000000
 
-  # The machine got in the way. EBUSY and EPERM cover files locked by cloud sync.
-  @environment_signals [
+  # The machine got in the way, in two kinds. Exhaustion KILLS the process, so it is the last
+  # thing printed and only counts at the tail: the same words in the middle are the suite's text.
+  @exhaustion_signals [
     ~r/\bENOMEM\b/,
     ~r/\bEMFILE\b/,
     ~r/\bENFILE\b/,
+    ~r/JavaScript heap out of memory/i,
+    ~r/runtime: out of memory/i,
+    ~r/\bMemoryError\b/,
+    ~r/\berlang.*out of memory\b/i
+  ]
+
+  # A system error a test RECEIVES (a port held by someone else; EBUSY and EPERM cover files
+  # locked by cloud sync) is reported in the middle, above the runner's summary. As a bare word
+  # it only counts at the tail, like exhaustion; on any line it counts only in the runtime's
+  # error format, which a test name does not have: `Error: listen EADDRINUSE`, Node's
+  # `<syscall> <CODE>: <description>` (Jest drops the `Error: ` prefix) and `code: 'EPERM'`.
+  @system_error_words [
     ~r/\bEAGAIN\b/,
     ~r/\bEADDRINUSE\b/,
     ~r/\bECONNRESET\b/,
     ~r/\bETIMEDOUT\b/,
     ~r/\bEBUSY\b/,
-    ~r/\bEPERM\b/,
-    ~r/JavaScript heap out of memory/i,
-    ~r/runtime: out of memory/i,
-    ~r/\bMemoryError\b/,
-    ~r/\berlang.*out of memory\b/i
+    ~r/\bEPERM\b/
+  ]
+
+  @system_error_signals [
+    ~r/\bError: (?:\w+ )?E(?:ADDRINUSE|CONNRESET|TIMEDOUT|AGAIN|BUSY|PERM)\b/,
+    ~r/\bE(?:ADDRINUSE|CONNRESET|TIMEDOUT|AGAIN|BUSY|PERM): [a-z]/,
+    ~r/\bcode: ['"]E(?:ADDRINUSE|CONNRESET|TIMEDOUT|AGAIN|BUSY|PERM)['"]/
   ]
 
   # The binary does not exist. These are SHELL messages (English and Portuguese Windows).
@@ -114,10 +129,12 @@ defmodule Factory.Criteria.FailureClass do
   Classifies why the command did not pass.
 
   The order of the checks is part of the rule: a suite left hanging by its own test is the
-  delivery's and comes before everything; unambiguous environment signals come next; resource
-  exhaustion comes last and only reads the TAIL of the output (it kills the process, so it is the
-  last thing printed), because the same words in the middle of a long output are the suite's own
-  text.
+  delivery's and comes before everything; unambiguous environment signals come next; machine
+  errors come last. Resource exhaustion, and a system-error code as a bare word, only read the
+  TAIL of the output (exhaustion kills the process, so it is the last thing printed), because the
+  same words in the middle of a long output are the suite's own text; a system error in the
+  runtime's error format (`Error: listen EADDRINUSE`, `code: 'EPERM'`) counts on any line, since
+  a test runner reports it above its summary.
   """
   @spec classify(context()) :: t()
   def classify(context) do
@@ -130,7 +147,7 @@ defmodule Factory.Criteria.FailureClass do
       misuse?(context) -> :broken_tool
       invalid_option?(context) -> :broken_tool
       target_exists_but_fails_to_load?(context) -> :broken_tool
-      resource_exhausted?(context) -> :environment
+      machine_error?(context) -> :environment
       true -> :delivery
     end
   end
@@ -194,7 +211,12 @@ defmodule Factory.Criteria.FailureClass do
 
   defp nonzero?(code), do: code != 0
 
-  defp resource_exhausted?(context), do: matches_any?(tail(context.output), @environment_signals)
+  # Exhaustion and the bare system-error words at the tail; a system error in the runtime's
+  # format on any line.
+  defp machine_error?(context) do
+    matches_any?(tail(context.output), @exhaustion_signals ++ @system_error_words) or
+      matches_any?(context.output, @system_error_signals)
+  end
 
   defp target_exists_but_fails_to_load?(context) do
     case first_target(context.output) do
