@@ -14,3 +14,10 @@ unless Factory.Backup.available?() do
 end
 
 Ecto.Adapters.SQL.Sandbox.mode(Factory.Repo, :manual)
+
+# FILE_SERVER_CENSUS=<report file>: counts the `file_server_2` calls of the whole run by caller
+# (test/support/file_server_census.exs, FAB-503.5). Off by default.
+if report = System.get_env("FILE_SERVER_CENSUS") do
+  Code.require_file("support/file_server_census.exs", __DIR__)
+  Factory.Test.FileServerCensus.start(report)
+end
