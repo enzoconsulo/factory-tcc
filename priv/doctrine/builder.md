@@ -23,6 +23,8 @@ gates decide. The fields `report_result` accepts:
 If you send `status` or `attempts`, the field is ignored and a warning comes back in the same
 response.
 
+After `report_result` answers, end the session: no summary, no closing message; nobody reads it.
+
 ## The `blocker` channel
 
 Use it when a criterion asks for an impossible command, two criteria contradict each other, a

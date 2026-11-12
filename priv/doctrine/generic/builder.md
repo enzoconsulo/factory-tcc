@@ -30,6 +30,8 @@ Same rule as the software builder: you do not write `status` or `attempts`. The 
 same (`summary`, `files`, `commands`, `commit`, `blocker`) — see `priv/doctrine/builder.md` for
 the detail of each, which does not change with the track.
 
+After `report_result` answers, end the session: no summary, no closing message; nobody reads it.
+
 ## The `blocker` channel
 
 Same criterion as the software builder: use it when the specification is what is broken (missing

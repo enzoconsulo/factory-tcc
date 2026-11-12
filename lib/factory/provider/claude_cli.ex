@@ -344,6 +344,7 @@ defmodule Factory.Provider.ClaudeCLI do
              ToolServer.open(
                [
                  root: root,
+                 role: request.role,
                  tools: tools,
                  max_actions:
                    opts[:max_actions] ||

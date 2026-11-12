@@ -652,4 +652,64 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
       assert %{"offset" => _, "limit" => _} = read["inputSchema"]["properties"]
     end
   end
+
+  # FAB-305.7 (R-T3): the turn after `report_result` existed in 113 of 115 builder sessions and
+  # cost 8.7% of the role. Nothing reads a builder's final message (`judge(:builder, ...)` ignores
+  # it and the cycle row takes only the reports), so its `report_result` answer ends by telling
+  # it to stop. The verifier's and the reviewer's answers do not change: the reviewer's findings
+  # and conformance line ARE read from its final message.
+  describe "after report_result the builder stops (FAB-305.7)" do
+    defp report_session(root, opts) do
+      {:ok, collector} = ReportResult.start_collector()
+
+      {:ok, session} =
+        ToolServer.open([root: root, tools: bound(root, collector)] ++ opts)
+
+      on_exit(fn -> ToolServer.close(session) end)
+      session
+    end
+
+    test "the builder's answer ends with the instruction to stop without a summary", %{
+      root: root
+    } do
+      session = report_session(root, role: "builder")
+
+      assert %{"isError" => false, "content" => [%{"text" => text}]} =
+               call(session, "report_result", %{"summary" => "done"})
+
+      assert String.starts_with?(text, "recorded")
+      assert String.ends_with?(text, ToolServer.builder_stop())
+    end
+
+    test "the other roles' answers do not change", %{root: root} do
+      for opts <- [[role: "verifier"], [role: "reviewer"], []] do
+        session = report_session(root, opts)
+
+        assert %{"isError" => false, "content" => [%{"text" => "recorded"}]} =
+                 call(session, "report_result", %{"summary" => "done"})
+      end
+    end
+
+    test "a builder's warning still comes back, before the instruction", %{root: root} do
+      session = report_session(root, role: "builder")
+
+      assert %{"content" => [%{"text" => text}]} =
+               call(session, "report_result", %{"summary" => "done", "status" => "done"})
+
+      assert text =~ "`status` was IGNORED"
+      assert String.ends_with?(text, ToolServer.builder_stop())
+    end
+
+    test "the builder's doctrine, on both tracks, says the same in one line" do
+      for file <- ["builder.md", "generic/builder.md"] do
+        doctrine = File.read!(Path.join([:code.priv_dir(:factory), "doctrine", file]))
+
+        assert Enum.any?(
+                 String.split(doctrine, "\n"),
+                 &(&1 =~ "report_result" and &1 =~ "no summary" and &1 =~ "end the session")
+               ),
+               "#{file} does not tell the builder to stop after report_result"
+      end
+    end
+  end
 end

@@ -49,6 +49,14 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   # How long a closing listener lets an open connection finish before dropping it.
   @shutdown_drain_ms 1_000
 
+  # FAB-305.7: the turn a builder spends after `report_result` (a summary, in 113 of 115 real
+  # sessions, 8.7% of the role's cost) is read by nobody: `judge(:builder, ...)` ignores the final
+  # message and the cycle row takes the reports. Only the builder's answer carries it; the
+  # reviewer's findings and conformance line ARE read from its final message. The process is not
+  # killed here: that would lose the CLI's `result` event, which carries the usage.
+  @builder_stop "Done: end the session now, with no summary and no closing message; " <>
+                  "nobody reads it."
+
   # Catalogue name -> MCP tool definition. `run` is served only with `:run_prefixes`.
   @tools %{
     "run" => %{
@@ -145,8 +153,9 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
 
   Options: `:root` (required), `:tools` (the bound tool map `%{name => fun}`, as in
   `Factory.Agents.Loop.run(tools: ...)`; names this server does not serve are dropped),
-  `:max_actions` (default #{@default_max_actions}) and `:run_prefixes` (the approved command
-  prefixes; without it `run` is not served even when bound).
+  `:max_actions` (default #{@default_max_actions}), `:run_prefixes` (the approved command
+  prefixes; without it `run` is not served even when bound) and `:role` (the dispatched role;
+  `"builder"` gets `builder_stop/0` at the end of a recorded `report_result`).
   """
   @spec open(keyword()) :: {:ok, session()} | {:error, term()}
   def open(opts) do
@@ -162,6 +171,7 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
           tools: tools,
           max_actions: Keyword.get(opts, :max_actions, @default_max_actions),
           run_prefixes: run_prefixes || [],
+          role: Keyword.get(opts, :role),
           calls: []
         }
       end)
@@ -198,6 +208,10 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
         {:error, reason}
     end
   end
+
+  @doc "What a builder's recorded `report_result` answer ends with: stop, no summary."
+  @spec builder_stop() :: String.t()
+  def builder_stop, do: @builder_stop
 
   @doc "The served tool names in the CLI's own naming (`mcp__factory__read`, ...)."
   @spec cli_names(session()) :: [String.t()]
@@ -361,12 +375,18 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
       name == "run" ->
         run_command(arguments, state)
 
+      name == "report_result" ->
+        name |> run(arguments, state) |> after_report(state.role)
+
       true ->
         run(name, arguments, state)
     end
   rescue
     exception -> {true, "the tool raised: #{Exception.message(exception)}"}
   end
+
+  defp after_report({false, text}, "builder"), do: {false, text <> "\n" <> @builder_stop}
+  defp after_report(answer, _role), do: answer
 
   defp capped(calls), do: Enum.count(calls, &(&1.name != "report_result"))
 
