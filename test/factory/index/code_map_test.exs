@@ -497,7 +497,15 @@ end
       root: root
     } do
       File.rm_rf!(Path.join(root, "lib"))
-      for n <- 1..600, do: touch(root, "pkg/file-#{String.pad_leading("#{n}", 3, "0")}.js")
+
+      # One `mkdir_p` for the directory, then plain writes: a `touch/2` per file (a `mkdir_p` each)
+      # spent ~3.5 s of stat calls on Windows for these 600 files, the writes alone ~0.7 s.
+      pkg = Path.join(root, "pkg")
+      File.mkdir_p!(pkg)
+
+      for n <- 1..600,
+          do: File.write!(Path.join(pkg, "file-#{String.pad_leading("#{n}", 3, "0")}.js"), "x")
+
       touch(root, "src/routes/users.js")
 
       opts = [budget: 6_000, focus: ["src/routes/users.js"]]

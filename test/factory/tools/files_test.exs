@@ -257,7 +257,10 @@ c
     end
 
     test "caps the listing at 400 paths and says how many were left out", %{root: root} do
-      for n <- 1..410, do: create(root, "lib/f#{String.pad_leading("#{n}", 3, "0")}.ex", "x")
+      # `lib/` already exists (setup): writing straight into it skips the `mkdir_p` per file, which
+      # on Windows was most of this test (2.5 s of stat calls for 410 files, 0.5 s without them).
+      for n <- 1..410,
+          do: File.write!(Path.join(root, "lib/f#{String.pad_leading("#{n}", 3, "0")}.ex"), "x")
 
       assert {:ok, items} = Files.list(root)
       assert length(items) == 401

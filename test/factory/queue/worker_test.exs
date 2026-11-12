@@ -4046,6 +4046,11 @@ exit 1
       assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
     end
 
+    # Last resort, measured (R-CI3): eight voltas is the floor of the claim (six failures in a row,
+    # plus one wall and a good volta for the reset) and each volta is ~16 git spawns of `lib/`,
+    # ~3 s on Windows. 27 s isolated, 36 s with another suite beside it (60 s ceiling, which the
+    # full suite overran): 120 s keeps the loaded run under a third of the ceiling.
+    @tag timeout: 120_000
     test "the sixth git failure in a row blocks the task with git's reason; a good run zeroes the count",
          %{root: root, project: project, opts: opts} do
       task =
@@ -4060,7 +4065,11 @@ exit 1
       main_moves!(root)
       lock = plant_lock!(tree)
 
-      for _ <- 1..5, do: assert({:wall, _} = Worker.execute(task.id, :verifier, opts))
+      # ONE wall before the good volta is enough to prove the reset: had the good volta kept the
+      # count, the fifth wall after it would be the sixth in a row and block. Five here (the
+      # original) only repeated what the second streak already proves, at ~3 s of git spawns per
+      # volta: 12 voltas took 46 s of the 60 s ceiling isolated and overran it under load.
+      assert {:wall, _} = Worker.execute(task.id, :verifier, opts)
 
       # A good volta in the middle (the criterion fails, but git works): the count starts again.
       File.rm!(lock)

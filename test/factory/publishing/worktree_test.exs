@@ -26,8 +26,7 @@ defmodule Factory.Publishing.WorktreeTest do
     base = Path.join(dir, "wt")
     File.mkdir_p!(root)
     {:ok, _} = git(root, ["init", "-b", "main"])
-    {:ok, _} = git(root, ["config", "user.email", "factory@test.local"])
-    {:ok, _} = git(root, ["config", "user.name", "Test Factory"])
+    identity!(root)
     write(root, "a.txt", "a\n")
     commit(root, "init")
 
@@ -57,16 +56,32 @@ defmodule Factory.Publishing.WorktreeTest do
     other = Path.join(Path.dirname(root), "other")
     File.mkdir_p!(other)
     {:ok, _} = git(other, ["init", "-b", "main"])
-    {:ok, _} = git(other, ["config", "user.email", "factory@test.local"])
-    {:ok, _} = git(other, ["config", "user.name", "Test Factory"])
+    identity!(other)
     write(other, "b.txt", "b\n")
     commit(other, "init")
     other
   end
 
+  # Every git call here costs a process spawn (~150 ms on Windows, several times that with the
+  # suite running beside it), and these tests are mostly spawns: the identity goes straight into
+  # the repository's config file (two `git config` fewer per test) and only the commits whose
+  # hash a test compares pay the `rev-parse`.
+  defp identity!(repo) do
+    File.write!(
+      Path.join([repo, ".git", "config"]),
+      "[user]\n\temail = factory@test.local\n\tname = Test Factory\n",
+      [:append]
+    )
+  end
+
   defp commit(root, message) do
     git!(root, ["add", "-A"])
     git!(root, ["commit", "-m", message])
+    :ok
+  end
+
+  defp commit_hash(root, message) do
+    commit(root, message)
     git!(root, ["rev-parse", "HEAD"])
   end
 
@@ -122,7 +137,7 @@ defmodule Factory.Publishing.WorktreeTest do
   test "commit in the worktree reaches the main only by fast_forward/2", %{root: root, opts: opts} do
     {:ok, path} = Worktree.ensure(root, 1, "T-001", opts)
     write(path, "new.txt", "n")
-    hash = commit(path, "T-001: new")
+    hash = commit_hash(path, "T-001: new")
 
     refute File.exists?(Path.join(root, "new.txt"))
     assert {:ok, ^hash} = Worktree.fast_forward(root, "T-001")
@@ -203,7 +218,7 @@ defmodule Factory.Publishing.WorktreeTest do
     commit(root, "lock")
     {:ok, path} = Worktree.ensure(root, 1, "T-001", opts)
     write(path, "package-lock.json", "task\n")
-    hash = commit(path, "task lock")
+    hash = commit_hash(path, "task lock")
     write(root, "package-lock.json", "by-product of the phase marker\n")
 
     assert {:ok, ^hash} = Worktree.fast_forward(root, "T-001")
@@ -218,7 +233,7 @@ defmodule Factory.Publishing.WorktreeTest do
     commit(root, "lock")
     {:ok, path} = Worktree.ensure(root, 1, "T-001", opts)
     write(path, "package-lock.json", "task\n")
-    hash = commit(path, "task lock")
+    hash = commit_hash(path, "task lock")
     write(root, "package-lock.json", "by-product\n")
     write(root, "_management/plan.md", "v2 loose\n")
 
@@ -434,7 +449,7 @@ defmodule Factory.Publishing.WorktreeTest do
          %{root: root, opts: opts} do
       {:ok, path} = Worktree.ensure(root, 1, "T-001", opts)
       write(path, "package-lock.json", "task\n")
-      hash = commit(path, "task lock")
+      hash = commit_hash(path, "task lock")
       write(root, "package-lock.json", "untracked in the main tree\n")
 
       assert {:ok, ^hash} = Worktree.fast_forward(root, "T-001")
@@ -459,7 +474,7 @@ defmodule Factory.Publishing.WorktreeTest do
        %{root: root, opts: opts} do
     {:ok, path} = Worktree.ensure(root, 1, "T-001", opts)
     write(path, "a.txt", "mine\n")
-    before = commit(path, "mine")
+    before = commit_hash(path, "mine")
     write(root, "a.txt", "theirs\n")
     commit(root, "theirs")
 
@@ -492,7 +507,7 @@ defmodule Factory.Publishing.WorktreeTest do
     write(path, "mine.txt", "m")
     commit(path, "mine")
     write(root, "other.txt", "o")
-    main_head = commit(root, "other")
+    main_head = commit_hash(root, "other")
 
     assert {:error, :not_fast_forward} = Worktree.fast_forward(root, "T-001")
     assert git!(root, ["rev-parse", "HEAD"]) == main_head

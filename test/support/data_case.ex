@@ -38,9 +38,25 @@ defmodule Factory.DataCase do
   def setup_sandbox(tags) do
     alias Ecto.Adapters.SQL.Sandbox
 
-    pid = Sandbox.start_owner!(Factory.Repo, shared: not tags[:async])
+    pid =
+      Sandbox.start_owner!(Factory.Repo,
+        shared: not tags[:async],
+        ownership_timeout: ownership_timeout(tags)
+      )
+
     on_exit(fn -> Sandbox.stop_owner(pid) end)
   end
+
+  # The connection lives as long as the test may: a test tagged with a `timeout` above the
+  # sandbox's 120 s ownership would otherwise lose its connection midway and fail with an
+  # `OwnershipError` instead of finishing (R-CI3: verify_batch_test's six runs did, at 124 s).
+  @default_ownership_timeout 120_000
+
+  defp ownership_timeout(%{timeout: timeout})
+       when is_integer(timeout) and timeout > @default_ownership_timeout,
+       do: timeout
+
+  defp ownership_timeout(_tags), do: @default_ownership_timeout
 
   @doc """
   A helper that transforms changeset errors into a map of messages.

@@ -548,6 +548,13 @@ defmodule Factory.Queue.VerifyBatchTest do
       assert File.dir?(bench)
     end
 
+    # Last resort, measured (R-CI3): each run is ~80 git spawns (two builder worktrees of ~17
+    # and the group verified one by one, ~46), ~15 s on Windows; the six runs are the claim (one
+    # more than the five git walls the integration tolerates before blocking), and every spawn is
+    # `lib/`'s. 77-93 s isolated against the module's 120 s, 120-124 s with another suite beside
+    # it (overran, and lost the sandbox connection at its 120 s ownership): 300 s, which
+    # `DataCase` also gives the connection, keeps the isolated run under a third of the ceiling.
+    @tag timeout: 300_000
     test "six runs in a row never block anybody", %{opts: opts} = ctx do
       for n <- 80..85 do
         [a, _b] = tasks = pair!(ctx, n)
