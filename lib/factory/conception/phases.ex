@@ -398,7 +398,7 @@ defmodule Factory.Conception.Phases do
 
       with {:ok, %{tasks: tasks} = planned} <-
              Planner.plan(request(project, roadmap, entry, state, usage?), project, plan_opts) do
-        install_driver(project, usage?)
+        _ = install_driver(project, usage?)
         record_planned(project, phase_id, model, tasks, planned)
         promote_ready(project)
         {:ok, %{phase: phase_id, model: model, tasks: tasks}}
