@@ -4458,6 +4458,73 @@ exit 1
       assert inspect(Fake.seen(needle)) =~ "battery is running in another task's tree"
     end
 
+    # A `run` stuck past five minutes lets the session's prompt cache (5 min) expire, and the
+    # next turn writes the whole context again: a builder waits at most
+    # `:builder_battery_wait_ms` and gets the busy refusal; the verifier keeps its long wait.
+    defp builder_cap!(ms) do
+      before = Application.fetch_env(:factory, :builder_battery_wait_ms)
+      Application.put_env(:factory, :builder_battery_wait_ms, ms)
+
+      on_exit(fn ->
+        case before do
+          {:ok, value} -> Application.put_env(:factory, :builder_battery_wait_ms, value)
+          :error -> Application.delete_env(:factory, :builder_battery_wait_ms)
+        end
+      end)
+    end
+
+    test "FAB-404.4: a builder rehearsing the suite waits only its own cap, then is refused",
+         %{root: root, project: project, opts: opts} do
+      write(
+        root,
+        "_management/ci.json",
+        Jason.encode!(%{"stages" => [%{"name" => "tests", "command" => "node tools/touch.js"}]})
+      )
+
+      {:ok, _} = git(root, ["add", "-A"])
+      {:ok, %{code: 0}} = git(root, ["commit", "-m", "suite"])
+
+      builder =
+        wt_task!(project, %{status: :ready, code: "T-607", title: "add b"}, "lib/b.ex", nil)
+
+      builder_cap!(200)
+      hold_gate!({:battery, project.id}, :exclusive)
+      {:ok, needle} = Fake.start(script: run_script("node", ["tools/touch.js"]))
+      Application.put_env(:factory, :test_needle, needle)
+
+      # Without the cap the builder would wait the verifier's wait (the suite's timeout plus a
+      # minute); the whole dispatch, worktree included, fits well inside 30 s.
+      job = Elixir.Task.async(fn -> Worker.execute(builder.id, :builder, opts) end)
+      assert {:ok, :ok} = Elixir.Task.yield(job, 30_000) || Elixir.Task.shutdown(job)
+      assert inspect(Fake.seen(needle)) =~ "battery is running in another task's tree"
+    end
+
+    test "FAB-404.4: the builder's cap does not shorten the verifier's wait",
+         %{project: project, opts: opts} do
+      verified =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-608", title: "add a"},
+          "lib/a.ex",
+          "node tools/touch.js"
+        )
+
+      built!(project, verified, opts, "lib/a.ex", "code")
+
+      # The verifier's wait is well above the cap and above its own setup (~1.6 s under load),
+      # so applying the cap (100 ms) to it would show.
+      builder_cap!(100)
+      hold_gate!({:battery, project.id}, :exclusive)
+      wait_ms = 4_000
+      long = Keyword.put(opts, :battery_wait_ms, wait_ms)
+
+      started = System.monotonic_time(:millisecond)
+      assert {:wall, _} = Worker.execute(verified.id, :verifier, long)
+
+      assert System.monotonic_time(:millisecond) - started >= wait_ms
+      assert Repo.get!(TaskSchema, verified.id).status == :in_testing
+    end
+
     test "FAB-404.4: :shared never asks for the battery", %{project: project} do
       name = :"battery_gate_#{System.unique_integer([:positive])}"
       start_supervised!({ProjectGate, name: name})

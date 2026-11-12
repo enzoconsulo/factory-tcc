@@ -1761,6 +1761,8 @@ defmodule Factory.Queue.Worker do
         []
 
       slot ->
+        slot = if role == :builder, do: builder_slot(slot), else: slot
+
         [
           battery: %{
             commands: battery_commands(task),
@@ -1772,6 +1774,17 @@ defmodule Factory.Queue.Worker do
   end
 
   defp battery_option(_task, _role, _opts), do: []
+
+  # A builder's `run` waits inside one tool call, and the session's prompt cache lives five
+  # minutes (`ClaudeCLI.cache_env/0`): past that, the next turn writes the whole context again
+  # and the slot in flight sat idle. So a builder waits at most `:builder_battery_wait_ms`
+  # (4 min) and gets the busy refusal, free to do something else and try again. The verifier
+  # keeps the long wait: its battery is the gate. `nil` is `Battery.enter/2`'s default (the
+  # suite's timeout plus a minute).
+  defp builder_slot(slot) do
+    cap = Application.get_env(:factory, :builder_battery_wait_ms, 240_000)
+    %{slot | wait_ms: min(slot.wait_ms || Suite.default_timeout() + 60_000, cap)}
+  end
 
   defp battery_commands(task) do
     suite =
