@@ -2591,7 +2591,9 @@ No findings."}
     } do
       task = failed_task!(project, 1, "x")
 
-      assert :ok = Worker.execute(task.id, :builder, dispatches_in_round: 12)
+      # FAB-505.2: no transition, but the job waits (snooze) instead of finishing; with no
+      # dispatch recorded in the window the wait is the 60 s floor.
+      assert {:wall, 60} = Worker.execute(task.id, :builder, dispatches_in_round: 12)
 
       refute_received {:requested, _}
       after_task = Repo.get!(TaskSchema, task.id)
@@ -2606,12 +2608,12 @@ No findings."}
       task = failed_task!(project, 1, "x")
       :ok = Events.subscribe()
 
-      assert :ok = Worker.execute(task.id, :builder, dispatches_in_round: 12)
+      assert {:wall, _seconds} = Worker.execute(task.id, :builder, dispatches_in_round: 12)
 
       task_id = task.id
 
       assert_receive {:factory, [:factory, :dispatch, :stop], _,
-                      %{task_id: ^task_id, outcome: {:left_round, _reason}, spent_usd: 0}},
+                      %{task_id: ^task_id, outcome: {:left_round, :max_dispatches}, spent_usd: 0}},
                      2_000
 
       refute_receive {:factory, [:factory, :dispatch, :stop], _, %{task_id: ^task_id}}, 100
@@ -2637,11 +2639,42 @@ No findings."}
       task = failed_task!(project, 1, "x")
       record_dispatches!(task, 12, DateTime.utc_now())
 
-      assert :ok = Worker.perform(%Oban.Job{args: %{"task_id" => task.id, "role" => "builder"}})
+      assert {:snooze, wait} =
+               Worker.perform(%Oban.Job{args: %{"task_id" => task.id, "role" => "builder"}})
 
+      # The oldest dispatch was just recorded: it leaves the 6 h window in about 6 h.
+      assert_in_delta wait, 6 * 3600, 120
       refute_received {:requested, _}
       assert Repo.get!(TaskSchema, task.id).status == :in_progress
       assert builder_models(task.id) == []
+    end
+
+    test "a task over its round cap waits on ONE snoozed job until the window frees (FAB-505.2)",
+         %{project: project} do
+      task = task!(project, %{status: :in_progress, attempts: 1})
+      record_dispatches!(task, 12, DateTime.add(DateTime.utc_now(), -3600, :second))
+      {:ok, job} = Oban.insert(Worker.new_job(task.id, :builder))
+      :ok = Events.subscribe()
+
+      assert %{snoozed: 1, success: 0} = Oban.drain_queue(queue: :builder)
+
+      job = Repo.get!(Oban.Job, job.id)
+      assert job.state == "scheduled"
+      # The oldest of the 12 was recorded 1 h ago: it leaves the window in about 5 h.
+      assert_in_delta DateTime.diff(job.scheduled_at, DateTime.utc_now(), :second), 5 * 3600, 120
+
+      task_id = task.id
+
+      assert_received {:factory, [:factory, :dispatch, :stop], _,
+                       %{task_id: ^task_id, outcome: {:left_round, :max_dispatches}}}
+
+      refute_received {:factory, [:factory, :dispatch, :stop], _, %{task_id: ^task_id}}
+      refute_received {:requested, _}
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+
+      # The snoozed job is `scheduled`, so the invariant sees it: no second job, every round.
+      assert Worker.ensure_jobs(project.id) == []
+      assert [_one] = all_enqueued(worker: Worker, args: %{task_id: task.id})
     end
 
     test "dispatches older than the round window do not count (no permanent trap)", %{

@@ -15,8 +15,10 @@ defmodule Factory.Queue.Worker do
   `attempts`. A blind Oban retry would spin the task without `attempts` ever rising. The only
   exception is `{:snooze, seconds}`: when a turn is interrupted by a quota hit, an unavailable
   sandbox or unreadable provider output, nothing was produced, so the task is neither judged
-  nor transitioned and the SAME job is rescheduled without consuming an attempt. Errors that
-  belong to the work (`:timeout`, `:outside_confinement`, the turn cap) are judged as usual.
+  nor transitioned and the SAME job is rescheduled without consuming an attempt. A builder
+  over its round cap (`{:stop, :max_dispatches}`) is snoozed the same way, until the window
+  frees, so `ensure_jobs/2` never hands it a fresh job every round. Errors that belong to the
+  work (`:timeout`, `:outside_confinement`, the turn cap) are judged as usual.
 
   Unreadable output is a wall with a cap, unlike quota and sandbox (whose wait is legitimate and
   unbounded): from the 3rd CONSECUTIVE unreadable turn of the same `{task_id, role}` it falls
@@ -148,6 +150,7 @@ defmodule Factory.Queue.Worker do
   }
   @max_turns 30
   @round_window_hours 6
+  @round_wait_floor_seconds 60
   # Consecutive unreadable-output walls the same job takes before falling through to judgement.
   @unreadable_output_wall_limit 3
   # Safety net only: the loop has its own caps and `:on_crash` covers death; this `receive`
@@ -291,7 +294,8 @@ defmodule Factory.Queue.Worker do
   transitions. `role` is one of `roles/0`.
 
   Returns `{:wall, seconds}` when the turn was interrupted by something that is NOT the work
-  (quota hit, unavailable sandbox, unreadable provider output); `perform/1` turns it into
+  (quota hit, unavailable sandbox, unreadable provider output) or the builder is over its round
+  cap (until the oldest dispatch of the window ages out); `perform/1` turns it into
   `{:snooze, seconds}`. Unreadable output only counts as a wall up to a limit of consecutive
   occurrences for the same `{task_id, role}`.
   """
@@ -314,7 +318,7 @@ defmodule Factory.Queue.Worker do
     case plan(task, role, opts) do
       {:stop, reason} ->
         # No next dispatch (round cap, or the ladder is at its end): the task leaves the round
-        # as it is — no transition, no failure.
+        # as it is — no transition, no failure. Over the round cap the job waits (snooze).
         Logger.warning("queue: task #{task_id} (#{role}) left the round: #{inspect(reason)}")
 
         # Said out loud: the autopilot only drops a task from its set on this event.
@@ -325,12 +329,19 @@ defmodule Factory.Queue.Worker do
           spent_usd: 0
         })
 
-        :ok
+        after_round_stop(task, reason)
 
       {:ok, plan} ->
         with_gate(task, role, opts, fn -> in_workspace(task, role, plan, opts) end)
     end
   end
+
+  # Over the round cap the job WAITS (snooze) until the oldest dispatch of the window ages out.
+  # Finishing it left the task `in_progress` with no incomplete job, so `ensure_jobs/2` gave it
+  # a new one every round and every heartbeat, each hitting the cap again for up to 6 h; a
+  # `scheduled` job is a conflict there. The other stops (end of the ladder, budget) finish.
+  defp after_round_stop(task, :max_dispatches), do: {:wall, round_frees_in(task)}
+  defp after_round_stop(_task, _reason), do: :ok
 
   defp in_workspace(task, role, plan, opts) do
     with_workspace(task, role, opts, fn work, work_opts ->
@@ -1489,6 +1500,33 @@ defmodule Factory.Queue.Worker do
         where: c.task_id == ^task_id and d.inserted_at >= ^since,
         select: count(d.id)
     )
+  end
+
+  # Seconds until the OLDEST dispatch inside the round window leaves it (floor
+  # `@round_wait_floor_seconds`, also used when none is recorded: the count came from `opts`).
+  defp round_frees_in(%Task{id: task_id}) do
+    window = @round_window_hours * 3600
+    since = DateTime.add(DateTime.utc_now(), -window, :second)
+
+    oldest =
+      Repo.one(
+        from d in DispatchRow,
+          join: c in Cycle,
+          on: c.id == d.cycle_id,
+          where: c.task_id == ^task_id and d.inserted_at >= ^since,
+          select: min(d.inserted_at)
+      )
+
+    case oldest do
+      nil ->
+        @round_wait_floor_seconds
+
+      at ->
+        at
+        |> DateTime.add(window, :second)
+        |> DateTime.diff(DateTime.utc_now(), :second)
+        |> max(@round_wait_floor_seconds)
+    end
   end
 
   @doc """
