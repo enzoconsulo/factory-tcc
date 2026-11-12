@@ -95,6 +95,7 @@ defmodule Factory.Queue.AppCriteriaTest do
       Jason.encode!([
         %{
           "id" => "T1",
+          "goal" => "reach the done screen",
           "start_path" => "/",
           "reference" => [%{"kind" => "click", "role" => "button", "name" => "Go"}],
           "success" => %{"role" => "heading", "name" => "Done"}
