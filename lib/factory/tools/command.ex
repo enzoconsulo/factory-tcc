@@ -10,6 +10,8 @@ defmodule Factory.Tools.Command do
      classification can tell "the command is broken" from "the delivery failed".
   3. The stop reason is explicit: `:normal`, `:timeout` or `:cancelled`. A timeout is not a
      failed test, and an exit status alone does not say that.
+  4. `start/4` is the only call that leaves a process up on purpose, and it comes with the same
+     guardian: the tree dies with its owner, or at `stop/1`.
 
   It uses `Port` with `:spawn_executable` rather than `System.cmd/3`, because only a port
   exposes the OS pid needed to kill the tree.
@@ -82,6 +84,177 @@ defmodule Factory.Tools.Command do
         {:ok, line} -> run_captured(root, line, opts, timeout)
         :pipe -> run_piped(executable, args, dir, path, timeout, max_output(opts))
       end
+    end
+  end
+
+  @typedoc """
+  A process left running by `start/4`. The port belongs to a pump process that writes the
+  output to `log`; `guardian` kills the tree if the caller dies before `stop/1`.
+  """
+  @type handle :: %{
+          os_pid: integer() | nil,
+          port: port(),
+          log: Path.t(),
+          guardian: pid(),
+          pump: pid()
+        }
+
+  @doc """
+  Starts `program` with `args` inside `root` and returns WITHOUT waiting for it to end: the one
+  API in the factory that leaves a process up on purpose (the milestone's app server).
+
+  Same confinement and executable resolution as `run/4` (`:dir`, `:activate`; a `.cmd`/`.bat`
+  goes through `cmd /c` with the same argument check). `:env` (a list of `{name, value}`) adds
+  variables to the child. The output goes to a temporary log file (`handle.log`), NEVER to the
+  caller's mailbox: the port is owned by a pump process, so no `{port, {:data, _}}` reaches the
+  caller.
+
+  The guardian of `run/4` stays armed while the process lives: if the caller dies, the tree
+  dies and the log is removed. `stop/1` is the normal end.
+  """
+  @spec start(Path.t(), String.t(), [String.t()], keyword()) ::
+          {:ok, handle()} | {:error, term()}
+  def start(root, program, args \\ [], opts \\ []) do
+    with {:ok, dir} <- Confinement.resolve(root, Keyword.get(opts, :dir, ".")),
+         path = activated_path(root, opts),
+         {:ok, executable} <- locate(program, path),
+         :ok <- check_batch_arguments(executable, args) do
+      {executable, args} = batch_through_cmd(executable, args)
+      log = temp_path("factory-serve", ".log")
+
+      port_opts = [
+        :binary,
+        :exit_status,
+        :hide,
+        :stderr_to_stdout,
+        args: args,
+        cd: dir,
+        env: port_env(Keyword.get(opts, :env, [])) ++ env_for(path)
+      ]
+
+      ref = make_ref()
+      pump = spawn(__MODULE__, :pump, [self(), ref, executable, port_opts, log])
+      monitor = Process.monitor(pump)
+
+      receive do
+        {^ref, {:ok, port, os_pid}} ->
+          Process.demonitor(monitor, [:flush])
+          guardian = spawn(__MODULE__, :guard, [self(), os_pid, [log]])
+          {:ok, %{os_pid: os_pid, port: port, log: log, guardian: guardian, pump: pump}}
+
+        {^ref, {:error, reason}} ->
+          Process.demonitor(monitor, [:flush])
+          remove(log)
+          {:error, reason}
+
+        {:DOWN, ^monitor, :process, _pump, reason} ->
+          remove(log)
+          {:error, {:pump_died, reason}}
+      end
+    end
+  end
+
+  @doc """
+  Whether the process of `start/4` is still running, or the exit status it ended with.
+  A stopped handle reads as `{:exited, nil}`.
+  """
+  @spec status(handle()) :: :running | {:exited, integer() | nil}
+  def status(%{pump: pump}) do
+    case ask_pump(pump, :status, 2_000) do
+      {:ok, nil} -> :running
+      {:ok, code} -> {:exited, code}
+      :gone -> {:exited, nil}
+    end
+  end
+
+  @doc """
+  Kills the tree of `start/4` (`Factory.Tools.ProcessTree.kill/1`), closes the port, releases
+  the guardian and removes the log. Idempotent: a second call is `:ok` and kills nothing.
+
+  The tree is killed only while the process still runs: after it ended on its own its OS pid
+  may already belong to someone else, and a process the factory did not launch is never killed.
+  """
+  @spec stop(handle()) :: :ok
+  def stop(%{pump: pump, os_pid: os_pid, guardian: guardian, log: log}) do
+    _ =
+      case ask_pump(pump, :status, 2_000) do
+        {:ok, nil} when is_integer(os_pid) -> ProcessTree.kill(os_pid)
+        _ended_or_gone -> :ok
+      end
+
+    _ = ask_pump(pump, :stop, 5_000)
+    send(guardian, :release)
+    remove_after_kill(log)
+  end
+
+  # The port owner of `start/4`: copies the output to the log, keeps the exit status, and closes
+  # the port (by ending) on `:stop` or when the caller dies.
+  @doc false
+  @spec pump(pid(), reference(), Path.t(), list(), Path.t()) :: :ok
+  def pump(caller, ref, executable, port_opts, log) do
+    owner = Process.monitor(caller)
+
+    with {:ok, file} <- File.open(log, [:write, :binary, :raw]),
+         {:ok, port} <- open_port(executable, port_opts) do
+      send(caller, {ref, {:ok, port, os_pid(port)}})
+      pump_loop(%{port: port, file: file, owner: owner, code: nil})
+    else
+      {:error, reason} ->
+        send(caller, {ref, {:error, reason}})
+        :ok
+    end
+  end
+
+  defp open_port(executable, port_opts) do
+    {:ok, Port.open({:spawn_executable, executable}, port_opts)}
+  rescue
+    error -> {:error, {:spawn_failed, Exception.message(error)}}
+  end
+
+  defp pump_loop(%{port: port, file: file, owner: owner} = state) do
+    receive do
+      {^port, {:data, data}} ->
+        _ = :file.write(file, data)
+        pump_loop(state)
+
+      {^port, {:exit_status, code}} ->
+        pump_loop(%{state | code: code})
+
+      {:pump, from, tag, :status} ->
+        send(from, {tag, state.code})
+        pump_loop(state)
+
+      {:pump, from, tag, :stop} ->
+        end_pump(state)
+        send(from, {tag, :ok})
+
+      {:DOWN, ^owner, :process, _caller, _reason} ->
+        end_pump(state)
+    end
+  end
+
+  defp end_pump(%{port: port, file: file}) do
+    close(port)
+    _ = :file.close(file)
+    :ok
+  end
+
+  defp ask_pump(pump, request, timeout) do
+    monitor = Process.monitor(pump)
+    tag = make_ref()
+    send(pump, {:pump, self(), tag, request})
+
+    receive do
+      {^tag, answer} ->
+        Process.demonitor(monitor, [:flush])
+        {:ok, answer}
+
+      {:DOWN, ^monitor, :process, _pump, _reason} ->
+        :gone
+    after
+      timeout ->
+        Process.demonitor(monitor, [:flush])
+        :gone
     end
   end
 

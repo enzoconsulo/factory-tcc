@@ -145,7 +145,18 @@ defmodule Factory.Criteria.Suite do
     end
   end
 
-  defp stage(root, name) do
+  @doc """
+  The stage called `name` in `_management/ci.json`, as the decoded map, or `nil`. Tolerant like
+  the rest of this module: a missing file or broken JSON is `nil`, never an exception. Whoever
+  reads a stage validates its own fields (`Factory.Milestone.Server` reads `serve`).
+
+  ## Examples
+
+      iex> Factory.Criteria.Suite.stage("path/that/does/not/exist", "serve")
+      nil
+  """
+  @spec stage(Path.t(), String.t()) :: map() | nil
+  def stage(root, name) do
     with {:ok, text} <- File.read(Path.join(root, @ci_file)),
          {:ok, %{"stages" => stages}} when is_list(stages) <- Jason.decode(text) do
       Enum.find(stages, &match?(%{"name" => ^name}, &1))
