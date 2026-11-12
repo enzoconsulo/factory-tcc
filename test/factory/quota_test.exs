@@ -246,7 +246,12 @@ defmodule Factory.QuotaTest do
       name = unique_name()
       start_supervised!({Quota, name: name})
 
-      assert Quota.state(name) == %{hit?: false, reopens_at: nil, next_attempt_at: nil}
+      assert Quota.state(name) == %{
+               hit?: false,
+               reopens_at: nil,
+               next_attempt_at: nil,
+               utilization: nil
+             }
     end
 
     test "with a hit, reports until when" do
@@ -275,6 +280,67 @@ defmodule Factory.QuotaTest do
 
       assert_receive :rearmed_on_its_own, 500
       refute Quota.hit?(name)
+    end
+  end
+
+  describe "the window utilisation reaches the Quota (FAB-503.4)" do
+    defp quiet_quota! do
+      name = unique_name()
+      start_supervised!({Quota, name: name, pause: fn -> :ok end, resume: fn -> :ok end})
+      name
+    end
+
+    defp future(seconds), do: DateTime.utc_now() |> DateTime.add(seconds) |> DateTime.to_unix()
+
+    test "state/1 starts without utilisation, then returns the last windows with their time" do
+      name = quiet_quota!()
+      assert Quota.state(name).utilization == nil
+
+      windows = %{"five_hour" => %{"utilization" => 0.5, "resetsAt" => future(3600)}}
+      :ok = Quota.record_windows(name, windows)
+
+      assert %{windows: ^windows, at: %DateTime{}} = Quota.state(name).utilization
+    end
+
+    test "a session without windows (nil) keeps the last known reading" do
+      name = quiet_quota!()
+      windows = %{"seven_day" => %{"utilization" => 0.8, "resetsAt" => future(3600)}}
+      :ok = Quota.record_windows(name, windows)
+      :ok = Quota.record_windows(name, nil)
+
+      assert Quota.state(name).utilization.windows == windows
+    end
+
+    test "peak_utilization/2: the highest window that has not reset yet" do
+      now = DateTime.utc_now()
+
+      utilization = %{
+        at: now,
+        windows: %{
+          "five_hour" => %{"utilization" => 0.4, "resetsAt" => future(3600)},
+          "seven_day" => %{"utilization" => 0.95, "resetsAt" => future(7200)},
+          "opus" => %{"utilization" => 1, "resetsAt" => future(-60)}
+        }
+      }
+
+      assert Quota.peak_utilization(utilization, now) == 0.95
+    end
+
+    test "peak_utilization/2: nothing known, or every window already reset, is nil" do
+      now = DateTime.utc_now()
+      assert Quota.peak_utilization(nil, now) == nil
+
+      reset = %{at: now, windows: %{"five_hour" => %{"utilization" => 1, "resetsAt" => 1}}}
+      assert Quota.peak_utilization(reset, now) == nil
+    end
+
+    test "a window without resetsAt counts only while the reading is fresh" do
+      windows = %{"five_hour" => %{"utilization" => 0.97}}
+      now = DateTime.utc_now()
+      assert Quota.peak_utilization(%{at: now, windows: windows}, now) == 0.97
+
+      old = DateTime.add(now, -6 * 3600)
+      assert Quota.peak_utilization(%{at: old, windows: windows}, now) == nil
     end
   end
 end

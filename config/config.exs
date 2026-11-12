@@ -41,8 +41,16 @@ config :factory, FactoryWeb.Endpoint,
 config :factory, :max_builders, :auto
 
 # The plan's knobs (see `Factory.Capacity.plan/2`): RAM kept for the system and the factory
-# itself, RAM per agent session, and the builders' ceiling.
-config :factory, Factory.Capacity, reserve_mb: 3_500, session_mb: 1_200, ceiling: 12
+# itself, RAM per agent session, and the builders' ceiling. `free_floor_mb` is the free memory
+# the autopilot leaves untouched when it admits a new session (`Factory.Capacity.memory_room/2`).
+config :factory, Factory.Capacity,
+  reserve_mb: 3_500,
+  session_mb: 1_200,
+  ceiling: 12,
+  free_floor_mb: 1_000
+
+# Above this utilisation of any live quota window the autopilot launches nothing new (FAB-503.4).
+config :factory, :quota_hold_utilization, 0.92
 
 # Once after start, orphaned jobs return to the queue and enabled autopilots restart.
 config :factory, :boot_recovery, true

@@ -18,6 +18,7 @@ defmodule Factory.Provider.ClaudeCLITest do
   alias Factory.Provider.Request
   alias Factory.Provider.Response
   alias Factory.Provider.Usage
+  alias Factory.Quota
   alias Factory.Tools.Catalog
 
   # Events in the CLI format: one JSON line per event.
@@ -2612,6 +2613,80 @@ No findings."
         File.chmod!(script, 0o755)
         script
       end
+    end
+  end
+
+  describe "the session's quota utilisation reaches Factory.Quota (FAB-503.4)" do
+    setup do
+      root =
+        Path.join([
+          File.cwd!(),
+          "_build",
+          "test",
+          "tmp",
+          "cli-quota-#{System.unique_integer([:positive])}"
+        ])
+
+      File.mkdir_p!(root)
+      original = Application.get_env(:factory, :claude_cli)
+
+      on_exit(fn ->
+        File.rm_rf(root)
+
+        if original,
+          do: Application.put_env(:factory, :claude_cli, original),
+          else: Application.delete_env(:factory, :claude_cli)
+      end)
+
+      {:ok, root: root}
+    end
+
+    # A fake CLI that prints a recorded stream, whatever it is asked.
+    defp printing_cli(root, stream) do
+      if match?({:win32, _}, :os.type()) do
+        script = Path.join(root, "print.ps1")
+        file = String.replace(stream, "/", "\\")
+        File.write!(script, "[Console]::Out.Write([IO.File]::ReadAllText('#{file}'))\n")
+
+        ~s(powershell -NoProfile -ExecutionPolicy Bypass -File "#{String.replace(script, "/", "\\")}")
+      else
+        script = Path.join(root, "print.sh")
+        File.write!(script, "#!/bin/sh\ncat > /dev/null\ncat \"#{stream}\"\n")
+        File.chmod!(script, 0o755)
+        script
+      end
+    end
+
+    test "a fake stream with utilisation 0.95 is recorded with its time", %{root: root} do
+      quota = :"cli_quota_#{System.unique_integer([:positive])}"
+      start_supervised!({Quota, name: quota, pause: fn -> :ok end, resume: fn -> :ok end})
+      resets = DateTime.utc_now() |> DateTime.add(3600) |> DateTime.to_unix()
+
+      limit =
+        Jason.encode!(%{
+          "type" => "rate_limit_event",
+          "rate_limit_info" => %{
+            "status" => "allowed",
+            "unifiedWindows" => %{"five_hour" => %{"utilization" => 0.95, "resetsAt" => resets}}
+          }
+        })
+
+      stream = Path.join(root, "stream.jsonl")
+      File.write!(stream, Enum.join([limit, text_event("pong"), result_event()], "\n") <> "\n")
+      Application.put_env(:factory, :claude_cli, printing_cli(root, stream))
+
+      request = %Request{
+        role: "planner",
+        model: "haiku",
+        prefix: [%Block{text: "doctrine", cache_breakpoint: true}],
+        messages: [%{role: :user, content: "ping"}]
+      }
+
+      assert {:ok, %Response{}} =
+               ClaudeCLI.chat(request, root: root, timeout: 30_000, quota: quota)
+
+      assert %{windows: %{"five_hour" => %{"utilization" => 0.95}}, at: %DateTime{}} =
+               Quota.state(quota).utilization
     end
   end
 end

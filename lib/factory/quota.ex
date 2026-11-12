@@ -15,6 +15,11 @@ defmodule Factory.Quota do
 
   `state/1` answers what the UI needs: is the quota hit now, and until when?
 
+  It also keeps the last window UTILISATION the provider read at the end of a session
+  (`record_windows/2`, FAB-503.4): the CLI reports it in every stream, and the autopilot holds
+  new launches when `peak_utilization/2` passes `:quota_hold_utilization`. A window counts until
+  its own `resetsAt`; one without it counts for 5 h after the reading.
+
   The pause/resume actions are injectable closures so tests can prove the backoff and the
   parsing without a running Oban. A small fixed map of time zones is enough here; unknown
   zones fall back to UTC (waking a little early beats never waking).
@@ -28,8 +33,18 @@ defmodule Factory.Quota do
   @type state :: %{
           hit?: boolean(),
           reopens_at: DateTime.t() | nil,
-          next_attempt_at: non_neg_integer() | nil
+          next_attempt_at: non_neg_integer() | nil,
+          utilization: utilization() | nil
         }
+
+  @typedoc """
+  The last windows the provider reported (`Factory.Provider.ClaudeCLI.quota_windows/1`: window
+  name -> `%{"utilization" => 0..1, "resetsAt" => epoch}`) and when they were recorded.
+  """
+  @type utilization :: %{windows: %{String.t() => map()}, at: DateTime.t()}
+
+  # A window without its own `resetsAt` stops counting this long after the reading.
+  @fresh_without_reset_s 5 * 3600
 
   @default_margin :timer.minutes(2)
   @default_initial_backoff :timer.minutes(1)
@@ -57,6 +72,7 @@ defmodule Factory.Quota do
     resume: &Oban.resume_all_queues/0,
     reopens_at: nil,
     next_attempt_at: nil,
+    utilization: nil,
     hit?: false,
     attempt: 0,
     margin: @default_margin,
@@ -94,6 +110,43 @@ defmodule Factory.Quota do
   @doc "Whether the quota is hit now, and until when."
   @spec state(GenServer.server()) :: state()
   def state(server \\ __MODULE__), do: GenServer.call(server, :state)
+
+  @doc """
+  Records the window utilisation read at the end of a session, with the time. `nil` (a stream
+  without `rate_limit_event`) keeps the last reading. Never blocks the caller, and is a no-op
+  when the server is not running.
+  """
+  @spec record_windows(GenServer.server(), map() | nil) :: :ok
+  def record_windows(server \\ __MODULE__, windows)
+  def record_windows(_server, nil), do: :ok
+
+  def record_windows(server, windows) when is_map(windows),
+    do: GenServer.cast(server, {:windows, windows, DateTime.utc_now()})
+
+  def record_windows(_server, _other), do: :ok
+
+  @doc """
+  The highest utilisation (0..1) among the windows of `utilization` that have not reset by
+  `now`, or `nil` when nothing is known. See the moduledoc for the window without `resetsAt`.
+  """
+  @spec peak_utilization(utilization() | nil, DateTime.t()) :: number() | nil
+  def peak_utilization(utilization, now \\ DateTime.utc_now())
+  def peak_utilization(nil, _now), do: nil
+
+  def peak_utilization(%{windows: windows, at: at}, now) when is_map(windows) do
+    windows
+    |> Map.values()
+    |> Enum.filter(&(is_map(&1) and is_number(&1["utilization"]) and live?(&1, at, now)))
+    |> Enum.map(& &1["utilization"])
+    |> Enum.max(fn -> nil end)
+  end
+
+  def peak_utilization(_other, _now), do: nil
+
+  defp live?(%{"resetsAt" => resets}, _at, now) when is_integer(resets),
+    do: resets > DateTime.to_unix(now)
+
+  defp live?(_window, at, now), do: DateTime.diff(now, at, :second) < @fresh_without_reset_s
 
   @doc "Shortcut for `state/1`.hit?."
   @spec hit?(GenServer.server()) :: boolean()
@@ -282,7 +335,8 @@ defmodule Factory.Quota do
     reply = %{
       hit?: state.hit?,
       reopens_at: state.reopens_at,
-      next_attempt_at: state.next_attempt_at
+      next_attempt_at: state.next_attempt_at,
+      utilization: state.utilization
     }
 
     {:reply, reply, state}
@@ -290,6 +344,10 @@ defmodule Factory.Quota do
 
   @impl GenServer
   def handle_call(:rearm, _from, state), do: {:reply, :ok, rearm_state(state)}
+
+  @impl GenServer
+  def handle_cast({:windows, windows, at}, state),
+    do: {:noreply, %{state | utilization: %{windows: windows, at: at}}}
 
   @impl GenServer
   def handle_info(:rearm, state), do: {:noreply, rearm_state(state)}

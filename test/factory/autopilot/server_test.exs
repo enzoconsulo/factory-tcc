@@ -1946,4 +1946,150 @@ defmodule Factory.Autopilot.ServerTest do
       refute public.stop_detail =~ "\n"
     end
   end
+
+  describe "the launch shrinks with free memory and quota utilisation (FAB-503.4)" do
+    defp quiet_quota! do
+      name = :"autopilot_quota_#{System.unique_integer([:positive])}"
+      start_supervised!({Quota, name: name, pause: fn -> :ok end, resume: fn -> :ok end})
+      name
+    end
+
+    defp windows(utilization) do
+      resets = DateTime.utc_now() |> DateTime.add(3600) |> DateTime.to_unix()
+      %{"five_hour" => %{"utilization" => utilization, "resetsAt" => resets}}
+    end
+
+    defp in_progress_count do
+      Repo.aggregate(from(t in Task, where: t.status == :in_progress), :count)
+    end
+
+    test "utilisation 0.95 and nothing in flight: nothing is launched and it is not a stop", %{
+      project: project,
+      directory: directory
+    } do
+      for n <- 30..32, do: ready!(project, n)
+      quota = quiet_quota!()
+      :ok = Quota.record_windows(quota, windows(0.95))
+
+      pid = autopilot!(project, directory, quota: quota, retry_ms: 60_000)
+      {:ok, public} = Server.enable(pid, 50.0, 10)
+
+      assert public.enabled?
+      refute public.stop_reason
+      assert in_progress_count() == 0
+
+      :ok = Quota.record_windows(quota, windows(0.5))
+      send(pid, :retry)
+      :sys.get_state(pid)
+      assert in_progress_count() == 3
+    end
+
+    test "without any utilisation reading the quota does not hold", %{
+      project: project,
+      directory: directory
+    } do
+      for n <- 33..35, do: ready!(project, n)
+
+      pid = autopilot!(project, directory, quota: quiet_quota!())
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+
+      assert in_progress_count() == 3
+    end
+
+    test "free memory for two more sessions launches two of three", %{
+      project: project,
+      directory: directory
+    } do
+      for n <- 36..38, do: ready!(project, n)
+
+      # floor 1 000 MB + 2 sessions of 1 200 MB + change.
+      pid = autopilot!(project, directory, free_memory: fn -> 3_500 end, quota: quiet_quota!())
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+
+      assert in_progress_count() == 2
+    end
+
+    test "free memory below one session launches nothing and keeps waiting", %{
+      project: project,
+      directory: directory
+    } do
+      for n <- 39..40, do: ready!(project, n)
+
+      pid =
+        autopilot!(project, directory,
+          free_memory: fn -> 1_500 end,
+          quota: quiet_quota!(),
+          retry_ms: 60_000
+        )
+
+      {:ok, public} = Server.enable(pid, 50.0, 10)
+
+      assert public.enabled?
+      refute public.stop_reason
+      assert in_progress_count() == 0
+    end
+
+    test "after a wall: half the planned slots, then one more per finished task, up to the plan",
+         %{project: project, directory: directory} do
+      ready!(project, 41)
+      test_pid = self()
+
+      build_fun = fn _id, opts ->
+        limit = Keyword.fetch!(opts, :limit)
+        send(test_pid, {:limit, limit})
+        {:ok, for(_ <- 1..min(limit, 3), do: %{id: System.unique_integer([:positive])})}
+      end
+
+      pid =
+        autopilot!(project, directory,
+          build_fun: build_fun,
+          quota: quiet_quota!(),
+          retry_ms: 60_000,
+          reconcile_ms: 60_000
+        )
+
+      {:ok, _} = Server.enable(pid, 50.0, 100)
+      assert_receive {:limit, first} when first > 3
+
+      # The three sessions hit the wall; the plan here is 3 builders, so half is 1.
+      for _ <- 1..3, do: Server.round_finished(pid, %{wall?: true})
+      assert_receive {:limit, 1}
+      refute_received {:limit, _}
+      assert :sys.get_state(pid).wall_slots == 1
+
+      persisted = directory |> Path.join("#{project.id}.json") |> File.read!() |> Jason.decode!()
+      assert persisted["wall_slots"] == 1
+
+      [x] = MapSet.to_list(:sys.get_state(pid).in_flight)
+      Factory.Events.dispatch_stop(%{task_id: x, outcome: :end_turn, turns: 1, spent_usd: 0.0})
+      assert_receive {:limit, 2}
+
+      [y | _] = MapSet.to_list(:sys.get_state(pid).in_flight)
+      Factory.Events.dispatch_stop(%{task_id: y, outcome: :end_turn, turns: 1, spent_usd: 0.0})
+      assert_receive {:limit, back} when back > 3
+      assert :sys.get_state(pid).wall_slots == nil
+    end
+
+    test "a wall seen on the stop event halves the slots too, and the slots survive a restart",
+         %{project: project, directory: directory} do
+      [a | _] = for n <- 42..44, do: ready!(project, n)
+      quota = quiet_quota!()
+
+      pid = autopilot!(project, directory, quota: quota, reconcile_ms: 60_000)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+
+      Factory.Events.dispatch_stop(%{
+        task_id: a.id,
+        outcome: {:wall, {:quota, DateTime.add(DateTime.utc_now(), 3600, :second)}},
+        turns: 0,
+        spent_usd: 0.0
+      })
+
+      assert :sys.get_state(pid).wall_slots == 1
+      GenServer.stop(pid)
+
+      again = autopilot!(project, directory, quota: quota, reconcile_ms: 60_000)
+      assert :sys.get_state(again).wall_slots == 1
+    end
+  end
 end

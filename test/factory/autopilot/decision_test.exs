@@ -222,4 +222,45 @@ defmodule Factory.Autopilot.DecisionTest do
       assert function_exported?(Decision, :decide, 1)
     end
   end
+
+  describe "the machine and the quota only REDUCE what is launched (FAB-503.4)" do
+    test "memory short with something in flight: :hold" do
+      situation = base(%{in_flight: 1, capacity: %{memory_room: 0, quota_room: nil}})
+      assert Decision.decide(situation) == :hold
+    end
+
+    test "memory short with nothing in flight: wait 30 s and look again, not a stop" do
+      situation = base(%{in_flight: 0, capacity: %{memory_room: 0, quota_room: nil}})
+      assert Decision.decide(situation) == {:wait, 30_000}
+      assert Decision.capacity_wait_ms() == 30_000
+    end
+
+    test "utilisation above the hold (quota_room 0): :hold in flight, wait when empty" do
+      held = %{memory_room: nil, quota_room: 0}
+      assert Decision.decide(base(%{in_flight: 2, capacity: held})) == :hold
+      assert Decision.decide(base(%{in_flight: 0, capacity: held})) == {:wait, 30_000}
+    end
+
+    test "no capacity data does not hold: neither a missing map nor nil rooms" do
+      assert Decision.decide(base()) == :continue
+      assert Decision.decide(base(%{capacity: %{memory_room: nil, quota_room: nil}})) == :continue
+      assert Decision.batch_size(base(%{capacity: %{}})) == Decision.batch_size(base())
+    end
+
+    test "the batch is the minimum of budget, rounds and capacity" do
+      roomy = base(%{max_rounds: 100, rounds_done: 0, total_spent: 0.0})
+      assert Decision.batch_size(roomy) > 3
+
+      assert Decision.batch_size(Map.put(roomy, :capacity, %{memory_room: 2})) == 2
+      assert Decision.batch_size(Map.put(roomy, :capacity, %{memory_room: 5, wall_room: 1})) == 1
+      assert Decision.batch_size(Map.put(roomy, :capacity, %{quota_room: 0})) == 0
+    end
+
+    test "a stop reason still beats the capacity: budget gone and nothing in flight stops" do
+      situation =
+        base(%{spend_cap: 1.0, total_spent: 0.7, in_flight: 0, capacity: %{memory_room: 0}})
+
+      assert Decision.decide(situation) == {:stop, :budget}
+    end
+  end
 end

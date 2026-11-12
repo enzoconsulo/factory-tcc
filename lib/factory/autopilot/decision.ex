@@ -26,6 +26,12 @@ defmodule Factory.Autopilot.Decision do
      estimate. Nothing in flight -> stop (`:budget`); something in flight -> `:hold`.
   9. **max rounds reached** (`rounds_done + in_flight`): nothing in flight -> stop
      (`:max_rounds`); something in flight -> `:hold`.
+  10. **no capacity** (FAB-503.4): the machine and the quota only REDUCE the declared ceiling.
+      `capacity` carries rooms (`nil` or absent = no limit): `memory_room` (sessions that fit
+      in the free memory now), `quota_room` (0 when the last known utilisation passed the
+      hold) and `wall_room` (slots left after a quota wall). Any room at 0: something in
+      flight -> `:hold`; nothing in flight -> `{:wait, capacity_wait_ms()}`, look again — it
+      is NOT a stop reason.
 
   `:hold` means "launch nothing, wait": the tasks in flight are not cut, and the end of any of
   them asks again, so a slot that opens is refilled without waiting for the whole batch.
@@ -45,7 +51,19 @@ defmodule Factory.Autopilot.Decision do
           | :max_rounds
 
   @typedoc "Continue, hold (wait for what is in flight), sleep until a time, or stop."
-  @type decision :: :continue | :hold | {:sleep, DateTime.t() | nil} | {:stop, stop_reason()}
+  @type decision ::
+          :continue
+          | :hold
+          | {:wait, pos_integer()}
+          | {:sleep, DateTime.t() | nil}
+          | {:stop, stop_reason()}
+
+  @typedoc "Admission rooms (FAB-503.4); `nil` or absent means unlimited. See rule 10."
+  @type capacity :: %{
+          optional(:memory_room) => non_neg_integer() | nil,
+          optional(:quota_room) => non_neg_integer() | nil,
+          optional(:wall_room) => non_neg_integer() | nil
+        }
 
   @typedoc "What is known about the quota — same shape as `Factory.Quota.state/1`."
   @type quota :: %{hit?: boolean(), reopens_at: DateTime.t() | nil}
@@ -64,10 +82,16 @@ defmodule Factory.Autopilot.Decision do
           quota: quota(),
           round_costs: [number()],
           history_costs: [number()],
-          in_flight: non_neg_integer()
+          in_flight: non_neg_integer(),
+          capacity: capacity()
         }
 
   @stall_threshold 2
+  @capacity_wait_ms :timer.seconds(30)
+
+  @doc "How long to wait before looking again when there is no capacity and nothing in flight."
+  @spec capacity_wait_ms() :: pos_integer()
+  def capacity_wait_ms, do: @capacity_wait_ms
 
   @doc "How many consecutive rounds without finishing anything count as a stall."
   @spec stall_threshold() :: pos_integer()
@@ -155,6 +179,7 @@ defmodule Factory.Autopilot.Decision do
       situation.total_spent >= situation.spend_cap -> {:stop, :spend_cap}
       budget_room(situation) == 0 -> hold_or_stop(situation, :budget)
       round_room(situation) == 0 -> hold_or_stop(situation, :max_rounds)
+      capacity_room(situation) == 0 -> hold_or_wait(situation)
       true -> :continue
     end
   end
@@ -163,12 +188,34 @@ defmodule Factory.Autopilot.Decision do
     if in_flight(situation) > 0, do: :hold, else: {:stop, reason}
   end
 
+  defp hold_or_wait(situation) do
+    if in_flight(situation) > 0, do: :hold, else: {:wait, @capacity_wait_ms}
+  end
+
   @doc """
-  How many NEW builders the next launch may start: what fits in the budget (every task in
-  flight reserves an estimate) and in the round limit, whichever is smaller. 0 when none.
+  How many NEW builders the next launch may start: the smallest of what fits in the budget
+  (every task in flight reserves an estimate), in the round limit and in the capacity (rule
+  10). 0 when none.
   """
   @spec batch_size(situation()) :: non_neg_integer()
-  def batch_size(situation), do: min(budget_room(situation), round_room(situation))
+  def batch_size(situation) do
+    brakes = min(budget_room(situation), round_room(situation))
+
+    case capacity_room(situation) do
+      nil -> brakes
+      room -> min(brakes, room)
+    end
+  end
+
+  # The smallest known room of `capacity`, or nil when none is known (no limit).
+  defp capacity_room(situation) do
+    situation
+    |> Map.get(:capacity, %{})
+    |> Map.take([:memory_room, :quota_room, :wall_room])
+    |> Map.values()
+    |> Enum.filter(&is_integer/1)
+    |> Enum.min(fn -> nil end)
+  end
 
   defp budget_room(situation) do
     estimate = Budget.estimate_next_task(estimate_costs(situation))

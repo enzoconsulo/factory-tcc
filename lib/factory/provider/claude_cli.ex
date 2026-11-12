@@ -308,11 +308,22 @@ defmodule Factory.Provider.ClaudeCLI do
       calls = close_tool_server(served)
 
       case result do
-        {:ok, output} -> output |> build_response(root) |> with_action_cap(calls, served)
-        {:error, reason} -> {:error, reason}
+        {:ok, output} ->
+          record_quota_windows(output, opts)
+          output |> build_response(root) |> with_action_cap(calls, served)
+
+        {:error, reason} ->
+          {:error, reason}
       end
     end
   end
+
+  # The utilisation the session reported goes to `Factory.Quota` (`opts[:quota]`, default the
+  # registered one), which the autopilot reads before launching (FAB-503.4).
+  defp record_quota_windows(%{stdout: stdout}, opts) when is_binary(stdout),
+    do: Quota.record_windows(Keyword.get(opts, :quota, Quota), quota_windows(stdout))
+
+  defp record_quota_windows(_output, _opts), do: :ok
 
   # The cache-write TTL of the dispatched session. The default is five minutes
   # (`FORCE_PROMPT_CACHING_5M=1`, which the R-T0 probe measured turning every write into
@@ -1099,12 +1110,14 @@ defmodule Factory.Provider.ClaudeCLI do
 
   @doc """
   The quota window utilisation, when the CLI reports it (inside `rate_limit_event`), or `nil`
-  when the event is absent.
+  when the event is absent. With several events, the LAST one (the freshest reading).
+  `chat/2` hands it to `Factory.Quota.record_windows/2` at the end of every session.
   """
   @spec quota_windows(String.t()) :: %{String.t() => map()} | nil
   def quota_windows(stdout) do
     stdout
     |> events()
+    |> Enum.reverse()
     |> Enum.find_value(fn
       %{"type" => "rate_limit_event", "rate_limit_info" => info} -> info["unifiedWindows"]
       _other -> nil

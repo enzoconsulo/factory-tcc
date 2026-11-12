@@ -194,4 +194,16 @@ defmodule Factory.CapacityTest do
       0 -> Enum.reverse(acc)
     end
   end
+
+  describe "memory_room/2 — how many more sessions fit in the free memory now" do
+    test "floor((free − floor) / session), never below 0" do
+      assert Capacity.memory_room(1_000 + 2 * 1_200 + 100) == 2
+      assert Capacity.memory_room(1_500) == 0
+      assert Capacity.memory_room(200) == 0
+    end
+
+    test "the floor and the session size come from the options" do
+      assert Capacity.memory_room(5_000, free_floor_mb: 0, session_mb: 1_000) == 5
+    end
+  end
 end

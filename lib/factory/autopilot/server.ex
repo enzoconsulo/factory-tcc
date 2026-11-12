@@ -97,6 +97,20 @@ defmodule Factory.Autopilot.Server do
   `Factory.Quota` only rearms at `reopens_at + margin`, so `wake_delay/2` never schedules a
   delay `<= 0` — it falls back to a floor (`min_rewake_ms`) when the time has passed.
 
+  ## The machine and the quota shrink the launch (FAB-503.4)
+
+  The builder cap is declared (`Factory.Tasks.Scheduler.default_max_builders/0`, the machine's
+  plan); the autopilot only REDUCES it. `build_situation/3` carries `capacity:` with three
+  rooms, read at each decision: `memory_room` (`Factory.Capacity.memory_room/2` of the free
+  memory now; `:free_memory` seam), `quota_room` (0 when `Factory.Quota.peak_utilization/2` of
+  the last utilisation a session reported passes `:quota_hold_utilization`, default 0.92) and
+  `wall_room`. A room at 0 holds with something in flight and, with nothing, looks again in
+  `Decision.capacity_wait_ms/0` - never a stop.
+
+  After a quota wall (a `{:wall, _}` stop event, a round reported with `wall?: true`, or a
+  sleep) the slots fall to half the plan (`wall_slots`, at least 1) and grow by one per task
+  that finishes, back to the plan, where the limit lifts. `wall_slots` is persisted.
+
   ## Naming and persistence
 
   One autopilot per project, registered with `{:global, ...}` (`name/1`) so it can be found
@@ -115,14 +129,17 @@ defmodule Factory.Autopilot.Server do
 
   alias Factory.Autopilot.Decision
   alias Factory.Autopilot.History
+  alias Factory.Capacity
   alias Factory.Conception.Phases
   alias Factory.Events
   alias Factory.Projects.Project
   alias Factory.Queue.Exclusion
   alias Factory.Queue.Worker
   alias Factory.Queue.Workspace
+  alias Factory.Quota
   alias Factory.Repo
   alias Factory.Tasks.Cycle
+  alias Factory.Tasks.Scheduler
   alias Factory.Tasks.Task
   alias Factory.Tasks.Transition
 
@@ -139,6 +156,8 @@ defmodule Factory.Autopilot.Server do
   @max_build_errors 3
   # Safety net against a hot loop between `reopens_at` and `Factory.Quota.margin/0`.
   @default_min_rewake :timer.seconds(30)
+  # Above this utilisation of any live quota window, nothing new is launched (FAB-503.4).
+  @default_quota_hold 0.92
 
   @typedoc "What the UI shows: both caps, what was consumed, and the wake-up when sleeping."
   @type public_state :: %{
@@ -172,6 +191,9 @@ defmodule Factory.Autopilot.Server do
             build_errors: 0,
             reconcile_timer: nil,
             refill_pending?: false,
+            wall_slots: nil,
+            quota: Quota,
+            free_memory: :unknown,
             # Test seams: the function that builds a round and the delays of `:retry`/`:reconcile`.
             build_fun: &__MODULE__.build_round/2,
             promote_fun: &Transition.promote_ready/1,
@@ -335,7 +357,9 @@ defmodule Factory.Autopilot.Server do
         build_fun: Keyword.get(opts, :build_fun, &__MODULE__.build_round/2),
         promote_fun: Keyword.get(opts, :promote_fun, &Transition.promote_ready/1),
         retry_ms: Keyword.get(opts, :retry_ms, @mutex_wait_ms),
-        reconcile_ms: Keyword.get(opts, :reconcile_ms, @reconcile_ms)
+        reconcile_ms: Keyword.get(opts, :reconcile_ms, @reconcile_ms),
+        quota: Keyword.get(opts, :quota, Quota),
+        free_memory: Keyword.get_lazy(opts, :free_memory, &default_free_memory/0)
       }
       |> load_persisted()
 
@@ -379,6 +403,11 @@ defmodule Factory.Autopilot.Server do
       arm_reconcile(%{state | in_flight: still})
     end
   end
+
+  # The suite sets `:autopilot_free_memory` to `:unknown`: the host's free memory must not decide
+  # its tests (the reducer is covered with the `:free_memory` option).
+  defp default_free_memory,
+    do: Application.get_env(:factory, :autopilot_free_memory, &Capacity.free_mb/0)
 
   # One heartbeat at a time, and only while something is in flight.
   defp arm_reconcile(%{reconcile_timer: nil, in_flight: in_flight} = state) do
@@ -650,6 +679,7 @@ defmodule Factory.Autopilot.Server do
   # (only while enabled: a stopped autopilot just counts, see the moduledoc).
   defp apply_wall(state, result) do
     %{state | total_spent: state.total_spent + Map.get(result, :spent, 0)}
+    |> shrink_after_wall()
     |> decide_if_enabled(result)
   end
 
@@ -666,6 +696,9 @@ defmodule Factory.Autopilot.Server do
         true -> state.rounds_without_progress + 1
       end
 
+    state = if wall?, do: shrink_after_wall(state), else: state
+    state = if finished?, do: grow_after_wall(state), else: state
+
     %{
       state
       | total_spent: state.total_spent + Map.get(result, :spent, 0),
@@ -674,6 +707,18 @@ defmodule Factory.Autopilot.Server do
         in_flight: drop_in_flight(state.in_flight, Map.get(result, :task_id))
     }
     |> decide_if_enabled(result)
+  end
+
+  # After a wall the slots fall to half the plan (at least 1); each finished task gives one
+  # back, and reaching the plan lifts the limit (see the moduledoc, FAB-503.4).
+  defp shrink_after_wall(state),
+    do: %{state | wall_slots: max(div(Scheduler.default_max_builders(), 2), 1)}
+
+  defp grow_after_wall(%{wall_slots: nil} = state), do: state
+
+  defp grow_after_wall(state) do
+    slots = state.wall_slots + 1
+    %{state | wall_slots: if(slots >= Scheduler.default_max_builders(), do: nil, else: slots)}
   end
 
   # A stopped autopilot counts what ends but does not re-decide: the first reason stays, and a
@@ -699,6 +744,7 @@ defmodule Factory.Autopilot.Server do
     case Decision.decide(situation) do
       :continue -> start_round(state, Decision.batch_size(situation))
       :hold -> persist(state)
+      {:wait, ms} -> wait(state, ms)
       {:sleep, time} -> sleep(state, time)
       {:stop, :budget} -> stop(state, :budget, Decision.budget_message(situation))
       {:stop, :no_ready_task} -> stop(state, :no_ready_task, conveyor_detail(state))
@@ -784,6 +830,8 @@ defmodule Factory.Autopilot.Server do
   end
 
   defp build_situation(state, result, pending?) do
+    quota = quota_now(state)
+
     %{
       enabled?: state.enabled?,
       spend_cap: state.spend_cap,
@@ -794,17 +842,45 @@ defmodule Factory.Autopilot.Server do
       ready_task?: pending?,
       replan_requested?: Map.get(result, :replan_requested?, false) or state.replanning != [],
       failed?: Map.get(result, :failed?, false),
-      quota: quota_now(),
+      quota: Map.take(quota, [:hit?, :reopens_at]),
       round_costs: History.done_costs_of(Map.to_list(state.task_spend)),
       history_costs: History.done_task_costs(state.project_id),
-      in_flight: MapSet.size(state.in_flight)
+      in_flight: MapSet.size(state.in_flight),
+      capacity: capacity_now(state, quota)
     }
   end
 
-  defp quota_now do
-    case Process.whereis(Factory.Quota) do
-      nil -> %{hit?: false, reopens_at: nil}
-      pid -> pid |> Factory.Quota.state() |> Map.take([:hit?, :reopens_at])
+  defp quota_now(state) do
+    case GenServer.whereis(state.quota) do
+      nil -> %{hit?: false, reopens_at: nil, utilization: nil}
+      pid -> Quota.state(pid)
+    end
+  end
+
+  # The admission rooms (FAB-503.4); `nil` is "no limit known".
+  defp capacity_now(state, quota) do
+    %{
+      memory_room: memory_room(state.free_memory),
+      quota_room: quota_room(Map.get(quota, :utilization)),
+      wall_room: state.wall_slots && max(state.wall_slots - MapSet.size(state.in_flight), 0)
+    }
+  end
+
+  defp memory_room(reader) when is_function(reader, 0) do
+    case reader.() do
+      free when is_integer(free) -> Capacity.memory_room(free)
+      _unknown -> nil
+    end
+  end
+
+  defp memory_room(_unknown), do: nil
+
+  defp quota_room(utilization) do
+    hold = Application.get_env(:factory, :quota_hold_utilization, @default_quota_hold)
+
+    case Quota.peak_utilization(utilization) do
+      peak when is_number(peak) and peak > hold -> 0
+      _below_or_unknown -> nil
     end
   end
 
@@ -856,8 +932,15 @@ defmodule Factory.Autopilot.Server do
     persist(state)
   end
 
+  # No capacity and nothing in flight: look again later; not a stop (FAB-503.4).
+  defp wait(state, ms) do
+    _ = Process.send_after(self(), :retry, ms)
+    persist(state)
+  end
+
   defp sleep(state, time) do
     schedule_wake_up(state, time)
+    state = shrink_after_wall(state)
 
     # Reset on the first sleep of this wall; count consecutive re-evaluations without a real
     # wake-up in between (the hot-loop symptom).
@@ -945,6 +1028,7 @@ defmodule Factory.Autopilot.Server do
       # Integer keys become strings in the JSON; `persisted_task_spend/1` converts them back.
       task_spend: state.task_spend,
       wall_attempts: state.wall_attempts,
+      wall_slots: state.wall_slots,
       vm: System.pid()
     }
   end
@@ -973,7 +1057,8 @@ defmodule Factory.Autopilot.Server do
         in_flight: persisted_in_flight(data),
         replanning: persisted_replanning(data),
         task_spend: persisted_task_spend(Map.get(data, "task_spend")),
-        wall_attempts: persisted_count(Map.get(data, "wall_attempts"))
+        wall_attempts: persisted_count(Map.get(data, "wall_attempts")),
+        wall_slots: persisted_slots(Map.get(data, "wall_slots"))
     }
   end
 
@@ -998,6 +1083,9 @@ defmodule Factory.Autopilot.Server do
 
   defp persisted_count(count) when is_integer(count) and count >= 0, do: count
   defp persisted_count(_other), do: 0
+
+  defp persisted_slots(slots) when is_integer(slots) and slots > 0, do: slots
+  defp persisted_slots(_other), do: nil
 
   defp persisted_task_spend(spend) when is_map(spend) do
     for {key, value} <- spend,

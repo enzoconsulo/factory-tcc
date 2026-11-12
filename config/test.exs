@@ -57,6 +57,10 @@ config :factory, :catalog_levers, []
 # `:auto` path is covered by `test/factory/capacity_test.exs`.
 config :factory, :max_builders, 3
 
+# Nor on its free memory: the autopilot's memory reducer (FAB-503.4) is covered by passing
+# `free_memory:` to `Factory.Autopilot.Server`.
+config :factory, :autopilot_free_memory, :unknown
+
 # The boot recovery (`Factory.Boot`) touches the queue and the autopilot files of the whole
 # database; the suite turns it off and the tests call `Factory.Boot.run/1` on purpose.
 config :factory, :boot_recovery, false

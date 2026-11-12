@@ -9,6 +9,9 @@ defmodule Factory.Capacity do
       builders  = ceil(sessions × 2/3), between 1 and the ceiling, and at most 2 × cores
       reviewers = sessions − builders, between 1 and builders
 
+  `memory_room/2` is the autopilot's admission reducer: how many MORE sessions fit in the free
+  memory now, above `free_floor_mb` (default 1000).
+
   The defaults (`reserve_mb` 3500, `session_mb` 1200, `ceiling` 12) give today's rule on 8 GB
   (2 and 1) and 7 and 3 on 16 GB. They are overridden by `config :factory, Factory.Capacity`.
 
@@ -29,7 +32,7 @@ defmodule Factory.Capacity do
   @type machine :: %{ram_mb: pos_integer(), cores: pos_integer()}
   @type plan :: %{builders: pos_integer(), reviewers: pos_integer()}
 
-  @defaults [reserve_mb: 3_500, session_mb: 1_200, ceiling: 12]
+  @defaults [reserve_mb: 3_500, session_mb: 1_200, ceiling: 12, free_floor_mb: 1_000]
 
   # The widths the Oban queues boot with in `config/config.exs` (the 8 GB plan), before
   # `apply/1` scales them; also the plan when the machine cannot be read.
@@ -59,11 +62,7 @@ defmodule Factory.Capacity do
   """
   @spec plan(machine(), keyword()) :: plan()
   def plan(%{ram_mb: ram_mb, cores: cores}, opts \\ []) do
-    config =
-      @defaults
-      |> Keyword.merge(Application.get_env(:factory, __MODULE__, []))
-      |> Keyword.merge(opts)
-
+    config = config(opts)
     sessions = max(div(ram_mb - config[:reserve_mb], config[:session_mb]), 0)
 
     builders =
@@ -100,6 +99,31 @@ defmodule Factory.Capacity do
     plan
   end
 
+  @doc """
+  How many MORE sessions fit in `free_mb` of free memory now (the autopilot's admission
+  reducer): `floor((free_mb − free_floor_mb) / session_mb)`, never below 0. `opts`
+  (`:free_floor_mb`, `:session_mb`) override `config :factory, Factory.Capacity`.
+  """
+  @spec memory_room(integer(), keyword()) :: non_neg_integer()
+  def memory_room(free_mb, opts \\ []) do
+    config = config(opts)
+    max(div(free_mb - config[:free_floor_mb], config[:session_mb]), 0)
+  end
+
+  @doc """
+  The free memory now, in MB (`:memsup`: the available memory when the OS reports it, else the
+  free memory). `:unknown` when it cannot be read.
+  """
+  @spec free_mb() :: non_neg_integer() | :unknown
+  def free_mb do
+    {:ok, _} = Application.ensure_all_started(:os_mon)
+    data = :memsup.get_system_memory_data()
+    bytes = Keyword.get(data, :available_memory) || Keyword.get(data, :free_memory)
+    if is_integer(bytes) and bytes >= 0, do: div(bytes, 1024 * 1024), else: :unknown
+  catch
+    _, _ -> :unknown
+  end
+
   @doc "The stored plan, or `boot_plan/0` before `apply/1` has run."
   @spec current() :: plan()
   def current, do: Application.get_env(:factory, :capacity_plan, @boot_plan)
@@ -119,6 +143,12 @@ defmodule Factory.Capacity do
       else: :unknown
   catch
     _, _ -> :unknown
+  end
+
+  defp config(opts) do
+    @defaults
+    |> Keyword.merge(Application.get_env(:factory, __MODULE__, []))
+    |> Keyword.merge(opts)
   end
 
   defp plan_for(:unknown) do
