@@ -321,10 +321,11 @@ defmodule Factory.Queue.Workspace do
   end
 
   # Directories git has no record of (a removal that left files behind) whose task stopped or does
-  # not exist: renamed to `*.removing-<n>`, which the sweep deletes once the gate is released. A
-  # live task's directory is not touched, nor is one that cannot be renamed (it is retried).
+  # not exist: renamed to `*.removing-*`, which the sweep deletes once the gate is released. A
+  # live task's directory is not touched, nor is one that cannot be renamed (it is retried), nor a
+  # worktree of another repository at the same path (`Worktree.orphans/4` leaves it out).
   defp set_aside_orphans(entries, project, wt_opts) do
-    for %{code: code, tree: tree} <- Worktree.orphans(project.id, entries, wt_opts),
+    for %{code: code, tree: tree} <- Worktree.orphans(project.path, project.id, entries, wt_opts),
         stopped_task?(project, code) do
       case Worktree.set_aside(tree) do
         {:ok, _aside} -> :ok

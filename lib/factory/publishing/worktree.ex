@@ -116,7 +116,7 @@ defmodule Factory.Publishing.Worktree do
          :ok <- configure(root),
          :ok <- prune(root),
          :ok <- File.mkdir_p(Path.dirname(target)),
-         :ok <- clear_orphan(target),
+         :ok <- clear_orphan(root, target),
          {:ok, _} <- git(root, ["worktree", "add", "--detach", target, ref]) do
       {:ok, target, :created}
     end
@@ -141,7 +141,7 @@ defmodule Factory.Publishing.Worktree do
          :ok <- ensure_branch(root, branch(code), main),
          :ok <- prune(root),
          :ok <- File.mkdir_p(Path.dirname(target)),
-         :ok <- clear_orphan(target),
+         :ok <- clear_orphan(root, target),
          {:ok, _} <- git(root, ["worktree", "add", target, branch(code)]) do
       {:ok, target}
     end
@@ -157,18 +157,34 @@ defmodule Factory.Publishing.Worktree do
 
   # The path is free to `worktree add` only if nothing is there. A directory git does not know
   # (the registry was dropped while files stayed) is renamed out of the way, never deleted here.
-  defp clear_orphan(target) do
-    if File.exists?(target) do
-      case set_aside(target) do
-        {:ok, aside} ->
-          Logger.warning("worktree: unregistered leftover at #{target} set aside as #{aside}")
-          :ok
+  # A worktree of ANOTHER repository at the same path (another instance with the same base and
+  # project id) is a wall: it is somebody's live tree.
+  defp clear_orphan(root, target) do
+    cond do
+      not File.exists?(target) ->
+        :ok
 
-        {:error, _} ->
-          {:error, {:path_busy, target}}
-      end
-    else
-      :ok
+      owner(target, common_dir(root)) == :foreign ->
+        Logger.warning(
+          "worktree: #{target} belongs to another repository; it is left alone " <>
+            "(configure :worktree_root per instance)"
+        )
+
+        {:error, {:path_busy, target}}
+
+      true ->
+        put_aside(target)
+    end
+  end
+
+  defp put_aside(target) do
+    case set_aside(target) do
+      {:ok, aside} ->
+        Logger.warning("worktree: unregistered leftover at #{target} set aside as #{aside}")
+        :ok
+
+      {:error, _} ->
+        {:error, {:path_busy, target}}
     end
   end
 
@@ -178,7 +194,7 @@ defmodule Factory.Publishing.Worktree do
   """
   @spec set_aside(Path.t()) :: {:ok, Path.t()} | {:error, term()}
   def set_aside(path) do
-    aside = "#{path}.removing-#{System.unique_integer([:positive])}"
+    aside = aside_name(path)
 
     case File.rename(path, aside) do
       :ok -> {:ok, aside}
@@ -186,26 +202,92 @@ defmodule Factory.Publishing.Worktree do
     end
   end
 
+  defp aside_name(path),
+    do: "#{path}.removing-#{System.unique_integer([:positive])}"
+
+  # A leftover being deleted: `.removing-<n>`.
+  @removing ~r/\.removing-\d+$/
+
   @doc """
   The directories of the project's worktrees directory that are no worktree of this repository
-  (`entries` from `list/1`) and are not a `*.removing-<n>` leftover: `[%{code:, tree:}]`.
+  (`entries` from `list/1`), are not a `*.removing-*` leftover and are not someone else's: a
+  directory with no `.git` (what a removal left behind), or whose `.git` file points inside the
+  git directory of `root`. A `.git` pointing at another repository (or a `.git` directory of its
+  own) stays out, with one warning per call. Returns `[%{code:, tree:}]`.
   """
-  @spec orphans(term(), [entry()], keyword()) :: [%{code: code(), tree: Path.t()}]
-  def orphans(project_key, entries, opts \\ []) do
+  @spec orphans(root(), term(), [entry()], keyword()) :: [%{code: code(), tree: Path.t()}]
+  def orphans(root, project_key, entries, opts \\ []) do
     dir = Path.dirname(path(project_key, "x", opts))
 
     case File.ls(dir) do
       {:ok, names} ->
-        for name <- names,
-            not Regex.match?(~r/\.removing-\d+$/, name),
-            tree = Path.join(dir, name),
-            File.dir?(tree),
-            not registered?(entries, tree) do
-          %{code: name, tree: tree}
-        end
+        common = common_dir(root)
+
+        candidates =
+          for name <- Enum.sort(names),
+              not Regex.match?(@removing, name),
+              tree = Path.join(dir, name),
+              File.dir?(tree),
+              not registered?(entries, tree) do
+            {%{code: name, tree: tree}, owner(tree, common)}
+          end
+
+        warn_foreign(for {orphan, :foreign} <- candidates, do: orphan.tree)
+        for {orphan, :ours} <- candidates, do: orphan
 
       {:error, _} ->
         []
+    end
+  end
+
+  defp warn_foreign([]), do: :ok
+
+  defp warn_foreign(trees) do
+    Logger.warning(
+      "worktree: #{Enum.join(trees, ", ")} belong to another repository; left alone " <>
+        "(configure :worktree_root per instance)"
+    )
+  end
+
+  # The git directory shared by every worktree of `root`, or `nil` when git cannot tell (then any
+  # `.git` counts as someone else's: nothing is set aside on a guess).
+  defp common_dir(root) do
+    case git(root, ["rev-parse", "--git-common-dir"]) do
+      {:ok, dir} -> dir |> Path.expand(root) |> comparable()
+      _ -> nil
+    end
+  end
+
+  # `:ours` for a directory with no `.git` or one whose `.git` file points inside `common`;
+  # `:foreign` otherwise.
+  defp owner(tree, common) do
+    dot_git = Path.join(tree, ".git")
+
+    cond do
+      not File.exists?(dot_git) -> :ours
+      File.dir?(dot_git) or common == nil -> :foreign
+      inside?(gitdir(dot_git, tree), common) -> :ours
+      true -> :foreign
+    end
+  end
+
+  defp gitdir(dot_git, tree) do
+    with {:ok, content} <- File.read(dot_git),
+         [_, dir] <- Regex.run(~r/^gitdir:\s*(.+?)\s*$/m, content) do
+      dir |> Path.expand(tree) |> comparable()
+    else
+      _ -> nil
+    end
+  end
+
+  defp inside?(nil, _common), do: false
+  defp inside?(dir, common), do: dir == common or String.starts_with?(dir, common <> "/")
+
+  # Windows paths compare without case (the drive letter, above all).
+  defp comparable(path) do
+    case :os.type() do
+      {:win32, _} -> path |> String.replace("\\", "/") |> String.downcase()
+      _ -> path
     end
   end
 
@@ -266,7 +348,7 @@ defmodule Factory.Publishing.Worktree do
   @spec detach(root(), term(), code(), keyword()) :: {:ok, Path.t() | nil} | {:error, term()}
   def detach(root, project_key, code, opts \\ []) do
     target = path(project_key, code, opts)
-    aside = "#{target}.removing-#{System.unique_integer([:positive])}"
+    aside = aside_name(target)
 
     pending =
       cond do
@@ -295,7 +377,7 @@ defmodule Factory.Publishing.Worktree do
   end
 
   @doc """
-  Deletes the leftovers `*.removing-<n>` of the project's worktrees directory. `opts[:discard_fun]`
+  Deletes the leftovers `*.removing-*` of the project's worktrees directory. `opts[:discard_fun]`
   (default `discard/1`) does the deletion of each one: a seam for whoever runs this in the
   background and needs to observe or hold it.
   """
@@ -306,7 +388,7 @@ defmodule Factory.Publishing.Worktree do
 
     case File.ls(dir) do
       {:ok, names} ->
-        for name <- names, Regex.match?(~r/\.removing-\d+$/, name) do
+        for name <- names, Regex.match?(@removing, name) do
           discard_fun.(Path.join(dir, name))
         end
 

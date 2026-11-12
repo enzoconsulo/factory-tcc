@@ -5,6 +5,8 @@ defmodule Factory.Publishing.WorktreeTest do
 
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Factory.Publishing.Worktree
   alias Factory.Tools.Command
 
@@ -48,6 +50,18 @@ defmodule Factory.Publishing.WorktreeTest do
     absolute = Path.join(root, path)
     File.mkdir_p!(Path.dirname(absolute))
     File.write!(absolute, content)
+  end
+
+  # A second repository next to `root` (another factory instance with the same project id).
+  defp other_repo(root) do
+    other = Path.join(Path.dirname(root), "other")
+    File.mkdir_p!(other)
+    {:ok, _} = git(other, ["init", "-b", "main"])
+    {:ok, _} = git(other, ["config", "user.email", "factory@test.local"])
+    {:ok, _} = git(other, ["config", "user.name", "Test Factory"])
+    write(other, "b.txt", "b\n")
+    commit(other, "init")
+    other
   end
 
   defp commit(root, message) do
@@ -230,6 +244,39 @@ defmodule Factory.Publishing.WorktreeTest do
 
       assert :ok = Worktree.discard_leftovers(7, opts)
       refute Enum.any?(File.ls!(dir), &String.contains?(&1, ".removing-"))
+    end
+
+    test "a worktree of ANOTHER repository at the path is a wall, never set aside",
+         %{root: root, opts: opts} do
+      other = other_repo(root)
+      assert {:ok, theirs} = Worktree.ensure(other, 7, "T-005", opts)
+      write(theirs, "loose.txt", "their work\n")
+
+      log =
+        capture_log(fn ->
+          assert {:error, {:path_busy, ^theirs}} = Worktree.ensure(root, 7, "T-005", opts)
+        end)
+
+      assert log =~ "another repository"
+      assert log =~ "worktree_root"
+      assert File.read!(Path.join(theirs, "loose.txt")) == "their work\n"
+      refute Enum.any?(File.ls!(Path.dirname(theirs)), &String.contains?(&1, ".removing-"))
+    end
+
+    test "orphans/4 lists only leftovers of this repository", %{root: root, opts: opts} do
+      other = other_repo(root)
+      {:ok, _theirs} = Worktree.ensure(other, 7, "T-005", opts)
+      {:ok, _ours} = Worktree.ensure(root, 7, "T-006", opts)
+      write(Worktree.path(7, "T-007", opts), "stale.txt", "no .git\n")
+      clone = Worktree.path(7, "T-008", opts)
+      write(clone, ".git/HEAD", "ref: refs/heads/main\n")
+      write(Path.dirname(clone), "T-009.removing-12/x.txt", "old suffix\n")
+      {:ok, entries} = Worktree.list(root)
+
+      {orphans, log} = with_log(fn -> Worktree.orphans(root, 7, entries, opts) end)
+
+      assert Enum.map(orphans, & &1.code) == ["T-007"]
+      assert log =~ "another repository"
     end
 
     test "ensure/4 with report: true says whether it created or reused", %{root: root, opts: opts} do

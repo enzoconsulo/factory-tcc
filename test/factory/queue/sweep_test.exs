@@ -7,6 +7,8 @@ defmodule Factory.Queue.SweepTest do
 
   use Factory.DataCase, async: false
 
+  import ExUnit.CaptureLog
+
   alias Factory.Projects.Project
   alias Factory.Publishing.Worktree
   alias Factory.Queue.ProjectGate
@@ -162,6 +164,29 @@ defmodule Factory.Queue.SweepTest do
     assert File.read!(Path.join(tree, "lib/wip.ex")) == "wip\n"
     assert branches(root) =~ "task/T-4"
     refute only_main?(root)
+  end
+
+  test "a live worktree of another repository at the same base and id is left alone", ctx do
+    %{root: root, project: project, wt: wt, opts: opts} = ctx
+    other = Path.join(Path.dirname(root), "other")
+    File.mkdir_p!(other)
+    git!(other, ["init", "-b", "main"])
+    git!(other, ["config", "user.email", "factory@test.local"])
+    git!(other, ["config", "user.name", "Factory Test"])
+    write(other, "b.txt", "b\n")
+    git!(other, ["add", "-A"])
+    git!(other, ["commit", "-m", "initial"])
+
+    {:ok, theirs} =
+      Worktree.ensure(other, project.id, "T-005", base: wt, free_mb: fn _ -> :unknown end)
+
+    write(theirs, "loose.txt", "work in flight\n")
+
+    log = capture_log(fn -> Workspace.sweep(project, [{:discard, :sync} | opts]) end)
+
+    assert File.read!(Path.join(theirs, "loose.txt")) == "work in flight\n"
+    assert leftovers(Path.dirname(theirs)) == []
+    assert log =~ "another repository"
   end
 
   test "a task that no longer exists: the directory goes, the branch stays", ctx do
