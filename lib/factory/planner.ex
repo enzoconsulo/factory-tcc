@@ -125,7 +125,10 @@ defmodule Factory.Planner do
   The plan has 8 to 12 tasks, **unless `project` already has at least one `done` task** - then
   the range is 1 to 12: a small request on a finished project need not become a big plan. The
   range goes in the MESSAGE sent to the agent, never in the (cached) prefix, because the
-  doctrine itself would otherwise make the agent refuse before the validator runs.
+  doctrine itself would otherwise make the agent refuse before the validator runs. Such a
+  delivered project planned WITHOUT `:require_phase` is maintenance (FAB-407.6): the message also
+  carries `<decisions>` and `<map>`, read from `_management/DECISIONS.md` and
+  `_management/MAPA.md` when they exist.
 
   Returns `{:ok, %{project: project, tasks: [task, ...]}}` with the tasks persisted and
   preloaded (`:areas`, `:criteria`, `:dependencies`), or `{:error, reason}` having written
@@ -139,7 +142,7 @@ defmodule Factory.Planner do
       model = Keyword.get(opts, :model, @default_model)
       opts = Keyword.put(opts, :phase, :plan)
 
-      case converse(message(request, range), project, opts, range) do
+      case converse(message(request, range, project, opts), project, opts, range) do
         {:ok, plan, responses} ->
           notify_response(opts, responses)
 
@@ -702,17 +705,37 @@ defmodule Factory.Planner do
   defp plan_json?(body), do: match?({:ok, %{"tasks" => _}}, Jason.decode(body))
 
   # The range goes in the message, never in the cached prefix. The default range needs no
-  # notice: the doctrine already covers it and the request goes untouched.
-  defp message(request, range) do
+  # notice: the doctrine already covers it and the request goes untouched. A delivered project
+  # (the 1..12 range) that is not planning a roadmap phase is MAINTENANCE: the message also
+  # carries its decisions and its map (FAB-407.6) - a phase plan already gets them in its own
+  # request (`Factory.Conception.Phases`).
+  defp message(request, range, project, opts) do
     if range == default_range() do
       request
     else
-      request <>
-        "
+      [
+        request,
+        "(This project already has a finished task: the plan accepts #{range.first} to " <>
+          "#{range.last} tasks - deliver only what the request asks for, without padding to " <>
+          "reach a number.)"
+        | maintenance_context(project, opts)
+      ]
+      |> Enum.join("
 
-(This project already has a finished task: the plan accepts #{range.first} to " <>
-        "#{range.last} tasks - deliver only what the request asks for, without padding to " <>
-        "reach a number.)"
+")
+    end
+  end
+
+  defp maintenance_context(project, opts) do
+    if Keyword.has_key?(opts, :require_phase) do
+      []
+    else
+      for {tag, name} <- [decisions: "DECISIONS.md", map: "MAPA.md"],
+          {:ok, text} <- [File.read(Path.join([project.path, "_management", name]))],
+          String.trim(text) != "",
+          do: "<#{tag}>
+#{String.trim(text)}
+</#{tag}>"
     end
   end
 

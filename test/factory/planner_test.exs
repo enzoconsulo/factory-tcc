@@ -926,6 +926,12 @@ mix test
       assert count_tasks(project) == 2
     end
 
+    test "the doctrine has a maintenance section for a delivered project (FAB-407.6)" do
+      doctrine = File.read!(Application.app_dir(:factory, "priv/doctrine/planner.md"))
+      assert doctrine =~ "## Maintenance of a delivered project"
+      assert doctrine =~ "DEFECT REPORT"
+    end
+
     test "the doctrine has a replanning mode section" do
       text = File.read!(Path.join([:code.priv_dir(:factory), "doctrine", "planner.md"]))
       assert text =~ "## Replanning mode"
@@ -1259,6 +1265,54 @@ mix test
       assert message =~ "add --version"
       assert message =~ "1 to 12"
       refute Enum.any?(request.prefix, &(&1.text =~ "the plan accepts"))
+    end
+
+    test "maintenance: the message carries the decisions and the map, the prefix does not (FAB-407.6)",
+         %{project: project} do
+      finished!(project)
+      management = Path.join(project.path, "_management")
+      File.mkdir_p!(management)
+      File.write!(Path.join(management, "DECISIONS.md"), "- D-7: payments go through Stripe\n")
+      File.write!(Path.join(management, "MAPA.md"), "lib/pay.ex - PAY-MAP-LINE\n")
+      needle = script!(valid_plan(1))
+      {:ok, _} = Planner.plan("add refunds", project, needle: needle)
+
+      [request] = Fake.seen(needle)
+      [%{content: message}] = request.messages
+      assert message =~ "<decisions>"
+      assert message =~ "payments go through Stripe"
+      assert message =~ "<map>"
+      assert message =~ "PAY-MAP-LINE"
+      refute Enum.any?(request.prefix, &(&1.text =~ "payments go through Stripe"))
+    end
+
+    test "a phase plan does not get the decisions twice (FAB-407.6)", %{project: project} do
+      finished!(project)
+      management = Path.join(project.path, "_management")
+      File.mkdir_p!(management)
+      File.write!(Path.join(management, "DECISIONS.md"), "- D-7: Stripe\n")
+
+      plan =
+        Map.put(valid_plan(1), "phases", [
+          %{"version" => "P3", "title" => "p3", "milestones" => [%{"title" => "m", "task" => 1}]}
+        ])
+
+      needle = script!(plan)
+      request = "Plan phase P3.\n\n<decisions>\n- D-7: Stripe\n</decisions>"
+      {:ok, _} = Planner.plan(request, project, needle: needle, require_phase: "P3")
+
+      [%{messages: [%{content: message}]}] = Fake.seen(needle)
+      assert length(String.split(message, "<decisions>")) == 2
+    end
+
+    test "without a done task the decisions are not added", %{project: project} do
+      management = Path.join(project.path, "_management")
+      File.mkdir_p!(management)
+      File.write!(Path.join(management, "DECISIONS.md"), "- D-7: Stripe\n")
+      needle = script!(valid_plan(8))
+      {:ok, _} = Planner.plan("build X", project, needle: needle)
+
+      assert [%{messages: [%{content: "build X"}]}] = Fake.seen(needle)
     end
 
     test "the default range sends the request untouched", %{project: project} do

@@ -234,3 +234,10 @@ your job is to split, not to retry.
   that waited for the original to all of them.
 - Substitutes are never replanned again: if one of them also runs out of cycles, the task is
   blocked for the user. Make each one clearly smaller than what failed.
+
+## Maintenance of a delivered project
+
+A project that already has a `done` task is a delivered one: plan **1 to 12** tasks, only what
+the request asks for. Read the `<decisions>` and the `<map>` that come with the message before
+choosing anything, and follow them. A message that starts with `DEFECT REPORT` becomes
+corrective tasks: the first criterion of each is an executed command that reproduces the defect.

@@ -7,6 +7,7 @@ defmodule Mix.Tasks.Factory.Plan do
 
       mix factory.plan "<request>" --project <name>
       mix factory.plan "<request>" --project <name> --domain <domain>
+      mix factory.plan "<defect>" --project <name> --defect
 
   This is the only human entry point: afterwards the autopilot dispatches on its own.
 
@@ -23,6 +24,15 @@ defmodule Mix.Tasks.Factory.Plan do
   software one. Without the option the domain stays `"software"`. An existing project never has
   its domain changed: if `--domain` differs from the stored one, the task refuses to plan
   (`{:error, {:domain_mismatch, stored, requested}}`).
+
+  ## `--defect`
+
+  A defect report on a DELIVERED project (one with a `done` task; FAB-407.6). A project without
+  one is refused before the provider is called (`{:error, :defect_needs_delivered_project}`).
+  Otherwise the request goes prefixed by `DEFECT REPORT: plan 1 to 3 corrective tasks; ...` and
+  is planned on top of the existing tasks: maintenance, not a second plan (the guard of an
+  already-planned project does not apply). The planner gets the 1..12 range and the project's
+  decisions and map (`Factory.Planner.plan/3`).
 
   After planning, every new task without pending dependencies becomes `ready`, and the task
   prints how many tasks were created and how many are dispatchable.
@@ -76,13 +86,14 @@ defmodule Mix.Tasks.Factory.Plan do
   def run(args) do
     Mix.Task.run("app.start")
 
-    {opts, rest} = OptionParser.parse!(args, strict: [project: :string, domain: :string])
+    {opts, rest} =
+      OptionParser.parse!(args, strict: [project: :string, domain: :string, defect: :boolean])
 
     request = List.first(rest) || usage!()
     name = Keyword.get(opts, :project) || usage!()
     domain = Keyword.get(opts, :domain)
 
-    case plan(request, name, domain: domain) do
+    case plan(request, name, domain: domain, defect: Keyword.get(opts, :defect, false)) do
       {:ok, report} ->
         print(report)
 
@@ -96,6 +107,12 @@ defmodule Mix.Tasks.Factory.Plan do
         Mix.raise(
           "conception of #{name} is #{state}: approve it first " <>
             "(mix factory.conceive --approve --project #{name})"
+        )
+
+      {:error, :defect_needs_delivered_project} ->
+        Mix.raise(
+          "defect_needs_delivered_project: #{name} has no done task yet, so there is no " <>
+            "delivered work to report a defect on; plan it without --defect"
         )
 
       {:error, reason} ->
@@ -124,14 +141,41 @@ defmodule Mix.Tasks.Factory.Plan do
   @spec plan(String.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def plan(request, name, opts \\ []) do
     {path, opts} = Keyword.pop(opts, :path)
-    {domain, planner_opts} = Keyword.pop(opts, :domain)
+    {domain, opts} = Keyword.pop(opts, :domain)
+    {defect?, planner_opts} = Keyword.pop(opts, :defect, false)
 
-    with {:ok, project} <- get_or_create_project(name, path, domain),
-         :ok <- ensure_not_planned(project),
+    with :ok <- defect_target(name, defect?),
+         {:ok, project} <- get_or_create_project(name, path, domain),
+         {:ok, request} <- prepare(request, project, defect?),
          {:ok, %{tasks: tasks}} <- Planner.plan(request, project, planner_opts) do
       ready = promote(tasks)
       {:ok, %{project: project, tasks: length(tasks), ready: ready}}
     end
+  end
+
+  @defect_prefix "DEFECT REPORT: plan 1 to 3 corrective tasks; the first criterion of each is " <>
+                   "an executed command that reproduces the defect (fails today, passes after " <>
+                   "the fix)."
+
+  # A defect report on a project that does not exist creates nothing.
+  defp defect_target(name, true) do
+    if Repo.get_by(Project, name: name), do: :ok, else: {:error, :defect_needs_delivered_project}
+  end
+
+  defp defect_target(_name, false), do: :ok
+
+  # A defect report needs delivered work and adds to it; any other request needs a project with
+  # no plan yet.
+  defp prepare(request, project, true) do
+    if Repo.exists?(
+         from(t in Factory.Tasks.Task, where: t.project_id == ^project.id and t.status == :done)
+       ),
+       do: {:ok, @defect_prefix <> "\n\n" <> request},
+       else: {:error, :defect_needs_delivered_project}
+  end
+
+  defp prepare(request, project, false) do
+    with :ok <- ensure_not_planned(project), do: {:ok, request}
   end
 
   # Phases are unique per `{project, version}`: planning again over a project that already has

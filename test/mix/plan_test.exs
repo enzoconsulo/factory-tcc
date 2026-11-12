@@ -311,6 +311,52 @@ defmodule Factory.PlanTaskTest do
     end
   end
 
+  describe "--defect: a defect report on a delivered project (FAB-407.6)" do
+    defp project_with!(root, name, status) do
+      File.mkdir_p!(root)
+      project = %Project{} |> Project.changeset(%{name: name, path: root}) |> Repo.insert!()
+      Repo.insert!(%Task{project_id: project.id, code: "T-001", title: "x", status: status})
+      project
+    end
+
+    test "a project without a done task is refused before the provider is called", %{
+      root: root,
+      name: name
+    } do
+      project_with!(root, name, :ready)
+      {:ok, needle} = Fake.start(script: [])
+
+      assert {:error, :defect_needs_delivered_project} =
+               Plan.plan("the total is wrong", name, needle: needle, defect: true)
+
+      assert Fake.seen(needle) == []
+    end
+
+    test "the CLI prints the refusal", %{root: root, name: name} do
+      project_with!(root, name, :ready)
+
+      assert_raise Mix.Error, ~r/defect_needs_delivered_project|delivered/, fn ->
+        Plan.run(["the total is wrong", "--project", name, "--defect"])
+      end
+    end
+
+    test "on a delivered project the request starts with DEFECT REPORT", %{
+      root: root,
+      name: name
+    } do
+      project = project_with!(root, name, :done)
+      needle = script!(valid_plan(1))
+
+      assert {:ok, %{tasks: 1}} =
+               Plan.plan("the total is wrong", name, needle: needle, defect: true)
+
+      [%{messages: [%{content: message}]}] = Fake.seen(needle)
+      assert String.starts_with?(message, "DEFECT REPORT: plan 1 to 3 corrective tasks")
+      assert message =~ "the total is wrong"
+      assert Repo.aggregate(Ecto.Query.where(Task, project_id: ^project.id), :count) == 2
+    end
+  end
+
   describe "default_path/2 — where a new project is created" do
     test "is INSIDE the factory, under generated-projects/, not next to it" do
       base = Path.expand("/factory")
