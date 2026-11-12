@@ -431,8 +431,7 @@ defmodule Factory.Tools.Command do
         nil
 
       dirs ->
-        separator = if match?({:win32, _}, :os.type()), do: ";", else: ":"
-        Enum.join(Enum.map(dirs, &native/1) ++ [inherited_path()], separator)
+        Enum.join(Enum.map(dirs, &native/1) ++ [inherited_path()], path_separator())
     end
   end
 
@@ -813,35 +812,65 @@ defmodule Factory.Tools.Command do
   end
 
   # The search walks the PATH asking the disk for each entry and extension (measured: 14 calls
-  # for `git` on the bash PATH, past 70 on cmd's), through `file_server_2`. A hit is kept per
-  # (program, PATH), so a changed PATH is a new key; it is checked to still exist with a `raw`
-  # stat, which skips the server. A miss is not kept: a tool installed later must be found.
-  defp locate(program, path \\ nil) do
-    search_path = path || inherited_path()
-    key = {__MODULE__, :executable, program, search_path}
+  # for `git` on the bash PATH, past 70 on cmd's), through `file_server_2`, so the search on the
+  # INHERITED PATH is kept (`cached_find/2`). An activated PATH is the project's tool dirs
+  # followed by the inherited one: the dirs (one or two, different for every root) are searched
+  # each time, and only a miss there falls to the kept search.
+  defp locate(program, path \\ nil)
 
-    case :persistent_term.get(key, nil) do
-      executable when is_binary(executable) ->
-        if File.regular?(executable, [:raw]),
-          do: {:ok, executable},
-          else: find_and_keep(key, program, search_path)
+  defp locate(program, nil), do: cached_find(program, inherited_path())
 
-      nil ->
-        find_and_keep(key, program, search_path)
+  defp locate(program, path) do
+    inherited = inherited_path()
+
+    case String.replace_suffix(path, inherited, "") do
+      # Not built over the PATH of now (it changed in between): searched whole, not kept.
+      ^path ->
+        find(program, path)
+
+      dirs ->
+        with {:error, _} <- find(program, String.trim_trailing(dirs, path_separator())),
+             do: cached_find(program, inherited)
     end
   end
+
+  # One entry per bare program name, holding the PATH it was found on: a changed PATH misses
+  # and overwrites it, so the cache is bounded by the programs the factory runs, never by the
+  # roots or the PATHs it saw. A path (`./x`, `C:/t/x.bat`, temporary in the tests) is not kept.
+  # The kept executable is checked to still exist with a `raw` stat, which skips the server. A
+  # miss is not kept: a tool installed later must be found.
+  defp cached_find(program, search_path) do
+    if Path.basename(program) == program and not String.contains?(program, "\\") do
+      key = {__MODULE__, :executable, program}
+
+      kept(:persistent_term.get(key, nil), search_path) ||
+        find_and_keep(key, program, search_path)
+    else
+      find(program, search_path)
+    end
+  end
+
+  defp kept({search_path, executable}, search_path) do
+    if File.regular?(executable, [:raw]), do: {:ok, executable}
+  end
+
+  defp kept(_missing_or_other_path, _search_path), do: nil
 
   defp find_and_keep(key, program, search_path) do
-    case :os.find_executable(String.to_charlist(program), String.to_charlist(search_path)) do
-      false ->
-        {:error, {:executable_missing, program}}
-
-      charlist ->
-        executable = List.to_string(charlist)
-        :persistent_term.put(key, executable)
-        {:ok, executable}
+    with {:ok, executable} <- find(program, search_path) do
+      :persistent_term.put(key, {search_path, executable})
+      {:ok, executable}
     end
   end
+
+  defp find(program, search_path) do
+    case :os.find_executable(String.to_charlist(program), String.to_charlist(search_path)) do
+      false -> {:error, {:executable_missing, program}}
+      charlist -> {:ok, List.to_string(charlist)}
+    end
+  end
+
+  defp path_separator, do: if(windows?(), do: ";", else: ":")
 
   # On Unix the script is passed as a FILE for `sh` to read (`sh <file>`), not run via `-c`:
   # the temporary file has no execute bit, and `sh -c <file>` would exit with 126.

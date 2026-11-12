@@ -59,6 +59,43 @@ defmodule Factory.Tools.FileServerLoadTest do
     assert calls <= 20, "Command.run of git made #{calls} file_server calls"
   end
 
+  # The executable cache is one entry per program name: a root with its own tool dirs
+  # (`activate: true`) searches them each time and never adds an entry of its own, so a run over
+  # many temporary roots (tests, worktrees) does not grow it.
+  test "activated roots find their own tool and do not grow the executable cache", %{root: root} do
+    tool = "fsloadtool#{System.unique_integer([:positive])}"
+
+    results =
+      for n <- 1..5 do
+        project = Path.join(root, "p#{n}")
+        bin = Path.join(project, "node_modules/.bin")
+        File.mkdir_p!(bin)
+        write_tool!(bin, tool, "marker#{n}")
+
+        {:ok, tool_run} = Command.run(project, tool, [], activate: true)
+        {:ok, git_run} = Command.run(project, "git", ["--version"], activate: true)
+        {String.trim(tool_run.stdout), git_run.code, cache_entries()}
+      end
+
+    assert Enum.map(results, &elem(&1, 0)) == Enum.map(1..5, &"marker#{&1}")
+    assert Enum.all?(results, &(elem(&1, 1) == 0))
+    assert results |> Enum.map(&elem(&1, 2)) |> Enum.uniq() |> length() == 1
+  end
+
+  defp write_tool!(bin, tool, marker) do
+    if match?({:win32, _}, :os.type()) do
+      File.write!(Path.join(bin, tool <> ".cmd"), "@echo #{marker}\r\n")
+    else
+      file = Path.join(bin, tool)
+      File.write!(file, "#!/bin/sh\necho #{marker}\n")
+      File.chmod!(file, 0o755)
+    end
+  end
+
+  defp cache_entries do
+    Enum.count(:persistent_term.get(), &match?({{Command, :executable, _}, _}, &1))
+  end
+
   defp file_server_calls(fun) do
     server = Process.whereis(:file_server_2)
     1 = :erlang.trace(server, true, [:receive])
