@@ -5,6 +5,11 @@ defmodule Factory.Tasks.Criterion do
   artifact and checks) or `:judged` (rubric).
 
   `command` is nil exactly when the level is not `:executed`.
+
+  `needs_app: true` says the command only proves itself with the app up: the verifier runs it
+  inside `Factory.Milestone.Server.with_server/3`, with the URL in `FACTORY_APP_URL`
+  (FAB-705.3). Whoever creates the criterion knows it (the simulated users, the quality gates,
+  the milestone); the planner never sets it.
   """
 
   use Ecto.Schema
@@ -25,6 +30,7 @@ defmodule Factory.Tasks.Criterion do
     field :text, :string
     field :command, :string
     field :level, Ecto.Enum, values: @levels, default: :inspected
+    field :needs_app, :boolean, default: false
 
     belongs_to :task, Task
 
@@ -34,7 +40,7 @@ defmodule Factory.Tasks.Criterion do
   @spec changeset(t() | Ecto.Changeset.t(), map()) :: Ecto.Changeset.t()
   def changeset(criterion, attrs) do
     criterion
-    |> cast(attrs, [:task_id, :text, :command, :level])
+    |> cast(attrs, [:task_id, :text, :command, :level, :needs_app])
     |> validate_required([:task_id, :text])
     |> assoc_constraint(:task)
     |> validate_command_matches_level()

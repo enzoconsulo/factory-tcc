@@ -243,7 +243,7 @@ defmodule Factory.SimulatedUsersTest do
       assert ["lib/form.ex"] =
                Repo.all(from(a in Area, where: a.task_id == ^corrective.id, select: a.path))
 
-      assert [%Criterion{level: :executed, command: command}] =
+      assert [%Criterion{level: :executed, command: command, needs_app: true}] =
                Repo.all(from(c in Criterion, where: c.task_id == ^corrective.id))
 
       assert command == "node _management/simulated_users/driver.mjs replay T1"

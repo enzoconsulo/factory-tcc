@@ -939,6 +939,9 @@ defmodule Factory.Conception.Phases do
     end
   end
 
+  # The milestone ran its commands with the app of the `serve` stage up: a corrective that proves
+  # itself with one of them (the roadmap command, a gate) runs with the app up too, in the task's
+  # verifier (`needs_app`, R-E3e).
   defp insert_corrective(project, phase, fix, cited, areas) do
     code = next_code(project)
 
@@ -958,8 +961,16 @@ defmodule Factory.Conception.Phases do
     for path <- areas,
         do: Repo.insert!(Area.changeset(%Area{}, %{task_id: task.id, path: path}))
 
-    for criterion <- fix.criteria,
-        do: Repo.insert!(Criterion.changeset(%Criterion{}, Map.put(criterion, :task_id, task.id)))
+    needs_app = match?({:ok, _spec}, Server.declared(project.path))
+
+    for criterion <- fix.criteria do
+      attrs =
+        criterion
+        |> Map.put(:task_id, task.id)
+        |> Map.put(:needs_app, needs_app and criterion.level == :executed)
+
+      Repo.insert!(Criterion.changeset(%Criterion{}, attrs))
+    end
 
     Repo.insert!(
       Milestone.changeset(%Milestone{}, %{

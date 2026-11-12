@@ -571,7 +571,8 @@ defmodule Factory.SimulatedUsers do
           "the reference path of the simulated task #{point.task_id} reaches its success " <>
             inspect(task.success),
         command: replay_command(point.task_id),
-        level: :executed
+        level: :executed,
+        needs_app: true
       })
     )
 
@@ -591,8 +592,9 @@ defmodule Factory.SimulatedUsers do
     #{point.screen || "not recorded"}
 
     The criterion replays the reference path (_management/simulated_users/tasks.json) in a
-    real browser, without a model: it needs the app up (FACTORY_APP_URL, or the serve stage of
-    _management/ci.json) and exits 2 with "app not reachable" otherwise.
+    real browser, without a model: the verifier starts the app of the serve stage of
+    _management/ci.json for it (FACTORY_APP_URL); without the app up it exits 2 with
+    "app not reachable".
     """
   end
 

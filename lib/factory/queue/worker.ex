@@ -97,6 +97,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Gates.Verifier
   alias Factory.Memory.Context
   alias Factory.Memory.Feed
+  alias Factory.Milestone.Server
   alias Factory.Planner
   alias Factory.Provider
   alias Factory.Publishing.Git
@@ -680,11 +681,22 @@ defmodule Factory.Queue.Worker do
     end
   end
 
+  # The criteria marked `needs_app` run with the app up, in the task's tree (R-E3e).
   defp run_criteria(task) do
     task.criteria
-    |> Enum.map(&%{text: &1.text, command: &1.command, checked: false, implicit: false})
+    |> Enum.map(&mechanical_criterion/1)
     |> Suite.append(task.project.path, detect: false)
-    |> Criteria.run(task.project.path)
+    |> Server.run_criteria(task.project.path)
+  end
+
+  defp mechanical_criterion(criterion) do
+    %{
+      text: criterion.text,
+      command: criterion.command,
+      checked: false,
+      implicit: false,
+      needs_app: Map.get(criterion, :needs_app, false)
+    }
   end
 
   defp battery_slot(opts) do
@@ -1066,10 +1078,7 @@ defmodule Factory.Queue.Worker do
   defp prove_lot(survivors, built, opts) do
     lists =
       Enum.map(survivors, fn member ->
-        Enum.map(
-          member.task.criteria,
-          &%{text: &1.text, command: &1.command, checked: false, implicit: false}
-        )
+        Enum.map(member.task.criteria, &mechanical_criterion/1)
       end)
 
     lead = Keyword.fetch!(opts, :lot_lead)

@@ -69,7 +69,8 @@ defmodule Factory.Tools.Command do
   Runs `program` with `args` inside `root`.
 
   The working directory is ALWAYS the project root resolved by the confinement, never the
-  factory root.
+  factory root. `:env` (a list of `{name, value}`) adds variables to the child, as in
+  `start/4`.
   """
   @spec run(Path.t(), String.t(), [String.t()], keyword()) ::
           {:ok, result()} | {:error, term()}
@@ -82,7 +83,7 @@ defmodule Factory.Tools.Command do
          :ok <- check_batch_arguments(executable, args) do
       case capture_route(executable, args, path) do
         {:file, line} -> run_captured(root, line, opts, timeout)
-        :pipe -> run_piped(executable, args, dir, path, timeout, max_output(opts))
+        :pipe -> run_piped(executable, args, dir, path, timeout, opts)
       end
     end
   end
@@ -258,8 +259,9 @@ defmodule Factory.Tools.Command do
     end
   end
 
-  defp run_piped(executable, args, dir, path, timeout, max) do
+  defp run_piped(executable, args, dir, path, timeout, opts) do
     start = System.monotonic_time(:millisecond)
+    max = max_output(opts)
     {executable, args} = batch_through_cmd(executable, args)
 
     port =
@@ -271,7 +273,7 @@ defmodule Factory.Tools.Command do
         :stderr_to_stdout,
         args: args,
         cd: dir,
-        env: env_for(path)
+        env: port_env(Keyword.get(opts, :env, [])) ++ env_for(path)
       ])
 
     pid = os_pid(port)
@@ -345,7 +347,8 @@ defmodule Factory.Tools.Command do
            dir: Keyword.get(opts, :dir, "."),
            timeout: timeout,
            max_output: max_output(opts),
-           utf8_line: not ascii?(line)
+           utf8_line: not ascii?(line),
+           env: Keyword.get(opts, :env, [])
          ) do
       {:ok, result} -> {:ok, %{result | stdout: result.stdout <> result.stderr, stderr: ""}}
       other -> other

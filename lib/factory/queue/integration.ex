@@ -21,6 +21,7 @@ defmodule Factory.Queue.Integration do
   import Ecto.Query, only: [from: 2]
 
   alias Factory.Criteria.Suite
+  alias Factory.Milestone.Server
   alias Factory.Publishing.Worktree
   alias Factory.Queue.Setup
   alias Factory.Queue.Workspace
@@ -299,13 +300,14 @@ defmodule Factory.Queue.Integration do
   The criteria of a lot, run once. `lists` holds the criteria of each task (maps with `:text` and
   `:command`); the result is one list of results per task, in order, each followed by the
   project's suite result when there is one. A command that appears more than once runs once and
-  its verdict serves all who declared it (`Factory.Criteria.run/3` mirrors it).
+  its verdict serves all who declared it (`Factory.Criteria.run/3` mirrors it). The criteria
+  marked `needs_app` run with the app up (`Factory.Milestone.Server.run_criteria/3`).
   """
   @spec run_criteria([[map()]], Path.t()) :: [[map()]]
   def run_criteria(lists, root) do
     flat = List.flatten(lists)
     with_suite = Suite.append(flat, root, detect: false)
-    results = Factory.Criteria.run(with_suite, root)
+    results = Server.run_criteria(with_suite, root)
     {own, suite} = Enum.split(results, length(flat))
 
     {per_task, _rest} =

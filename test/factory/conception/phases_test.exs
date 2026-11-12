@@ -885,7 +885,7 @@ exit 1
       assert fix.context =~ "BOOM-TAIL"
       assert fix.context =~ "mix test test/x_test.exs"
       assert fix.areas != []
-      assert [%{command: "mix test test/x_test.exs"}] = fix.criteria
+      assert [%{command: "mix test test/x_test.exs", needs_app: false}] = fix.criteria
       assert Audit.closed_phases(fix) == []
 
       {1, _} = Repo.update_all(from(t in Task, where: t.id == ^fix.id), set: [status: :done])
@@ -1366,7 +1366,10 @@ exit 1
                Phases.close_phase(ctx.project, ctx.phase, needle: script([]))
 
       assert [fix] = fixes(ctx.project)
-      assert [%{command: "elixir gates/contrast.exs", level: :executed}] = fix.criteria
+
+      assert [%{command: "elixir gates/contrast.exs", level: :executed, needs_app: true}] =
+               fix.criteria
+
       assert fix.context =~ "contrast 3.1:1 < 4.5:1 on /"
 
       state = Phases.state(ctx.project)["phases"]["P1"]

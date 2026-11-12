@@ -243,7 +243,7 @@ defmodule Factory.Milestone.ReviewTest do
       assert captured() == []
       refute File.exists?(Path.join([Conception.directory(ctx.project), "milestones"]))
       assert [fix] = fixes(ctx.project)
-      assert [%{command: "node gates/check.js contrast"}] = fix.criteria
+      assert [%{command: "node gates/check.js contrast", needs_app: true}] = fix.criteria
     end
 
     test "a provider error leaves the milestone inconclusive and counts no failure", ctx do

@@ -30,10 +30,17 @@ defmodule Factory.Milestone.Server do
 
   A process the factory did not launch is never killed (the rule of `Factory.Tools.Guards`):
   that is why a busy port is checked BEFORE starting anything.
+
+  ## A task's criteria (R-E3e)
+
+  The verifier of a TASK runs its mechanical pass through `run_criteria/3`: the criteria marked
+  `needs_app: true` (`Factory.Tasks.Criterion`) run inside ONE `with_server/3`, with the URL in
+  `FACTORY_APP_URL`; the rest exactly as `Factory.Criteria.run/3`, before the app starts.
   """
 
   require Logger
 
+  alias Factory.Criteria
   alias Factory.Criteria.Allowlist
   alias Factory.Criteria.Suite
   alias Factory.Tools.Command
@@ -126,6 +133,100 @@ defmodule Factory.Milestone.Server do
           do: {:inconclusive, port_in_use(spec)},
           else: start_and_run(root, spec, fun, opts)
     end
+  end
+
+  @doc """
+  The mechanical pass of a task (`Factory.Criteria.run/3`) with the app up for the criteria
+  that need it, results in the criteria's order.
+
+  The unmarked criteria run first, as always. The marked ones run inside ONE `with_server/3` on
+  `root` (the task's tree), with `FACTORY_APP_URL=http://127.0.0.1:<port>` added to each
+  command; the app goes down as soon as they are done. When the app cannot be put up, each
+  marked criterion gets the verdict without running:
+
+  | the server | marked criterion |
+  |---|---|
+  | no `serve` stage | `:failed` (`:delivery`): it needs the app, and the project declares none |
+  | the app exits or does not answer in time | `:failed` (`:delivery`), with the app's log |
+  | busy port | `:inconclusive` (`:environment`) |
+  | refused or invalid declaration | `:inconclusive` (`:broken_tool`): the declaration needs fixing |
+
+  `opts` goes to `Factory.Criteria.run/3`; `:probe_ms` and `:stop_wait_ms` also to
+  `with_server/3`.
+  """
+  @spec run_criteria([Criteria.criterion()], Path.t(), keyword()) :: [Criteria.result()]
+  def run_criteria(criteria, root, opts \\ []) do
+    {marked, plain} =
+      criteria
+      |> Enum.with_index()
+      |> Enum.split_with(fn {criterion, _i} -> Map.get(criterion, :needs_app, false) end)
+
+    plain_results = run_indexed(plain, root, opts)
+    marked_results = if marked == [], do: [], else: with_app(marked, root, opts)
+
+    (plain_results ++ marked_results)
+    |> Enum.sort_by(&elem(&1, 1))
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  defp run_indexed([], _root, _opts), do: []
+
+  defp run_indexed(indexed, root, opts) do
+    {criteria, positions} = Enum.unzip(indexed)
+    criteria |> Criteria.run(root, opts) |> Enum.zip(positions)
+  end
+
+  defp with_app(marked, root, opts) do
+    run = fn
+      nil ->
+        {:no_server, without_app(marked, :failed, :delivery, nil, no_serve_text())}
+
+      server ->
+        env = [{"FACTORY_APP_URL", server.url} | Keyword.get(opts, :env, [])]
+        {:ran, run_indexed(marked, root, Keyword.put(opts, :env, env))}
+    end
+
+    case with_server(root, run, Keyword.take(opts, [:probe_ms, :stop_wait_ms])) do
+      {:ran, results} ->
+        results
+
+      {:no_server, results} ->
+        results
+
+      {:failed, result} ->
+        without_app(marked, :failed, :delivery, result.exit_status, result.output)
+
+      {:inconclusive, result} ->
+        class = if result.reason == :port_in_use, do: :environment, else: :broken_tool
+        without_app(marked, :inconclusive, class, nil, inconclusive_text(result))
+    end
+  end
+
+  defp no_serve_text do
+    "the project declares no serve stage in _management/ci.json (`name`, `command`, `port`); " <>
+      "the criterion was not run"
+  end
+
+  defp inconclusive_text(%{refusal: refusal} = result) when not is_nil(refusal),
+    do: "the serve command `#{result.command}` was refused: #{refusal}"
+
+  defp inconclusive_text(result), do: result.output
+
+  defp without_app(marked, state, class, exit_status, output) do
+    Enum.map(marked, fn {criterion, position} ->
+      {%{
+         text: criterion.text,
+         command: criterion.command,
+         state: state,
+         refusal: nil,
+         class: class,
+         rerun: false,
+         implicit: Map.get(criterion, :implicit, false),
+         output: "needs the app up — " <> output,
+         exit_status: exit_status,
+         mirror: false
+       }, position}
+    end)
   end
 
   defp start_and_run(root, spec, fun, opts) do

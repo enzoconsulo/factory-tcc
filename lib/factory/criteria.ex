@@ -30,6 +30,7 @@ defmodule Factory.Criteria do
   @type criterion :: %{
           optional(:implicit) => boolean(),
           optional(:timeout) => pos_integer(),
+          optional(:needs_app) => boolean(),
           text: String.t(),
           command: String.t() | nil,
           checked: boolean()
@@ -117,7 +118,9 @@ defmodule Factory.Criteria do
   Runs the mechanical pass over the criteria inside `root`.
 
   Accepts `:timeout` (default: `Factory.Tools.Command.default_timeout/0`); a criterion carrying its
-  own `:timeout` (ms; see `Factory.Criteria.Suite`) wins over it. Never raises.
+  own `:timeout` (ms; see `Factory.Criteria.Suite`) wins over it. `:env` (a list of
+  `{name, value}`) adds variables to every command (`FACTORY_APP_URL`, from
+  `Factory.Milestone.Server.run_criteria/3`). Never raises.
   """
   @spec run([criterion()], Path.t(), keyword()) :: [result()]
   def run(criteria, root, opts \\ []) do
@@ -219,6 +222,7 @@ defmodule Factory.Criteria do
     case Command.run(root, program, args,
            timeout: timeout,
            activate: true,
+           env: Keyword.get(opts, :env, []),
            max_output: Keyword.get(opts, :max_output, Command.default_max_output())
          ) do
       {:ok, %{code: 0, reason: :normal} = output} ->

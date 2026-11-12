@@ -204,7 +204,8 @@ defmodule Factory.Projects.Clone do
         task_id: ids[c.task_id],
         text: c.text,
         command: c.command,
-        level: c.level
+        level: c.level,
+        needs_app: c.needs_app
       })
       |> Repo.insert!()
     end)
