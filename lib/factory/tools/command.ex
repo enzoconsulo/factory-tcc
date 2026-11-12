@@ -420,7 +420,7 @@ defmodule Factory.Tools.Command do
 
     [venv, "node_modules/.bin"]
     |> Enum.map(&Path.join(root, &1))
-    |> Enum.filter(&File.dir?/1)
+    |> Enum.filter(&File.dir?(&1, [:raw]))
   end
 
   # `activate: true` prefixes the project tool dirs to the PATH of the CHILD only (the command
@@ -508,7 +508,7 @@ defmodule Factory.Tools.Command do
   defp validate_stdin(:empty), do: :ok
 
   defp validate_stdin({:file, path}) do
-    if File.regular?(path) do
+    if File.regular?(path, [:raw]) do
       :ok
     else
       {:error, {:input_file_missing, path}}
@@ -543,7 +543,7 @@ defmodule Factory.Tools.Command do
       end
 
     path = temp_path("factory-cmd", extension)
-    File.write!(path, content)
+    File.write!(path, content, [:raw])
     path
   end
 
@@ -608,7 +608,7 @@ defmodule Factory.Tools.Command do
 
   # The killed tree may hold the file for a moment on Windows.
   defp remove_after_kill(path, attempts \\ 20) do
-    case File.rm(path) do
+    case :file.delete(path, [:raw]) do
       {:error, reason} when reason not in [:enoent] and attempts > 0 ->
         Process.sleep(100)
         remove_after_kill(path, attempts - 1)
@@ -689,8 +689,8 @@ defmodule Factory.Tools.Command do
 
   defp watched_size(files) do
     Enum.sum_by(files, fn file ->
-      case File.stat(file) do
-        {:ok, %{size: size}} -> size
+      case size_of(file) do
+        {:ok, size} -> size
         _ -> 0
       end
     end)
@@ -779,7 +779,13 @@ defmodule Factory.Tools.Command do
   # goes through `cmd /c` instead.
   defp batch_through_cmd(executable, args) do
     if batch?(executable) do
-      {System.find_executable("cmd") || "cmd.exe", ["/c", executable | args]}
+      cmd =
+        case locate("cmd") do
+          {:ok, cmd} -> cmd
+          {:error, _} -> "cmd.exe"
+        end
+
+      {cmd, ["/c", executable | args]}
     else
       {executable, args}
     end
@@ -806,20 +812,34 @@ defmodule Factory.Tools.Command do
     end
   end
 
+  # The search walks the PATH asking the disk for each entry and extension (measured: 14 calls
+  # for `git` on the bash PATH, past 70 on cmd's), through `file_server_2`. A hit is kept per
+  # (program, PATH), so a changed PATH is a new key; it is checked to still exist with a `raw`
+  # stat, which skips the server. A miss is not kept: a tool installed later must be found.
   defp locate(program, path \\ nil) do
-    found =
-      if path do
-        case :os.find_executable(String.to_charlist(program), String.to_charlist(path)) do
-          false -> nil
-          charlist -> List.to_string(charlist)
-        end
-      else
-        System.find_executable(program)
-      end
+    search_path = path || inherited_path()
+    key = {__MODULE__, :executable, program, search_path}
 
-    case found do
-      nil -> {:error, {:executable_missing, program}}
-      executable -> {:ok, executable}
+    case :persistent_term.get(key, nil) do
+      executable when is_binary(executable) ->
+        if File.regular?(executable, [:raw]),
+          do: {:ok, executable},
+          else: find_and_keep(key, program, search_path)
+
+      nil ->
+        find_and_keep(key, program, search_path)
+    end
+  end
+
+  defp find_and_keep(key, program, search_path) do
+    case :os.find_executable(String.to_charlist(program), String.to_charlist(search_path)) do
+      false ->
+        {:error, {:executable_missing, program}}
+
+      charlist ->
+        executable = List.to_string(charlist)
+        :persistent_term.put(key, executable)
+        {:ok, executable}
     end
   end
 
@@ -845,7 +865,7 @@ defmodule Factory.Tools.Command do
   # The single `:ok` return lets callers discard it without a Dialyzer warning.
   @spec remove(Path.t()) :: :ok
   defp remove(path) do
-    case File.rm(path) do
+    case :file.delete(path, [:raw]) do
       :ok ->
         :ok
 
@@ -861,8 +881,8 @@ defmodule Factory.Tools.Command do
   # and its tail, never whole.
   defp read_and_remove(path, max) do
     content =
-      case File.stat(path) do
-        {:ok, %{size: size}} when size > max -> read_head_and_tail(path, size, max)
+      case size_of(path) do
+        {:ok, size} when size > max -> read_head_and_tail(path, size, max)
         _ -> read_whole(path)
       end
 
@@ -871,16 +891,24 @@ defmodule Factory.Tools.Command do
   end
 
   defp read_whole(path) do
-    case File.read(path) do
+    case :file.read_file(path, [:raw]) do
       {:ok, text} -> text
       _ -> ""
+    end
+  end
+
+  # The size of a file without going through `file_server_2`.
+  defp size_of(path) do
+    case :file.read_file_info(path, [:raw]) do
+      {:ok, info} -> {:ok, File.Stat.from_record(info).size}
+      error -> error
     end
   end
 
   defp read_head_and_tail(path, size, max) do
     keep = min(@keep_bytes, div(max, 2))
 
-    case File.open(path, [:read, :binary]) do
+    case File.open(path, [:read, :binary, :raw]) do
       {:ok, device} ->
         try do
           with {:ok, head} <- :file.pread(device, 0, keep),
