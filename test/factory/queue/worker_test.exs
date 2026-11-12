@@ -3819,7 +3819,11 @@ No findings."}
       assert branches =~ "T-511"
     end
 
+    # The planted lock stands for a git that crashed: it never goes away, so the transient-lock
+    # retries of the worktree (200 + 400 + 800 ms per call) would only slow these tests down.
     defp plant_lock!(tree) do
+      Application.put_env(:factory, :worktree_lock_retries_ms, [])
+      on_exit(fn -> Application.delete_env(:factory, :worktree_lock_retries_ms) end)
       {:ok, %{stdout: dir}} = git(tree, ["rev-parse", "--git-dir"])
       lock = tree |> then(&Path.expand(String.trim(dir), &1)) |> Path.join("index.lock")
       File.write!(lock, "")

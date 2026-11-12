@@ -28,7 +28,8 @@ defmodule Factory.Publishing.Worktree do
   # Safety bound on lockfile-only conflicts resolved in one rebase (one per replayed commit).
   @max_lockfile_rounds 100
 
-  # The waits before each retry of a git command that met a transient lock.
+  # The waits before each retry of a git command that met a transient lock
+  # (`:worktree_lock_retries_ms` overrides them; the tests that plant a lock for good set `[]`).
   @lock_retries_ms [200, 400, 800]
   @transient_lock ~r/index\.lock|config\.lock|packed-refs\.lock|could not lock config file|another git process/i
 
@@ -950,7 +951,8 @@ defmodule Factory.Publishing.Worktree do
     if File.exists?(path) or path == "/", do: path, else: existing_ancestor(Path.dirname(path))
   end
 
-  defp git(dir, args), do: git(dir, args, @lock_retries_ms)
+  defp git(dir, args),
+    do: git(dir, args, Application.get_env(:factory, :worktree_lock_retries_ms, @lock_retries_ms))
 
   defp git(dir, args, waits) do
     case Command.run(dir, "git", ["-c", "core.longpaths=true" | args]) do
