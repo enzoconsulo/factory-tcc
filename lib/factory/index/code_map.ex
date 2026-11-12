@@ -13,6 +13,7 @@ defmodule Factory.Index.CodeMap do
   tree produce identical bytes, so the map can sit in a cached prompt prefix.
   """
 
+  alias Factory.Index.RawWildcard
   alias Factory.Tools.Command
   alias Factory.Tools.Files
 
@@ -36,6 +37,8 @@ defmodule Factory.Index.CodeMap do
   Walks the sources and returns the public modules, sorted by module name.
 
   `Path.wildcard/1` does not promise a stable order across machines, so the result is sorted.
+  The walk and the reads are raw (`Factory.Index.RawWildcard`): every dispatch extracts the map,
+  and through `file_server_2` its calls queued behind every other test and agent (FAB-503.5).
   """
   @spec extract(keyword()) :: [module_entry()]
   def extract(opts \\ []) do
@@ -43,7 +46,7 @@ defmodule Factory.Index.CodeMap do
     patterns = Keyword.get(opts, :patterns, ["lib/**/*.ex"])
 
     patterns
-    |> Enum.flat_map(&Path.wildcard(Path.join(root, &1)))
+    |> Enum.flat_map(&RawWildcard.wildcard(Path.join(root, &1)))
     |> Enum.uniq()
     |> Enum.flat_map(&file_modules(&1, root))
     |> Enum.sort_by(& &1.name)
@@ -60,9 +63,17 @@ defmodule Factory.Index.CodeMap do
   defp file_modules(path, root) do
     relative = path |> Path.relative_to(root) |> String.replace("\\", "/")
 
-    case path |> File.read!() |> Code.string_to_quoted() do
+    case path |> read!() |> Code.string_to_quoted() do
       {:ok, ast} -> ast |> defmodules() |> Enum.map(&describe(&1, relative))
       {:error, _} -> []
+    end
+  end
+
+  # `File.read!/1` with `[:raw]`: the same bytes and the same `File.Error`, off `file_server_2`.
+  defp read!(path) do
+    case :file.read_file(path, [:raw]) do
+      {:ok, content} -> content
+      {:error, reason} -> raise File.Error, reason: reason, action: "read file", path: path
     end
   end
 
@@ -301,16 +312,18 @@ defmodule Factory.Index.CodeMap do
   # output with exit code 0 (the pipe closed before its last bytes were read; FAB-503.5), and an
   # empty listing is a map with no files. `Command` reads the output from a file there.
   defp listed_files(root) do
-    with true <- File.dir?(Path.join(root, ".git")),
+    with true <- File.dir?(Path.join(root, ".git"), [:raw]),
          {:ok, %{code: 0, stdout: out}} <-
            Command.run(root, "git", ["ls-files", "--cached", "--others", "--exclude-standard"]) do
-      out |> String.split("\n", trim: true) |> Enum.filter(&File.regular?(Path.join(root, &1)))
+      out
+      |> String.split("\n", trim: true)
+      |> Enum.filter(&File.regular?(Path.join(root, &1), [:raw]))
     else
       _ ->
         root
         |> Path.join("**/*")
-        |> Path.wildcard()
-        |> Enum.filter(&File.regular?/1)
+        |> RawWildcard.wildcard()
+        |> Enum.filter(&File.regular?(&1, [:raw]))
         |> Enum.map(&Path.relative_to(&1, root))
     end
   rescue
@@ -391,7 +404,7 @@ defmodule Factory.Index.CodeMap do
 
     text =
       focused
-      |> Enum.map(&File.read(Path.join(root, &1)))
+      |> Enum.map(&:file.read_file(Path.join(root, &1), [:raw]))
       |> Enum.map_join("\n", fn
         {:ok, content} -> content
         _ -> ""
