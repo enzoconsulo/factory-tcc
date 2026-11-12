@@ -311,6 +311,37 @@ defmodule Factory.Queue.SweepTest do
       assert eventually(fn -> leftovers(dir) == [] end)
     end
 
+    test "a request that reaches the running discard after its last read is not lost", ctx do
+      %{project: project, opts: opts, wt: wt} = ctx
+      dir = Path.join(wt, to_string(project.id))
+      leftover = Path.join(dir, "T-32.removing-3")
+      write(leftover, "c.txt", "c")
+      test = self()
+
+      name = Workspace.discard_name(project.id, Workspace.worktree_opts(opts))
+
+      # A discard in progress that already read its mailbox for the last time: it holds the name,
+      # lets the request land, then releases the name and ends WITHOUT another round.
+      holder =
+        spawn(fn ->
+          receive do
+            _request -> send(test, :request_landed)
+          end
+
+          :global.unregister_name(name)
+        end)
+
+      assert :yes = :global.register_name(name, holder)
+
+      Workspace.sweep(project, opts)
+      assert_receive :request_landed, 5_000
+      assert eventually(fn -> not Process.alive?(holder) end)
+
+      # The request that landed too late is redone by its requester, which became the holder.
+      assert eventually(fn -> leftovers(dir) == [] end)
+      assert eventually(fn -> :global.whereis_name(name) == :undefined end)
+    end
+
     test "a sweep does not wait for a busy gate", ctx do
       %{root: root, project: project, opts: opts} = ctx
       start_supervised!({ProjectGate, name: :sweep_gate})
@@ -344,6 +375,46 @@ defmodule Factory.Queue.SweepTest do
       assert File.dir?(tree)
       refute only_main?(root)
       send(holder, :release)
+    end
+
+    test "busy: :defer redoes a sweep that found the gate busy once the gate is free", ctx do
+      %{root: root, project: project, opts: opts} = ctx
+      start_supervised!({ProjectGate, name: :sweep_gate})
+      task = task!(project, "T-23", :in_progress)
+      tree = tree_of(project, task, opts)
+      test = self()
+
+      # The sweep holding the gate read the task while it was still running.
+      holder =
+        spawn_link(fn ->
+          :ok = ProjectGate.enter(project.id, :exclusive, server: :sweep_gate)
+          send(test, :held)
+
+          receive do
+            :release -> ProjectGate.leave(project.id, server: :sweep_gate)
+          end
+        end)
+
+      assert_receive :held
+      Repo.update!(Ecto.Changeset.change(task, status: :done))
+
+      deferred =
+        opts
+        |> Keyword.drop([:gate_attempts, :gate_sleep_ms])
+        |> Keyword.merge(gate_opts: [server: :sweep_gate], busy: :defer)
+
+      {micros, result} = :timer.tc(fn -> Workspace.sweep(project, deferred) end)
+
+      assert result == []
+      assert micros < 1_000_000
+      assert File.dir?(tree)
+
+      send(holder, :release)
+      assert eventually(fn -> only_main?(root) end, 15_000)
+      assert eventually(fn -> not File.exists?(tree) end)
+      # the deferred sweep left the gate and ended before the gate server stops with the test
+      name = Workspace.sweep_name(project.id, Workspace.worktree_opts(opts))
+      assert eventually(fn -> :global.whereis_name(name) == :undefined end)
     end
 
     test "a done task whose branch is not in the main keeps the branch", ctx do

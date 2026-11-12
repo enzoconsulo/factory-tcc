@@ -204,10 +204,7 @@ defmodule Factory.Queue.Workspace do
   # the job that finished the task) nor the gate waits for the slow `rm_rf`. If the background task
   # dies, the next sweep deletes what is left. `discard: :sync` waits for it.
   #
-  # ONE discard per project at a time: the one running holds the name `{:factory_discard, dir}`
-  # (`:global`, freed when the process dies; `dir` is the project's worktrees directory, so two
-  # bases never share it); a request that finds it marks "again" (a message) and the running one
-  # does ONE more round at the end, however many requests came meanwhile.
+  # ONE discard per project at a time (`alone/2`, under `discard_name/2`).
   defp discard_leftovers(project_id, wt_opts) do
     run = fn -> Worktree.discard_leftovers(project_id, wt_opts) end
 
@@ -216,8 +213,7 @@ defmodule Factory.Queue.Workspace do
         run.()
 
       _async ->
-        dir = project_id |> Worktree.path("x", wt_opts) |> Path.dirname() |> Path.expand()
-        start = fn -> discard_once({:factory_discard, dir}, run) end
+        start = fn -> alone(discard_name(project_id, wt_opts), run) end
 
         case Elixir.Task.Supervisor.start_child(Factory.TaskSupervisor, start) do
           {:ok, _pid} -> :ok
@@ -226,52 +222,80 @@ defmodule Factory.Queue.Workspace do
     end
   end
 
-  defp discard_once(key, run) do
+  @doc """
+  The `:global` name the running background discard of the project's worktrees directory holds
+  (one per directory; `wt_opts` as `worktree_opts/1` gives).
+  """
+  @spec discard_name(term(), keyword()) :: {:factory_discard, Path.t()}
+  def discard_name(project_id, wt_opts), do: {:factory_discard, trees_dir(project_id, wt_opts)}
+
+  @doc "The `:global` name the running deferred sweep (`busy: :defer`) of the project holds."
+  @spec sweep_name(term(), keyword()) :: {:factory_sweep, Path.t()}
+  def sweep_name(project_id, wt_opts), do: {:factory_sweep, trees_dir(project_id, wt_opts)}
+
+  defp trees_dir(project_id, wt_opts),
+    do: project_id |> Worktree.path("x", wt_opts) |> Path.dirname() |> Path.expand()
+
+  # Runs `run` in the calling process unless another process runs it for the same `key`: the one
+  # running holds the `:global` name `key` (freed when it dies), and a request that finds it asks
+  # for "again"; the running one does ONE more round at the end, however many requests came
+  # meanwhile.
+  #
+  # A request counts only once the holder TOOK it (`{:alone_taken, ref}`): the holder answers
+  # every request it reads between rounds, before the round that covers it; one that lands after
+  # its last read is never answered, and the requester, seeing the holder end (`:DOWN`), tries to
+  # become the holder itself. Nothing in between is lost: a request is either taken by a round
+  # still to come or redone by its own requester.
+  defp alone(key, run) do
     case :global.register_name(key, self()) do
-      :yes -> discard_rounds(key, run)
+      :yes -> rounds(key, run)
       :no -> ask_again(key, run)
     end
   end
 
-  # The holder may end between the lookup and the message: then try to become the holder.
+  # The holder may end between the lookup and the message, or after its last read of the mailbox:
+  # either way the request is not taken and the `:DOWN` sends the requester back to the start.
   defp ask_again(key, run) do
     case :global.whereis_name(key) do
-      :undefined -> discard_once(key, run)
-      holder -> send(holder, {:discard_again, key})
-    end
+      :undefined ->
+        alone(key, run)
 
-    :ok
+      holder ->
+        ref = Process.monitor(holder)
+        send(holder, {:alone_again, key, self(), ref})
+
+        receive do
+          {:alone_taken, ^ref} ->
+            Process.demonitor(ref, [:flush])
+            :ok
+
+          {:DOWN, ^ref, :process, _pid, _reason} ->
+            alone(key, run)
+        end
+    end
   end
 
-  defp discard_rounds(key, run) do
+  # After the release nothing is read: a request that arrives then is answered by the `:DOWN`.
+  defp rounds(key, run) do
     run.()
 
-    if again?(key) do
-      discard_rounds(key, run)
+    if take_requests(key, false) do
+      rounds(key, run)
     else
       :global.unregister_name(key)
-      # A request that came between the check and the release still gets its round.
-      if again?(key), do: run.()
       :ok
     end
   end
 
-  # Takes every "again" waiting in the mailbox: they all ask for the same single round.
-  defp again?(key) do
+  # Takes every request waiting in the mailbox (they all ask for the same single round) and
+  # answers each one; true when there was any.
+  defp take_requests(key, taken?) do
     receive do
-      {:discard_again, ^key} ->
-        flush_again(key)
-        true
+      {:alone_again, ^key, from, ref} ->
+        send(from, {:alone_taken, ref})
+        take_requests(key, true)
     after
-      0 -> false
-    end
-  end
-
-  defp flush_again(key) do
-    receive do
-      {:discard_again, ^key} -> flush_again(key)
-    after
-      0 -> :ok
+      0 -> taken?
     end
   end
 
@@ -308,6 +332,11 @@ defmodule Factory.Queue.Workspace do
   `Worktree.prune/1`. Takes the project gate (a busy gate skips the sweep). A worktree of a live
   task is untouched. `opts` are those of `for_task/3`.
 
+  `busy: :defer` (the sweep after a task stops) does not skip a busy gate: the sweep is redone in
+  the background, waiting its turn at the gate, one per project at a time (the gate may be held by
+  a sweep that read the task before it stopped; skipping would leave its worktree for good when no
+  round comes after). The caller still never waits.
+
   Returns what it did, one `%{code:, status:, preserved:, branch:}` per removed worktree.
   """
   @spec sweep(map(), keyword()) :: [map()]
@@ -329,12 +358,36 @@ defmodule Factory.Queue.Workspace do
 
     case exclusively(project.id, opts, fn -> sweep_all(project, opts) end) do
       {:wait, :gate_busy, _seconds} ->
+        if Keyword.get(opts, :busy) == :defer, do: defer_sweep(project, opts)
         []
 
       done ->
         discard_leftovers(project.id, worktree_opts(opts))
         Enum.map(done, &Map.delete(&1, :pending))
     end
+  end
+
+  # The sweep that found the gate busy, in `Factory.TaskSupervisor`, waiting in the gate's queue
+  # (`:gate_wait_ms`, 60 s by default); still busy after that, it gives up with a warning.
+  defp defer_sweep(project, opts) do
+    waiting = Keyword.drop(opts, [:busy, :gate_attempts, :gate_sleep_ms])
+    run = fn -> deferred_round(project, waiting) end
+    start = fn -> alone(sweep_name(project.id, worktree_opts(opts)), run) end
+    _ = Elixir.Task.Supervisor.start_child(Factory.TaskSupervisor, start)
+    :ok
+  end
+
+  defp deferred_round(project, opts) do
+    case exclusively(project.id, opts, fn -> sweep_all(project, opts) end) do
+      {:wait, :gate_busy, _seconds} ->
+        Logger.warning("workspace: deferred sweep of project #{project.id}: the gate stayed busy")
+
+      _done ->
+        discard_leftovers(project.id, worktree_opts(opts))
+    end
+  rescue
+    exception ->
+      Logger.warning("workspace: deferred sweep failed: #{Exception.message(exception)}")
   end
 
   defp sweep_all(project, opts) do

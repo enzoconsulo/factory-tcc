@@ -2058,8 +2058,12 @@ defmodule Factory.Queue.Worker do
   defp sweep_worktrees(task, opts) do
     project = Repo.preload(task, :project, force: true).project
 
+    # `busy: :defer`: the sweep holding the gate may have read this task before it stopped, and
+    # after the last task no round comes to sweep again.
     sweep_opts =
-      Keyword.take(opts, [:isolation, :worktree_base, :gate_opts, :gate_attempts, :gate_sleep_ms])
+      opts
+      |> Keyword.take([:isolation, :worktree_base, :gate_opts, :gate_attempts, :gate_sleep_ms])
+      |> Keyword.put(:busy, :defer)
 
     _ = Workspace.sweep(project, sweep_opts)
     :ok
