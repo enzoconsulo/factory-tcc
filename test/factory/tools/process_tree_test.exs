@@ -1,10 +1,14 @@
 defmodule Factory.Tools.ProcessTreeTest do
   @moduledoc """
   Locks the liveness query against the lost output of `System.cmd/3` on Windows under load: an
-  EMPTY `tasklist` output with exit code 0 is not "dead" (FAB-503.5).
+  EMPTY `tasklist` output with exit code 0 is not "dead" (FAB-503.5). And locks the Windows kill
+  of a tree whose root had already left: `taskkill` answers 128 or 255, and the verdict is the
+  liveness of the rest of the tree, not the code (FAB-703.1).
   """
 
   use ExUnit.Case, async: true
+
+  import ExUnit.CaptureLog
 
   alias Factory.Tools.ProcessTree
 
@@ -50,9 +54,139 @@ defmodule Factory.Tools.ProcessTreeTest do
     assert calls.() == 3
   end
 
+  # A small Windows. `processes` is `%{pid => {parent_pid, created_ms}}`, the live process table.
+  # The first `taskkill` (the root's tree) answers `code` and kills nothing, as when the root had
+  # already left; the next ones kill the pids they name, except the `:immortal`. `table: :lost`
+  # makes every process-table query come back empty, as `System.cmd/3` does under load.
+  defp windows(processes, code, opts \\ []) do
+    immortal = Keyword.get(opts, :immortal, [])
+    lost? = Keyword.get(opts, :table) == :lost
+    agent = start_supervised!({Agent, fn -> %{alive: processes, first?: true, kills: []} end})
+
+    run = fn
+      "taskkill", args, [stderr_to_stdout: true] ->
+        named = named_pids(args)
+
+        Agent.get_and_update(agent, fn
+          %{first?: true} = state ->
+            {{"", code}, %{state | first?: false}}
+
+          state ->
+            alive = Map.drop(state.alive, named -- immortal)
+            {{"", 0}, %{state | alive: alive, kills: state.kills ++ named}}
+        end)
+
+      "tasklist", ["/FI", "PID eq " <> pid, "/NH"], [stderr_to_stdout: true] ->
+        if Map.has_key?(Agent.get(agent, & &1.alive), String.to_integer(pid)),
+          do: {"x.exe   #{pid} Console   1   1.000 K\r\n", 0},
+          else: {@none, 0}
+
+      "powershell", _args, [stderr_to_stdout: true] ->
+        if lost?, do: {"", 0}, else: {table(Agent.get(agent, & &1.alive)), 0}
+    end
+
+    {run, fn -> Agent.get(agent, & &1) end}
+  end
+
+  defp named_pids(["/PID", pid | rest]), do: [String.to_integer(pid) | named_pids(rest)]
+  defp named_pids([_flag | rest]), do: named_pids(rest)
+  defp named_pids([]), do: []
+
+  defp table(processes) do
+    Enum.map_join(processes, fn {pid, {parent, created}} -> "#{pid} #{parent} #{created}\r\n" end)
+  end
+
+  # The VM "started" at 1000 ms in these tables.
+  @since 1000
+
+  describe "kill_windows/3 when the root had already left" do
+    test "255 with no descendant left is :ok, without a warning" do
+      {run, state} = windows(%{4 => {0, 0}}, 255)
+
+      log = capture_log(fn -> assert ProcessTree.kill_windows(4242, run, @since) == :ok end)
+
+      refute log =~ "taskkill"
+      assert state.().kills == []
+    end
+
+    test "128 with an orphaned subtree alive: the subtree is killed, and that is :ok" do
+      {run, state} = windows(%{4243 => {4242, 2000}, 4244 => {4243, 2001}, 4 => {0, 0}}, 128)
+
+      assert ProcessTree.kill_windows(4242, run, @since) == :ok
+      assert Enum.sort(state.().kills) == [4243, 4244]
+      assert Map.keys(state.().alive) == [4]
+    end
+
+    test "a descendant that survives keeps the error" do
+      {run, _state} = windows(%{4243 => {4242, 2000}}, 255, immortal: [4243])
+
+      log =
+        capture_log(fn ->
+          assert ProcessTree.kill_windows(4242, run, @since) == {:error, {:taskkill, 255}}
+        end)
+
+      assert log =~ "4243"
+    end
+
+    test "a root still alive keeps the error" do
+      {run, _state} = windows(%{4242 => {4, 1500}, 4 => {0, 0}}, 255)
+
+      capture_log(fn ->
+        assert ProcessTree.kill_windows(4242, run, @since) == {:error, {:taskkill, 255}}
+      end)
+    end
+
+    test "a process table that cannot be read keeps the error: nothing was verified" do
+      {run, _state} = windows(%{}, 255, table: :lost)
+
+      capture_log(fn ->
+        assert ProcessTree.kill_windows(4242, run, @since) == {:error, {:taskkill, 255}}
+      end)
+    end
+
+    test "a process older than the launch is not a descendant: its parent pid was reused" do
+      # 4243 points at 4242, but was created before the VM launched anything, so its parent was
+      # an earlier owner of the pid; and 4245, created before its own parent 4244, likewise.
+      processes = %{4243 => {4242, 500}, 4244 => {4242, 2000}, 4245 => {4244, 1900}}
+      {run, state} = windows(processes, 128)
+
+      assert ProcessTree.kill_windows(4242, run, @since) == :ok
+      assert state.().kills == [4244]
+      assert Enum.sort(Map.keys(state.().alive)) == [4243, 4245]
+    end
+  end
+
   if match?({:win32, _}, :os.type()) do
     test "the real query sees this VM alive" do
       assert ProcessTree.alive?(String.to_integer(System.pid()))
+    end
+
+    test "a root that left before the kill: kill/1 is :ok and the grandchild it left dies" do
+      cmd = System.find_executable("cmd")
+      line = "start /b ping -n 60 127.0.0.1 >nul"
+      port = Port.open({:spawn_executable, cmd}, [:exit_status, args: ["/c", line]])
+      {:os_pid, root} = Port.info(port, :os_pid)
+      assert_receive {^port, {:exit_status, _}}, 10_000
+
+      grandchild = ping_under(root)
+      on_exit(fn -> System.cmd("taskkill", ["/PID", to_string(grandchild), "/F"]) end)
+      assert ProcessTree.alive?(grandchild)
+      refute ProcessTree.alive?(root)
+
+      assert ProcessTree.kill(root) == :ok
+      refute ProcessTree.alive?(grandchild)
+    end
+
+    # Asked of Windows here, not of the module under test.
+    defp ping_under(root) do
+      script =
+        "Get-CimInstance Win32_Process -Filter 'ParentProcessId=#{root}' | " <>
+          "Where-Object Name -eq PING.EXE | ForEach-Object ProcessId"
+
+      {output, 0} =
+        System.cmd("powershell", ["-NoProfile", "-NonInteractive", "-Command", script])
+
+      output |> String.trim() |> String.to_integer()
     end
   end
 end

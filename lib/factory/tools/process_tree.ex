@@ -30,7 +30,9 @@ defmodule Factory.Tools.ProcessTree do
   Kills the process and the whole tree below it.
 
   Returns `:ok` even when the process already died on its own: that is the normal race
-  between a timeout and the end of the command.
+  between a timeout and the end of the command. On Windows a root that left before (or during)
+  the kill may leave its children behind; those are found under the dead root's pid and killed,
+  and the answer is `:ok` only when none of them is alive afterwards.
   """
   @spec kill(pos_integer()) :: :ok | {:error, term()}
   def kill(pid) when is_integer(pid) and pid > 0 do
@@ -42,21 +44,125 @@ defmodule Factory.Tools.ProcessTree do
 
   def kill(_pid), do: {:error, :invalid_pid}
 
-  defp kill_windows(pid) do
-    case System.cmd("taskkill", ["/PID", to_string(pid), "/T", "/F"], stderr_to_stdout: true) do
+  # A command runner with the shape of `System.cmd/3`, so tests can play Windows.
+  @typep runner :: (String.t(), [String.t()], keyword() -> {String.t(), integer()})
+
+  # `taskkill /T` codes that say the ROOT was not there: 128 is "not found" (it left before the
+  # kill), 255 is "the children ended, the root had already left" (it left during the kill).
+  @rootless_codes [128, 255]
+
+  # One row per process: pid, parent pid, creation in Unix ms. Single quotes only, so the line
+  # survives the argv quoting of `System.cmd/3` on Windows untouched.
+  @process_table "Get-CimInstance Win32_Process | ForEach-Object { '{0} {1} {2}' -f " <>
+                   "$_.ProcessId, $_.ParentProcessId, " <>
+                   "([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }"
+
+  defp kill_windows(pid), do: kill_windows(pid, &System.cmd/3, vm_started_ms())
+
+  # Public (but `@doc false`) only so the rootless verdict can be tested with a runner that
+  # plays the process table. `since` is when this VM started: the root was launched by it, so
+  # its children cannot be older.
+  @doc false
+  @spec kill_windows(pos_integer(), runner(), integer()) :: :ok | {:error, term()}
+  def kill_windows(pid, run, since) do
+    case run.("taskkill", ["/PID", to_string(pid), "/T", "/F"], stderr_to_stdout: true) do
       {_output, 0} ->
         :ok
 
-      # 128 is "process not found": it already died.
-      {_output, 128} ->
-        :ok
+      {output, code} when code in @rootless_codes ->
+        settle_rootless(pid, code, output, run, since)
 
       {output, code} ->
-        Logger.warning("taskkill of pid #{pid} returned #{code}: #{String.trim(output)}")
-        {:error, {:taskkill, code}}
+        taskkill_failed(pid, code, output, [])
     end
   rescue
     error -> {:error, {:taskkill_unavailable, error}}
+  end
+
+  # The root was missing, so `taskkill /T` may have left part of the tree: it walks the tree
+  # from the root, and with the root gone it does not walk (128), or it walked only part of it
+  # while the root was leaving (255). Windows does not re-parent orphans, so what is left is
+  # still in the process table under the dead root's pid: it is killed here, and the verdict is
+  # the liveness of those pids afterwards, never the text of the output (it comes in the
+  # language of Windows). A table that cannot be read verifies nothing, so it stays an error.
+  defp settle_rootless(pid, code, output, run, since) do
+    with false <- tasklist_alive?(pid, run),
+         {:ok, table} <- process_table(run) do
+      case kill_left(descendants(table, pid, since), run) do
+        [] -> :ok
+        alive -> taskkill_failed(pid, code, output, alive)
+      end
+    else
+      _ -> taskkill_failed(pid, code, output, [])
+    end
+  end
+
+  # Kills what the root left behind and answers which of those pids are still alive.
+  defp kill_left([], _run), do: []
+
+  defp kill_left(left, run) do
+    kill_args = Enum.flat_map(left, &["/PID", to_string(&1)]) ++ ["/T", "/F"]
+    _ = run.("taskkill", kill_args, stderr_to_stdout: true)
+    Enum.filter(left, &tasklist_alive?(&1, run))
+  end
+
+  defp taskkill_failed(pid, code, output, alive) do
+    still = if alive == [], do: "", else: " (descendants still alive: #{Enum.join(alive, ", ")})"
+    Logger.warning("taskkill of pid #{pid} returned #{code}: #{String.trim(output)}#{still}")
+    {:error, {:taskkill, code}}
+  end
+
+  # The same lost-output repetition as `tasklist_alive?/3`: the table always has rows (the
+  # System process at least), so an empty one is not an answer.
+  defp process_table(run, attempts \\ @tasklist_attempts) do
+    args = ["-NoProfile", "-NonInteractive", "-Command", @process_table]
+
+    case run.("powershell", args, stderr_to_stdout: true) do
+      {output, 0} ->
+        case parse_table(output) do
+          [] when attempts > 1 -> process_table(run, attempts - 1)
+          [] -> :error
+          rows -> {:ok, rows}
+        end
+
+      _ ->
+        :error
+    end
+  end
+
+  defp parse_table(output) do
+    for line <- String.split(output, ["\r\n", "\n"], trim: true),
+        [pid, parent, created] <- [String.split(line)],
+        {pid, ""} <- [Integer.parse(pid)],
+        {parent, ""} <- [Integer.parse(parent)],
+        {created, ""} <- [Integer.parse(created)],
+        do: {pid, parent, created}
+  end
+
+  # The descendants of `root` in the table. A parent pid on Windows may be a REUSED number, so an
+  # edge only counts when the child is not older than its parent (for the root, not older than
+  # the VM that launched it): otherwise the child belonged to an earlier owner of that pid.
+  defp descendants(table, root, since) do
+    children = Enum.group_by(table, fn {_pid, parent, _created} -> parent end)
+    walk([{root, since}], children, MapSet.new([root]), [])
+  end
+
+  defp walk([], _children, _seen, found), do: Enum.reverse(found)
+
+  defp walk([{parent, born} | rest], children, seen, found) do
+    next =
+      for {pid, _parent, created} <- Map.get(children, parent, []),
+          created >= born,
+          not MapSet.member?(seen, pid),
+          do: {pid, created}
+
+    seen = Enum.reduce(next, seen, fn {pid, _created}, acc -> MapSet.put(acc, pid) end)
+    walk(rest ++ next, children, seen, Enum.reverse(Enum.map(next, &elem(&1, 0)), found))
+  end
+
+  defp vm_started_ms do
+    {since_start, _} = :erlang.statistics(:wall_clock)
+    System.os_time(:millisecond) - since_start
   end
 
   defp kill_unix(pid) do
