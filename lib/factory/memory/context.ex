@@ -116,9 +116,11 @@ defmodule Factory.Memory.Context do
 
   @doc """
   Appends the context block AFTER the built prefix (`Factory.Prompt.Prefix.build/2`). The
-  prefix bytes come out unchanged, which is what keeps the cache valid.
+  prefix bytes come out unchanged, which is what keeps the cache valid. Only the prefix `text`
+  is read, so any map carrying it is accepted (the verifier gate passes a bare `%{text: ...}`).
   """
-  @spec append(Prefix.t(), t()) :: String.t()
+  @spec append(Prefix.t() | %{required(:text) => String.t(), optional(atom()) => term()}, t()) ::
+          String.t()
   def append(%{text: prefix_text}, nil), do: prefix_text
 
   def append(%{text: prefix_text}, block) when is_binary(block) do

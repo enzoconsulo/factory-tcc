@@ -275,14 +275,8 @@ defmodule Factory.Security.Audit do
   defp answer_text(%{blocks: blocks}) do
     blocks
     |> Enum.filter(&(&1[:type] == :text))
-    |> Enum.map_join(
-      "
-",
-      & &1[:text]
-    )
+    |> Enum.map_join("\n", & &1[:text])
   end
-
-  defp answer_text(_other), do: ""
 
   defp refute(_project, _phase, [], _opts), do: {:ok, %{}, nil}
 
@@ -421,11 +415,7 @@ defmodule Factory.Security.Audit do
   defp decode(%{blocks: blocks}, key) do
     blocks
     |> Enum.filter(&(&1[:type] == :text))
-    |> Enum.map_join(
-      "
-",
-      & &1[:text]
-    )
+    |> Enum.map_join("\n", & &1[:text])
     |> Factory.JsonAnswer.decode(key)
   end
 

@@ -657,7 +657,7 @@ defmodule Factory.Conception.Phases do
       eligible != [] ->
         [next | others] = eligible
         # The others wait their turn in the 1-wide `planning` queue.
-        for phase <- others, do: insert(Worker.plan_job(project.id, phase["id"]), opts)
+        Enum.each(others, &insert(Worker.plan_job(project.id, &1["id"]), opts))
         with {:ok, result} <- plan_phase(project, next["id"], opts), do: {:ok, :planned, result}
 
       Enum.all?(roadmap["phases"], done?) ->
@@ -829,11 +829,15 @@ defmodule Factory.Conception.Phases do
   def confirm_scope(%Project{} = project, opts \\ []) do
     state = save_state(project, Map.delete(state(project), "scope_review"))
 
-    with {:ok, roadmap} <- roadmap(project) do
-      for phase <- eligible_phases(roadmap, state),
-          do: insert(Worker.plan_job(project.id, phase["id"]), opts)
-    end
+    case roadmap(project) do
+      {:ok, roadmap} ->
+        Enum.each(
+          eligible_phases(roadmap, state),
+          &insert(Worker.plan_job(project.id, &1["id"]), opts)
+        )
 
-    :ok
+      {:error, _reason} ->
+        :ok
+    end
   end
 end

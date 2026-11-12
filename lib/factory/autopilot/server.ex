@@ -650,7 +650,7 @@ defmodule Factory.Autopilot.Server do
   defp prepare(state) do
     tasks = load_tasks(state.project_id)
     promoted = promote_promotable(state, tasks)
-    reconcile_closing(state)
+    _ = reconcile_closing(state)
     pending? = promoted > 0 or Enum.any?(tasks, &(&1.status in @waiting_states))
     {absorb_planning(state), pending? or Phases.in_motion?(state.project_id)}
   end
