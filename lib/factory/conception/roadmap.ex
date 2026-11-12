@@ -12,7 +12,14 @@ defmodule Factory.Conception.Roadmap do
       the SAME sensor (`Factory.Criteria.Allowlist`) the verifier uses at verification time;
     * a phase with fewer than 8 or more than 12 planned tasks (`:planned_tasks_out_of_range`);
     * a dependency on an unknown phase, or a cycle between phases (`:unknown_dependency`,
-      `:phase_dependency_cycle`), checked by the planner's own graph walk.
+      `:phase_dependency_cycle`), checked by the planner's own graph walk;
+    * a phase with `"interface": true` (it has a screen) in a roadmap without the top-level
+      `quality` limits, or limits without a numeric `performance.limit` or without one `flow`
+      (`{:invalid_quality, field}`, FAB-705.3).
+
+  `quality` (`contrast`, `axe`, `performance`, `widths`, `pages`, `flows`; `widths` defaults to
+  `[375, 768, 1280]` and `pages` to `["/"]`) and the phase's `interface` come out normalised: the
+  milestone of an interface phase runs the gates generated from them (`Factory.Milestone.Gates`).
   """
 
   alias Factory.Criteria.Allowlist
@@ -81,14 +88,109 @@ defmodule Factory.Conception.Roadmap do
 
   @doc "Validates a decoded roadmap and returns it normalised (trimmed, with defaults)."
   @spec validate(term()) :: {:ok, map()} | {:error, term()}
-  def validate(%{"phases" => [_ | _] = phases}) do
+  def validate(%{"phases" => [_ | _] = phases} = roadmap) do
     with {:ok, phases} <- validate_phases(phases),
-         :ok <- validate_dependencies(phases) do
-      {:ok, %{"phases" => phases}}
+         :ok <- validate_dependencies(phases),
+         {:ok, quality} <- validate_quality(roadmap["quality"], phases) do
+      {:ok, put_quality(%{"phases" => phases}, quality)}
     end
   end
 
   def validate(_other), do: {:error, :phases_missing}
+
+  @default_widths [375, 768, 1280]
+  @default_pages ["/"]
+  @default_axe "no serious or critical"
+  @metrics ~w(lcp_ms score)
+  @contrast_levels ~w(AA AAA)
+
+  # The quality limits of the concept (FAB-705.3). Absent is fine while no phase has a screen;
+  # once one has, the limits are mandatory - the milestone of that phase is generated from them.
+  defp validate_quality(nil, phases) do
+    if Enum.any?(phases, & &1["interface"]),
+      do: {:error, {:invalid_quality, "quality"}},
+      else: {:ok, nil}
+  end
+
+  defp validate_quality(%{} = quality, _phases) do
+    with {:ok, contrast} <- contrast(quality["contrast"]),
+         {:ok, axe} <- axe(quality["axe"]),
+         {:ok, performance} <- performance(quality["performance"]),
+         {:ok, widths} <- widths(quality["widths"]),
+         {:ok, pages} <- pages(quality["pages"]),
+         {:ok, flows} <- flows(quality["flows"]) do
+      {:ok,
+       %{
+         "contrast" => contrast,
+         "axe" => axe,
+         "performance" => performance,
+         "widths" => widths,
+         "pages" => pages,
+         "flows" => flows
+       }}
+    end
+  end
+
+  defp validate_quality(_other, _phases), do: {:error, {:invalid_quality, "quality"}}
+
+  defp put_quality(roadmap, nil), do: roadmap
+  defp put_quality(roadmap, quality), do: Map.put(roadmap, "quality", quality)
+
+  defp contrast(nil), do: {:ok, "AA"}
+
+  defp contrast(level) do
+    level = level |> text() |> String.upcase()
+    if level in @contrast_levels, do: {:ok, level}, else: {:error, {:invalid_quality, "contrast"}}
+  end
+
+  defp axe(nil), do: {:ok, @default_axe}
+
+  defp axe(value) do
+    case text(value) do
+      "" -> {:error, {:invalid_quality, "axe"}}
+      axe -> {:ok, axe}
+    end
+  end
+
+  defp performance(%{"limit" => limit} = performance) when is_number(limit) do
+    metric = text(performance["metric"])
+
+    if metric in @metrics,
+      do: {:ok, %{"metric" => metric, "limit" => limit}},
+      else: {:error, {:invalid_quality, "performance.metric"}}
+  end
+
+  defp performance(_other), do: {:error, {:invalid_quality, "performance.limit"}}
+
+  defp widths(nil), do: {:ok, @default_widths}
+
+  defp widths([_ | _] = widths) do
+    if Enum.all?(widths, &(is_integer(&1) and &1 > 0)),
+      do: {:ok, widths},
+      else: {:error, {:invalid_quality, "widths"}}
+  end
+
+  defp widths(_other), do: {:error, {:invalid_quality, "widths"}}
+
+  defp pages(nil), do: {:ok, @default_pages}
+
+  defp pages(list) when is_list(list) do
+    case list |> Enum.map(&text/1) |> Enum.reject(&(&1 == "")) do
+      [] -> {:error, {:invalid_quality, "pages"}}
+      pages -> {:ok, pages}
+    end
+  end
+
+  defp pages(_other), do: {:error, {:invalid_quality, "pages"}}
+
+  defp flows(list) when is_list(list) do
+    case list |> Enum.map(&text/1) |> Enum.reject(&(&1 == "")) do
+      [] -> {:error, {:invalid_quality, "flows"}}
+      flows -> {:ok, flows}
+    end
+  end
+
+  defp flows(_other), do: {:error, {:invalid_quality, "flows"}}
 
   defp validate_phases(phases) do
     phases
@@ -115,21 +217,30 @@ defmodule Factory.Conception.Roadmap do
          {:ok, deliverables} <- non_empty_list(id, phase["deliverables"], "deliverables"),
          {:ok, milestone} <- validate_milestone(id, phase["milestone"]),
          {:ok, tasks} <- validate_tasks(id, phase["planned_tasks"]),
-         {:ok, deps} <- depends_on(id, phase["depends_on"]) do
-      {:ok,
-       %{
-         "id" => id,
-         "title" => text(phase["title"]),
-         "objective" => text(phase["objective"]),
-         "deliverables" => deliverables,
-         "milestone" => milestone,
-         "planned_tasks" => tasks,
-         "depends_on" => deps
-       }}
+         {:ok, deps} <- depends_on(id, phase["depends_on"]),
+         {:ok, interface} <- interface(id, phase["interface"]) do
+      normalized = %{
+        "id" => id,
+        "title" => text(phase["title"]),
+        "objective" => text(phase["objective"]),
+        "deliverables" => deliverables,
+        "milestone" => milestone,
+        "planned_tasks" => tasks,
+        "depends_on" => deps
+      }
+
+      {:ok, if(interface, do: Map.put(normalized, "interface", true), else: normalized)}
     end
   end
 
   defp validate_phase(_other, index, _previous), do: {:error, {:invalid_phase, index, "object"}}
+
+  # `"interface": true` marks a phase with a screen (FAB-705.3). Only `true` is written back: an
+  # absent key IS `false`, so a roadmap written before the key existed reads the same and the
+  # critic's frozen-phase check (`Factory.Conception.Phases`) still compares like with like.
+  defp interface(_id, value) when value in [nil, false], do: {:ok, false}
+  defp interface(_id, true), do: {:ok, true}
+  defp interface(id, _other), do: {:error, {:invalid_phase, id, "interface"}}
 
   defp required(where, "", field), do: {:error, {:invalid_phase, where, field}}
   defp required(_where, _value, _field), do: :ok

@@ -1225,4 +1225,48 @@ exit 1
       assert [_only] = closing_jobs(phase, 0)
     end
   end
+
+  describe "FAB-705.3 · the critic neither changes nor loses the quality limits" do
+    test "after a reassessment roadmap.json keeps the same quality", %{
+      project: project,
+      dir: dir
+    } do
+      quality = %{
+        "contrast" => "AA",
+        "axe" => "no serious or critical",
+        "performance" => %{"metric" => "lcp_ms", "limit" => 2500},
+        "widths" => [375, 768, 1280],
+        "pages" => ["/"],
+        "flows" => ["sign up"]
+      }
+
+      roadmap = Map.put(roadmap(["P1", "P2", "P3"]), "quality", quality)
+      File.write!(Path.join(dir, "roadmap.json"), Jason.encode!(roadmap))
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+
+      body =
+        Jason.encode!(%{
+          "phases" => [entry("P2", ["P1"]), entry("P3", ["P2"])],
+          "quality" => Map.put(quality, "contrast", "AAA"),
+          "scope_changed" => false
+        })
+
+      needle = script([Fake.response(blocks: [%{type: :text, text: "```json\n#{body}\n```"}])])
+
+      assert {:ok, %{scope_changed: false}} =
+               Phases.reassess(approved, "P1", "test", needle: needle)
+
+      {:ok, road} = Phases.roadmap(approved)
+      assert road["quality"] == quality
+    end
+  end
+
+  describe "FAB-705.3 · the conception doctrine declares the limits" do
+    test "concept.md declares interface phases and the quality limits" do
+      concept = File.read!(Application.app_dir(:factory, "priv/doctrine/conception/concept.md"))
+      assert concept =~ ~s("interface")
+      assert concept =~ ~s("quality")
+    end
+  end
 end

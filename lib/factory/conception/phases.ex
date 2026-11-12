@@ -943,7 +943,7 @@ defmodule Factory.Conception.Phases do
          raw = answer_text(response),
          :ok <- keep_raw(project, raw),
          {:ok, %{"phases" => new} = answer} <- decode(raw),
-         {:ok, merged} <- Roadmap.validate(%{"phases" => frozen ++ new}),
+         {:ok, merged} <- Roadmap.validate(keep_quality(%{"phases" => frozen ++ new}, project)),
          :ok <- keeps_frozen(frozen, merged["phases"]) do
       File.write!(file(project, "roadmap.json"), Jason.encode!(merged, pretty: true))
       _ = Conception.commit_artifacts(project, "roadmap reassessed")
@@ -951,6 +951,16 @@ defmodule Factory.Conception.Phases do
       changed = answer["scope_changed"] == true
       if changed, do: call_human(project, phase_id)
       {:ok, %{scope_changed: changed, phases: Enum.map(new, & &1["id"])}}
+    end
+  end
+
+  # The quality limits are the concept's, not the critic's (FAB-705.3): the ones of the current
+  # roadmap go back in before validating, whatever the answer said, so a reassessment neither
+  # changes nor loses them.
+  defp keep_quality(merged, project) do
+    case roadmap(project) do
+      {:ok, %{"quality" => quality}} -> Map.put(merged, "quality", quality)
+      _none -> merged
     end
   end
 

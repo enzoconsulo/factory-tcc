@@ -10,12 +10,21 @@ Answer in this order and nothing else:
 
 ```json
 {
+  "quality": {
+    "contrast": "AA",
+    "axe": "no serious or critical",
+    "performance": {"metric": "lcp_ms", "limit": 2500},
+    "widths": [375, 768, 1280],
+    "pages": ["/"],
+    "flows": ["an end-to-end flow the user must be able to finish"]
+  },
   "phases": [
     {
       "id": "P1",
       "title": "short title",
       "objective": "what is true when the phase is over",
       "deliverables": ["what exists"],
+      "interface": true,
       "milestone": {
         "criterion": "what proves the phase is done",
         "command": "one command, e.g. mix test test/foo_test.exs"
@@ -41,3 +50,10 @@ Roadmap rules (the code that reads it REFUSES violations):
   `CHECKLIST.md` with what only the human does (accounts, keys, domain, store, privacy law); a
   `## Maintenance` section in `README.md` saying how to ask for a change and report a defect
   with `mix factory.plan`.
+- a phase with a screen has `"interface": true` (the default is `false`); when any phase has one,
+  the roadmap carries the top-level `"quality"` block: `contrast` (`"AA"` or `"AAA"`), `axe`,
+  `performance` (`metric` `"lcp_ms"` or `"score"`, and a numeric `limit`), `widths` (default
+  `[375, 768, 1280]`), `pages` (default `["/"]`) and at least one end-to-end `flow`. The milestone
+  of every interface phase runs quality gates generated from these limits against the running
+  app, so write REAL limits: they come from the audience and the platform found in the research
+  (a public on 3G phones, an internal desktop tool, a kiosk), not from a generic value.
