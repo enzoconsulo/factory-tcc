@@ -47,16 +47,45 @@ defmodule Factory.Tools.Confinement do
   def resolve(_root, _path), do: {:error, :invalid_path}
 
   @doc """
+  `resolve/2` with the root's real path already computed by `real_root/1`: a caller resolving
+  many paths under the same root (a listing) follows the root's links once, not once per path.
+  """
+  @spec resolve(Path.t(), Path.t(), String.t()) :: {:ok, Path.t()} | {:error, reason()}
+  def resolve(root, path, real_root)
+      when is_binary(root) and is_binary(path) and is_binary(real_root) do
+    with :ok <- refuse_unc(path),
+         :ok <- refuse_device(path),
+         {:ok, absolute} <- join(root, path),
+         :ok <- real_inside?(real_root, absolute) do
+      {:ok, absolute}
+    end
+  end
+
+  def resolve(_root, _path, _real_root), do: {:error, :invalid_path}
+
+  @doc """
+  The real path of the root, links followed and normalized, for `resolve/3`. A root that is a
+  link cycle is refused as outside the confinement, like every path under it.
+  """
+  @spec real_root(Path.t()) :: {:ok, String.t()} | {:error, reason()}
+  def real_root(root) do
+    {:ok, real(normalize(Path.expand(root)))}
+  catch
+    :link_cycle -> {:error, :outside_confinement}
+  end
+
+  @doc """
   Tells whether an already resolved path is under the root, following links.
 
   A link cycle (`a -> b -> a`) has no real path and is refused as outside the confinement.
   """
   @spec inside?(Path.t(), Path.t()) :: :ok | {:error, reason()}
   def inside?(root, absolute) do
-    real_root = real(normalize(Path.expand(root)))
-    real_target = real(absolute)
+    with {:ok, real_root} <- real_root(root), do: real_inside?(real_root, absolute)
+  end
 
-    if under?(real_root, real_target) do
+  defp real_inside?(real_root, absolute) do
+    if under?(real_root, real(absolute)) do
       :ok
     else
       {:error, :outside_confinement}
@@ -167,7 +196,8 @@ defmodule Factory.Tools.Confinement do
   defp walk(prefix, [component | rest], hops) do
     candidate = Path.join(prefix, component)
 
-    case :file.read_link_all(String.to_charlist(candidate)) do
+    # `read_link_all` has no `raw` option, and through `:file` it queues on `file_server_2`.
+    case :prim_file.read_link_all(String.to_charlist(candidate)) do
       {:ok, _target} when hops >= @max_hops ->
         throw(:link_cycle)
 
