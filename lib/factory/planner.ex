@@ -86,6 +86,7 @@ defmodule Factory.Planner do
   alias Factory.Provider
   alias Factory.Provider.Request
   alias Factory.Repo
+  alias Factory.SimulatedUsers
   alias Factory.Stack
   alias Factory.Tasks.Area
   alias Factory.Tasks.Criterion
@@ -112,6 +113,9 @@ defmodule Factory.Planner do
   @report_chars 1_500
   @reports_kept 9
   @valid_levels ~w[executed inspected judged]
+
+  # The file of the usage tasks of a phase (FAB-705.4, `Factory.SimulatedUsers`).
+  @usage_tasks_file "_management/simulated_users/tasks.json"
   @review_from 8
 
   @doc """
@@ -490,7 +494,37 @@ defmodule Factory.Planner do
   defp describe({:unknown_milestone_task, id}, _range),
     do: "a milestone cites the task #{inspect(id)}, which is not in this plan."
 
+  defp describe({:usage_tasks_invalid, version, reason}, _range),
+    do:
+      "phase #{version} has a screen and the simulated users are on: " <>
+        usage_reason(version, reason) <>
+        " ONE task has `#{@usage_tasks_file}` in its `areas`, reads the screens it names " <>
+        "(`reads` or `dependencies`), is cited by a milestone of phase #{version} and has 3 " <>
+        "to 5 executed criteria, one per entry, each command exactly " <>
+        "`#{SimulatedUsers.replay_command("#{version}-U<n>")}`."
+
   defp describe(other, _range), do: inspect(other)
+
+  defp usage_reason(_version, :missing),
+    do: "no task has `#{@usage_tasks_file}` in its `areas`."
+
+  defp usage_reason(_version, :several),
+    do: "more than one task has `#{@usage_tasks_file}` in its `areas`."
+
+  defp usage_reason(_version, {:count, n}),
+    do: "the usage task has #{n} replay criteria; it needs 3 to 5."
+
+  defp usage_reason(_version, {:duplicate_id, id}),
+    do: "the usage task replays #{inspect(id)} more than once."
+
+  defp usage_reason(version, {:id, id}),
+    do: "the replay id #{inspect(id)} does not start with \"#{version}-\"."
+
+  defp usage_reason(_version, :reads_nothing),
+    do: "the usage task has no `reads` and no `dependencies`: it would name the screens unseen."
+
+  defp usage_reason(version, :not_a_milestone),
+    do: "no milestone of phase #{version} cites the usage task."
 
   @refusal_atoms [:incomplete_specialist, :duplicate_identifier, :incomplete_phase] ++
                    [:duplicate_phase_version]
@@ -513,7 +547,8 @@ defmodule Factory.Planner do
     :criteria_refused,
     :shared_without_path,
     :reads_cycle,
-    :phase_not_declared
+    :phase_not_declared,
+    :usage_tasks_invalid
   ]
 
   @doc """
@@ -761,7 +796,7 @@ defmodule Factory.Planner do
       (reason = validate_task_specialists(tasks, team)) != :ok ->
         reason
 
-      (reason = validate_phases(phases, tasks, Keyword.get(opts, :require_phase))) != :ok ->
+      (reason = validate_phase_plan(phases, tasks, opts)) != :ok ->
         reason
 
       (refusals = refused_commands(tasks)) != [] ->
@@ -1124,6 +1159,90 @@ defmodule Factory.Planner do
 
   defp validate_phases(_phases, _tasks, _required), do: {:error, {:invalid_plan, :invalid_phases}}
 
+  # The phases, then (an interface phase with the simulated users on) its usage task.
+  defp validate_phase_plan(phases, tasks, opts) do
+    with :ok <- validate_phases(phases, tasks, Keyword.get(opts, :require_phase)) do
+      validate_usage_tasks(tasks, phases, opts)
+    end
+  end
+
+  # --- usage tasks: an interface phase with the simulated users on (FAB-705.4) ----------------
+
+  # ONE task writes the phase's simulated tasks, 3 to 5 replays with ids of the phase, reading
+  # the screens it names, cited by a milestone of the phase (runs after `validate_phases/3`).
+  # Only with `usage_tasks: true` (`Factory.Conception.Phases.plan_phase/3`); otherwise `:ok`.
+  defp validate_usage_tasks(tasks, phases, opts) do
+    if Keyword.get(opts, :usage_tasks) == true,
+      do: usage_owner(tasks, phases, Keyword.get(opts, :require_phase)),
+      else: :ok
+  end
+
+  defp usage_owner(tasks, phases, version) do
+    owners =
+      Enum.filter(
+        tasks,
+        &(@usage_tasks_file in Enum.map(&1["areas"], fn a -> String.trim(a) end))
+      )
+
+    case owners do
+      [] -> {:error, {:usage_tasks_invalid, version, :missing}}
+      [task] -> usage_task(task, phases, version)
+      [_ | _] -> {:error, {:usage_tasks_invalid, version, :several}}
+    end
+  end
+
+  defp usage_task(task, phases, version) do
+    ids =
+      for criterion <- task["criteria"],
+          command = command_or_nil(criterion["command"]),
+          {:ok, id} <- [SimulatedUsers.replay_id(command)],
+          do: id
+
+    case replay_ids_reason(ids, version) || usage_task_reason(task, phases, version) do
+      nil -> :ok
+      reason -> {:error, {:usage_tasks_invalid, version, reason}}
+    end
+  end
+
+  defp replay_ids_reason(ids, version) do
+    cond do
+      length(ids) not in 3..5 -> {:count, length(ids)}
+      (id = first_repeated(ids)) != nil -> {:duplicate_id, id}
+      (id = Enum.find(ids, &(not usage_id?(&1, version)))) != nil -> {:id, id}
+      true -> nil
+    end
+  end
+
+  defp usage_task_reason(task, phases, version) do
+    cond do
+      List.wrap(task["dependencies"]) == [] and List.wrap(task["reads"]) == [] -> :reads_nothing
+      not cited?(phases, version, task["id"]) -> :not_a_milestone
+      true -> nil
+    end
+  end
+
+  defp first_repeated(ids) do
+    ids
+    |> Enum.reduce_while(MapSet.new(), fn id, seen ->
+      if MapSet.member?(seen, id),
+        do: {:halt, {:repeated, id}},
+        else: {:cont, MapSet.put(seen, id)}
+    end)
+    |> case do
+      {:repeated, id} -> id
+      _seen -> nil
+    end
+  end
+
+  defp usage_id?(id, version),
+    do: String.match?(id, ~r/^#{Regex.escape(version)}-[A-Za-z0-9_-]+$/)
+
+  defp cited?(phases, version, task_id) do
+    Enum.any?(phases, fn phase ->
+      phase["version"] == version and Enum.any?(phase["milestones"], &(&1["task"] == task_id))
+    end)
+  end
+
   # A roadmap phase plan (`require_phase: id`) declares exactly one phase whose `version` is
   # that id, with at least one milestone: otherwise no phase row exists, the phase can never
   # close and the roadmap stops silently. No requirement: anything goes.
@@ -1212,7 +1331,10 @@ defmodule Factory.Planner do
         true -> :inspected
       end
 
-    %{text: String.trim(criterion["text"]), command: command, level: level}
+    # A replay of a simulated task proves itself only with the app up (R-E3e, FAB-705.4).
+    needs_app = command != nil and match?({:ok, _id}, SimulatedUsers.replay_id(command))
+
+    %{text: String.trim(criterion["text"]), command: command, level: level, needs_app: needs_app}
   end
 
   defp command_or_nil(nil), do: nil
@@ -1544,7 +1666,8 @@ defmodule Factory.Planner do
           task_id: Map.fetch!(changes, {:task, task.id}).id,
           text: criterion.text,
           command: criterion.command,
-          level: criterion.level
+          level: criterion.level,
+          needs_app: Map.get(criterion, :needs_app, false)
         })
       end)
     end)

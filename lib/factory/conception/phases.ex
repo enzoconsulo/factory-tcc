@@ -386,16 +386,19 @@ defmodule Factory.Conception.Phases do
          :ok <- no_scope_review(state),
          :ok <- dependencies_done(state, entry) do
       model = Keyword.get(opts, :model) || model_for(roadmap, phase_id)
+      usage? = SimulatedUsers.required_in_plan?(entry)
 
       plan_opts =
         Keyword.merge(Keyword.take(opts, [:needle, :root]),
           model: model,
           require_phase: phase_id,
-          stack_request: read(project, "request.md") || ""
+          stack_request: read(project, "request.md") || "",
+          usage_tasks: usage?
         )
 
       with {:ok, %{tasks: tasks} = planned} <-
-             Planner.plan(request(project, roadmap, entry, state), project, plan_opts) do
+             Planner.plan(request(project, roadmap, entry, state, usage?), project, plan_opts) do
+        install_driver(project, usage?)
         record_planned(project, phase_id, model, tasks, planned)
         promote_ready(project)
         {:ok, %{phase: phase_id, model: model, tasks: tasks}}
@@ -456,10 +459,11 @@ defmodule Factory.Conception.Phases do
     end
   end
 
-  defp request(project, roadmap, entry, state) do
+  defp request(project, roadmap, entry, state, usage?) do
     [
       "Plan phase #{entry["id"]} of the project roadmap. Plan ONLY this phase.",
       "<roadmap-phase>\n#{Jason.encode!(entry, pretty: true)}\n</roadmap-phase>",
+      if(usage?, do: section("usage-tasks", usage_brief(roadmap, entry))),
       section("approval", read(project, "APPROVAL.md")),
       section("map", read_management(project, "MAPA.md")),
       section("decisions", read_management(project, "DECISIONS.md")),
@@ -470,6 +474,14 @@ defmodule Factory.Conception.Phases do
     |> Enum.reject(&is_nil/1)
     |> Enum.join("\n\n")
   end
+
+  # The replay criteria of the usage task run the driver from the project (FAB-705.4).
+  defp install_driver(project, true), do: SimulatedUsers.install_driver(project)
+  defp install_driver(_project, false), do: nil
+
+  # FAB-705.4: the usage task of an interface phase, each goal from the roadmap's flows.
+  defp usage_brief(roadmap, entry),
+    do: SimulatedUsers.planning_brief(entry["id"], get_in(roadmap, ["quality", "flows"]))
 
   # The last phase to be planned: every other phase of the roadmap is already planned or done.
   defp last_planned?(roadmap, entry, state) do
