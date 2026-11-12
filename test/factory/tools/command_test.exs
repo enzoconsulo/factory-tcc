@@ -410,12 +410,41 @@ defmodule Factory.Tools.CommandTest do
       assert String.trim(quoted) == "'a&b|c<d>e(f)^' 'x y&z'"
     end
 
-    test "a quote or a line break still takes the pipe" do
+    test "an argument with a quote goes through the file, its quotes caret-escaped" do
       if windows?() do
         git = System.find_executable("git")
-        assert :pipe = Command.capture_route(git, ["log", "--grep=a\"b"], nil)
-        assert :pipe = Command.capture_route(git, ["log", "--grep=a\nb"], nil)
+        assert {:file, line} = Command.capture_route(git, ["log", "--grep=a\"b"], nil)
+        assert line =~ ~S( --grep=a\^"b 2>&1)
+        assert {:file, line} = Command.capture_route(git, ["x", "x y\"&z\\"], nil)
+        assert line =~ ~S( ^"x y\^"^&z\\^" 2>&1)
+        assert :pipe = Command.capture_route("C:/tools/shim.cmd", ["a\"b"], nil)
       end
+    end
+
+    test "a line break or a NUL still takes the pipe" do
+      if windows?() do
+        git = System.find_executable("git")
+        assert :pipe = Command.capture_route(git, ["log", "--grep=a\nb"], nil)
+        assert :pipe = Command.capture_route(git, ["log", "--grep=a\r\"b"], nil)
+        assert :pipe = Command.capture_route(git, ["log", "--grep=a" <> <<0>> <> "b"], nil)
+      end
+    end
+
+    test "quotes and the backslashes before them arrive intact", %{root: root} do
+      args = [~S(a"b), ~S("), ~S(a\"b), ~S(a\\"), ~S(x y"z), "x y\\", ~S(a"&"b), ~S[")"]]
+
+      if windows?() do
+        git = System.find_executable("git")
+
+        assert {:file, _line} =
+                 Command.capture_route(git, ["rev-parse", "--sq-quote" | args], nil)
+      end
+
+      assert {:ok, %{code: 0, stdout: quoted}} =
+               Command.run(root, "git", ["rev-parse", "--sq-quote" | args])
+
+      assert String.trim(quoted) ==
+               ~S['a"b' '"' 'a\"b' 'a\\"' 'x y"z' 'x y\' 'a"&"b' '")"']
     end
 
     test "a % around a .cmd still takes the pipe: `call` would expand it again" do

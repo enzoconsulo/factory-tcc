@@ -286,12 +286,22 @@ defmodule Factory.Tools.Command do
   # recover bytes that never arrive, so the output goes to a FILE, which is complete the moment
   # the process ends (the same mechanism as `run_split_streams/3`). Unix pipes are reliable.
   #
-  # The command line is built only from text a batch file can carry literally: no `"`, line
-  # breaks or NUL (those fall back to the pipe, which still loses: FAB-503.5 measured ~9% of
-  # `git log` outputs empty with exit code 0 there, 4 VMs under load). A bare argument with a cmd
-  # metacharacter (`HEAD^`, the parent the reviewer's diff asks for) is written caret-escaped
-  # (`HEAD^^`), so the child gets the same command line the port would build; only for a
-  # `.cmd`/`.bat`, where `call` would read the carets again, does it still take the pipe.
+  # The command line is built only from text a batch file can carry: line breaks and NUL cannot
+  # be written into one (a line break ends the command, a NUL ends the line), so those still
+  # fall back to the pipe, which still loses (FAB-503.5 measured ~9% of `git log` outputs empty
+  # with exit code 0 there, 4 VMs under load). A bare argument with a cmd metacharacter (`HEAD^`,
+  # the parent the reviewer's diff asks for) is written caret-escaped (`HEAD^^`), so the child
+  # gets the same command line the port would build; only for a `.cmd`/`.bat`, where `call`
+  # would read the carets again, does it still take the pipe.
+  #
+  # An argument with a `"` (`node -e "..."`, `git commit -m "..."` in the `run` tool) is written
+  # in the form `CommandLineToArgvW` reads back as the original text, and then with EVERY `"` and
+  # metacharacter of it caret-escaped (see `quoted_arg/1`): an escaped `"` never toggles cmd's
+  # quote state, so the state the rest of the line is read in stays the one the earlier,
+  # balanced arguments left. The port's own line is lossy here (measured: `a\"b` reaches the
+  # child as `a\b`, `x y\` as `x y"`: it does not double the backslashes before a quote), so
+  # this route gives the child the original argument, which the pipe does not. Not for a
+  # `.cmd`/`.bat`: `check_batch_arguments/2` refuses a `"` there.
   #
   # A `%` is written doubled (`%%`), which the batch reads back as one `%`: `git log
   # --format=%H %s`, the reviewer's commit list, is the case (FAB-403.7). Not for a
@@ -307,7 +317,8 @@ defmodule Factory.Tools.Command do
     batch = String.downcase(Path.extname(executable)) in [".cmd", ".bat"]
     texts = [executable, path || "" | args]
 
-    if windows?() and Enum.all?(texts, &literal_in_batch?/1) and batch_safe?(batch, texts, args) do
+    if windows?() and Enum.all?(texts, &in_batch?/1) and batch_safe?(batch, texts, args) and
+         not Enum.any?([executable, path || ""], &String.contains?(&1, "\"")) do
       quoted = Enum.map_join(args, " ", &(&1 |> percent_doubled() |> batch_arg()))
       call = if batch, do: "call ", else: ""
       env = if path, do: "set \"PATH=#{percent_doubled(native(path))}\" & ", else: ""
@@ -317,18 +328,19 @@ defmodule Factory.Tools.Command do
     end
   end
 
-  # Only a `.cmd`/`.bat` restricts more: `call` reads the line twice, so neither a `%` nor a
-  # metacharacter in a bare argument survives it.
+  # Only a `.cmd`/`.bat` restricts more: `call` reads the line twice, so neither a `%`, a `"` nor
+  # a metacharacter in a bare argument survives it.
   defp batch_safe?(false, _texts, _args), do: true
 
   defp batch_safe?(true, texts, args),
-    do: not Enum.any?(texts, &String.contains?(&1, "%")) and Enum.all?(args, &bare_safe?/1)
+    do:
+      not Enum.any?(texts, &String.contains?(&1, ["%", "\""])) and Enum.all?(args, &bare_safe?/1)
 
   defp windows?, do: match?({:win32, _}, :os.type())
 
-  # Text that stays literal inside double quotes in a batch file (a `%` once doubled; non-ASCII
-  # once the script is in code page 65001).
-  defp literal_in_batch?(text), do: not String.contains?(text, ["\"", "\n", "\r", <<0>>])
+  # Text a batch file can carry (a `%` once doubled; non-ASCII once the script is in code page
+  # 65001; a `"` only in an argument, through `quoted_arg/1`). A line break or a NUL cannot.
+  defp in_batch?(text), do: not String.contains?(text, ["\n", "\r", <<0>>])
 
   defp percent_doubled(text), do: String.replace(text, "%", "%%")
 
@@ -344,12 +356,42 @@ defmodule Factory.Tools.Command do
   # before each one: cmd drops the caret, so the child reads exactly the text the port driver
   # would have passed (a `.cmd`/`.bat` never gets here with one: `bare_safe?/1`).
   defp batch_arg(arg) do
-    if arg != "" and not (arg =~ ~r/\s/) do
-      String.replace(arg, ~r/[\^&|<>()]/, "^\\0")
-    else
-      trailing = arg |> String.graphemes() |> Enum.reverse() |> Enum.take_while(&(&1 == "\\"))
-      "\"#{arg}#{Enum.join(trailing)}\""
+    cond do
+      String.contains?(arg, "\"") -> quoted_arg(arg)
+      arg != "" and not (arg =~ ~r/\s/) -> String.replace(arg, ~r/[\^&|<>()]/, "^\\0")
+      true -> "\"#{arg}#{trailing_backslashes(arg)}\""
     end
+  end
+
+  defp trailing_backslashes(arg),
+    do:
+      arg |> String.graphemes() |> Enum.reverse() |> Enum.take_while(&(&1 == "\\")) |> Enum.join()
+
+  # An argument with a `"`, in two layers. First the text `CommandLineToArgvW` (the C runtime of
+  # git, node, python) reads back as the original: wrapped in quotes when it has whitespace, each
+  # `"` as `\"`, and the backslashes right before a `"` (or before the closing quote) doubled.
+  # Then that text for cmd: every `"` and metacharacter (`^&|<>()`) caret-escaped, so cmd drops
+  # the carets, never enters its quote state, and hands the child exactly the first layer.
+  # Measured with `git rev-parse --sq-quote` (FAB-503.5): `a"b`, `"`, `a\"b`, `a\\"`, `x y"z`,
+  # `x y\`, `a"&"b` arrive intact.
+  defp quoted_arg(arg) do
+    wrap = arg =~ ~r/\s/
+
+    {body, pending} =
+      arg
+      |> String.codepoints()
+      |> Enum.reduce({"", 0}, fn
+        "\\", {acc, n} -> {acc, n + 1}
+        "\"", {acc, n} -> {acc <> String.duplicate("\\", 2 * n + 1) <> "\"", 0}
+        char, {acc, n} -> {acc <> String.duplicate("\\", n) <> char, 0}
+      end)
+
+    argv =
+      if wrap,
+        do: "\"" <> body <> String.duplicate("\\", 2 * pending) <> "\"",
+        else: body <> String.duplicate("\\", pending)
+
+    String.replace(argv, ~r/[\^&|<>()"]/, "^\\0")
   end
 
   # A batch is read in the console's OEM code page, so a UTF-8 "relatório" would reach the
