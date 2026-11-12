@@ -1173,7 +1173,8 @@ defmodule Factory.Autopilot.ServerTest do
 
     test "the planner's end lifts the brake: the autopilot takes the substitutes on its own (FAB-405.4)",
          %{project: project, directory: directory} do
-      stuck = task!(project, %{status: :cancelled, code: "T-610"})
+      # `blocked` while the planner runs; it cancels the original before `:done` (FAB-704.6).
+      stuck = task!(project, %{status: :blocked, code: "T-610"})
       # Disjoint areas: a running task without areas may touch anything and holds the batch.
       area!(task!(project, %{status: :in_progress, code: "T-620"}), "lib/busy.ex")
       pid = autopilot!(project, directory)
@@ -1183,6 +1184,7 @@ defmodule Factory.Autopilot.ServerTest do
 
       substitute = task!(project, %{status: :ready, code: "T-610a"})
       area!(substitute, "lib/substitute.ex")
+      stuck |> Task.changeset(%{status: :cancelled}) |> Repo.update!()
       announce(project, stuck, :done)
 
       eventually(fn -> Repo.get!(Task, substitute.id).status == :in_progress end)
@@ -1211,7 +1213,7 @@ defmodule Factory.Autopilot.ServerTest do
       project: project,
       directory: directory
     } do
-      stuck = task!(project, %{status: :cancelled, code: "T-612"})
+      stuck = task!(project, %{status: :blocked, code: "T-612"})
       task!(project, %{status: :in_progress, code: "T-622"})
       pid = autopilot!(project, directory)
       {:ok, _} = Server.enable(pid, 50.0, 10)
@@ -1220,6 +1222,7 @@ defmodule Factory.Autopilot.ServerTest do
       :ok = Server.disable(pid)
 
       substitute = task!(project, %{status: :ready, code: "T-612a"})
+      stuck |> Task.changeset(%{status: :cancelled}) |> Repo.update!()
       announce(project, stuck, :done)
       Process.sleep(150)
 
@@ -1259,6 +1262,172 @@ defmodule Factory.Autopilot.ServerTest do
       Process.sleep(100)
 
       assert Server.state(pid).enabled?
+    end
+  end
+
+  describe "a replan that died does not lock the autopilot, and a stop keeps counting (FAB-704.6)" do
+    # An autopilot that stopped for `:replanning` with `ids` being split, as left on disk.
+    defp write_replanning!(directory, project, ids, vm) do
+      data = %{
+        "enabled?" => false,
+        "spend_cap" => 50.0,
+        "max_rounds" => 10,
+        "total_spent" => 0,
+        "rounds_done" => 0,
+        "stop_reason" => "replanning",
+        "in_flight" => [],
+        "replanning" => ids
+      }
+
+      data = if vm, do: Map.put(data, "vm", vm), else: data
+      File.mkdir_p!(directory)
+      File.write!(Path.join(directory, "#{project.id}.json"), Jason.encode!(data))
+    end
+
+    defp read_persisted(directory, project) do
+      directory |> Path.join("#{project.id}.json") |> File.read!() |> Jason.decode!()
+    end
+
+    # A builder that reports the `limit:` it was asked for and finds nothing.
+    defp limit_spy!(project, directory) do
+      test_pid = self()
+
+      build_fun = fn _id, opts ->
+        send(test_pid, {:built, opts[:limit]})
+        :no_work
+      end
+
+      autopilot!(project, directory, build_fun: build_fun, retry_ms: 60_000, reconcile_ms: 60_000)
+    end
+
+    # A replan still running: the original is `blocked`, with no `ladder` cycle yet.
+    defp being_split!(project), do: task!(project, %{status: :blocked, code: "T-680"})
+
+    for {label, vm} <- [{"another VM", "not-this-vm"}, {"a file without vm", nil}] do
+      test "1: replanning written by #{label} is discarded: enable dispatches", %{
+        project: project,
+        directory: directory
+      } do
+        stuck = being_split!(project)
+        ready!(project, 81)
+        write_replanning!(directory, project, [stuck.id], unquote(vm))
+
+        pid = limit_spy!(project, directory)
+        assert :sys.get_state(pid).replanning == []
+
+        {:ok, public} = Server.enable(pid, 50.0, 10)
+        assert_receive {:built, _limit}
+        assert public.enabled?
+        assert public.stop_reason == nil
+      end
+    end
+
+    for variant <- [:ladder_blocked, :cancelled, :missing] do
+      test "2: same VM, the task is #{variant}: :retry clears replanning and resumes", %{
+        project: project,
+        directory: directory
+      } do
+        stuck_id =
+          case unquote(variant) do
+            :ladder_blocked ->
+              stuck = being_split!(project)
+
+              Repo.insert!(%Factory.Tasks.Cycle{
+                task_id: stuck.id,
+                number: 1,
+                role: "ladder",
+                outcome: "blocked",
+                report: "replanning refused"
+              })
+
+              stuck.id
+
+            :cancelled ->
+              task!(project, %{status: :cancelled, code: "T-681"}).id
+
+            :missing ->
+              -1
+          end
+
+        ready!(project, 82)
+        write_replanning!(directory, project, [stuck_id], System.pid())
+        pid = limit_spy!(project, directory)
+        assert :sys.get_state(pid).replanning == [stuck_id]
+
+        send(pid, :retry)
+        _ = :sys.get_state(pid)
+        assert_received {:built, _limit}
+
+        assert read_persisted(directory, project)["replanning"] == []
+        public = Server.state(pid)
+        assert public.enabled?
+        assert public.stop_reason == nil
+      end
+    end
+
+    test "3: same VM, the replan is still running (no ladder cycle): stays stopped", %{
+      project: project,
+      directory: directory
+    } do
+      stuck = being_split!(project)
+      ready!(project, 83)
+      write_replanning!(directory, project, [stuck.id], System.pid())
+      pid = limit_spy!(project, directory)
+
+      send(pid, :retry)
+      public = Server.state(pid)
+
+      refute_received {:built, _limit}
+      refute public.enabled?
+      assert public.stop_reason == :replanning
+      assert read_persisted(directory, project)["replanning"] == [stuck.id]
+    end
+
+    test "4: the replanning stop keeps the set; what ends meanwhile counts; the resume sees it",
+         %{project: project, directory: directory} do
+      test_pid = self()
+      [a, b, c] = for n <- 84..86, do: ready!(project, n)
+      x = being_split!(project)
+
+      build_fun = fn id, opts ->
+        send(test_pid, {:built, opts[:limit]})
+        Server.build_round(id, opts)
+      end
+
+      pid = autopilot!(project, directory, build_fun: build_fun, retry_ms: 60_000)
+      {:ok, _} = Server.enable(pid, 50.0, 5)
+      assert_receive {:built, 5}
+      assert :sys.get_state(pid).in_flight == MapSet.new([a.id, b.id, c.id])
+
+      announce(project, x, :requested)
+      eventually(fn -> :sys.get_state(pid).replanning == [x.id] end)
+
+      finish!(a)
+      Factory.Events.dispatch_stop(%{task_id: a.id, outcome: :end_turn, turns: 1, spent_usd: 0.1})
+
+      stopped = :sys.get_state(pid)
+      assert stopped.stop_reason == :replanning
+      assert stopped.in_flight == MapSet.new([b.id, c.id])
+      assert stopped.rounds_done == 1
+
+      finish!(b)
+      Factory.Events.dispatch_stop(%{task_id: b.id, outcome: :end_turn, turns: 1, spent_usd: 0.5})
+
+      counted = :sys.get_state(pid)
+      assert_in_delta counted.total_spent, stopped.total_spent + 0.5, 1.0e-9
+      assert counted.rounds_done == 2
+      assert counted.in_flight == MapSet.new([c.id])
+      assert counted.stop_reason == :replanning
+      assert read_persisted(directory, project)["in_flight"] == [c.id]
+
+      ready!(project, 87)
+      announce(project, x, :done)
+
+      # 5 rounds - 2 done - 1 still in flight (c): room for 2, not 3.
+      assert_receive {:built, 2}, 1_000
+      resumed = Server.state(pid)
+      assert resumed.enabled?
+      assert resumed.stop_reason == nil
     end
   end
 

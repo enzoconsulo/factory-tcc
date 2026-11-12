@@ -41,6 +41,24 @@ defmodule Factory.Autopilot.Server do
   resumed autopilot finds them dispatchable. The first stop reason is kept: a later
   re-evaluation of a stopped server never overwrites it with `:disabled`.
 
+  ## A replan that died does not lock the autopilot (FAB-704.6)
+
+  Only `:done` takes an id out of `replanning`, and a replan that dies with the VM never emits
+  it. So the file records the VM (`System.pid/0`): a `replanning` written by another VM (or by
+  a file without it) is discarded on load, since a replan runs inside a process of the VM and
+  none survives a restart. Within the same VM, every evaluation first reconciles the list with
+  the database: an id whose task no longer exists, is `cancelled` (replanned) or has a `ladder`
+  cycle with outcome `blocked` (replan refused) leaves it; if that empties the list of an
+  autopilot stopped for `:replanning`, it resumes as on `:done`.
+
+  ## A stop keeps counting what is still in flight (FAB-704.6)
+
+  A stop does not empty `in_flight`: the tasks still running end later, and their spend and
+  round must reach the caps. A stop event of a task of the set with the autopilot stopped adds
+  its spend, counts the round, takes it out of the set and persists, WITHOUT re-deciding (the
+  first stop reason stays). The heartbeat keeps running while the set is not empty, and
+  `enable/3` inherits the set, so what still runs reserves its estimate and its round.
+
   ## Every dispatch of the project counts toward the spend cap
 
   A rejected task returns to `in_progress` with its builder re-enqueued by
@@ -104,6 +122,7 @@ defmodule Factory.Autopilot.Server do
   alias Factory.Queue.Worker
   alias Factory.Queue.Workspace
   alias Factory.Repo
+  alias Factory.Tasks.Cycle
   alias Factory.Tasks.Task
   alias Factory.Tasks.Transition
 
@@ -343,7 +362,8 @@ defmodule Factory.Autopilot.Server do
     {:noreply, evaluate_and_act(state)}
   end
 
-  def handle_continue(:resume, state), do: {:noreply, state}
+  # Stopped with tasks still running: the heartbeat keeps the set honest (FAB-704.6).
+  def handle_continue(:resume, state), do: {:noreply, arm_reconcile(state)}
 
   defp resume_with_rounds_in_flight(state) do
     ids = MapSet.to_list(state.in_flight)
@@ -531,7 +551,7 @@ defmodule Factory.Autopilot.Server do
 
   # The round's own measurement: what each task cost in this run, so that the estimate can use
   # the mean of the tasks that finished here before falling back to the project history.
-  defp record_task_spend(%{enabled?: true} = state, task_id, metadata) when not is_nil(task_id) do
+  defp record_task_spend(state, task_id, metadata) when not is_nil(task_id) do
     spent = Map.get(metadata, :spent_usd, 0)
     %{state | task_spend: Map.update(state.task_spend, task_id, spent / 1, &(&1 + spent))}
   end
@@ -554,11 +574,47 @@ defmodule Factory.Autopilot.Server do
   defp track_replanning(state, task_id, _done) do
     state = persist(%{state | replanning: List.delete(state.replanning, task_id)})
 
-    if not state.enabled? and state.stop_reason == :replanning and state.replanning == [] do
-      evaluate_and_act(%{state | enabled?: true, stop_reason: nil, stop_detail: nil})
-    else
+    if brake_lifted?(state), do: evaluate_and_act(lift_brake(state)), else: state
+  end
+
+  defp brake_lifted?(state),
+    do: not state.enabled? and state.stop_reason == :replanning and state.replanning == []
+
+  defp lift_brake(state), do: %{state | enabled?: true, stop_reason: nil, stop_detail: nil}
+
+  # A replan that ended without its `:done` reaching this process (see the moduledoc): its id
+  # leaves `replanning` when the database already shows the end. Lifting the brake here is the
+  # same as on `:done`; the evaluation in course then decides with it lifted.
+  defp reconcile_replanning(%{replanning: []} = state, _tasks), do: state
+
+  defp reconcile_replanning(state, tasks) do
+    by_id = Map.new(tasks, &{&1.id, &1})
+    refused = refused_replans(state.replanning)
+
+    ended =
+      Enum.filter(state.replanning, fn id ->
+        case Map.get(by_id, id) do
+          nil -> true
+          %Task{status: :cancelled} -> true
+          _other -> MapSet.member?(refused, id)
+        end
+      end)
+
+    if ended == [] do
       state
+    else
+      state = persist(%{state | replanning: state.replanning -- ended})
+      if brake_lifted?(state), do: lift_brake(state), else: state
     end
+  end
+
+  defp refused_replans(ids) do
+    from(c in Cycle,
+      where: c.task_id in ^ids and c.role == "ladder" and c.outcome == "blocked",
+      select: c.task_id
+    )
+    |> Repo.all()
+    |> MapSet.new()
   end
 
   defp result_from_event(metadata) do
@@ -590,10 +646,11 @@ defmodule Factory.Autopilot.Server do
     end
   end
 
-  # A wall is not the end of the round: only the spend counts, and the decision runs again.
+  # A wall is not the end of the round: only the spend counts, and the decision runs again
+  # (only while enabled: a stopped autopilot just counts, see the moduledoc).
   defp apply_wall(state, result) do
     %{state | total_spent: state.total_spent + Map.get(result, :spent, 0)}
-    |> evaluate_and_act(result)
+    |> decide_if_enabled(result)
   end
 
   defp apply_round_finished(state, result) do
@@ -616,8 +673,15 @@ defmodule Factory.Autopilot.Server do
         rounds_without_progress: without_progress,
         in_flight: drop_in_flight(state.in_flight, Map.get(result, :task_id))
     }
-    |> evaluate_and_act(result)
+    |> decide_if_enabled(result)
   end
+
+  # A stopped autopilot counts what ends but does not re-decide: the first reason stays, and a
+  # user's disable (no reason yet) reads as `:disabled`, as the decision would have said.
+  defp decide_if_enabled(%{enabled?: true} = state, result), do: evaluate_and_act(state, result)
+
+  defp decide_if_enabled(state, _result),
+    do: persist(%{state | stop_reason: state.stop_reason || :disabled})
 
   # A report with no task id (`round_finished/2` called directly) closes the oldest slot.
   defp drop_in_flight(in_flight, nil) do
@@ -650,6 +714,7 @@ defmodule Factory.Autopilot.Server do
   # very list, so a `done` committed between the promotion and the decision cannot hide them.
   defp prepare(state) do
     tasks = load_tasks(state.project_id)
+    state = reconcile_replanning(state, tasks)
     promoted = promote_promotable(state, tasks)
     _ = reconcile_closing(state)
     pending? = promoted > 0 or Enum.any?(tasks, &(&1.status in @waiting_states))
@@ -816,8 +881,7 @@ defmodule Factory.Autopilot.Server do
       | enabled?: false,
         stop_reason: reason,
         stop_detail: detail,
-        sleeping_until: nil,
-        in_flight: MapSet.new()
+        sleeping_until: nil
     })
   end
 
@@ -880,7 +944,8 @@ defmodule Factory.Autopilot.Server do
       replanning: state.replanning,
       # Integer keys become strings in the JSON; `persisted_task_spend/1` converts them back.
       task_spend: state.task_spend,
-      wall_attempts: state.wall_attempts
+      wall_attempts: state.wall_attempts,
+      vm: System.pid()
     }
   end
 
@@ -906,10 +971,26 @@ defmodule Factory.Autopilot.Server do
         stop_reason: data |> Map.get("stop_reason") |> parse_reason(),
         stop_detail: Map.get(data, "stop_detail"),
         in_flight: persisted_in_flight(data),
-        replanning: persisted_ids(Map.get(data, "replanning")),
+        replanning: persisted_replanning(data),
         task_spend: persisted_task_spend(Map.get(data, "task_spend")),
         wall_attempts: persisted_count(Map.get(data, "wall_attempts"))
     }
+  end
+
+  # A replan lives in a process of the VM: one written by another VM died with it (FAB-704.6).
+  defp persisted_replanning(data) do
+    ids = persisted_ids(Map.get(data, "replanning"))
+
+    if ids != [] and Map.get(data, "vm") != System.pid() do
+      Logger.warning(
+        "autopilot: replanning #{inspect(ids)} written by another VM discarded: " <>
+          "a replan does not survive a restart"
+      )
+
+      []
+    else
+      ids
+    end
   end
 
   defp persisted_ids(ids) when is_list(ids), do: Enum.filter(ids, &is_integer/1)
