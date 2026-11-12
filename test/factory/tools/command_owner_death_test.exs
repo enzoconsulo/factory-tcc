@@ -27,9 +27,18 @@ defmodule Factory.Tools.CommandOwnerDeathTest do
     {:ok, root: root}
   end
 
+  # How long a killed owner's tree and files may take to go. The time is in the OS calls, not
+  # in the guardian: measured under the `mix test test/factory/tools test/factory/publishing
+  # --repeat-until-failure 10` loop on Windows (22 kills), the guardian sees the owner's death
+  # in 2-77 ms, but one `taskkill /T /F` takes 0.36-4.2 s (median 0.5 s) and one `tasklist`
+  # probe of `ProcessTree.alive?/1` 0.3-4.4 s, so the grandchild reads dead 0.7-6.0 s after
+  # the kill (median 1.0 s). The tree always died; the old 4 s window was shorter than the
+  # slow tail. 3x the worst observed.
+  @death_window_ms 18_000
+
   defp windows?, do: ProcessTree.platform() == :windows
 
-  defp eventually(fun, deadline_ms \\ 10_000) do
+  defp eventually(fun, deadline_ms) do
     stop = System.monotonic_time(:millisecond) + deadline_ms
     do_eventually(fun, stop)
   end
@@ -114,11 +123,15 @@ defmodule Factory.Tools.CommandOwnerDeathTest do
 
     Process.exit(owner, :kill)
 
-    assert eventually(fn -> not ProcessTree.alive?(grandchild) end, 4_000),
+    assert eventually(fn -> not ProcessTree.alive?(grandchild) end, @death_window_ms),
            "the grandchild (pid #{grandchild}) outlived its owner"
 
-    assert eventually(fn -> not File.exists?(script) end, 4_000)
-    assert eventually(fn -> not File.exists?(out) and not File.exists?(err) end, 4_000)
+    assert eventually(fn -> not File.exists?(script) end, @death_window_ms)
+
+    assert eventually(
+             fn -> not File.exists?(out) and not File.exists?(err) end,
+             @death_window_ms
+           )
   end
 
   test "files named in cleanup: are removed when the owner dies", %{root: root} do
@@ -132,8 +145,8 @@ defmodule Factory.Tools.CommandOwnerDeathTest do
 
     assert eventually(fn -> read_pid(pidfile) != nil end, 30_000)
     Process.exit(owner, :kill)
-    assert eventually(fn -> not File.exists?(extra) end, 4_000)
-    assert eventually(fn -> not ProcessTree.alive?(read_pid(pidfile)) end, 4_000)
+    assert eventually(fn -> not File.exists?(extra) end, @death_window_ms)
+    assert eventually(fn -> not ProcessTree.alive?(read_pid(pidfile)) end, @death_window_ms)
   end
 
   test "a normal end leaves no guardian behind", %{root: root} do
