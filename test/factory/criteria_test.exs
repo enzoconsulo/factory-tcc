@@ -253,6 +253,11 @@ defmodule Factory.CriteriaTest do
                Criteria.run([criterion("downloads things", "curl http://x")], @root)
     end
 
+    test "an inline script never runs: not_run with the refusal, never a false pass (FAB-404.8)" do
+      assert [%{state: :not_run, refusal: :inline_script}] =
+               Criteria.run([criterion("exits 3", ~s(node -e "process.exit\(3\)"))], @root)
+    end
+
     test "the output is truncated" do
       [result] =
         Criteria.run([criterion("huge log", "git log --format=%H%n%B")], @root)

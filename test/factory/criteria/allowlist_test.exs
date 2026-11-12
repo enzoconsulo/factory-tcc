@@ -1,0 +1,66 @@
+defmodule Factory.Criteria.AllowlistTest do
+  @moduledoc """
+  The criterion runner has no shell: the command is split on spaces and the quotes are never
+  removed, so a quoted argument reaches the program as characters, and an inline script
+  (`node -e "..."`) evaluates a string literal and exits 0 whatever it checks. Both are refused
+  by the same `check/1` the planner, the roadmap and the battery use (FAB-404.8).
+  """
+
+  use ExUnit.Case, async: true
+
+  alias Factory.Criteria.Allowlist
+
+  @quoted [
+    ~s(grep -q "useState" src/App.tsx),
+    ~s(npm test -- -t "adds two")
+  ]
+
+  @inline [
+    ~s(node -e "process.exit\(0\)"),
+    "node --eval x",
+    "node -p x",
+    "node --print x",
+    ~s(python -c 'print\(1\)'),
+    "python3 -c x",
+    ~s(mix run -e "IO.puts 1"),
+    "mix run --eval x",
+    "elixir -e x",
+    "iex --eval x",
+    "uv run python -c x",
+    "uv run python3 -c x",
+    "uv run node -e x",
+    "node.exe -e x"
+  ]
+
+  @allowed [
+    "mix test",
+    "pytest -c setup.cfg tests",
+    "pytest -p no:cacheprovider",
+    "node --test test/x.test.js",
+    "grep -q don't README.md",
+    "git log --format=%H",
+    "uv run pytest -c setup.cfg"
+  ]
+
+  test "a token that starts or ends with a quote is refused" do
+    for command <- @quoted do
+      assert {:refused, :quoted_argument} = Allowlist.check(command),
+             "#{command} should be refused as quoted"
+    end
+  end
+
+  # The inline script is the more precise diagnosis, so it wins over the quotes it usually
+  # carries: `node -e "..."` is reported as `:inline_script`.
+  test "an inline script is refused, quoted or not" do
+    for command <- @inline do
+      assert {:refused, :inline_script} = Allowlist.check(command),
+             "#{command} should be refused as an inline script"
+    end
+  end
+
+  test "-c / -p / -e outside the script runners, and an apostrophe inside a word, still pass" do
+    for command <- @allowed do
+      assert {:ok, _argv} = Allowlist.check(command), "#{command} should be allowed"
+    end
+  end
+end

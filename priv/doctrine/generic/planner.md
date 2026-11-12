@@ -173,6 +173,8 @@ A criterion `command` is **ONE simple command**: no `;`, `&&`, `|`, redirection 
 backticks, and no inline script (`python -c "..."`, `node -e "..."`) — all are refused, and a plan
 that carries one is sent back to you to be rewritten. To check something in more than one step,
 **write a test in the task's test file and use the runner's command**.
+Never quote an argument: the command is split on spaces and the quotes reach the program as
+characters. A name with spaces goes in a test, not in the command.
 
 So a criterion whose EXPECTED behaviour is for the checker to **reject** the artifact ("missing
 title", "slide count out of range") cannot use the rejecting call itself as its `command`: its

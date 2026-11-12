@@ -391,9 +391,9 @@ defmodule Factory.Planner do
     Enum.join(
       [
         "The plan was NOT written: these criterion commands are refused by the allowlist " <>
-          "(a command is ONE simple command - no `;`, `&&`, `|`, redirection, `$` or inline " <>
-          "script such as `python -c`; to check more, write a test and use the runner's " <>
-          "command):",
+          "(a command is ONE simple command - no `;`, `&&`, `|`, redirection, `$`, inline " <>
+          "script such as `python -c`, or quotes (the command is split on spaces and quotes " <>
+          "are never removed); to check more, write a test and use the runner's command):",
         lines,
         "Answer again with the WHOLE plan in a JSON block, with only those criteria fixed."
       ],

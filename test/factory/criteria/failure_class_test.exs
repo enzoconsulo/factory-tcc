@@ -284,12 +284,15 @@ defmodule Factory.Criteria.FailureClassTest do
 
     test "a timeout reruns ONCE and the rerun is counted" do
       # Never finishes by itself (schedules a ~28h timer), so it exceeds any short timeout
-      # structurally rather than by machine speed. `=>` is avoided: a bare `>` is already
-      # rejected by the allowlist as chaining.
-      endless_command = "node -e setTimeout(function(){},99999999)"
+      # structurally rather than by machine speed. It is a script file, not `node -e`: an
+      # inline script is refused by the allowlist (FAB-404.8).
+      root = Path.join(System.tmp_dir!(), "endless-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(root)
+      on_exit(fn -> File.rm_rf(root) end)
+      File.write!(Path.join(root, "endless.js"), "setTimeout(function () {}, 99999999)\n")
 
       results =
-        Criteria.run([criterion("the suite", endless_command)], @root, timeout: 1)
+        Criteria.run([criterion("the suite", "node endless.js")], root, timeout: 1)
 
       assert [result] = results
       assert result.state == :inconclusive

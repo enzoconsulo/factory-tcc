@@ -188,6 +188,8 @@ backticks, and no inline script (`python -c "..."`, `node -e "..."`) — all of 
 and a plan that carries one is sent back to you to be rewritten. To check something that takes
 more than one step, **write a test in the task's test file and use the runner's command**
 (`mix test test/x_test.exs`, `node --test test/x.test.js`, `uv run pytest tests/test_x.py`).
+Never quote an argument: the command is split on spaces and the quotes reach the program as
+characters. A name with spaces goes in a test, not in the command.
 
 This has a consequence for a criterion whose EXPECTED behaviour is to **fail** ("invalid input is
 refused", "unknown command exits with an error"): the failing command itself **cannot be the

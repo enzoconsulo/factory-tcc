@@ -399,6 +399,20 @@ defmodule Factory.PlannerTest do
       assert count_tasks(project) == 0
     end
 
+    test "an inline script goes back with the reason; the corrected plan is written (FAB-404.8)",
+         %{project: project} do
+      inline = ~s(node -e "JSON.parse\(require\('fs'\).readFileSync\('ci.json'\)\)")
+      needle = two_answers(plan_with_command(inline), plan_with_command(@good_command))
+
+      assert {:ok, _} = Planner.plan("build it", project, needle: needle)
+
+      assert [_, second] = Fake.seen(needle)
+      assert List.last(second.messages).content =~ "inline_script"
+      assert List.last(second.messages).content =~ "quotes"
+      assert @good_command in criteria_commands(project)
+      refute inline in criteria_commands(project)
+    end
+
     test "a valid plan costs ONE call", %{project: project} do
       needle = script!(plan_with_command(@good_command))
       assert {:ok, _} = Planner.plan("build it", project, needle: needle)
