@@ -13,7 +13,14 @@ defmodule Factory.Agents.ToolsTest do
   alias Factory.Tools.ReportResult
 
   setup do
-    root = Path.join(System.tmp_dir!(), "agent-tools-#{System.unique_integer([:positive])}")
+    # The OS pid too: the integer alone starts almost equal in every fresh VM, and two VMs
+    # sharing `TEMP` would share (and delete) each other's repository.
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "agent-tools-#{System.pid()}-#{System.unique_integer([:positive])}"
+      )
+
     File.mkdir_p!(Path.join(root, "lib"))
     {:ok, collector} = ReportResult.start_collector()
     on_exit(fn -> File.rm_rf(root) end)
@@ -82,15 +89,26 @@ defmodule Factory.Agents.ToolsTest do
       :ok
     end
 
-    defp git_head(root) do
-      {out, _} = System.cmd("git", ["log", "--oneline"], cd: root, stderr_to_stdout: true)
-      out
+    # Answers a yes/no question to git by its EXIT CODE alone (0 = yes, 1 = no; anything else
+    # fails the test). Never by its output: with several VMs spawning processes on Windows,
+    # `System.cmd` now and then hands back git's output EMPTY with the exit code intact —
+    # measured with 4 VMs in parallel, ~3% of `git log` and `git rev-list --count` calls in a
+    # fresh repository came back `""`. Comparing `git log` output turned that into a failure.
+    defp git_yes?(root, args) do
+      case System.cmd("git", args, cd: root, stderr_to_stdout: true) do
+        {_, 0} -> true
+        {_, 1} -> false
+        {out, code} -> flunk("git #{Enum.join(args, " ")} exited #{code}: #{inspect(out)}")
+      end
     end
+
+    # Any branch or tag at all — a fresh `git init` has none, any commit creates one.
+    defp any_commit?(root), do: git_yes?(root, ["show-ref", "--quiet"])
 
     test "git add / commit / push are refused and nothing is committed",
          %{root: root, collector: collector} do
       {:ok, tools} = Tools.build("builder", root, [], collector)
-      before = git_head(root)
+      refute any_commit?(root)
 
       for args <- [
             ["add", "-A"],
@@ -108,7 +126,7 @@ defmodule Factory.Agents.ToolsTest do
       assert {:error, _} =
                tools["run"].(%{"program" => "cmd", "args" => ["/c", "git", "commit"]}, root)
 
-      assert git_head(root) == before
+      refute any_commit?(root)
     end
 
     test "read-only git passes", %{root: root, collector: collector} do
@@ -126,7 +144,7 @@ defmodule Factory.Agents.ToolsTest do
       alias Factory.Provider.Fake
 
       {:ok, tools} = Tools.build("builder", root, [], collector)
-      before = git_head(root)
+      refute any_commit?(root)
 
       use_run = %{
         type: :tool_use,
@@ -148,7 +166,7 @@ defmodule Factory.Agents.ToolsTest do
 
       [%{content: [result]}] = Enum.filter(messages, &(&1.role == :user))
       assert inspect(result.content) =~ "restricted to the task's areas"
-      assert git_head(root) == before
+      refute any_commit?(root)
     end
 
     test "the system's own commit still works", %{root: root} do
@@ -159,7 +177,8 @@ defmodule Factory.Agents.ToolsTest do
       assert {:ok, _} =
                Git.commit(root, ["lib/x.ex", "lib/y.ex"], "system commit")
 
-      assert git_head(root) =~ "system commit"
+      # `:/<text>` names the youngest commit whose message matches: resolves only if it exists.
+      assert git_yes?(root, ["rev-parse", "--verify", "-q", ":/system commit"])
     end
   end
 
