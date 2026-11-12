@@ -13,6 +13,7 @@ defmodule Factory.Index.CodeMap do
   tree produce identical bytes, so the map can sit in a cached prompt prefix.
   """
 
+  alias Factory.Tools.Command
   alias Factory.Tools.Files
 
   @typedoc "A public symbol of a module."
@@ -296,13 +297,13 @@ defmodule Factory.Index.CodeMap do
     |> Enum.sort()
   end
 
+  # Through `Command`, not `System.cmd/3`: on Windows, under load, `System.cmd` returned an EMPTY
+  # output with exit code 0 (the pipe closed before its last bytes were read; FAB-503.5), and an
+  # empty listing is a map with no files. `Command` reads the output from a file there.
   defp listed_files(root) do
     with true <- File.dir?(Path.join(root, ".git")),
-         {out, 0} <-
-           System.cmd("git", ["ls-files", "--cached", "--others", "--exclude-standard"],
-             cd: root,
-             stderr_to_stdout: true
-           ) do
+         {:ok, %{code: 0, stdout: out}} <-
+           Command.run(root, "git", ["ls-files", "--cached", "--others", "--exclude-standard"]) do
       out |> String.split("\n", trim: true) |> Enum.filter(&File.regular?(Path.join(root, &1)))
     else
       _ ->

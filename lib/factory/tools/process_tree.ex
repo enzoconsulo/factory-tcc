@@ -14,6 +14,9 @@ defmodule Factory.Tools.ProcessTree do
 
   require Logger
 
+  # How many times an EMPTY `tasklist` output is asked again before it reads as "dead".
+  @tasklist_attempts 5
+
   @doc "The platform, so tests know which branch they exercise."
   @spec platform() :: :windows | :unix
   def platform do
@@ -79,11 +82,26 @@ defmodule Factory.Tools.ProcessTree do
 
   def alive?(_pid), do: false
 
-  defp alive_windows?(pid) do
-    {output, _code} =
-      System.cmd("tasklist", ["/FI", "PID eq #{pid}", "/NH"], stderr_to_stdout: true)
+  defp alive_windows?(pid), do: tasklist_alive?(pid, &System.cmd/3)
 
-    # `tasklist` exits 0 even when nothing matches, so the verdict is the PID in the output.
-    String.contains?(output, to_string(pid))
+  # `tasklist` exits 0 even when nothing matches, so the verdict is the PID in the output. It
+  # ALWAYS prints something (the row, or "INFO: No tasks are running..."), so an empty output is
+  # not an answer: under load `System.cmd/3` on Windows can lose the whole output and still
+  # report exit code 0 (FAB-503.5), and read as is that would be "dead". The query is repeated
+  # instead, a few times; only a run of empty outputs falls back to "dead".
+  #
+  # Public (but `@doc false`) only so the repetition can be tested with a runner that loses.
+  @doc false
+  @spec tasklist_alive?(
+          pos_integer(),
+          (String.t(), [String.t()], keyword() ->
+             {String.t(), integer()}),
+          pos_integer()
+        ) :: boolean()
+  def tasklist_alive?(pid, run, attempts \\ @tasklist_attempts) do
+    case run.("tasklist", ["/FI", "PID eq #{pid}", "/NH"], stderr_to_stdout: true) do
+      {"", _code} when attempts > 1 -> tasklist_alive?(pid, run, attempts - 1)
+      {output, _code} -> String.contains?(output, to_string(pid))
+    end
   end
 end

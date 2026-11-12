@@ -378,6 +378,38 @@ defmodule Factory.Tools.CommandTest do
       assert String.trim(out) == "docs/introdução.md"
     end
 
+    test "a bare argument with cmd metacharacters goes through the file, caret-escaped" do
+      if windows?() do
+        git = System.find_executable("git")
+
+        assert {:file, line} =
+                 Command.capture_route(git, ["rev-parse", "--verify", "--quiet", "HEAD^"], nil)
+
+        assert line =~ " HEAD^^ 2>&1"
+        assert {:file, line} = Command.capture_route(git, ["x", "a&b|c<d>e(f)"], nil)
+        assert line =~ " a^&b^|c^<d^>e^(f^) 2>&1"
+        assert :pipe = Command.capture_route("C:/tools/shim.cmd", ["a(b)"], nil)
+      end
+    end
+
+    test "the parent asked as HEAD^ and metacharacters in bare arguments arrive intact",
+         %{root: root} do
+      git!(root, ["init", "-q"])
+      git!(root, ["commit", "-q", "--allow-empty", "-m", "one"])
+      git!(root, ["commit", "-q", "--allow-empty", "-m", "two"])
+      {parent, 0} = System.cmd("git", ["rev-parse", "HEAD~1"], cd: root)
+
+      assert {:ok, %{code: 0, stdout: out}} =
+               Command.run(root, "git", ["rev-parse", "--verify", "--quiet", "HEAD^"])
+
+      assert out == parent
+
+      assert {:ok, %{code: 0, stdout: quoted}} =
+               Command.run(root, "git", ["rev-parse", "--sq-quote", "a&b|c<d>e(f)^", "x y&z"])
+
+      assert String.trim(quoted) == "'a&b|c<d>e(f)^' 'x y&z'"
+    end
+
     test "a quote or a line break still takes the pipe" do
       if windows?() do
         git = System.find_executable("git")

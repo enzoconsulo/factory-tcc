@@ -249,30 +249,31 @@ defmodule Factory.Provider.ClaudeCLI do
   # `Get-Item` resolves the short name on Windows PowerShell 5.1 with no compiled helper. The
   # root goes through the environment, never into the command text. Elsewhere `~1` is an
   # ordinary name.
+  #
+  # Through `Command`, not `System.cmd/3`: under load `System.cmd` can return an EMPTY output with
+  # exit code 0 on Windows (FAB-503.5), and an empty name here refuses a valid root after the
+  # session was prepared. `Command` reads the output from a file there.
   defp os_long_name(path) do
-    case :os.type() do
-      {:win32, _} ->
-        {output, code} =
-          System.cmd(
-            "powershell",
-            [
-              "-NoProfile",
-              "-NonInteractive",
-              "-Command",
-              "(Get-Item -LiteralPath $env:FACTORY_ROOT -ErrorAction Stop).FullName"
-            ],
-            env: [{"FACTORY_ROOT", path}],
-            stderr_to_stdout: true
-          )
+    cond do
+      not match?({:win32, _}, :os.type()) -> {:ok, path}
+      # The command runs inside the root, so a root that does not exist is refused before it.
+      not File.dir?(path) -> :error
+      true -> powershell_long_name(path)
+    end
+  end
 
+  defp powershell_long_name(path) do
+    script = "(Get-Item -LiteralPath $env:FACTORY_ROOT -ErrorAction Stop).FullName"
+    args = ["-NoProfile", "-NonInteractive", "-Command", script]
+
+    case Command.run(path, "powershell", args, env: [{"FACTORY_ROOT", path}]) do
+      {:ok, %{code: 0, stdout: output}} ->
         long = String.trim(output)
-        if code == 0 and File.dir?(long), do: {:ok, long}, else: :error
+        if File.dir?(long), do: {:ok, long}, else: :error
 
       _ ->
-        {:ok, path}
+        :error
     end
-  rescue
-    ErlangError -> :error
   end
 
   @impl Factory.Provider

@@ -287,10 +287,16 @@ defmodule Factory.Tools.Command do
   # the process ends (the same mechanism as `run_split_streams/3`). Unix pipes are reliable.
   #
   # The command line is built only from text a batch file can carry literally: no `"`, line
-  # breaks or NUL (those fall back to the pipe). A `%` is written doubled (`%%`), which the batch
-  # reads back as one `%`: `git log --format=%H %s`, the reviewer's commit list, is the case
-  # (FAB-403.7). Not for a `.cmd`/`.bat`: `call` expands the line a second time, so a `%` there
-  # still takes the pipe (and `check_batch_arguments/2` already refuses it in the arguments).
+  # breaks or NUL (those fall back to the pipe, which still loses: FAB-503.5 measured ~9% of
+  # `git log` outputs empty with exit code 0 there, 4 VMs under load). A bare argument with a cmd
+  # metacharacter (`HEAD^`, the parent the reviewer's diff asks for) is written caret-escaped
+  # (`HEAD^^`), so the child gets the same command line the port would build; only for a
+  # `.cmd`/`.bat`, where `call` would read the carets again, does it still take the pipe.
+  #
+  # A `%` is written doubled (`%%`), which the batch reads back as one `%`: `git log
+  # --format=%H %s`, the reviewer's commit list, is the case (FAB-403.7). Not for a
+  # `.cmd`/`.bat`: `call` expands the line a second time, so a `%` there still takes the pipe
+  # (and `check_batch_arguments/2` already refuses it in the arguments).
   # Non-ASCII is written as UTF-8 and the script switches to code page 65001 first (see
   # `run_captured/4`).
   #
@@ -301,10 +307,8 @@ defmodule Factory.Tools.Command do
     batch = String.downcase(Path.extname(executable)) in [".cmd", ".bat"]
     texts = [executable, path || "" | args]
 
-    if windows?() and Enum.all?(texts, &literal_in_batch?/1) and
-         not (batch and Enum.any?(texts, &String.contains?(&1, "%"))) and
-         Enum.all?(args, &bare_safe?/1) do
-      quoted = Enum.map_join(args, " ", &(&1 |> percent_doubled() |> quote_batch_arg()))
+    if windows?() and Enum.all?(texts, &literal_in_batch?/1) and batch_safe?(batch, texts, args) do
+      quoted = Enum.map_join(args, " ", &(&1 |> percent_doubled() |> batch_arg()))
       call = if batch, do: "call ", else: ""
       env = if path, do: "set \"PATH=#{percent_doubled(native(path))}\" & ", else: ""
       {:file, "#{env}#{call}\"#{percent_doubled(native(executable))}\" #{quoted} 2>&1"}
@@ -312,6 +316,13 @@ defmodule Factory.Tools.Command do
       :pipe
     end
   end
+
+  # Only a `.cmd`/`.bat` restricts more: `call` reads the line twice, so neither a `%` nor a
+  # metacharacter in a bare argument survives it.
+  defp batch_safe?(false, _texts, _args), do: true
+
+  defp batch_safe?(true, texts, args),
+    do: not Enum.any?(texts, &String.contains?(&1, "%")) and Enum.all?(args, &bare_safe?/1)
 
   defp windows?, do: match?({:win32, _}, :os.type())
 
@@ -329,10 +340,12 @@ defmodule Factory.Tools.Command do
 
   # Quoted only when needed, exactly like the port driver does (`cmd /c "echo hi"` and
   # `cmd "/c" "echo hi"` are different commands to cmd). A trailing backslash would escape the
-  # closing quote, so it is doubled.
-  defp quote_batch_arg(arg) do
+  # closing quote, so it is doubled. A bare argument keeps its metacharacters literal by a caret
+  # before each one: cmd drops the caret, so the child reads exactly the text the port driver
+  # would have passed (a `.cmd`/`.bat` never gets here with one: `bare_safe?/1`).
+  defp batch_arg(arg) do
     if arg != "" and not (arg =~ ~r/\s/) do
-      arg
+      String.replace(arg, ~r/[\^&|<>()]/, "^\\0")
     else
       trailing = arg |> String.graphemes() |> Enum.reverse() |> Enum.take_while(&(&1 == "\\"))
       "\"#{arg}#{Enum.join(trailing)}\""
