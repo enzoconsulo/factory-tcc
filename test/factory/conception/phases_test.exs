@@ -21,6 +21,7 @@ defmodule Factory.Conception.PhasesTest do
   alias Factory.Publishing.Git
   alias Factory.Security.Audit
   alias Factory.Tasks.Task
+  alias Factory.Tools.ProcessTree
 
   setup do
     root = Path.join(System.tmp_dir!(), "phases-#{System.unique_integer([:positive])}")
@@ -1226,6 +1227,232 @@ exit 1
     end
   end
 
+  describe "FAB-705.3 · the milestone of an interface phase runs the quality gates" do
+    @describetag timeout: 300_000
+
+    @quality %{
+      "contrast" => "AA",
+      "axe" => "no serious or critical",
+      "performance" => %{"metric" => "lcp_ms", "limit" => 2500},
+      "widths" => [375, 768, 1280],
+      "pages" => ["/"],
+      "flows" => ["sign up and see the dashboard"]
+    }
+
+    @quality_gates ~w(contrast axe perf overflow e2e visual)
+
+    defp free_port do
+      {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+      {:ok, port} = :inet.port(socket)
+      :gen_tcp.close(socket)
+      port
+    end
+
+    defp answers?(port) do
+      case :gen_tcp.connect({127, 0, 0, 1}, port, [], 500) do
+        {:ok, socket} ->
+          :gen_tcp.close(socket)
+          true
+
+        {:error, _} ->
+          false
+      end
+    end
+
+    # A gate (or the roadmap command) that logs its run and fails when `<name>.fail` exists,
+    # printing the file's content as the violation.
+    defp write_check(gates, name, log?) do
+      log =
+        if log?,
+          do:
+            "File.write!(#{inspect(Path.join(gates, "ran.log"))}, #{inspect(name <> "\n")}, [:append])",
+          else: ""
+
+      File.write!(Path.join(gates, "#{name}.exs"), """
+      #{log}
+      case File.read(#{inspect(Path.join(gates, name <> ".fail"))}) do
+        {:ok, text} ->
+          IO.puts(text)
+          System.halt(1)
+
+        _none ->
+          System.halt(0)
+      end
+      """)
+    end
+
+    defp write_server(gates) do
+      File.write!(Path.join(gates, "serve.exs"), """
+      File.write!(#{inspect(Path.join(gates, "server.pid"))}, System.pid())
+      port = String.to_integer(System.get_env("PORT"))
+      {:ok, _socket} = :gen_tcp.listen(port, [:binary, ip: {127, 0, 0, 1}])
+      IO.puts("listening")
+      Process.sleep(:infinity)
+      """)
+    end
+
+    defp fail!(project, name, text),
+      do: File.write!(Path.join([project.path, "gates", name <> ".fail"]), text)
+
+    defp ran(project) do
+      case File.read(Path.join([project.path, "gates", "ran.log"])) do
+        {:ok, text} -> String.split(text, "\n", trim: true)
+        _none -> []
+      end
+    end
+
+    defp server_pid(project) do
+      with {:ok, text} <- File.read(Path.join([project.path, "gates", "server.pid"])),
+           {pid, _} <- Integer.parse(String.trim(text)) do
+        pid
+      else
+        _ -> nil
+      end
+    end
+
+    setup %{project: project, dir: dir} do
+      root = project.path
+      git!(root, ["init"])
+      File.write!(Path.join(root, ".gitignore"), "_build/\n")
+      git!(root, ["add", ".gitignore"])
+      git!(root, ["commit", "-m", "init"])
+
+      gates = Path.join(root, "gates")
+      File.mkdir_p!(gates)
+      write_server(gates)
+      write_check(gates, "roadmap", false)
+      Enum.each(@quality_gates, &write_check(gates, &1, true))
+
+      port = free_port()
+
+      stages =
+        [
+          %{"name" => "tests", "command" => "mix test"},
+          %{"name" => "serve", "command" => "elixir gates/serve.exs", "port" => port}
+        ] ++
+          Enum.map(
+            @quality_gates,
+            &%{"name" => "gate:#{&1}", "command" => "elixir gates/#{&1}.exs"}
+          )
+
+      File.mkdir_p!(Path.join(root, "_management"))
+      File.write!(Path.join(root, "_management/ci.json"), Jason.encode!(%{"stages" => stages}))
+
+      p1 =
+        entry("P1", [])
+        |> Map.put("interface", true)
+        |> put_in(["milestone", "command"], "elixir gates/roadmap.exs")
+
+      roadmap = %{"quality" => @quality, "phases" => [p1, entry("P2", ["P1"])]}
+      File.write!(Path.join(dir, "roadmap.json"), Jason.encode!(roadmap))
+
+      on_exit(fn ->
+        case server_pid(project) do
+          nil -> :ok
+          pid -> ProcessTree.kill(pid)
+        end
+      end)
+
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      %{project: approved, phase: finish!(approved, "P1"), port: port}
+    end
+
+    test "a violated contrast fails the milestone with ONE corrective, and the app is down",
+         ctx do
+      fail!(ctx.project, "contrast", "contrast 3.1:1 < 4.5:1 on /")
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([]))
+
+      assert [fix] = fixes(ctx.project)
+      assert [%{command: "elixir gates/contrast.exs", level: :executed}] = fix.criteria
+      assert fix.context =~ "contrast 3.1:1 < 4.5:1 on /"
+
+      state = Phases.state(ctx.project)["phases"]["P1"]
+      assert state["milestone_failures"] == 1
+      assert state["status"] == "planned"
+      assert [%{"gate" => "contrast"}] = state["last_milestone_failure"]["failures"]
+      assert state["last_milestone_failure"]["command"] == "elixir gates/contrast.exs"
+
+      refute answers?(ctx.port)
+      assert is_integer(server_pid(ctx.project)), "the app never started"
+      refute ProcessTree.alive?(server_pid(ctx.project))
+    end
+
+    # One closing for two facts: each closing boots eight Elixir VMs (~3 s each on Windows).
+    test "every gate passing leaves the phase done; the scripts' contract is committed", ctx do
+      assert {:ok, :planned, %{phase: "P2"}} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([plan_answer("P2")]))
+
+      assert Phases.state(ctx.project)["phases"]["P1"]["status"] == "done"
+      assert Enum.sort(ran(ctx.project)) == Enum.sort(@quality_gates)
+
+      path = Path.join(Conception.directory(ctx.project), "quality-gates.json")
+      contract = path |> File.read!() |> Jason.decode!()
+      assert contract["url"] == "http://127.0.0.1:#{ctx.port}"
+      assert contract["widths"] == [375, 768, 1280]
+      assert contract["limits"]["performance"]["limit"] == 2500
+
+      root = ctx.project.path
+      assert git!(root, ["status", "--porcelain", "--", "_management/conception"]) == ""
+      assert git!(root, ["ls-files", "_management/conception"]) =~ "quality-gates.json"
+    end
+
+    test "a failed roadmap command runs no gate", ctx do
+      fail!(ctx.project, "roadmap", "1 failed")
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([]))
+
+      assert ran(ctx.project) == []
+      assert [fix] = fixes(ctx.project)
+      assert [%{command: "elixir gates/roadmap.exs"}] = fix.criteria
+    end
+
+    test "two violated gates: two correctives, one failure; the second failure reassesses",
+         ctx do
+      fail!(ctx.project, "contrast", "contrast 3.1:1 < 4.5:1 on /")
+      fail!(ctx.project, "e2e", "flow sign up broke at step 2")
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([]))
+
+      commands =
+        ctx.project |> fixes() |> Enum.flat_map(& &1.criteria) |> Enum.map(& &1.command)
+
+      assert Enum.sort(commands) == ["elixir gates/contrast.exs", "elixir gates/e2e.exs"]
+      state = Phases.state(ctx.project)["phases"]["P1"]
+      assert state["milestone_failures"] == 1
+      assert length(state["last_milestone_failure"]["failures"]) == 2
+
+      needle = script([critic([entry("P2", ["P1"])], false)])
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: needle)
+
+      assert length(fixes(ctx.project)) == 2
+      assert [%{model: "opus-5"}] = Fake.seen(needle)
+      assert Phases.state(ctx.project)["phases"]["P1"]["milestone_failures"] == 2
+    end
+
+    test "a gate the foundation did not declare fails, with a corrective that declares it",
+         ctx do
+      ci = Path.join(ctx.project.path, "_management/ci.json")
+      %{"stages" => stages} = ci |> File.read!() |> Jason.decode!()
+      stages = Enum.reject(stages, &(&1["name"] == "gate:perf"))
+      File.write!(ci, Jason.encode!(%{"stages" => stages}))
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([]))
+
+      assert [fix] = fixes(ctx.project)
+      assert [%{command: nil, level: :inspected, text: text}] = fix.criteria
+      assert text =~ "gate:perf" and text =~ "_management/ci.json"
+      assert "_management/ci.json" in Enum.map(fix.areas, & &1.path)
+    end
+  end
+
   describe "FAB-705.3 · the critic neither changes nor loses the quality limits" do
     test "after a reassessment roadmap.json keeps the same quality", %{
       project: project,
@@ -1262,7 +1489,13 @@ exit 1
     end
   end
 
-  describe "FAB-705.3 · the conception doctrine declares the limits" do
+  describe "FAB-705.3 · the doctrine asks for the limits and the gates" do
+    test "planner.md asks the foundation for design tokens and the gate stages" do
+      planner = File.read!(Application.app_dir(:factory, "priv/doctrine/planner.md"))
+      assert planner =~ "design tokens"
+      assert planner =~ "gate:contrast"
+    end
+
     test "concept.md declares interface phases and the quality limits" do
       concept = File.read!(Application.app_dir(:factory, "priv/doctrine/conception/concept.md"))
       assert concept =~ ~s("interface")

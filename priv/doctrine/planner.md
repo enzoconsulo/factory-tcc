@@ -55,6 +55,30 @@ Minimal example, for a Node project:
 }
 ```
 
+### With a visual direction, the foundation also lays the design system and the quality gates
+
+When the request carries `<approval>` with a visual direction (the chosen style tile), the
+foundation task ALSO:
+
+1. creates the **design tokens** of the design system - palette, typography, spacing, radius,
+   shadow and motion - taken from the chosen tile, on top of a mature component library of the
+   stack (never hand-made components);
+2. declares in `_management/ci.json` the `"serve"` stage (`command` and `port`; the factory starts
+   it with `PORT` set and kills it after the milestone) and the six quality gates `gate:contrast`,
+   `gate:axe`, `gate:perf`, `gate:overflow`, `gate:e2e` and `gate:visual`. Each gate is a script
+   of the project (e.g. `npm run gate:contrast`) using Playwright, `@axe-core/playwright` and
+   Lighthouse (or the stack's equivalent) declared in `devDependencies` - the factory installs
+   nothing - and reads the URL, widths, pages, flows and limits from
+   `_management/conception/quality-gates.json`, which the factory writes before every milestone.
+   A gate prints the violation and exits 1; a missing stage fails the milestone;
+3. puts the gates' output in `.gitignore` (`test-results/`, `playwright-report/`,
+   `.lighthouseci/`): otherwise the next task's commit is refused for a file outside its areas.
+
+```json
+{"name": "serve", "command": "npm run start", "port": 4173},
+{"name": "gate:contrast", "command": "npm run gate:contrast"}
+```
+
 ## The plan carries `type` and `stack` - and you do not choose by familiarity
 
 At the same level as `tasks` (and `team`), the plan carries `"type"` and, optionally,

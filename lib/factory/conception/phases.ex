@@ -33,6 +33,17 @@ defmodule Factory.Conception.Phases do
   called: `scope_review` is set to `"pending"`, an event is emitted and nothing is planned until
   `confirm_scope/1`.
 
+  ## The quality gates (FAB-705.3)
+
+  The milestone runs inside `Factory.Milestone.Server.with_server/3`: the app the project
+  declares in the `serve` stage of `_management/ci.json` is up while it runs and down after it
+  (no `serve` stage, nothing starts). When the roadmap command passed and the phase has
+  `"interface": true`, the six quality gates generated from the roadmap's `quality`
+  (`Factory.Milestone.Gates`) run too, through `Factory.Criteria`, after the factory writes
+  `_management/conception/quality-gates.json` for the project's scripts. Every failed or missing
+  gate is a failure of the SAME milestone: the failure counts once and each gate gets its own
+  corrective task.
+
   ## The end
 
   The milestone of the LAST phase of a software roadmap also checks the delivery package
@@ -56,6 +67,8 @@ defmodule Factory.Conception.Phases do
   alias Factory.Delivery
   alias Factory.Events
   alias Factory.JsonAnswer
+  alias Factory.Milestone.Gates
+  alias Factory.Milestone.Server
   alias Factory.Planner
   alias Factory.Projects.Milestone
   alias Factory.Projects.Phase
@@ -534,8 +547,9 @@ defmodule Factory.Conception.Phases do
   limit, the remaining roadmap is reassessed.
 
   Returns `{:ok, :planned, result}`, `{:ok, :delivery_ready}`, `{:ok, :milestone_failed}`,
-  `{:ok, :waiting}` (closed again, the next phase is already planned), `{:ok, :already_closed}` or `{:error, reason}`. Option `:milestone` (a function
-  `(project, entry) -> :passed | :failed`) replaces the command run, for tests.
+  `{:ok, :waiting}` (closed again, the next phase is already planned), `{:ok, :already_closed}`
+  or `{:error, reason}`. Option `:milestone` (a function `(project, entry) -> :passed | :failed`)
+  replaces the roadmap command's run, for tests; the server and the quality gates still run.
   """
   @spec close_phase(Project.t(), Phase.t(), keyword()) ::
           {:ok, atom()} | {:ok, atom(), map()} | {:error, term()}
@@ -552,26 +566,96 @@ defmodule Factory.Conception.Phases do
   end
 
   defp judge(project, roadmap, entry, opts) do
-    case milestone(project, entry, opts) do
+    case verdict(project, roadmap, entry, opts) do
       :passed ->
-        case package(project, roadmap, entry, opts) do
-          :ok ->
-            update_phase(project, entry["id"], &Map.put(&1, "status", "done"))
-            advance(project, roadmap, entry, opts)
+        update_phase(project, entry["id"], &Map.put(&1, "status", "done"))
+        advance(project, roadmap, entry, opts)
 
-          {:failed, problems} ->
-            failed(project, entry, {:delivery, problems}, opts)
-        end
+      {:failures, failures} ->
+        failed(project, entry, failures, opts)
 
-      {:inconclusive, _result} = verdict ->
-        unproven(project, entry, verdict)
-
-      :inconclusive ->
-        unproven(project, entry, :inconclusive)
-
-      failure ->
-        failed(project, entry, failure, opts)
+      inconclusive ->
+        unproven(project, entry, inconclusive)
     end
+  end
+
+  # The milestone runs with the app the project declares up (`Factory.Milestone.Server`; without
+  # a `serve` stage nothing starts): the roadmap command; if it passed, the quality gates of an
+  # interface phase (`Factory.Milestone.Gates`) and, at the end of the roadmap, the delivery
+  # package. Any failure or missing gate fails the milestone with the LIST of failures; otherwise
+  # an inconclusive gate leaves it inconclusive; otherwise it is approved. An app that does not
+  # start fails it; a server that cannot be judged (busy port, refused declaration) is
+  # inconclusive. Options `:probe_ms` and `:stop_wait_ms` go to the server, for tests.
+  defp verdict(project, roadmap, entry, opts) do
+    run = fn server -> {:verdict, inside_server(project, roadmap, entry, server, opts)} end
+
+    case Server.with_server(project.path, run, Keyword.take(opts, [:probe_ms, :stop_wait_ms])) do
+      {:verdict, verdict} -> verdict
+      {:failed, result} -> {:failures, [{:server, result}]}
+      {:inconclusive, _result} = inconclusive -> inconclusive
+    end
+  end
+
+  defp inside_server(project, roadmap, entry, server, opts) do
+    case milestone(project, entry, opts) do
+      :passed -> after_command(project, roadmap, entry, server, opts)
+      {:inconclusive, _result} = verdict -> verdict
+      :inconclusive -> :inconclusive
+      failure -> {:failures, [failure]}
+    end
+  end
+
+  defp after_command(project, roadmap, entry, server, opts) do
+    {gate_failures, unproven} = gates(project, roadmap, entry, server)
+
+    failures =
+      case package(project, roadmap, entry, opts) do
+        :ok -> gate_failures
+        {:failed, problems} -> gate_failures ++ [{:delivery, problems}]
+      end
+
+    cond do
+      failures != [] -> {:failures, failures}
+      unproven != [] -> {:inconclusive, hd(unproven)}
+      true -> :passed
+    end
+  end
+
+  # `{failures, inconclusive results}` of the quality gates, in the gates' order. The contract
+  # the project's scripts read is written (and committed) before they run.
+  defp gates(project, roadmap, entry, server) do
+    case Gates.criteria(roadmap, entry, project.path) do
+      [] ->
+        {[], []}
+
+      criteria ->
+        _path = Gates.write_contract(roadmap, server && server.url, project.path)
+        _ = Conception.commit_artifacts(project, "quality gates")
+        results = run_gates(Enum.reject(criteria, & &1.missing), project.path)
+        Enum.reduce(Enum.reverse(criteria), {[], []}, &gate_verdict(&1, &2, results))
+    end
+  end
+
+  defp gate_verdict(criterion, {failures, unproven}, results) do
+    case Map.get(results, criterion.gate) do
+      nil -> {[{:missing_gate, criterion} | failures], unproven}
+      %{state: :passed} -> {failures, unproven}
+      %{state: :failed} = result -> {[{:gate, criterion, result} | failures], unproven}
+      result -> {failures, [result | unproven]}
+    end
+  end
+
+  # `gate => result`, with the suite's time limit like the roadmap command.
+  defp run_gates([], _root), do: %{}
+
+  defp run_gates(criteria, root) do
+    results =
+      criteria
+      |> Enum.map(&%{text: &1.text, command: &1.command, checked: false})
+      |> Suite.with_stage_timeouts(root)
+      |> Criteria.run(root, timeout: Suite.default_timeout())
+
+    criteria |> Enum.map(& &1.gate) |> Enum.zip(results) |> Map.new()
   end
 
   # The milestone of the LAST phase of a software roadmap (the one whose approval makes every
@@ -606,12 +690,16 @@ defmodule Factory.Conception.Phases do
     {:ok, :milestone_inconclusive}
   end
 
-  # A failed milestone: the failure is counted and recorded; below the limit ONE corrective task
-  # is born in the phase (its completion closes the phase again), at the limit the rest of the
-  # roadmap is reassessed. `failure` is the milestone's verdict, or `{:delivery, problems}` when
-  # the command passed and the delivery package did not.
-  defp failed(project, entry, failure, opts) do
-    record = failure_record(entry, failure)
+  # A failed milestone: the failure is counted ONCE, however many gates failed, and recorded
+  # (`"failures"` has one entry per failure; the other keys are the first one's); below the
+  # limit ONE corrective task per failure is born in the phase (their completion closes the
+  # phase again), at the limit the rest of the roadmap is reassessed and no corrective is born.
+  # A failure is the roadmap command's verdict (`{:failed, result}` / `:failed`), `{:server,
+  # result}`, `{:gate, criterion, result}`, `{:missing_gate, criterion}` or `{:delivery,
+  # problems}`.
+  defp failed(project, entry, failures, opts) do
+    records = Enum.map(failures, &failure_record(entry, &1))
+    record = Map.put(hd(records), "failures", records)
 
     state =
       update_phase(project, entry["id"], fn e ->
@@ -620,13 +708,17 @@ defmodule Factory.Conception.Phases do
         |> Map.put("last_milestone_failure", record)
       end)
 
-    failures = get_in(state, ["phases", entry["id"], "milestone_failures"])
+    count = get_in(state, ["phases", entry["id"], "milestone_failures"])
 
     _ =
-      if failures >= config().milestone_failure_limit do
-        reassess(project, entry["id"], "#{failures} failed milestones", opts)
+      if count >= config().milestone_failure_limit do
+        reassess(project, entry["id"], "#{count} failed milestones", opts)
       else
-        corrective(project, entry, fix(entry, failure, record))
+        failures
+        |> Enum.zip(records)
+        |> Enum.each(fn {failure, rec} ->
+          corrective(project, entry, fix(entry, failure, rec))
+        end)
       end
 
     {:ok, :milestone_failed}
@@ -637,6 +729,7 @@ defmodule Factory.Conception.Phases do
   # `:inspected` criterion (the verifier inspects it, the milestone checks the package again when
   # the phase closes again) and the package files join the areas.
   @package_files ~w[DEPLOY.md .env.example CHECKLIST.md README.md .github/workflows/ci.yml]
+  @ci_file "_management/ci.json"
 
   defp fix(entry, {:delivery, problems}, record) do
     %{
@@ -647,6 +740,56 @@ defmodule Factory.Conception.Phases do
       criteria:
         Enum.map(problems, &%{text: "#{&1.item}: #{&1.detail}", command: nil, level: :inspected}),
       extra_areas: @package_files
+    }
+  end
+
+  # A gate proves itself with its own stage's command; a stage the foundation did not declare
+  # has no command yet, so declaring it is inspected and `ci.json` joins the areas; an app that
+  # does not start is fixed in the app and in its `serve` declaration.
+  defp fix(entry, {:gate, criterion, _result}, record) do
+    %{
+      title: "#{entry["id"]} fix: gate #{criterion.gate}",
+      milestone_title: "fix: gate #{criterion.gate}",
+      goal:
+        "Make the quality gate #{criterion.gate} of phase #{entry["id"]} pass: #{criterion.text}.",
+      context: gate_context(entry, criterion, record),
+      criteria: [%{text: criterion.text, command: criterion.command, level: :executed}],
+      extra_areas: []
+    }
+  end
+
+  defp fix(entry, {:missing_gate, criterion}, record) do
+    stage = Gates.stage_name(criterion.gate)
+
+    %{
+      title: "#{entry["id"]} fix: declare #{stage}",
+      milestone_title: "fix: declare #{stage}",
+      goal:
+        "Declare the quality gate #{criterion.gate} of phase #{entry["id"]}: #{criterion.text}.",
+      context: gate_context(entry, criterion, record),
+      criteria: [
+        %{text: "declare the stage #{stage} in #{@ci_file}", command: nil, level: :inspected}
+      ],
+      extra_areas: [@ci_file]
+    }
+  end
+
+  defp fix(entry, {:server, _result}, record) do
+    %{
+      title: "#{entry["id"]} fix: the app does not start",
+      milestone_title: "fix: the app does not start",
+      goal:
+        "Make the app of phase #{entry["id"]} start and answer on the port of its serve stage.",
+      context: corrective_context(entry, record),
+      criteria: [
+        %{
+          text:
+            "the app declared in the serve stage of #{@ci_file} starts and answers on its port",
+          command: nil,
+          level: :inspected
+        }
+      ],
+      extra_areas: [@ci_file]
     }
   end
 
@@ -733,6 +876,23 @@ defmodule Factory.Conception.Phases do
     """
   end
 
+  defp gate_context(entry, criterion, record) do
+    """
+    The quality gate #{criterion.gate} of phase #{entry["id"]} failed: #{criterion.text}.
+
+    The gate is the stage `#{Gates.stage_name(criterion.gate)}` of `#{@ci_file}`, a script of the
+    project (Playwright, `@axe-core/playwright`, Lighthouse or equivalent in `devDependencies`)
+    that reads the URL, the widths, the pages, the flows and the limits from
+    `_management/conception/quality-gates.json`, written by the factory before every milestone.
+
+    Command: `#{record["command"]}`
+    Exit status: #{inspect(record["exit_status"])}
+
+    Last output:
+    #{record["output_tail"]}
+    """
+  end
+
   defp package_context(entry, record) do
     """
     The milestone of phase #{entry["id"]}, the last of the roadmap, passed its command, but the
@@ -800,6 +960,24 @@ defmodule Factory.Conception.Phases do
       "command" => nil,
       "exit_status" => nil,
       "output_tail" => Enum.map_join(problems, "\n", &"- #{&1.item}: #{&1.detail}"),
+      "at" => DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+    }
+  end
+
+  defp failure_record(entry, {:gate, criterion, result}),
+    do: entry |> failure_record({:failed, result}) |> Map.put("gate", criterion.gate)
+
+  defp failure_record(entry, {:server, result}),
+    do: entry |> failure_record({:failed, result}) |> Map.put("gate", "serve")
+
+  defp failure_record(_entry, {:missing_gate, criterion}) do
+    %{
+      "gate" => criterion.gate,
+      "missing" => true,
+      "command" => nil,
+      "exit_status" => nil,
+      "output_tail" =>
+        "the stage #{Gates.stage_name(criterion.gate)} is not declared in #{@ci_file}",
       "at" => DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
     }
   end
