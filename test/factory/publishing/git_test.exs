@@ -178,6 +178,21 @@ defmodule Factory.Publishing.GitTest do
     end
   end
 
+  describe "commits_of_log/2 — a cut git log never raises (FAB-403.7)" do
+    test "a last line cut before the space is dropped, the whole commits stay" do
+      output = "aaa111 T-005: first\nbbb222 T-005: retry\nccc3"
+
+      assert ExUnit.CaptureLog.capture_log(fn ->
+               assert Git.commits_of_log(output, "T-005: ") == ["aaa111", "bbb222"]
+             end) =~ "ccc3"
+    end
+
+    test "other tasks' subjects and CRLF are handled" do
+      output = "aaa111 T-005: first\r\nddd444 T-006: other\r\n"
+      assert Git.commits_of_log(output, "T-005: ") == ["aaa111"]
+    end
+  end
+
   describe "changes_outside/2" do
     test "empty when only the declared areas changed", %{root: root} do
       write(root, "lib/a.ex", "content a")

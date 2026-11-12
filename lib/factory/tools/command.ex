@@ -80,8 +80,8 @@ defmodule Factory.Tools.Command do
          path = activated_path(root, opts),
          {:ok, executable} <- locate(program, path),
          :ok <- check_batch_arguments(executable, args) do
-      case file_capture_line(executable, args, path) do
-        {:ok, line} -> run_captured(root, line, opts, timeout)
+      case capture_route(executable, args, path) do
+        {:file, line} -> run_captured(root, line, opts, timeout)
         :pipe -> run_piped(executable, args, dir, path, timeout, max_output(opts))
       end
     end
@@ -284,18 +284,28 @@ defmodule Factory.Tools.Command do
   # recover bytes that never arrive, so the output goes to a FILE, which is complete the moment
   # the process ends (the same mechanism as `run_split_streams/3`). Unix pipes are reliable.
   #
-  # The command line is built only from arguments that stay literal inside double quotes in a
-  # batch file (no `"`, `%`, line breaks); any other falls back to the pipe.
-  defp file_capture_line(executable, args, path) do
-    if windows?() and Enum.all?([executable, path || "" | args], &literal_in_batch?/1) and
+  # The command line is built only from text a batch file can carry literally: no `"`, line
+  # breaks or NUL (those fall back to the pipe). A `%` is written doubled (`%%`), which the batch
+  # reads back as one `%`: `git log --format=%H %s`, the reviewer's commit list, is the case
+  # (FAB-403.7). Not for a `.cmd`/`.bat`: `call` expands the line a second time, so a `%` there
+  # still takes the pipe (and `check_batch_arguments/2` already refuses it in the arguments).
+  # Non-ASCII is written as UTF-8 and the script switches to code page 65001 first (see
+  # `run_captured/4`).
+  #
+  # Public (but `@doc false`) only so the route can be tested without a load to lose bytes under.
+  @doc false
+  @spec capture_route(Path.t(), [String.t()], String.t() | nil) :: {:file, String.t()} | :pipe
+  def capture_route(executable, args, path) do
+    batch = String.downcase(Path.extname(executable)) in [".cmd", ".bat"]
+    texts = [executable, path || "" | args]
+
+    if windows?() and Enum.all?(texts, &literal_in_batch?/1) and
+         not (batch and Enum.any?(texts, &String.contains?(&1, "%"))) and
          Enum.all?(args, &bare_safe?/1) do
-      quoted = Enum.map_join(args, " ", &quote_batch_arg/1)
-
-      call =
-        if String.downcase(Path.extname(executable)) in [".cmd", ".bat"], do: "call ", else: ""
-
-      env = if path, do: "set \"PATH=#{native(path)}\" & ", else: ""
-      {:ok, "#{env}#{call}\"#{native(executable)}\" #{quoted} 2>&1"}
+      quoted = Enum.map_join(args, " ", &(&1 |> percent_doubled() |> quote_batch_arg()))
+      call = if batch, do: "call ", else: ""
+      env = if path, do: "set \"PATH=#{percent_doubled(native(path))}\" & ", else: ""
+      {:file, "#{env}#{call}\"#{percent_doubled(native(executable))}\" #{quoted} 2>&1"}
     else
       :pipe
     end
@@ -303,11 +313,11 @@ defmodule Factory.Tools.Command do
 
   defp windows?, do: match?({:win32, _}, :os.type())
 
-  # Text that stays literal inside double quotes in a batch file. Non-ASCII does not: the batch is
-  # read in the console's OEM code page, so "relatório" would reach the program as other bytes
-  # (git then found no such pathspec). The port passes such arguments as UTF-8, intact.
-  defp literal_in_batch?(text),
-    do: not String.contains?(text, ["\"", "%", "\n", "\r", <<0>>]) and ascii?(text)
+  # Text that stays literal inside double quotes in a batch file (a `%` once doubled; non-ASCII
+  # once the script is in code page 65001).
+  defp literal_in_batch?(text), do: not String.contains?(text, ["\"", "\n", "\r", <<0>>])
+
+  defp percent_doubled(text), do: String.replace(text, "%", "%%")
 
   defp ascii?(text), do: text |> :binary.bin_to_list() |> Enum.all?(&(&1 < 128))
 
@@ -327,11 +337,15 @@ defmodule Factory.Tools.Command do
     end
   end
 
+  # A batch is read in the console's OEM code page, so a UTF-8 "relatório" would reach the
+  # program as other bytes (git then found no such pathspec). Only a line that HAS non-ASCII
+  # switches the script to UTF-8; every other command keeps the code page it always had.
   defp run_captured(root, line, opts, timeout) do
     case run_split_streams(root, line,
            dir: Keyword.get(opts, :dir, "."),
            timeout: timeout,
-           max_output: max_output(opts)
+           max_output: max_output(opts),
+           utf8_line: not ascii?(line)
          ) do
       {:ok, result} -> {:ok, %{result | stdout: result.stdout <> result.stderr, stderr: ""}}
       other -> other
@@ -396,6 +410,7 @@ defmodule Factory.Tools.Command do
   OTP ports do not expose `stderr` separately, so the line runs through a temporary shell
   script that redirects each stream to its own temporary file. The `stdin:` option feeds
   `stdin` from a file (`{:file, path}`); the content is never interpolated into a command line.
+  `utf8_line: true` makes the Windows script read the line as UTF-8 (code page 65001).
   """
   @spec run_split_streams(Path.t(), String.t(), keyword()) ::
           {:ok, result()} | {:error, term()}
@@ -407,7 +422,7 @@ defmodule Factory.Tools.Command do
       max = max_output(opts)
       out = temp_path("cmd-out", "")
       err = temp_path("cmd-err", "")
-      script = write_script(line, out, err, stdin)
+      script = write_script(line, out, err, stdin, Keyword.get(opts, :utf8_line, false))
 
       {program, prefix} = shell()
 
@@ -450,14 +465,18 @@ defmodule Factory.Tools.Command do
   # whole compound line, not only to its last command. `stdin` comes from the null device by
   # default: the factory is not interactive, and a process waiting for input would stall
   # (and pollute `stderr` with warnings).
-  defp write_script(line, out, err, stdin) do
+  #
+  # `utf8_line: true` puts `chcp 65001` on a line of its own BEFORE the command: cmd decodes a
+  # whole line before running any of it, so a `chcp` on the same line would come too late.
+  defp write_script(line, out, err, stdin, utf8_line) do
     {extension, content} =
       case :os.type() do
         {:win32, _} ->
           source = stdin_source(stdin, "nul")
+          code_page = if utf8_line, do: "chcp 65001 >nul\r\n", else: ""
 
           {".bat",
-           "@echo off\r\n(#{line}) < #{source} > \"#{for_shell(out)}\" " <>
+           "@echo off\r\n#{code_page}(#{line}) < #{source} > \"#{for_shell(out)}\" " <>
              "2> \"#{for_shell(err)}\"\r\n"}
 
         _ ->

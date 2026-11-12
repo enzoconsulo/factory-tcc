@@ -325,10 +325,73 @@ defmodule Factory.Tools.CommandTest do
       assert out =~ "a b&c|d^e"
     end
 
-    test "arguments with quotes or percent signs still work (pipe fallback)", %{root: root} do
+    test "arguments with quotes or percent signs still work", %{root: root} do
       {program, prefix} = if windows?(), do: {"cmd", ["/c", "echo"]}, else: {"echo", []}
       assert {:ok, %{stdout: out, code: 0}} = Command.run(root, program, prefix ++ ["50%x"])
-      assert out =~ "50"
+      assert out =~ "50%x"
+      assert {:ok, %{stdout: out, code: 0}} = Command.run(root, program, prefix ++ ["a\"b"])
+      assert out =~ "a"
+    end
+  end
+
+  # FAB-403.7: on Windows the pipe loses the end of the output under load, so `git log
+  # --format=%H %s` (the reviewer's commit list) and accented paths must not ride it.
+  describe "percent signs and non-ASCII go through the output file (FAB-403.7)" do
+    defp git!(root, args) do
+      {_, 0} =
+        System.cmd("git", ["-c", "user.name=t", "-c", "user.email=t@t" | args],
+          cd: root,
+          stderr_to_stdout: true
+        )
+
+      :ok
+    end
+
+    test "git log --format=%H %s goes through the file and answers <hash> <subject>",
+         %{root: root} do
+      git!(root, ["init", "-q"])
+      git!(root, ["commit", "-q", "--allow-empty", "-m", "T-001: subject"])
+      args = ["log", "-1", "--format=%H %s"]
+
+      if windows?() do
+        assert {:file, line} = Command.capture_route(System.find_executable("git"), args, nil)
+        assert line =~ "--format=%%H %%s"
+      end
+
+      assert {:ok, %{code: 0, stdout: out}} = Command.run(root, "git", args)
+      assert String.trim(out) =~ ~r/^[0-9a-f]{40} T-001: subject$/
+    end
+
+    test "an accented path goes through the file and arrives intact", %{root: root} do
+      git!(root, ["init", "-q"])
+      File.mkdir_p!(Path.join(root, "docs"))
+      File.write!(Path.join(root, "docs/introdução.md"), "x")
+      git!(root, ["add", "--", "docs/introdução.md"])
+      git!(root, ["commit", "-q", "-m", "accent"])
+      args = ["-c", "core.quotepath=off", "ls-files", "--", "docs/introdução.md"]
+
+      if windows?() do
+        assert {:file, _line} = Command.capture_route(System.find_executable("git"), args, nil)
+      end
+
+      assert {:ok, %{code: 0, stdout: out}} = Command.run(root, "git", args)
+      assert String.trim(out) == "docs/introdução.md"
+    end
+
+    test "a quote or a line break still takes the pipe" do
+      if windows?() do
+        git = System.find_executable("git")
+        assert :pipe = Command.capture_route(git, ["log", "--grep=a\"b"], nil)
+        assert :pipe = Command.capture_route(git, ["log", "--grep=a\nb"], nil)
+      end
+    end
+
+    test "a % around a .cmd still takes the pipe: `call` would expand it again" do
+      if windows?() do
+        assert :pipe = Command.capture_route("C:/tools/50%/shim.cmd", ["t"], nil)
+        assert :pipe = Command.capture_route("C:/tools/shim.cmd", ["t"], "C:/%x%/bin")
+        assert {:file, _} = Command.capture_route("C:/tools/shim.cmd", ["t"], "C:/bin")
+      end
     end
   end
 
@@ -505,11 +568,11 @@ defmodule Factory.Tools.CommandTest do
       assert_capped(result, pidfile)
     end
 
-    test "the same through the pipe fallback (a % in the arguments)", %{root: root} do
+    test "the same through the pipe fallback (a quote in the arguments)", %{root: root} do
       {path, pidfile} = flood(root)
 
       assert {:ok, result} =
-               Command.run(root, "node", [path, "100%"], max_output: @cap, timeout: 30_000)
+               Command.run(root, "node", [path, "a\"b"], max_output: @cap, timeout: 30_000)
 
       assert_capped(result, pidfile)
     end
@@ -605,7 +668,7 @@ exit /b 4
 
         refute File.exists?(Path.join(root, "planted.txt"))
 
-        for bad <- ["|", "<", ">", "^", "%PATH%", "a\"b", "x\ny"] do
+        for bad <- ["|", "<", ">", "^", "%PATH%", "50%", "a\"b", "x\ny"] do
           assert {:error, {:shell_metacharacters, ^bad}} = Command.run(root, shim, ["t", bad])
         end
       end

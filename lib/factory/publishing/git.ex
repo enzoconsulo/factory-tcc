@@ -20,6 +20,8 @@ defmodule Factory.Publishing.Git do
   alias Factory.Tasks.AreaPath
   alias Factory.Tools.Command
 
+  require Logger
+
   @type path :: String.t()
 
   # The ONE place that declares which lockfiles follow which manifest (same directory).
@@ -255,14 +257,7 @@ defmodule Factory.Publishing.Git do
 
     case Command.run(root, "git", ["log", "--format=%H %s", "--grep=" <> pattern, "--reverse"]) do
       {:ok, %{code: 0, stdout: output}} ->
-        commits =
-          output
-          |> String.split(~r/\r?\n/, trim: true)
-          |> Enum.map(&String.split(&1, " ", parts: 2))
-          |> Enum.filter(fn [_hash, subject] -> String.starts_with?(subject, prefix) end)
-          |> Enum.map(fn [hash, _subject] -> hash end)
-
-        {:ok, commits}
+        {:ok, commits_of_log(output, prefix)}
 
       {:ok, %{stdout: ""}} ->
         # `git log` fails on a repository with no commit at all: nothing to show.
@@ -274,6 +269,25 @@ defmodule Factory.Publishing.Git do
       error ->
         error
     end
+  end
+
+  # The hashes of the `git log --format=%H %s` lines whose subject starts with `prefix`. A line
+  # with no space (output cut short) is dropped with a warning instead of raising: the diff then
+  # covers the whole commits it has (FAB-403.7).
+  @doc false
+  @spec commits_of_log(String.t(), String.t()) :: [String.t()]
+  def commits_of_log(output, prefix) do
+    output
+    |> String.split(~r/\r?\n/, trim: true)
+    |> Enum.flat_map(&hash_of_line(&1, String.split(&1, " ", parts: 2), prefix))
+  end
+
+  defp hash_of_line(_line, [hash, subject], prefix),
+    do: if(String.starts_with?(subject, prefix), do: [hash], else: [])
+
+  defp hash_of_line(line, _cut, _prefix) do
+    Logger.warning("git: dropped a git log line with no subject: #{inspect(line)}")
+    []
   end
 
   defp range_diff(root, commits, paths, max_bytes) do
