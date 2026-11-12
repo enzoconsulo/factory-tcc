@@ -38,7 +38,7 @@ defmodule Factory.Planner.UsageTasksTest do
       "title" => "task #{id}",
       "goal" => "screen #{id} exists",
       "context" => "c",
-      "areas" => ["lib/screen_#{id}.ex"],
+      "areas" => ["lib/screen_#{id}.ex", "test/screen_#{id}_test.exs"],
       "criteria" => [%{"text" => "works", "command" => "mix test test/screen_#{id}_test.exs"}],
       "dependencies" => [],
       "reads" => []

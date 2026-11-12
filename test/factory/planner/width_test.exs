@@ -32,7 +32,7 @@ defmodule Factory.Planner.WidthTest do
       "title" => "task #{id}",
       "goal" => "part #{id} exists",
       "context" => Keyword.get(opts, :context, "what is not obvious"),
-      "areas" => Keyword.get(opts, :areas, ["lib/part_#{id}.ex"]),
+      "areas" => Keyword.get(opts, :areas, ["lib/part_#{id}.ex", "test/part_#{id}_test.exs"]),
       "criteria" => [%{"text" => "works", "command" => "mix test test/part_#{id}_test.exs"}],
       "dependencies" => Keyword.get(opts, :deps, []),
       "reads" => Keyword.get(opts, :reads, [])
@@ -213,10 +213,16 @@ defmodule Factory.Planner.WidthTest do
 
   describe "files shared without an order" do
     defp sharing(path_between?) do
-      shared = ["lib/shared.ex"]
+      shared = "lib/shared.ex"
       others = for id <- 3..8, do: task_json(id)
-      second = task_json(2, areas: shared, deps: if(path_between?, do: [1], else: []))
-      %{"tasks" => [task_json(1, areas: shared), second | others]}
+
+      second =
+        task_json(2,
+          areas: [shared, "test/part_2_test.exs"],
+          deps: if(path_between?, do: [1], else: [])
+        )
+
+      %{"tasks" => [task_json(1, areas: [shared, "test/part_1_test.exs"]), second | others]}
     end
 
     test "the same area in two tasks with no path is refused naming the pair and the file",

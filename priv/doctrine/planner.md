@@ -140,6 +140,9 @@ The code that reads this JSON **checks these rules and refuses violations**:
   `areas` cannot declare its own confinement and is refused.
 - Each criterion needs `text`; `command` is optional, and when present the criterion becomes
   level `executed` automatically — do not write `level` yourself in that case.
+- A file a criterion runs (`node --test test/pages.test.js`) that does not exist yet must be in
+  the `areas` of that task or of a task it depends on: a builder writes only its own `areas`, so
+  a criterion that runs a file a LATER task creates is refused with the task and the file.
 - `dependencies` only reference the `id` of another task **in this same list**, and the graph
   **must not have a cycle**. `reads` (optional) lists FILES the task needs and does not own; one
   that is an `area` of another task becomes a dependency automatically. A dependency exists only when this task reads a file the other creates (list it in `reads`).

@@ -28,7 +28,8 @@ defmodule Factory.PlanTaskTest do
       "title" => Keyword.get(opts, :title, "task #{id}"),
       "goal" => Keyword.get(opts, :goal, "part #{id} of the system exists"),
       "context" => Keyword.get(opts, :context, "builds on what already exists"),
-      "areas" => Keyword.get(opts, :areas, ["lib/example_#{id}.ex"]),
+      "areas" =>
+        Keyword.get(opts, :areas, ["lib/example_#{id}.ex", "test/example_#{id}_test.exs"]),
       "criteria" =>
         Keyword.get(opts, :criteria, [
           %{

@@ -73,7 +73,7 @@ defmodule Factory.Conception.PhasesTest do
           "title" => "#{version} task #{id}",
           "goal" => "part #{id}",
           "context" => "c",
-          "areas" => ["lib/#{String.downcase(version)}_#{id}.ex"],
+          "areas" => ["lib/#{String.downcase(version)}_#{id}.ex", "test/x_#{id}_test.exs"],
           "criteria" => [%{"text" => "ok", "command" => "mix test test/x_#{id}_test.exs"}],
           "dependencies" => Map.get(deps, id, []),
           "reads" =>
@@ -1036,7 +1036,7 @@ exit 1
               "title" => "task #{id}",
               "goal" => "part #{id}",
               "context" => "c",
-              "areas" => ["lib/x_#{id}.ex"],
+              "areas" => ["lib/x_#{id}.ex", "test/x_#{id}_test.exs"],
               "criteria" => [%{"text" => "ok", "command" => "mix test test/x_#{id}_test.exs"}],
               "dependencies" => if(id == 1, do: [2], else: if(id == 2, do: [1], else: []))
             }

@@ -56,7 +56,8 @@ defmodule Factory.PlannerTest do
       "title" => Keyword.get(opts, :title, "task #{id}"),
       "goal" => Keyword.get(opts, :goal, "part #{id} of the system exists"),
       "context" => Keyword.get(opts, :context, "depends on what already exists"),
-      "areas" => Keyword.get(opts, :areas, ["lib/example_#{id}.ex"]),
+      "areas" =>
+        Keyword.get(opts, :areas, ["lib/example_#{id}.ex", "test/example_#{id}_test.exs"]),
       "criteria" =>
         Keyword.get(opts, :criteria, [
           %{
@@ -329,7 +330,7 @@ defmodule Factory.PlannerTest do
 
     defp plan_with_command(command) do
       criterion = %{"text" => "it is checked", "command" => command}
-      task = task_json(1, criteria: [criterion])
+      task = task_json(1, criteria: [criterion], areas: ["lib/example_1.ex", "tests/test_one.py"])
       %{"tasks" => [task | Enum.map(2..8, &task_json/1)]}
     end
 
@@ -1370,7 +1371,7 @@ mix test
       long = String.duplicate("x", 400)
 
       plan =
-        [title: "T " <> long, areas: ["lib/" <> long <> ".ex"]]
+        [title: "T " <> long, areas: ["lib/" <> long <> ".ex", "test/" <> long <> "_test.exs"]]
         |> Keyword.put(:criteria, [
           %{"text" => "it works", "command" => "mix test test/" <> long <> "_test.exs"}
         ])
@@ -1399,7 +1400,7 @@ mix test
 
       first = Repo.preload(first, [:areas, :criteria])
       assert String.length(first.title) == 402
-      assert [%{path: path}] = first.areas
+      assert [%{path: path}, _test] = Enum.sort_by(first.areas, & &1.path)
       assert String.length(path) == 407
       assert [%{command: command}] = first.criteria
       assert String.length(command) > 400
@@ -1408,9 +1409,18 @@ mix test
     test "a repeated dependency id and a repeated area are written once", %{project: project} do
       tasks =
         Enum.map(1..8, fn
-          1 -> task_json(1)
-          2 -> task_json(2, dependencies: [1, 1], areas: ["lib/a.ex", " lib/a.ex", "lib/a.ex "])
-          id -> task_json(id)
+          1 ->
+            task_json(1)
+
+          2 ->
+            task_json(2,
+              dependencies: [1, 1],
+              areas: ["lib/a.ex", " lib/a.ex", "lib/a.ex "],
+              criteria: [%{"text" => "part 2 works", "command" => "mix test"}]
+            )
+
+          id ->
+            task_json(id)
         end)
 
       assert {:ok, %{tasks: written}} =

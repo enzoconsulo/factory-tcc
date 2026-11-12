@@ -15,7 +15,8 @@ defmodule Factory.Planner do
   Every task, area, criterion, dependency and specialist (the `team`, FAB-707.6) enters one
   `Ecto.Multi`. A response without valid JSON, a task count outside the accepted range, an area ending in
   `/` (a directory), a dependency cycle, a `base` id outside the catalog or a task pointing at
-  a specialist that was not composed is refused BEFORE touching the database, and a changeset
+  a specialist that was not composed, or a criterion that runs a file only a later task creates
+  (`Factory.Planner.CriterionFiles`), is refused BEFORE touching the database, and a changeset
   failure inside the `Multi` rolls back everything. There is never a partial plan.
 
   ## The team composes the catalog, it never invents
@@ -75,6 +76,7 @@ defmodule Factory.Planner do
   alias Factory.Criteria.ProofLevel
   alias Factory.Dispatch, as: PromptDispatch
   alias Factory.Index.CodeMap
+  alias Factory.Planner.CriterionFiles
   alias Factory.Planner.Graph
   alias Factory.Profile
   alias Factory.Projects.Milestone
@@ -277,6 +279,9 @@ defmodule Factory.Planner do
   # plan's fault and the one the caller can act on. Every response that came back is returned,
   # so each one's cost is recorded.
   defp converse(content, project, opts, range) do
+    # The tree the plan is checked against (`Factory.Planner.CriterionFiles`).
+    opts = Keyword.put_new(opts, :plan_tree, project.path)
+
     case ask([%{role: :user, content: content}], project, opts) do
       {:error, error} ->
         {:error, error, []}
@@ -476,6 +481,22 @@ defmodule Factory.Planner do
         "other (directly or not): their order would be left to chance. Make one depend on " <>
         "the other, or give the file to ONE task."
 
+  defp describe({:criterion_files_not_owned, refusals}, _range) do
+    lines =
+      Enum.map_join(refusals, "
+", fn refusal ->
+        "- task #{refusal.task}, criterion \"#{refusal.criterion}\": `#{refusal.file}` " <>
+          file_owner(refusal)
+      end)
+
+    "these criteria run a file that does not exist yet and that neither their task nor any " <>
+      "task it depends on creates (a builder writes only its own `areas`, so the criterion " <>
+      "would fail until a later task runs):
+#{lines}
+Put the file in the `areas` of the " <>
+      "task (or of one it depends on), or move the criterion to the task that creates it."
+  end
+
   defp describe({:reads_cycle, path}, _range),
     do:
       "a task reads a file another task owns, which makes it depend on that task, and that " <>
@@ -504,6 +525,11 @@ defmodule Factory.Planner do
         "`#{SimulatedUsers.replay_command("#{version}-U<n>")}`."
 
   defp describe(other, _range), do: inspect(other)
+
+  defp file_owner(%{owner: nil}), do: "is in the `areas` of no task."
+
+  defp file_owner(%{owner: owner, task: task}),
+    do: "is an area of task #{owner}, which does not come before task #{task}."
 
   defp usage_reason(_version, :missing),
     do: "no task has `#{@usage_tasks_file}` in its `areas`."
@@ -546,6 +572,7 @@ defmodule Factory.Planner do
     :unknown_milestone_task,
     :criteria_refused,
     :shared_without_path,
+    :criterion_files_not_owned,
     :reads_cycle,
     :phase_not_declared,
     :usage_tasks_invalid
@@ -803,17 +830,19 @@ defmodule Factory.Planner do
         {:error, {:criteria_refused, refusals}}
 
       true ->
-        finish_plan(raw, tasks, team, phases)
+        finish_plan(raw, tasks, team, phases, opts)
     end
   end
 
   defp validate_plan(_other, _range, _opts), do: {:error, {:invalid_plan, :tasks_field_missing}}
 
   # What a task reads and does not own is a dependency (the missing ones are added here; one
-  # that closes a cycle is refused). Two tasks on the same file with no order are refused.
-  defp finish_plan(raw, tasks, team, phases) do
+  # that closes a cycle is refused). Two tasks on the same file with no order are refused, and so
+  # is a criterion that runs a file only a task after it creates (R-A9).
+  defp finish_plan(raw, tasks, team, phases, opts) do
     with {:ok, tasks} <- add_missing_edges(tasks),
-         :ok <- no_shared_without_path(tasks) do
+         :ok <- no_shared_without_path(tasks),
+         :ok <- criterion_files_owned(tasks, Keyword.get(opts, :plan_tree)) do
       {:ok,
        %{
          tasks: normalize(tasks),
@@ -840,6 +869,13 @@ defmodule Factory.Planner do
     case cycle_path(graph) do
       nil -> {:ok, tasks}
       path -> {:error, {:reads_cycle, path}}
+    end
+  end
+
+  defp criterion_files_owned(tasks, root) do
+    case CriterionFiles.unowned(tasks, root) do
+      [] -> :ok
+      refusals -> {:error, {:criterion_files_not_owned, refusals}}
     end
   end
 

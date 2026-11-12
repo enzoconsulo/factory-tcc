@@ -127,6 +127,9 @@ the software track:
 - Each criterion needs `text`; with `command` the level becomes `executed` automatically — do
   not write `level` in that case; without `command`, write `level` yourself (`inspected` or
   `judged` — omitting it defaults to `inspected`, but be explicit).
+- A file a criterion runs (`node --test test/pages.test.js`) that does not exist yet must be in
+  the `areas` of that task or of a task it depends on: a builder writes only its own `areas`, so
+  a criterion that runs a file a LATER task creates is refused with the task and the file.
 - `dependencies` only reference the `id` of another task **in this same list**, and the graph
   **must not have a cycle**. `reads` (optional) lists FILES the task needs and does not own; one
   that is an `area` of another task becomes a dependency automatically.

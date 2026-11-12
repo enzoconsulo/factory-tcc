@@ -355,7 +355,7 @@ defmodule Factory.Milestone.ReviewTest do
           "title" => "#{version} task #{id}",
           "goal" => "part #{id}",
           "context" => "c",
-          "areas" => ["lib/#{String.downcase(version)}_#{id}.ex"],
+          "areas" => ["lib/#{String.downcase(version)}_#{id}.ex", "test/x_#{id}_test.exs"],
           "criteria" => [%{"text" => "ok", "command" => "mix test test/x_#{id}_test.exs"}],
           "dependencies" => [],
           "reads" => []

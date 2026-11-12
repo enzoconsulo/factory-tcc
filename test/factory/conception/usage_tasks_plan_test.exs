@@ -77,7 +77,7 @@ defmodule Factory.Conception.UsageTasksPlanTest do
       "title" => "task #{id}",
       "goal" => "part #{id}",
       "context" => "c",
-      "areas" => ["lib/p1_#{id}.ex"],
+      "areas" => ["lib/p1_#{id}.ex", "test/x_#{id}_test.exs"],
       "criteria" => [%{"text" => "ok", "command" => "mix test test/x_#{id}_test.exs"}],
       "dependencies" => [],
       "reads" => []
