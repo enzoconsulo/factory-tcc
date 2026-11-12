@@ -126,6 +126,7 @@ defmodule Factory.Conception.PhasesTest do
 
   defp passed(_project, _entry), do: :passed
   defp failed(_project, _entry), do: :failed
+  defp delivered(_root), do: :ok
 
   # Forwards the roadmap events of this test to the test process.
   defp listen(name) do
@@ -445,12 +446,182 @@ exit 1
       idle = script([])
 
       assert {:ok, :delivery_ready} =
-               Phases.close_phase(approved, p2, needle: idle, milestone: &passed/2)
+               Phases.close_phase(approved, p2,
+                 needle: idle,
+                 milestone: &passed/2,
+                 delivery: &delivered/1
+               )
 
       assert Fake.seen(idle) == []
       assert Repo.get!(Project, project.id).conception_state == "delivery_ready"
       assert Phases.state(project)["delivery"] == "ready"
       assert_received {:event, [:factory, :roadmap, :delivery_ready], _}
+    end
+  end
+
+  describe "FAB-407.6 · the last milestone checks the delivery package" do
+    setup %{project: project} do
+      approved = approve!(project)
+      p1_needle = script([plan_answer("P1")])
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: p1_needle)
+      p1 = finish!(approved, "P1")
+      p2_needle = script([plan_answer("P2")])
+
+      {:ok, :planned, _} =
+        Phases.close_phase(approved, p1, needle: p2_needle, milestone: &passed/2)
+
+      %{
+        project: approved,
+        p1_request: hd(Fake.seen(p1_needle)),
+        p2_request: hd(Fake.seen(p2_needle)),
+        p2: finish!(approved, "P2")
+      }
+    end
+
+    defp missing_stripe(root) do
+      send(self(), {:delivery_checked, root})
+      {:failed, [%{item: :env_example, detail: ".env.example does not declare STRIPE_KEY"}]}
+    end
+
+    defp checked(root) do
+      send(self(), {:delivery_checked, root})
+      :ok
+    end
+
+    defp delivery_fixes(project) do
+      Repo.all(
+        from(t in Task,
+          where: t.project_id == ^project.id and t.title == "P2 fix: delivery package",
+          preload: [:areas, :criteria]
+        )
+      )
+    end
+
+    test "a variable the code reads and .env.example lacks fails the last milestone",
+         %{project: project, p2: p2} do
+      listen([:factory, :roadmap, :delivery_ready])
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(project, p2, milestone: &passed/2, delivery: &missing_stripe/1)
+
+      assert_received {:delivery_checked, root}
+      assert root == project.path
+      assert Repo.get!(Project, project.id).conception_state == "approved"
+      refute_received {:event, [:factory, :roadmap, :delivery_ready], _}
+
+      state = Phases.state(project)
+      refute state["delivery"] == "ready"
+      refute state["phases"]["P2"]["status"] == "done"
+      assert state["phases"]["P2"]["milestone_failures"] == 1
+      failure = state["phases"]["P2"]["last_milestone_failure"]
+      assert failure["gate"] == "delivery"
+      assert failure["output_tail"] =~ "STRIPE_KEY"
+    end
+
+    test "the package's corrective task inspects each problem and owns the package files",
+         %{project: project, p2: p2} do
+      two = fn _root ->
+        {:failed,
+         [
+           %{item: :env_example, detail: ".env.example does not declare STRIPE_KEY"},
+           %{item: :ci, detail: "no CI"}
+         ]}
+      end
+
+      {:ok, :milestone_failed} =
+        Phases.close_phase(project, p2, milestone: &passed/2, delivery: two)
+
+      assert [fix] = delivery_fixes(project)
+      assert fix.status == :ready
+      assert fix.priority == :high
+      assert length(fix.criteria) == 2
+      assert Enum.all?(fix.criteria, &(&1.level == :inspected and is_nil(&1.command)))
+      assert Enum.any?(fix.criteria, &(&1.text =~ "STRIPE_KEY"))
+      paths = Enum.map(fix.areas, & &1.path)
+      assert ".env.example" in paths
+      assert "DEPLOY.md" in paths
+      assert ".github/workflows/ci.yml" in paths
+      assert "lib/p2_1.ex" in paths
+      assert fix.context =~ "STRIPE_KEY"
+
+      phase = Repo.get_by!(Phase, project_id: project.id, version: "P2")
+
+      assert Repo.exists?(
+               from(m in Factory.Projects.Milestone,
+                 where: m.phase_id == ^phase.id and m.task_code == ^fix.code
+               )
+             )
+    end
+
+    test "with the package complete the project is ready for delivery",
+         %{project: project, p2: p2} do
+      listen([:factory, :roadmap, :delivery_ready])
+
+      assert {:ok, :delivery_ready} =
+               Phases.close_phase(project, p2, milestone: &passed/2, delivery: &checked/1)
+
+      assert_received {:delivery_checked, _root}
+      assert Repo.get!(Project, project.id).conception_state == "delivery_ready"
+      assert_received {:event, [:factory, :roadmap, :delivery_ready], _}
+    end
+
+    test "the package is not checked when the milestone itself fails",
+         %{project: project, p2: p2} do
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(project, p2, milestone: &failed/2, delivery: &checked/1)
+
+      refute_received {:delivery_checked, _root}
+    end
+
+    test "the planner of the last phase is asked for the package, the one of P1 is not",
+         %{p1_request: p1_request, p2_request: p2_request} do
+      seen = &inspect(&1.messages, limit: :infinity, printable_limit: :infinity)
+      assert seen.(p2_request) =~ "delivery package"
+      refute seen.(p1_request) =~ "delivery package"
+    end
+  end
+
+  describe "FAB-407.6 · the package is checked only at the end of a software roadmap" do
+    test "closing P1 (not the last) does not check it and plans P2", %{project: project} do
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      p1 = finish!(approved, "P1")
+      flunk_package = fn _root -> flunk("the package is checked only by the last phase") end
+
+      assert {:ok, :planned, %{phase: "P2"}} =
+               Phases.close_phase(approved, p1,
+                 needle: script([plan_answer("P2")]),
+                 milestone: &passed/2,
+                 delivery: flunk_package
+               )
+    end
+
+    test "a project of a generic domain is ready without the check", %{project: project} do
+      {:ok, project} = project |> Project.changeset(%{domain: "presentation"}) |> Repo.update()
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      p1 = finish!(approved, "P1")
+
+      {:ok, :planned, _} =
+        Phases.close_phase(approved, p1,
+          needle: script([plan_answer("P2")]),
+          milestone: &passed/2
+        )
+
+      p2 = finish!(approved, "P2")
+      flunk_package = fn _root -> flunk("a generic track has no delivery package") end
+
+      assert {:ok, :delivery_ready} =
+               Phases.close_phase(approved, p2, milestone: &passed/2, delivery: flunk_package)
+    end
+  end
+
+  describe "FAB-407.6 · the conception doctrine describes the package" do
+    test "concept.md asks for the package in the last phase" do
+      concept = File.read!(Application.app_dir(:factory, "priv/doctrine/conception/concept.md"))
+      assert concept =~ "DEPLOY.md"
+      assert concept =~ ".env.example"
+      assert concept =~ "CHECKLIST.md"
     end
   end
 

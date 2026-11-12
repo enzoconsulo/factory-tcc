@@ -34,4 +34,10 @@ Roadmap rules (the code that reads it REFUSES violations):
   (mix, npm, node, python, pytest, cargo, go, git read-only...), a single command, no `&&`,
   `;`, pipes or redirects;
 - each phase lists 8 to 12 `planned_tasks`;
-- `depends_on` lists phase ids; it must not form a cycle; the first phase depends on nothing.
+- `depends_on` lists phase ids; it must not form a cycle; the first phase depends on nothing;
+- the `deliverables` of the LAST phase include the delivery package, which the factory checks
+  before the project is delivered: `DEPLOY.md` step by step; `.env.example` with every
+  environment variable the code reads; a CI (`.github/workflows/ci.yml`); a one-page
+  `CHECKLIST.md` with what only the human does (accounts, keys, domain, store, privacy law); a
+  `## Maintenance` section in `README.md` saying how to ask for a change and report a defect
+  with `mix factory.plan`.

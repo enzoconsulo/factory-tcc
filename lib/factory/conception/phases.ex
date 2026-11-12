@@ -35,9 +35,13 @@ defmodule Factory.Conception.Phases do
 
   ## The end
 
-  When the last phase of the roadmap is closed with an approved milestone no planner runs: the
-  project gets `conception_state: "delivery_ready"`, `delivery: "ready"` in the state file and
-  the `[:factory, :roadmap, :delivery_ready]` event. The delivery package (FAB-407.6) consumes it.
+  The milestone of the LAST phase of a software roadmap also checks the delivery package
+  (FAB-407.6, `Factory.Delivery.check/1`: DEPLOY.md, `.env.example`, CI, CHECKLIST.md and the
+  README's `## Maintenance`); the planner of that phase is asked for it. An incomplete package is
+  a failed milestone (`"gate" => "delivery"` in the state), with its corrective task. When the
+  last phase is closed with an approved milestone and package no planner runs: the project gets
+  `conception_state: "delivery_ready"`, `delivery: "ready"` in the state file and the
+  `[:factory, :roadmap, :delivery_ready]` event.
 
   State lives in `<project>/_management/conception/roadmap-state.json`.
   """
@@ -49,6 +53,7 @@ defmodule Factory.Conception.Phases do
   alias Factory.Conception.Roadmap
   alias Factory.Criteria
   alias Factory.Criteria.Suite
+  alias Factory.Delivery
   alias Factory.Events
   alias Factory.JsonAnswer
   alias Factory.Planner
@@ -65,6 +70,7 @@ defmodule Factory.Conception.Phases do
   alias Factory.Tasks.Task
   alias Factory.Tasks.Transition
   alias Factory.Team.Lesson
+  alias Factory.Tracks
 
   @state_file "roadmap-state.json"
   @defaults %{
@@ -363,7 +369,7 @@ defmodule Factory.Conception.Phases do
         )
 
       with {:ok, %{tasks: tasks} = planned} <-
-             Planner.plan(request(project, entry, state), project, plan_opts) do
+             Planner.plan(request(project, roadmap, entry, state), project, plan_opts) do
         record_planned(project, phase_id, model, tasks, planned)
         promote_ready(project)
         {:ok, %{phase: phase_id, model: model, tasks: tasks}}
@@ -424,7 +430,7 @@ defmodule Factory.Conception.Phases do
     end
   end
 
-  defp request(project, entry, state) do
+  defp request(project, roadmap, entry, state) do
     [
       "Plan phase #{entry["id"]} of the project roadmap. Plan ONLY this phase.",
       "<roadmap-phase>\n#{Jason.encode!(entry, pretty: true)}\n</roadmap-phase>",
@@ -433,20 +439,40 @@ defmodule Factory.Conception.Phases do
       section("decisions", read_management(project, "DECISIONS.md")),
       section("lessons", lessons(project)),
       section("changes-since-conception", changes(project, state)),
-      closing(entry)
+      closing(entry, last_planned?(roadmap, entry, state))
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join("\n\n")
   end
 
-  defp closing(entry) do
+  # The last phase to be planned: every other phase of the roadmap is already planned or done.
+  defp last_planned?(roadmap, entry, state) do
+    Enum.all?(
+      roadmap["phases"],
+      &(&1["id"] == entry["id"] or Map.has_key?(state["phases"], &1["id"]))
+    )
+  end
+
+  defp closing(entry, last?) do
     version = ~s("version": "#{entry["id"]}")
 
     "In the JSON, declare ONE entry in `phases`: `#{version}`, title #{entry["title"]} and " <>
       "one milestone per task that proves a deliverable (`task` is the local id of that " <>
       "task). The phase milestone is: #{entry["milestone"]["criterion"]} " <>
       "(`#{entry["milestone"]["command"]}`). Keep every screen consistent with the approved " <>
-      "visual direction."
+      "visual direction." <> package_request(last?)
+  end
+
+  # The milestone of the last phase also checks the delivery package (`Factory.Delivery`).
+  defp package_request(false), do: ""
+
+  defp package_request(true) do
+    " This is the LAST phase of the roadmap: plan the tasks of the delivery package too - " <>
+      "DEPLOY.md step by step, .env.example declaring every environment variable the code " <>
+      "reads, a CI (.github/workflows/ci.yml), a one-page CHECKLIST.md with what only the " <>
+      "human does (accounts, keys, domain, store, privacy law) and a `## Maintenance` " <>
+      "section in README.md saying how to ask for a change and report a defect with " <>
+      "`mix factory.plan`. The milestone checks this package before the project is delivered."
   end
 
   defp section(_tag, nil), do: nil
@@ -528,8 +554,14 @@ defmodule Factory.Conception.Phases do
   defp judge(project, roadmap, entry, opts) do
     case milestone(project, entry, opts) do
       :passed ->
-        update_phase(project, entry["id"], &Map.put(&1, "status", "done"))
-        advance(project, roadmap, entry, opts)
+        case package(project, roadmap, entry, opts) do
+          :ok ->
+            update_phase(project, entry["id"], &Map.put(&1, "status", "done"))
+            advance(project, roadmap, entry, opts)
+
+          {:failed, problems} ->
+            failed(project, entry, {:delivery, problems}, opts)
+        end
 
       {:inconclusive, _result} = verdict ->
         unproven(project, entry, verdict)
@@ -540,6 +572,27 @@ defmodule Factory.Conception.Phases do
       failure ->
         failed(project, entry, failure, opts)
     end
+  end
+
+  # The milestone of the LAST phase of a software roadmap (the one whose approval makes every
+  # phase done) also checks the delivery package (`Factory.Delivery`): it is code of the
+  # factory, not a command of the project, because it needs more than one file and depends on
+  # the project's language. Option `:delivery` (`root -> :ok | {:failed, problems}`) replaces it
+  # in tests.
+  defp package(project, roadmap, entry, opts) do
+    if Tracks.for_domain(project.domain) == :software and last_phase?(project, roadmap, entry) do
+      Keyword.get(opts, :delivery, &Delivery.check/1).(project.path)
+    else
+      :ok
+    end
+  end
+
+  defp last_phase?(project, roadmap, entry) do
+    state = state(project)
+
+    Enum.all?(roadmap["phases"], fn phase ->
+      phase["id"] == entry["id"] or get_in(state, ["phases", phase["id"], "status"]) == "done"
+    end)
   end
 
   # The milestone could not be decided (timeout, broken tool, refused command): that says
@@ -555,13 +608,16 @@ defmodule Factory.Conception.Phases do
 
   # A failed milestone: the failure is counted and recorded; below the limit ONE corrective task
   # is born in the phase (its completion closes the phase again), at the limit the rest of the
-  # roadmap is reassessed.
+  # roadmap is reassessed. `failure` is the milestone's verdict, or `{:delivery, problems}` when
+  # the command passed and the delivery package did not.
   defp failed(project, entry, failure, opts) do
+    record = failure_record(entry, failure)
+
     state =
       update_phase(project, entry["id"], fn e ->
         e
         |> Map.update("milestone_failures", 1, &(&1 + 1))
-        |> Map.put("last_milestone_failure", failure_record(entry, failure))
+        |> Map.put("last_milestone_failure", record)
       end)
 
     failures = get_in(state, ["phases", entry["id"], "milestone_failures"])
@@ -570,18 +626,48 @@ defmodule Factory.Conception.Phases do
       if failures >= config().milestone_failure_limit do
         reassess(project, entry["id"], "#{failures} failed milestones", opts)
       else
-        corrective(project, entry, failure)
+        corrective(project, entry, fix(entry, failure, record))
       end
 
     {:ok, :milestone_failed}
   end
 
-  # The corrective task works on the files the phase's tasks already own, proves itself with the
-  # milestone command, and is cited by a milestone row of the phase: the phase is not closed
-  # until it is done, and finishing it enqueues the closing again (`maybe_enqueue/2`).
-  defp corrective(project, entry, failure) do
+  # What the corrective task is made of. The milestone command proves itself with that command;
+  # a delivery package has no command of the project that proves it, so each problem becomes an
+  # `:inspected` criterion (the verifier inspects it, the milestone checks the package again when
+  # the phase closes again) and the package files join the areas.
+  @package_files ~w[DEPLOY.md .env.example CHECKLIST.md README.md .github/workflows/ci.yml]
+
+  defp fix(entry, {:delivery, problems}, record) do
+    %{
+      title: "#{entry["id"]} fix: delivery package",
+      milestone_title: "fix: delivery package",
+      goal: "Complete the delivery package of phase #{entry["id"]}, the last of the roadmap.",
+      context: package_context(entry, record),
+      criteria:
+        Enum.map(problems, &%{text: "#{&1.item}: #{&1.detail}", command: nil, level: :inspected}),
+      extra_areas: @package_files
+    }
+  end
+
+  defp fix(entry, _failure, record) do
+    criterion = entry["milestone"]["criterion"]
+
+    %{
+      title: "#{entry["id"]} fix: #{criterion}",
+      milestone_title: "fix: #{criterion}",
+      goal: "Make the milestone of phase #{entry["id"]} pass: #{criterion}.",
+      context: corrective_context(entry, record),
+      criteria: [%{text: criterion, command: record["command"], level: :executed}],
+      extra_areas: []
+    }
+  end
+
+  # The corrective task works on the files the phase's tasks already own (plus the fix's own),
+  # and is cited by a milestone row of the phase: the phase is not closed until it is done, and
+  # finishing it enqueues the closing again (`maybe_enqueue/2`).
+  defp corrective(project, entry, fix) do
     with %Phase{} = phase <- Repo.get_by(Phase, project_id: project.id, version: entry["id"]) do
-      record = failure_record(entry, failure)
       cited = Repo.all(from(m in Milestone, where: m.phase_id == ^phase.id, select: m.task_code))
 
       areas =
@@ -596,22 +682,22 @@ defmodule Factory.Conception.Phases do
           )
         )
 
-      Repo.transaction(fn -> insert_corrective(project, phase, entry, record, cited, areas) end)
+      areas = Enum.uniq(areas ++ fix.extra_areas)
+      Repo.transaction(fn -> insert_corrective(project, phase, fix, cited, areas) end)
     end
   end
 
-  defp insert_corrective(project, phase, entry, record, cited, areas) do
+  defp insert_corrective(project, phase, fix, cited, areas) do
     code = next_code(project)
-    criterion = entry["milestone"]["criterion"]
 
     task =
       %Task{}
       |> Task.changeset(%{
         project_id: project.id,
         code: code,
-        title: "#{entry["id"]} fix: #{criterion}",
-        goal: "Make the milestone of phase #{entry["id"]} pass: #{criterion}.",
-        context: corrective_context(entry, record),
+        title: fix.title,
+        goal: fix.goal,
+        context: fix.context,
         status: :ready,
         priority: :high
       })
@@ -620,19 +706,13 @@ defmodule Factory.Conception.Phases do
     for path <- areas,
         do: Repo.insert!(Area.changeset(%Area{}, %{task_id: task.id, path: path}))
 
-    Repo.insert!(
-      Criterion.changeset(%Criterion{}, %{
-        task_id: task.id,
-        text: criterion,
-        command: record["command"],
-        level: :executed
-      })
-    )
+    for criterion <- fix.criteria,
+        do: Repo.insert!(Criterion.changeset(%Criterion{}, Map.put(criterion, :task_id, task.id)))
 
     Repo.insert!(
       Milestone.changeset(%Milestone{}, %{
         phase_id: phase.id,
-        title: "fix: #{criterion}",
+        title: fix.milestone_title,
         task_code: code,
         position: length(cited) + 1
       })
@@ -650,6 +730,21 @@ defmodule Factory.Conception.Phases do
 
     Last output:
     #{record["output_tail"]}
+    """
+  end
+
+  defp package_context(entry, record) do
+    """
+    The milestone of phase #{entry["id"]}, the last of the roadmap, passed its command, but the
+    delivery package is incomplete. Every item below must hold when the phase closes again:
+
+    #{record["output_tail"]}
+
+    The package: DEPLOY.md with the deployment step by step (at least 3 numbered steps);
+    .env.example declaring every environment variable the code reads (`NAME=`, not commented);
+    a CI (.github/workflows/ci.yml); CHECKLIST.md, one page, with what only the human does
+    (accounts, keys, domain, store, privacy law); a `## Maintenance` section in README.md saying
+    how to ask for a change and report a defect with `mix factory.plan`.
     """
   end
 
@@ -699,6 +794,16 @@ defmodule Factory.Conception.Phases do
 
   # What the next reader needs to know WHY the milestone failed: the state file used to show
   # only the counter.
+  defp failure_record(_entry, {:delivery, problems}) do
+    %{
+      "gate" => "delivery",
+      "command" => nil,
+      "exit_status" => nil,
+      "output_tail" => Enum.map_join(problems, "\n", &"- #{&1.item}: #{&1.detail}"),
+      "at" => DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+    }
+  end
+
   defp failure_record(_entry, {kind, result}) when kind in [:failed, :inconclusive] do
     output =
       case result.refusal do
