@@ -211,12 +211,18 @@ defmodule Factory.Security.Audit do
   Audits one phase: the finder, then the refuter, then the report.
 
   Returns `{:ok, result}`, `{:error, :already_audited}` when the phase has a report, or
-  `{:error, {:provider, reason}}` / `{:error, {:unreadable, :finder}}`. An unreadable refuter
-  answer is not an error: every finding survives and the report says so. The raw answer of an
-  unreadable step is kept (`raw_path/3`). When the finder finds nothing the refuter is not called. Options: `:needle` (the `Factory.Provider.Fake` needle,
-  required in tests), `:model`, `:max_turns`.
+  `{:error, {:provider, reason}}` / `{:error, {:unreadable, :finder, raw_path}}`, where
+  `raw_path` is the file that keeps the finder's answer. An unreadable refuter answer is not an
+  error: every finding survives and the report says so. The raw answer of an unreadable step is
+  kept next to the report (`raw_path/3`; a retry writes `-2.txt`, `-3.txt`, ... instead of
+  overwriting it), followed by a `--- factory:` footer with the stop reason, the block count
+  and the final text when the text alone does not explain it. When the finder finds nothing the
+  refuter is not called. Options: `:needle` (the `Factory.Provider.Fake` needle, required in
+  tests), `:model`, `:max_turns`.
   """
-  @spec run(Project.t(), Phase.t(), keyword()) :: {:ok, result()} | {:error, term()}
+  @spec run(Project.t(), Phase.t(), keyword()) ::
+          {:ok, result()}
+          | {:error, :already_audited | {:provider, term()} | {:unreadable, :finder, Path.t()}}
   def run(%Project{} = project, %Phase{} = phase, opts \\ []) do
     path = report_path(project, phase)
 
@@ -258,24 +264,58 @@ defmodule Factory.Security.Audit do
           {:ok, list |> Enum.map(&normalize/1) |> Enum.reject(&is_nil/1)}
 
         _other ->
-          _ = keep_raw(project, phase, :finder, response)
-          {:error, {:unreadable, :finder}}
+          {:error, {:unreadable, :finder, keep_raw(project, phase, :finder, response)}}
       end
     end
   end
 
-  # Keeps what the model said, so the next occurrence can be diagnosed (`raw_path/3`).
+  # Keeps what the model said, so the next occurrence can be diagnosed (`raw_path/3`), and
+  # returns the path it wrote. An Oban retry runs the step again: its answer goes to
+  # `...-raw-<step>-2.txt`, `-3`, ..., so the first one is never overwritten.
   defp keep_raw(project, phase, step, response) do
     path = raw_path(project, phase, Atom.to_string(step))
     File.mkdir_p!(Path.dirname(path))
-    File.write!(path, answer_text(response))
-    path
+    write_new(path, answer_text(response), 1)
   end
 
-  defp answer_text(%{blocks: blocks}) do
-    blocks
-    |> Enum.filter(&(&1[:type] == :text))
-    |> Enum.map_join("\n", & &1[:text])
+  # `:exclusive` makes "does it exist?" and "write it" one step, so two runs cannot share a name.
+  defp write_new(base, content, n) do
+    path = if n == 1, do: base, else: String.replace_suffix(base, ".txt", "-#{n}.txt")
+
+    case File.write(path, content, [:exclusive]) do
+      :ok -> path
+      {:error, :eexist} -> write_new(base, content, n + 1)
+      {:error, reason} -> raise File.Error, reason: reason, action: "write to file", path: path
+    end
+  end
+
+  # The text blocks, as before; plus a footer when the text alone would not tell "the model did
+  # not answer json" from "the model never got to answer" (FAB-707.25).
+  defp answer_text(%{blocks: blocks} = response) do
+    text =
+      blocks
+      |> Enum.filter(&(&1[:type] == :text))
+      |> Enum.map_join("\n", & &1[:text])
+
+    stop_reason = Map.get(response, :stop_reason, :end_turn)
+    final_text = Map.get(response, :final_text)
+
+    if stop_reason != :end_turn or text == "" or (final_text != nil and final_text != text) do
+      text <> diagnosis(stop_reason, blocks, final_text)
+    else
+      text
+    end
+  end
+
+  defp diagnosis(stop_reason, blocks, final_text) do
+    counts =
+      blocks
+      |> Enum.frequencies_by(&to_string(&1[:type]))
+      |> Enum.sort()
+      |> Enum.map_join(",", fn {type, n} -> "#{type}:#{n}" end)
+
+    "\n\n--- factory: stop_reason=#{stop_reason} · blocks=#{counts} · " <>
+      "final_text=#{final_text || "nil"}"
   end
 
   defp refute(_project, _phase, [], _opts), do: {:ok, %{}, nil}

@@ -176,9 +176,55 @@ defmodule Factory.Security.AuditTest do
          ctx do
       {:ok, needle} = Fake.start(script: [Fake.response(blocks: [%{type: :text, text: "ok"}])])
 
-      assert {:error, {:unreadable, :finder}} = Audit.run(ctx.project, ctx.phase, needle: needle)
+      assert {:error, {:unreadable, :finder, path}} =
+               Audit.run(ctx.project, ctx.phase, needle: needle)
+
       refute File.exists?(Audit.report_path(ctx.project, ctx.phase))
-      assert File.read!(Audit.raw_path(ctx.project, ctx.phase, "finder")) == "ok"
+      assert path == Audit.raw_path(ctx.project, ctx.phase, "finder")
+      assert File.read!(path) == "ok"
+    end
+
+    # FAB-707.25: a session that ran out of turns leaves no text; the stop reason is the clue.
+    test "an unreadable finder answer with no text keeps its stop reason and block count", ctx do
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(
+              blocks: [%{type: :tool_use, id: "t1", name: "read_file", input: %{}}],
+              stop_reason: :max_turns
+            )
+          ]
+        )
+
+      assert {:error, {:unreadable, :finder, path}} =
+               Audit.run(ctx.project, ctx.phase, needle: needle)
+
+      raw = File.read!(path)
+      assert raw =~ "stop_reason=max_turns"
+      assert raw =~ "tool_use:1"
+    end
+
+    # FAB-707.25: the Oban retry runs the finder again; the first answer must survive it.
+    test "a second unreadable finder answer does not overwrite the first", ctx do
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            Fake.response(blocks: [%{type: :text, text: "primeira"}]),
+            Fake.response(blocks: [%{type: :text, text: "segunda"}])
+          ]
+        )
+
+      first = Audit.raw_path(ctx.project, ctx.phase, "finder")
+      second = String.replace_suffix(first, ".txt", "-2.txt")
+
+      assert {:error, {:unreadable, :finder, ^first}} =
+               Audit.run(ctx.project, ctx.phase, needle: needle)
+
+      assert {:error, {:unreadable, :finder, ^second}} =
+               Audit.run(ctx.project, ctx.phase, needle: needle)
+
+      assert File.read!(first) == "primeira"
+      assert File.read!(second) == "segunda"
     end
 
     test "an unreadable refuter answer does not re-run the finder: every finding survives, with a note",
