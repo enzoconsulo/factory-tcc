@@ -186,23 +186,30 @@ defmodule Factory.Conception.Phases do
 
   @doc """
   The reconciler of the closing trigger: enqueues the closing of every roadmap phase of the
-  project whose tasks are all finished and that has no closing job yet. `maybe_enqueue/2` only
-  runs at a `done`; if it did not enqueue once, nothing else would. Idempotent (the job is
-  unique per phase). `{:ok, enqueued}`.
+  project whose tasks are all finished and whose CURRENT attempt (the failed milestones so far)
+  has no closing job yet. `maybe_enqueue/2` only runs at a `done`; if it did not enqueue once,
+  nothing else would, and after a failed milestone the corrective's `done` is the only trigger.
+
+  A job `available`, `scheduled`, `executing`, `retryable`, `completed` or `cancelled` covers
+  its `{phase, attempt}` (a cancelled one was refused for good: reopening it would be a paid
+  loop). A `discarded` one died (Oban gave up), and is reopened at most `@max_reopenings`
+  times. Idempotent (the job is unique per `{project_id, phase_id, attempt}`).
+  `{:ok, enqueued}`.
   """
   @spec reconcile_closing(integer(), keyword()) :: {:ok, non_neg_integer()}
   def reconcile_closing(project_id, opts \\ []) do
     with %Project{conception_state: "approved"} = project <- Repo.get(Project, project_id),
          {:ok, roadmap} <- roadmap(project) do
       ids = Enum.map(roadmap["phases"], & &1["id"])
-      closing = closing_phase_ids(project_id)
+      closings = closing_states(project_id)
 
       jobs =
         from(p in Phase, where: p.project_id == ^project_id and p.version in ^ids, order_by: p.id)
         |> Repo.all()
-        |> Enum.reject(&(to_string(&1.id) in closing))
         |> Enum.filter(&Audit.phase_done?/1)
-        |> Enum.map(&insert(Worker.close_job(&1), opts))
+        |> Enum.map(&{&1, attempt(project, &1.version)})
+        |> Enum.filter(fn {phase, attempt} -> reopen?(closings, phase, attempt) end)
+        |> Enum.map(fn {phase, attempt} -> insert(Worker.close_job(phase, attempt), opts) end)
 
       {:ok, jobs |> Enum.map(&elem(&1, 1)) |> Enum.sum()}
     else
@@ -210,17 +217,87 @@ defmodule Factory.Conception.Phases do
     end
   end
 
-  # `phase_id` of every closing job of the project, in any state: those phases are not re-examined.
-  defp closing_phase_ids(project_id) do
+  @max_reopenings 2
+
+  # Not covered by a live, finished or refused job, and not dead too many times already.
+  defp reopen?(closings, %Phase{id: id}, attempt) do
+    states = Map.get(closings, {to_string(id), attempt}, [])
+
+    not Enum.any?(states, &(&1 != "discarded")) and
+      Enum.count(states, &(&1 == "discarded")) <= @max_reopenings
+  end
+
+  # `{phase_id, attempt} => [state]` of every closing job of the project.
+  defp closing_states(project_id) do
     from(j in Oban.Job,
       where:
         j.worker == ^worker_name() and
           fragment("?->>'project_id' = ?", j.args, ^to_string(project_id)) and
           fragment("?->>'phase_id' IS NOT NULL", j.args),
-      select: fragment("?->>'phase_id'", j.args)
+      select:
+        {fragment("?->>'phase_id'", j.args),
+         fragment("COALESCE((?->>'attempt')::int, 0)", j.args), j.state}
     )
     |> Repo.all()
+    |> Enum.group_by(fn {phase, attempt, _state} -> {phase, attempt} end, &elem(&1, 2))
   end
+
+  @detail_length 200
+
+  @doc """
+  Why the phase conveyor of the project stopped, in one line, or `nil`: when the conception is
+  approved and the MOST RECENT job of `Phases.Worker` for the project is `cancelled` or
+  `discarded`, its kind (plan, close, reassess), its target, its state and the end of its last
+  error. The autopilot puts it in `stop_detail` when it stops with `:no_ready_task`, so a
+  refused plan does not read as "the work is over".
+  """
+  @spec stop_detail(integer()) :: String.t() | nil
+  def stop_detail(project_id) do
+    with %Project{conception_state: "approved"} <- Repo.get(Project, project_id),
+         %Oban.Job{state: state} = job when state in ["cancelled", "discarded"] <-
+           latest_job(project_id) do
+      line = "phase #{job_kind(job.args)} job #{state}"
+
+      case job.errors |> List.last() |> error_text() |> one_line() do
+        "" -> line
+        error -> line <> ": " <> last(error, @detail_length - String.length(line) - 2)
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  defp last(text, keep) when keep <= 0, do: String.slice(text, 0, 0)
+
+  defp last(text, keep) do
+    size = String.length(text)
+    if size > keep, do: String.slice(text, size - keep, keep), else: text
+  end
+
+  defp latest_job(project_id) do
+    from(j in Oban.Job,
+      where:
+        j.worker == ^worker_name() and
+          fragment("?->>'project_id' = ?", j.args, ^to_string(project_id)),
+      order_by: [desc: j.id],
+      limit: 1
+    )
+    |> Repo.one()
+  end
+
+  defp job_kind(%{"plan" => id}), do: "plan (#{id})"
+  defp job_kind(%{"reassess" => id}), do: "reassess (#{id})"
+
+  defp job_kind(%{"phase_id" => id} = args),
+    do: "close (phase #{id}, attempt #{args["attempt"] || 0})"
+
+  defp job_kind(_args), do: "unknown"
+
+  defp error_text(%{"error" => text}) when is_binary(text), do: text
+  defp error_text(%{error: text}) when is_binary(text), do: text
+  defp error_text(_none), do: ""
+
+  defp one_line(text), do: text |> String.split() |> Enum.join(" ")
 
   defp worker_name, do: inspect(Worker)
 

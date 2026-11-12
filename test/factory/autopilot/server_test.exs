@@ -1740,5 +1740,41 @@ defmodule Factory.Autopilot.ServerTest do
       _ = retry!(pid)
       assert [_one] = all_enqueued(worker: PhaseWorker, args: %{phase_id: phase.id})
     end
+
+    test "9: stopping at a phase boundary says which job ended the conveyor (FAB-407.15)", %{
+      directory: root
+    } do
+      project =
+        %Project{}
+        |> Project.changeset(%{
+          name: "detail-#{System.unique_integer([:positive])}",
+          path: root,
+          conception_state: "approved"
+        })
+        |> Repo.insert!()
+
+      task!(project, %{status: :done, code: "T-001"})
+      job = Oban.insert!(PhaseWorker.plan_job(project.id, "P2"))
+
+      error =
+        "** (Oban.PerformError) Factory.Conception.Phases.Worker failed with " <>
+          "{:cancel, {:reads_cycle, [1, 2, 1]}}"
+
+      from(j in Oban.Job, where: j.id == ^job.id)
+      |> Repo.update_all(
+        set: [state: "cancelled", errors: [%{"attempt" => 1, "at" => "now", "error" => error}]]
+      )
+
+      {pid, anchor} = held!(project, root)
+      finish!(anchor)
+
+      public = retry!(pid)
+
+      assert public.stop_reason == :no_ready_task
+      assert public.stop_detail =~ "reads_cycle"
+      assert public.stop_detail =~ "cancelled"
+      assert String.length(public.stop_detail) <= 200
+      refute public.stop_detail =~ "\n"
+    end
   end
 end

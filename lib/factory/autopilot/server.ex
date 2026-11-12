@@ -637,6 +637,7 @@ defmodule Factory.Autopilot.Server do
       :hold -> persist(state)
       {:sleep, time} -> sleep(state, time)
       {:stop, :budget} -> stop(state, :budget, Decision.budget_message(situation))
+      {:stop, :no_ready_task} -> stop(state, :no_ready_task, conveyor_detail(state))
       {:stop, reason} -> stop(state, reason)
     end
   end
@@ -653,6 +654,21 @@ defmodule Factory.Autopilot.Server do
     _ = reconcile_closing(state)
     pending? = promoted > 0 or Enum.any?(tasks, &(&1.status in @waiting_states))
     {absorb_planning(state), pending? or Phases.in_motion?(state.project_id)}
+  end
+
+  # Out of work at a phase boundary: when the phase conveyor ended on a refused or dead job, say
+  # which one and why (`Phases.stop_detail/1`), so it does not read as "the work is over". A
+  # failure only warns and leaves the detail empty.
+  defp conveyor_detail(state) do
+    Phases.stop_detail(state.project_id)
+  rescue
+    error ->
+      Logger.warning(
+        "autopilot: reading why the phase conveyor stopped failed: " <>
+          Exception.message(error)
+      )
+
+      nil
   end
 
   # The reconciler of the closing trigger (see `Phases.reconcile_closing/2`). A failure only warns.

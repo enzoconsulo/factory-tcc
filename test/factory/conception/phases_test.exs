@@ -978,4 +978,80 @@ exit 1
                perform_job(Worker, %{project_id: approved.id, plan: "P1"})
     end
   end
+
+  describe "FAB-407.15 · the closing reconciler covers the current attempt" do
+    setup %{project: project} do
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      %{project: approved, phase: finish!(approved, "P1")}
+    end
+
+    defp closing_jobs(phase, attempt) do
+      Repo.all(
+        from(j in Oban.Job,
+          where:
+            j.worker == ^inspect(Worker) and
+              fragment("?->>'phase_id' = ?", j.args, ^to_string(phase.id)) and
+              fragment("?->>'attempt' = ?", j.args, ^to_string(attempt))
+        )
+      )
+    end
+
+    defp closing!(phase, attempt, state) do
+      job = Oban.insert!(Worker.close_job(phase, attempt))
+      Repo.update_all(from(j in Oban.Job, where: j.id == ^job.id), set: [state: state])
+      job
+    end
+
+    defp kill_open(phase, attempt) do
+      for %{state: state} = job <- closing_jobs(phase, attempt), state != "discarded" do
+        Repo.update_all(from(j in Oban.Job, where: j.id == ^job.id), set: [state: "discarded"])
+      end
+    end
+
+    test "after a failed milestone the next attempt is enqueued once", %{
+      project: project,
+      phase: phase
+    } do
+      closing!(phase, 0, "completed")
+      assert {:ok, :milestone_failed} = Phases.close_phase(project, phase, milestone: &failed/2)
+      assert Phases.state(project)["phases"]["P1"]["milestone_failures"] == 1
+
+      from(t in Task, where: t.project_id == ^project.id)
+      |> Repo.update_all(set: [status: :done])
+
+      assert closing_jobs(phase, 1) == []
+      assert {:ok, 1} = Phases.reconcile_closing(project.id)
+      assert [_one] = closing_jobs(phase, 1)
+      assert {:ok, 0} = Phases.reconcile_closing(project.id)
+      assert [_one] = closing_jobs(phase, 1)
+    end
+
+    test "a closing that died is reopened, at most twice", %{project: project, phase: phase} do
+      wall = {:error, {:quota, DateTime.add(DateTime.utc_now(), 3600, :second)}}
+
+      assert {:error, _quota} =
+               Phases.close_phase(project, phase, needle: script([wall]), milestone: &passed/2)
+
+      assert Phases.state(project)["phases"]["P1"]["status"] == "done"
+      refute Map.has_key?(Phases.state(project)["phases"], "P2")
+
+      closing!(phase, 0, "discarded")
+      assert {:ok, 1} = Phases.reconcile_closing(project.id)
+      assert {:ok, 0} = Phases.reconcile_closing(project.id)
+
+      kill_open(phase, 0)
+      assert {:ok, 1} = Phases.reconcile_closing(project.id)
+
+      kill_open(phase, 0)
+      assert length(closing_jobs(phase, 0)) == 3
+      assert {:ok, 0} = Phases.reconcile_closing(project.id)
+    end
+
+    test "a cancelled closing stays closed", %{project: project, phase: phase} do
+      closing!(phase, 0, "cancelled")
+      assert {:ok, 0} = Phases.reconcile_closing(project.id)
+      assert [_only] = closing_jobs(phase, 0)
+    end
+  end
 end
