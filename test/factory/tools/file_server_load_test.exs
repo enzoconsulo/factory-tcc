@@ -59,6 +59,15 @@ defmodule Factory.Tools.FileServerLoadTest do
     assert calls <= 20, "Command.run of git made #{calls} file_server calls"
   end
 
+  # Measured before FAB-503.5: `System.tmp_dir!/0` stat'd TMPDIR, TEMP and TMP through the server
+  # for every temporary path, and a command builds two or three; 27k calls in the whole suite.
+  test "a temporary path makes no server call" do
+    {calls, path} = file_server_calls(fn -> Command.temp_path("fsload", ".txt") end)
+
+    assert path == Path.join(System.tmp_dir!(), Path.basename(path))
+    assert calls == 0, "Command.temp_path made #{calls} file_server calls"
+  end
+
   # The executable cache is one entry per program name: a root with its own tool dirs
   # (`activate: true`) searches them each time and never adds an entry of its own, so a run over
   # many temporary roots (tests, worktrees) does not grow it.

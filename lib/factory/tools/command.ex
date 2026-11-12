@@ -58,9 +58,37 @@ defmodule Factory.Tools.Command do
   @spec temp_path(String.t(), String.t()) :: Path.t()
   def temp_path(prefix, extension) do
     Path.join(
-      System.tmp_dir!(),
+      tmp_dir!(),
       "#{prefix}-#{System.pid()}-#{System.unique_integer([:positive])}#{extension}"
     )
+  end
+
+  # `System.tmp_dir!/0` with a raw stat: the same choice (TMPDIR, TEMP, TMP, /tmp, the cwd; the
+  # first writable directory), but `System.tmp_dir!/0` asks `file_server_2` for each candidate,
+  # and it was the second caller of the server in the whole suite, 27k calls (FAB-503.5).
+  defp tmp_dir! do
+    Enum.find_value(["TMPDIR", "TEMP", "TMP"], &writable_dir(System.get_env(&1))) ||
+      writable_dir("/tmp") || writable_dir(cwd()) ||
+      raise "could not get a writable temporary directory, please set the TMPDIR environment variable"
+  end
+
+  defp writable_dir(nil), do: nil
+
+  defp writable_dir(dir) do
+    with {:ok, info} <- :file.read_file_info(dir, [:raw]),
+         %{type: :directory, access: access} when access in [:read_write, :write] <-
+           File.Stat.from_record(info) do
+      dir
+    else
+      _ -> nil
+    end
+  end
+
+  defp cwd do
+    case File.cwd() do
+      {:ok, cwd} -> cwd
+      _error -> nil
+    end
   end
 
   defp max_output(opts), do: Keyword.get(opts, :max_output, @default_max_output)
