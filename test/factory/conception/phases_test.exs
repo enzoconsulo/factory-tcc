@@ -799,9 +799,14 @@ exit 1
       )
 
       args = %{"project_id" => project.id, "phase_id" => phase.id}
-      assert {:snooze, seconds} = perform_job(Worker, args, attempt: 1)
+      assert {:snooze, seconds} = perform_job(Worker, args, attempt: 1, meta: %{"snoozed" => 0})
       assert seconds > 0
-      assert {:cancel, :milestone_inconclusive} = perform_job(Worker, args, attempt: 6)
+
+      # Oban's snooze gives the attempt back (`inc: [attempt: -1]`) and counts in
+      # `meta["snoozed"]`: a job that snoozed five times still runs as attempt 1, and this sixth
+      # undecided run is the one that gives up (FAB-407.15).
+      assert {:cancel, :milestone_inconclusive} =
+               perform_job(Worker, args, attempt: 1, meta: %{"snoozed" => 5})
     end
 
     test "a milestone that outlives its stage timeout is inconclusive, not failed",
@@ -877,6 +882,26 @@ exit 1
       def chat(_request, _opts), do: {:error, :overloaded}
     end
 
+    # The quota wall, as ClaudeCLI and MessagesAPI report it: it reopens in one hour.
+    defmodule QuotaProvider do
+      @moduledoc false
+      def chat(_request, _opts),
+        do: {:error, {:quota, DateTime.add(DateTime.utc_now(), 3600, :second)}}
+    end
+
+    # A quota wall with no readable reopening time.
+    defmodule BlindQuotaProvider do
+      @moduledoc false
+      def chat(_request, _opts), do: {:error, {:quota, nil}}
+    end
+
+    # A valid plan, taken from the app env (the configured provider takes no parameter).
+    defmodule AnswerProvider do
+      @moduledoc false
+      def chat(_request, _opts),
+        do: {:ok, Application.fetch_env!(:factory, :phases_test_answer)}
+    end
+
     defp with_provider(module) do
       original = Application.fetch_env(:factory, :provider)
       Application.put_env(:factory, :provider, module)
@@ -902,6 +927,54 @@ exit 1
       with_provider(DownProvider)
 
       assert {:error, {:provider, :overloaded}} =
+               perform_job(Worker, %{project_id: approved.id, plan: "P1"})
+    end
+
+    defp rearm_quota_on_exit do
+      on_exit(fn -> if Factory.Quota.hit?(), do: :ok = Factory.Quota.rearm() end)
+    end
+
+    test "a quota hit while planning waits for the quota instead of dropping the plan",
+         %{project: project} do
+      approved = approve!(project)
+      with_provider(QuotaProvider)
+      rearm_quota_on_exit()
+      refute Factory.Quota.hit?()
+
+      assert {:snooze, seconds} = perform_job(Worker, %{project_id: approved.id, plan: "P1"})
+      assert seconds in 3600..(3600 + div(Factory.Quota.margin(), 1000))
+      assert Factory.Quota.hit?()
+    end
+
+    test "a quota hit with no readable time waits the floor", %{project: project} do
+      approved = approve!(project)
+      with_provider(BlindQuotaProvider)
+      rearm_quota_on_exit()
+
+      assert {:snooze, 60} = perform_job(Worker, %{project_id: approved.id, plan: "P1"})
+    end
+
+    test "a quota hit past the snooze ceiling stays an error", %{project: project} do
+      approved = approve!(project)
+      with_provider(QuotaProvider)
+      rearm_quota_on_exit()
+
+      assert {:error, {:provider, {:quota, _at}}} =
+               perform_job(Worker, %{project_id: approved.id, plan: "P1"},
+                 meta: %{"snoozed" => 11}
+               )
+    end
+
+    test "a valid plan the database refuses cancels the job", %{project: project} do
+      approved = approve!(project)
+      # the phase row already exists: the plan passes validation and its write breaks the
+      # unique constraint of `{project_id, version}`, a changeset error a cold rerun repeats
+      Repo.insert!(%Phase{project_id: approved.id, version: "P1", title: "taken", position: 1})
+      Application.put_env(:factory, :phases_test_answer, plan_answer("P1"))
+      on_exit(fn -> Application.delete_env(:factory, :phases_test_answer) end)
+      with_provider(AnswerProvider)
+
+      assert {:cancel, {:write_failed, _step, %Ecto.Changeset{}}} =
                perform_job(Worker, %{project_id: approved.id, plan: "P1"})
     end
   end

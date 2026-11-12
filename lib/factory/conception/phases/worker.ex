@@ -11,15 +11,23 @@ defmodule Factory.Conception.Phases.Worker do
     * `reassess_job/2` - `{project_id, reassess}`: the critic rewrites the remaining phases.
 
   A milestone that could not be decided is tried again later (`snooze`), up to
-  `@max_undecided` runs.
+  `@max_undecided` runs. A quota wall met by any of the three (the planner and the critic call
+  the provider) records the wall in `Factory.Quota` and snoozes until the quota reopens, up to
+  `@max_quota_waits` runs, instead of burning the three attempts in a minute.
+
+  Both ceilings count the runs by `meta["snoozed"]`, where Oban counts them: a snooze gives the
+  attempt back (`inc: [attempt: -1]`), so `attempt` never grows while a job snoozes.
   """
 
   use Oban.Worker, queue: :planning, max_attempts: 3
+
+  require Logger
 
   alias Factory.Conception.Phases
   alias Factory.Planner
   alias Factory.Projects.Phase
   alias Factory.Projects.Project
+  alias Factory.Quota
   alias Factory.Repo
 
   @doc "Job that plans the roadmap phase `id`."
@@ -63,14 +71,54 @@ defmodule Factory.Conception.Phases.Worker do
 
   @max_undecided 6
   @undecided_wait 600
+  @max_quota_waits 12
+  @quota_floor 60
 
-  defp settle({:ok, :milestone_inconclusive}, %Oban.Job{attempt: attempt}) do
-    if attempt >= @max_undecided,
+  defp settle({:ok, :milestone_inconclusive}, job) do
+    if runs(job) >= @max_undecided,
       do: {:cancel, :milestone_inconclusive},
       else: {:snooze, @undecided_wait}
   end
 
+  defp settle({:quota, reason, reopens_at}, job) do
+    if runs(job) >= @max_quota_waits do
+      {:error, reason}
+    else
+      report_quota(reopens_at)
+      {:snooze, quota_wait(reopens_at)}
+    end
+  end
+
   defp settle(result, _job), do: result
+
+  # This run plus the snoozes behind it (Oban keeps `attempt` still while a job snoozes).
+  defp runs(%Oban.Job{meta: meta}), do: (Map.get(meta || %{}, "snoozed") || 0) + 1
+
+  # Seconds until the quota reopens plus the clock-skew margin; the floor when the time is
+  # unknown or already past.
+  defp quota_wait(reopens_at) do
+    case Quota.reopen_time(reopens_at) do
+      %DateTime{} = at ->
+        ms = DateTime.diff(at, DateTime.utc_now(), :millisecond)
+        if ms > 0, do: div(ms + Quota.margin() + 999, 1000), else: @quota_floor
+
+      nil ->
+        @quota_floor
+    end
+  end
+
+  # The same signal `Factory.Agents.Loop` reports: pauses the queues and wakes the autopilot.
+  # Best effort: without a quota server the wall stays only in the log.
+  defp report_quota(reopens_at) do
+    Quota.hit({:quota, reopens_at})
+  catch
+    :exit, reason ->
+      Logger.warning(
+        "phase planning hit the quota with no quota server to record it: #{inspect(reason)}"
+      )
+
+      :ok
+  end
 
   defp run(project, %{"plan" => id}), do: result(Phases.plan_phase(project, id))
 
@@ -90,7 +138,15 @@ defmodule Factory.Conception.Phases.Worker do
   defp result({:error, {:dependency_not_done, _id}}), do: :ok
   # A plan the validation refused (after its one chance to be fixed) is refused again by a cold
   # rerun: cancel instead of letting Oban run the planner from scratch two more times. A
-  # transient failure (provider, quota, database) stays an `:error` and is retried.
+  # transient failure (provider, database) stays an `:error` and is retried. A quota wall waits
+  # for the quota (`settle/2`). A valid plan the database refuses by changeset is refused again
+  # by a rerun, so it is cancelled too; a database error that is not a changeset is retried.
+  defp result({:error, {:provider, {:quota, reopens_at}}} = error),
+    do: {:quota, elem(error, 1), reopens_at}
+
+  defp result({:error, {:write_failed, _step, %Ecto.Changeset{}} = reason}),
+    do: {:cancel, reason}
+
   defp result({:error, reason}) do
     if Planner.refusal?(reason), do: {:cancel, reason}, else: {:error, reason}
   end
