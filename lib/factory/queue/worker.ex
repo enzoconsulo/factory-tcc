@@ -136,10 +136,13 @@ defmodule Factory.Queue.Worker do
 
   # Fallback for `config :factory, :models` (concrete model id per role and ladder tier). The
   # ladder only says `:base | :reinforced`; this is where it becomes an id. Only the builder is
-  # reinforced: verifier and reviewer keep their own model.
+  # reinforced: verifier and reviewer keep their own model. A role may also carry `generic:`,
+  # its model on the generic track (absent = `base`): the verifier's agent only sees what the
+  # mechanical pass left (FAB-305.8), cheap-model work on the software track; on the generic
+  # track it judges against a rubric, and a cheap judgement there is a false approval.
   @default_models %{
     builder: %{base: "sonnet-5", reinforced: "opus-5"},
-    verifier: %{base: "sonnet-5", reinforced: "sonnet-5"},
+    verifier: %{base: "haiku-4.5", reinforced: "haiku-4.5", generic: "sonnet-5"},
     reviewer: %{base: "sonnet-5", reinforced: "sonnet-5"}
   }
   @max_turns 30
@@ -1398,7 +1401,7 @@ defmodule Factory.Queue.Worker do
   end
 
   defp first_plan(task, role) do
-    model = model_for(role, :base)
+    model = model_for(role, :base, Tracks.for_domain(task.project.domain))
 
     planned = Dispatch.plan_entries(task, role: role)
     message_for = &initial_message(&1, role, model, planned)
@@ -1479,13 +1482,23 @@ defmodule Factory.Queue.Worker do
     )
   end
 
-  @doc "The concrete model id the ladder tier (`:base | :reinforced`) maps to for `role`."
-  @spec model_for(atom(), :base | :reinforced) :: String.t()
-  def model_for(role, tier) do
+  @doc """
+  The concrete model id the ladder tier (`:base | :reinforced`) maps to for `role` on `track`.
+
+  On the `:generic` track a role's `generic:` entry wins over the tier; without one (or on the
+  `:software` track) the tier decides, and a missing tier falls back to `base`. A role map
+  configured by hand replaces the default one whole, so a hand-set `verifier.base` with no
+  `generic:` holds on both tracks.
+  """
+  @spec model_for(atom(), :base | :reinforced, Tracks.t()) :: String.t()
+  def model_for(role, tier, track \\ :software) do
     models = Application.get_env(:factory, :models, @default_models)
     by_role = Map.get(models, role) || Map.fetch!(@default_models, role)
-    Map.get(by_role, tier) || Map.fetch!(by_role, :base)
+    track_model(by_role, track) || Map.get(by_role, tier) || Map.fetch!(by_role, :base)
   end
+
+  defp track_model(by_role, :generic), do: Map.get(by_role, :generic)
+  defp track_model(_by_role, _track), do: nil
 
   # The specialist is dropped (generic reinforced builder) only on `:switch_specialist`.
   defp resolve_specialist(_task, %{specialist: :generic_reinforced}),

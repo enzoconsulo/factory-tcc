@@ -122,10 +122,13 @@ config :factory, :planner_entries, %{
 }
 
 # Concrete model per role and ladder tier (`Factory.Rework.Ladder` says only base/reinforced).
-# Only the builder escalates; verifier and reviewer keep their own model.
+# Only the builder escalates; verifier and reviewer keep their own model. `generic:` is the role's
+# model on the generic track (absent = `base`): the verifier runs on Haiku on the software track,
+# where its agent only sees what the mechanical pass left, and keeps Sonnet on the generic track,
+# where it judges against a rubric (FAB-305.8).
 config :factory, :models, %{
   builder: %{base: "sonnet-5", reinforced: "opus-5"},
-  verifier: %{base: "sonnet-5", reinforced: "sonnet-5"},
+  verifier: %{base: "haiku-4.5", reinforced: "haiku-4.5", generic: "sonnet-5"},
   reviewer: %{base: "sonnet-5", reinforced: "sonnet-5"}
 }
 

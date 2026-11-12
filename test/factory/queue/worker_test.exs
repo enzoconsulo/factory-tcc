@@ -1675,8 +1675,64 @@ defmodule Factory.Queue.WorkerTest do
       assert [request] = Fake.seen(needle)
       assert [%{content: message}] = request.messages
       assert message =~ "<mechanical-pass>"
-      assert verifier_dispatch(task).model == "sonnet-5"
+      assert verifier_dispatch(task).model == "haiku-4.5"
       assert Repo.get!(TaskSchema, task.id).status == :in_review
+    end
+
+    # FAB-305.8: what is left for the verifier's agent once the machine decided the commands is
+    # cheap-model work on the software track; the generic track judges against a rubric, and a
+    # cheap judgement at the middle gate is a false approval, so it keeps its own model.
+    test "VERIFIER (software): a command-less criterion runs the agent on Haiku" do
+      {task, _root} = verifier_task!([{"it runs", "node ok.js"}, {"it reads well", nil}])
+      needle = script!(silent_verifier_script())
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert [%{model: "haiku-4.5"} | _] = Fake.seen(needle)
+      assert verifier_dispatch(task).model == "haiku-4.5"
+    end
+
+    test "VERIFIER (generic): a command-less criterion runs the agent on the generic track's model" do
+      {task, _root} =
+        verifier_task!([{"it runs", "node ok.js"}, {"it looks right", nil}],
+          domain: "presentation"
+        )
+
+      needle = script!(silent_verifier_script())
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert [%{model: "sonnet-5"} | _] = Fake.seen(needle)
+      assert verifier_dispatch(task).model == "sonnet-5"
+    end
+
+    test "VERIFIER: a hand-configured `verifier.base` wins on both tracks" do
+      previous = Application.fetch_env(:factory, :models)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, models} -> Application.put_env(:factory, :models, models)
+          :error -> Application.delete_env(:factory, :models)
+        end
+      end)
+
+      Application.put_env(:factory, :models, %{verifier: %{base: "opus-5"}})
+
+      for attrs <- [%{}, %{domain: "presentation"}] do
+        {task, _root} = verifier_task!([{"it runs", "node ok.js"}, {"it reads well", nil}], attrs)
+        script!(silent_verifier_script())
+
+        assert :ok = Worker.execute(task.id, :verifier)
+        assert verifier_dispatch(task).model == "opus-5"
+      end
+    end
+
+    test "model_for/3: the verifier's base depends on the track; the builder's does not" do
+      assert Worker.model_for(:verifier, :base, :software) == "haiku-4.5"
+      assert Worker.model_for(:verifier, :base, :generic) == "sonnet-5"
+      assert Worker.model_for(:verifier, :base) == "haiku-4.5"
+      assert Worker.model_for(:builder, :base, :generic) == Worker.model_for(:builder, :base)
+      assert Worker.model_for(:builder, :reinforced, :generic) == "opus-5"
     end
 
     test "VERIFIER: the criterion commands and the project suite run ONCE per verification" do
