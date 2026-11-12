@@ -1,0 +1,216 @@
+// The browser driver of the simulated users (FAB-705.4). The factory copies it to
+// <project>/_management/simulated_users/driver.mjs and runs it FROM THE PROJECT, so
+// `playwright` comes from the project's node_modules.
+//
+//   node driver.mjs session      one JSON line per command on stdin, one JSON line per answer on
+//                                stdout (Factory.SimulatedUsers.Browser.Playwright):
+//                                open {base_url} | goto {path} | snapshot | act {action} |
+//                                satisfied {success: {role, name}} | close
+//   node driver.mjs replay <id>  runs the reference path of the simulated task <id> of
+//                                _management/simulated_users/tasks.json, without a model:
+//                                exit 0 = it reaches its success, 1 = it does not,
+//                                2 = no Playwright, or the app is not reachable.
+//
+// The app's URL for `replay`: FACTORY_APP_URL, else "base_url" of tasks.json (object form),
+// else the port of the "serve" stage of _management/ci.json.
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { pathToFileURL } from "node:url";
+
+const STEP_MS = 10000;
+const GOTO_MS = 20000;
+
+async function loadPlaywright() {
+  try {
+    const require = createRequire(join(process.cwd(), "package.json"));
+    return await import(pathToFileURL(require.resolve("playwright")).href);
+  } catch {
+    try {
+      return await import("playwright");
+    } catch {
+      return null;
+    }
+  }
+}
+
+async function launch(playwright) {
+  const chromium = playwright.chromium || (playwright.default && playwright.default.chromium);
+  if (!chromium) return null;
+  try {
+    const browser = await chromium.launch({ headless: true });
+    const page = await browser.newPage();
+    return { browser, page };
+  } catch {
+    return null;
+  }
+}
+
+function target(page, action) {
+  if (action.role) return page.getByRole(action.role, { name: action.name, exact: true }).first();
+  return page.getByLabel(action.name, { exact: true }).or(page.getByText(action.name, { exact: true })).first();
+}
+
+async function act(page, action) {
+  const kind = action.kind;
+  if (kind === "click") return target(page, action).click({ timeout: STEP_MS });
+  if (kind === "fill") return target(page, action).fill(action.value ?? "", { timeout: STEP_MS });
+  if (kind === "press") {
+    if (action.name) await target(page, action).focus({ timeout: STEP_MS });
+    return page.keyboard.press(action.value || "Enter");
+  }
+  if (kind === "type") {
+    if (action.name) await target(page, action).focus({ timeout: STEP_MS });
+    return page.keyboard.type(action.value ?? "");
+  }
+  throw new Error(`unknown action kind: ${kind}`);
+}
+
+async function satisfied(page, success) {
+  if (!success || !success.role) return false;
+  return (await page.getByRole(success.role, { name: success.name, exact: true }).count()) > 0;
+}
+
+// --- session ------------------------------------------------------------------------------
+
+async function session() {
+  const reply = (answer) => process.stdout.write(JSON.stringify(answer) + "\n");
+  let state = null;
+  let base = null;
+
+  const handle = async (command) => {
+    switch (command.cmd) {
+      case "open": {
+        const playwright = await loadPlaywright();
+        state = playwright && (await launch(playwright));
+        if (!state) return { error: "playwright_unavailable" };
+        base = command.base_url;
+        return { ok: true };
+      }
+      case "goto":
+        await state.page.goto(new URL(command.path, base).href, { timeout: GOTO_MS });
+        return { ok: true };
+      case "snapshot":
+        return { ok: true, snapshot: await state.page.locator("body").ariaSnapshot() };
+      case "act":
+        await act(state.page, command.action || {});
+        return { ok: true };
+      case "satisfied":
+        return { ok: true, satisfied: await satisfied(state.page, command.success) };
+      case "close":
+        if (state) await state.browser.close().catch(() => {});
+        state = null;
+        return { ok: true };
+      default:
+        return { error: `unknown command: ${command.cmd}` };
+    }
+  };
+
+  // One command at a time, in order: the next line waits for the previous answer.
+  let queue = Promise.resolve();
+  const lines = createInterface({ input: process.stdin });
+
+  lines.on("line", (line) => {
+    queue = queue.then(async () => {
+      let command = {};
+      try {
+        command = JSON.parse(line);
+        reply(await handle(command));
+      } catch (error) {
+        reply({ error: String((error && error.message) || error) });
+      }
+      if (command.cmd === "close") process.exit(0);
+    });
+  });
+
+  lines.on("close", () => {
+    queue.then(async () => {
+      if (state) await state.browser.close().catch(() => {});
+      process.exit(0);
+    });
+  });
+}
+
+// --- replay -------------------------------------------------------------------------------
+
+function readJson(path) {
+  try {
+    return JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function baseUrl(file) {
+  if (process.env.FACTORY_APP_URL) return process.env.FACTORY_APP_URL;
+  if (file && !Array.isArray(file) && file.base_url) return file.base_url;
+  const ci = readJson(join("_management", "ci.json"));
+  const stages = (ci && (ci.stages || ci)) || [];
+  const serve = Array.isArray(stages) ? stages.find((s) => s && s.name === "serve") : null;
+  return serve && serve.port ? `http://127.0.0.1:${serve.port}` : null;
+}
+
+async function reachable(url) {
+  try {
+    await fetch(url, { signal: AbortSignal.timeout(5000) });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function replay(id) {
+  const file = readJson(join("_management", "simulated_users", "tasks.json"));
+  const tasks = Array.isArray(file) ? file : (file && file.tasks) || [];
+  const task = tasks.find((t) => t && t.id === id);
+
+  if (!task || !Array.isArray(task.reference)) {
+    console.error(`simulated task ${id} has no reference path in _management/simulated_users/tasks.json`);
+    return 1;
+  }
+
+  const base = baseUrl(file);
+  if (!base || !(await reachable(base))) {
+    console.error(`app not reachable: ${base || "no FACTORY_APP_URL, base_url or serve stage"}`);
+    return 2;
+  }
+
+  const playwright = await loadPlaywright();
+  const state = playwright && (await launch(playwright));
+  if (!state) {
+    console.error("playwright unavailable: install it in the project (npm i -D playwright && npx playwright install chromium)");
+    return 2;
+  }
+
+  try {
+    await state.page.goto(new URL(task.start_path || "/", base).href, { timeout: GOTO_MS });
+    for (const [i, action] of task.reference.entries()) {
+      try {
+        await act(state.page, action);
+      } catch (error) {
+        console.error(`step ${i + 1} (${action.kind} ${JSON.stringify(action.name)}) failed: ${error.message}`);
+        return 1;
+      }
+    }
+    if (await satisfied(state.page, task.success)) {
+      console.log(`${id}: the reference path reaches ${JSON.stringify(task.success)}`);
+      return 0;
+    }
+    console.error(`${id}: the reference path ends without ${JSON.stringify(task.success)}`);
+    return 1;
+  } finally {
+    await state.browser.close().catch(() => {});
+  }
+}
+
+const [mode, id] = process.argv.slice(2);
+
+if (mode === "session") {
+  session();
+} else if (mode === "replay" && id) {
+  replay(id).then((code) => process.exit(code));
+} else {
+  console.error("usage: node driver.mjs session | node driver.mjs replay <task id>");
+  process.exit(2);
+}
