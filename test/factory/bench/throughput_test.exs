@@ -46,9 +46,11 @@ defmodule Factory.Bench.ThroughputTest do
   alias Factory.Autopilot.Server
   alias Factory.Projects.Project
   alias Factory.Publishing.Worktree
+  alias Factory.Queue.Integration
   alias Factory.Queue.ProjectGate
   alias Factory.Tasks.Area
   alias Factory.Tasks.Criterion
+  alias Factory.Tasks.Cycle
   alias Factory.Tasks.Dependency
   alias Factory.Tasks.Task
   alias Factory.Tools.Command
@@ -83,10 +85,19 @@ defmodule Factory.Bench.ThroughputTest do
 
     alias Factory.Provider.Fake
 
+    # `bench_config`: `latency` by role, or by `{role, code}` (which wins); optional `refuse`, an
+    # Agent holding `code => sessions to refuse` (the first reviewer sessions of that code answer
+    # nonconforming); optional `needs`, `code => file` (its builder also writes `<code>.needs`
+    # naming that file, which the suite then requires); optional `hold`, `{role, code} => file`
+    # with `main`: that session also lasts until the main's tree holds the file (the ORDER of a
+    # scenario, made a condition instead of a bet on latencies the machine's load bends).
     @impl Factory.Provider
     def chat(request, opts) do
-      %{latency: latency, stats: stats} = Application.fetch_env!(:factory, :bench_config)
+      %{latency: latency, stats: stats} = config = Application.fetch_env!(:factory, :bench_config)
       first? = length(request.messages) <= 1
+      # In `:worktree` the root is the task's tree, which ends in its code.
+      code = Path.basename(Keyword.fetch!(opts, :root))
+      ms = Map.get(latency, {request.role, code}) || Map.get(latency, request.role, 0)
 
       Agent.update(stats, fn s ->
         %{s | current: s.current + 1, peak: max(s.peak, s.current + 1)}
@@ -94,42 +105,95 @@ defmodule Factory.Bench.ThroughputTest do
 
       try do
         # The session's duration IS the measure: the only sleep of the bench.
-        if first?, do: Process.sleep(Map.get(latency, request.role, 0))
+        if first?, do: Process.sleep(ms)
+        if first?, do: hold(config, {request.role, code})
       after
         Agent.update(stats, fn s -> %{s | current: s.current - 1} end)
       end
 
-      reply(request.role, first?, Path.basename(Keyword.fetch!(opts, :root)))
+      reply(request.role, first?, code, config)
     end
 
-    defp reply("builder", true, code) do
-      {:ok,
-       Fake.response(
-         blocks: [
-           %{
-             type: :tool_use,
-             id: "1",
-             name: "write",
-             arguments: %{"path" => "#{code}.txt", "content" => "ok"}
-           }
-         ],
-         stop_reason: :tool_use
-       )}
+    defp reply("builder", true, code, config) do
+      writes = [{"#{code}.txt", "ok"} | needs(config, code)]
+
+      blocks =
+        for {{path, content}, id} <- Enum.with_index(writes, 1) do
+          %{
+            type: :tool_use,
+            id: Integer.to_string(id),
+            name: "write",
+            arguments: %{"path" => path, "content" => content}
+          }
+        end
+
+      {:ok, Fake.response(blocks: blocks, stop_reason: :tool_use)}
     end
 
-    defp reply("builder", false, _code), do: text("built")
-    defp reply("reviewer", _first, _code), do: text("[conformance] conforming\nNo findings.")
-    defp reply(_role, _first, _code), do: text("checked")
+    defp reply("builder", false, _code, _config), do: text("built")
+
+    defp reply("reviewer", first?, code, config) do
+      if first? and refuse?(config, code),
+        do: text("[conformance] nonconforming — bench refusal"),
+        else: text("[conformance] conforming\nNo findings.")
+    end
+
+    defp reply(_role, _first, _code, _config), do: text("checked")
+
+    defp needs(config, code) do
+      case config |> Map.get(:needs, %{}) |> Map.get(code) do
+        nil -> []
+        file -> [{"#{code}.needs", file}]
+      end
+    end
+
+    defp refuse?(%{refuse: refuse}, code) do
+      Agent.get_and_update(refuse, fn left ->
+        case Map.get(left, code, 0) do
+          0 -> {false, left}
+          n -> {true, Map.put(left, code, n - 1)}
+        end
+      end)
+    end
+
+    defp refuse?(_config, _code), do: false
+
+    @hold_ms 120_000
+
+    defp hold(config, key) do
+      case config |> Map.get(:hold, %{}) |> Map.get(key) do
+        nil ->
+          :ok
+
+        file ->
+          await_file(Path.join(config.main, file), System.monotonic_time(:millisecond) + @hold_ms)
+      end
+    end
+
+    # Gives up at the deadline: the scenario's own check then fails, naming the step.
+    defp await_file(path, deadline) do
+      if File.exists?(path) or System.monotonic_time(:millisecond) > deadline,
+        do: :ok,
+        else: Process.sleep(100) && await_file(path, deadline)
+    end
 
     defp text(text), do: {:ok, Fake.response(blocks: [%{type: :text, text: text}])}
   end
 
+  # With the label `suite` it also fails (exit 1) when a `*.needs` of the tree names a file the tree
+  # does not have: a task that uses another one breaks the suite of a main without it.
   @wait_js """
   const fs = require('fs');
   const [, , msFile, counter, label, file, wanted] = process.argv;
   const ms = Number(fs.readFileSync(msFile, 'utf8'));
   setTimeout(() => {
     fs.appendFileSync(counter, label + '\\n');
+    if (label === 'suite') {
+      const orphans = fs.readdirSync('.')
+        .filter((name) => name.endsWith('.needs'))
+        .filter((name) => !fs.existsSync(fs.readFileSync(name, 'utf8').trim()));
+      if (orphans.length > 0) { console.error('needs a missing file: ' + orphans.join(', ')); process.exit(1); }
+    }
     if (file !== undefined) {
       const found = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '(missing)';
       if (found !== wanted) { console.error(file + ' is ' + found + ', wanted ' + wanted); process.exit(1); }
@@ -142,9 +206,10 @@ defmodule Factory.Bench.ThroughputTest do
   @doc """
   Inserts a plan of the given shape for `project` and returns its tasks in code order.
   `command_for.(file)` gives the command of the (single) criterion of the task that writes `file`.
-  Tasks without a dependency are `:ready`, the others `:backlog`.
+  Tasks without a dependency are `:ready`, the others `:backlog`. `extra_areas` (`code => [path]`)
+  gives a task more areas than its own file.
   """
-  def plan!(project, shape, command_for) do
+  def plan!(project, shape, command_for, extra_areas \\ %{}) do
     layout = layout(shape)
     count = length(layout)
 
@@ -169,7 +234,8 @@ defmodule Factory.Bench.ThroughputTest do
           })
           |> Repo.insert!()
 
-        Repo.insert!(%Area{task_id: task.id, path: file})
+        for path <- [file | Map.get(extra_areas, code, [])],
+            do: Repo.insert!(%Area{task_id: task.id, path: path})
 
         Repo.insert!(%Criterion{
           task_id: task.id,
@@ -193,6 +259,11 @@ defmodule Factory.Bench.ThroughputTest do
   # [{dependency indexes, _}] by task index (1-based order).
   defp layout({:chain, n}) do
     for i <- 1..n, do: {if(i == 1, do: [], else: [i - 1]), nil}
+  end
+
+  # T-001 -> {T-002 .. T-n}, nothing after.
+  defp layout({:star, n}) do
+    [{[], nil}] ++ for(_ <- 2..n//1, do: {[1], nil})
   end
 
   defp layout({:fan, n}) do
@@ -254,8 +325,14 @@ defmodule Factory.Bench.ThroughputTest do
 
   @doc """
   Runs one scenario (`%{name:, shape:, k:, r:}`) at `scale` and returns its measures.
+
+  Optional keys script the double: `latency` (`{role, code} => production ms`), `hold`
+  (`{role, code} => file`: that first session ends only once the main holds the file), `refuse`
+  (`code => reviewer sessions that answer nonconforming`), `needs` (`code => file` the task uses)
+  and `expect` (`:refuse_after_integration`, the path the scenario must have taken; a step that did
+  not happen FAILS the bench, saying which).
   """
-  def run_scenario(%{name: name, shape: shape, k: k, r: r}, scale) do
+  def run_scenario(%{name: _, shape: _, k: _, r: _} = scenario, scale) do
     saved = Enum.map(@env_keys, &{&1, Application.fetch_env(:factory, &1)})
     dir = tmp("bench")
     paths = %{root: Path.join(dir, "repo"), base: Path.join(dir, "trees"), dir: dir}
@@ -263,14 +340,14 @@ defmodule Factory.Bench.ThroughputTest do
     File.mkdir_p!(paths.base)
 
     try do
-      measure(name, shape, k, r, scale, paths)
+      measure(scenario, scale, paths)
     after
       Enum.each(saved, fn {key, previous} -> restore_env(key, previous) end)
       File.rm_rf(dir)
     end
   end
 
-  defp measure(name, shape, k, r, scale, paths) do
+  defp measure(%{name: name, shape: shape, k: k, r: r} = scenario, scale, paths) do
     %{root: root, base: base, dir: dir} = paths
     ms = fn base_ms -> max(round(base_ms * scale), 1) end
     counter = Path.join(dir, "batteries.txt")
@@ -293,15 +370,32 @@ defmodule Factory.Bench.ThroughputTest do
     Application.put_env(:factory, :max_builders, k)
     Application.put_env(:factory, :verify_batch, batch_size())
 
-    Application.put_env(:factory, :bench_config, %{
-      latency: %{"builder" => ms.(@builder_ms), "reviewer" => ms.(@reviewer_ms)},
-      stats: stats
-    })
+    needs = Map.get(scenario, :needs, %{})
+
+    scripted =
+      Map.new(Map.get(scenario, :latency, %{}), fn {key, base_ms} -> {key, ms.(base_ms)} end)
+
+    Application.put_env(
+      :factory,
+      :bench_config,
+      %{
+        latency:
+          Map.merge(%{"builder" => ms.(@builder_ms), "reviewer" => ms.(@reviewer_ms)}, scripted),
+        stats: stats,
+        needs: needs,
+        hold: Map.get(scenario, :hold, %{}),
+        main: root
+      }
+      |> with_refusals(scenario)
+    )
 
     tasks =
-      plan!(project, shape, fn file ->
-        wait.("criterion", "criterion-ms.txt", " #{file} ok")
-      end)
+      plan!(
+        project,
+        shape,
+        fn file -> wait.("criterion", "criterion-ms.txt", " #{file} ok") end,
+        Map.new(needs, fn {code, _file} -> {code, ["#{code}.needs"]} end)
+      )
 
     oban = :"oban_bench_#{unique()}"
 
@@ -323,9 +417,12 @@ defmodule Factory.Bench.ThroughputTest do
     handler = "bench-#{unique()}"
     :telemetry.attach_many(handler, @events, &__MODULE__.handle_event/4, events)
 
+    {:ok, marks} = Agent.start_link(fn -> MapSet.new() end)
+    watch = marks_watch(scenario, root, marks)
+
     t0 = now()
     driver = start_driver(project, dir, scale)
-    all_done = await_all_done(tasks, project, driver)
+    all_done = await_all_done(tasks, project, driver, watch)
     :telemetry.detach(handler)
 
     log = events |> Agent.get(& &1) |> Enum.reverse()
@@ -333,8 +430,12 @@ defmodule Factory.Bench.ThroughputTest do
     result = result(info, tasks, log, t0)
     assert all_done
 
+    seen = %{tasks: tasks, log: log, marks: Agent.get(marks, & &1), dir: dir, base: base}
+    expect!(Map.get(scenario, :expect), root, seen)
+
     # The driver's next round is what sweeps the last worktrees: stop it only after they are gone.
     assert_clean(root, project)
+    expect_discarded!(Map.get(scenario, :expect), base)
     stop_driver(driver)
     assert result.sessions_peak <= k + r + 1
     stop_supervised!(oban)
@@ -378,18 +479,34 @@ defmodule Factory.Bench.ThroughputTest do
   defp stop_driver({:poller, pid}), do: send(pid, :stop)
   defp stop_driver({:server, pid}), do: GenServer.stop(pid)
 
-  defp await_all_done(tasks, project, driver) do
+  # `tick` runs at every poll (the scenario's watch of the refusal marks, or nothing).
+  defp await_all_done(tasks, project, driver, tick) do
     ids = Enum.map(tasks, & &1.id)
     deadline = now() + @deadline_ms
     {:ok, watch} = Agent.start_link(fn -> {statuses(ids), now()} end)
 
     await_until(
       fn ->
+        tick.()
         done?(ids) or stalled!(watch, ids, project, driver)
       end,
       deadline
     )
   end
+
+  defp with_refusals(config, %{refuse: refuse}) do
+    {:ok, left} = Agent.start_link(fn -> refuse end)
+    Map.put(config, :refuse, left)
+  end
+
+  defp with_refusals(config, _scenario), do: config
+
+  # A mark lives from the refused review to the end of the rework: polling the main sees it.
+  defp marks_watch(%{refuse: _}, root, marks) do
+    fn -> Agent.update(marks, &MapSet.union(&1, MapSet.new(Integration.refused(root)))) end
+  end
+
+  defp marks_watch(_scenario, _root, _marks), do: fn -> :ok end
 
   defp statuses(ids),
     do: Repo.all(from(t in Task, where: t.id in ^ids, order_by: t.id, select: {t.id, t.status}))
@@ -548,6 +665,149 @@ defmodule Factory.Bench.ThroughputTest do
     assert project.id
   end
 
+  # The path of `refuse-after-integration` (R-W2b in a whole run): T-004, used by nobody, is
+  # reverted with the proof green; T-002, used by T-003 that reached the main first, is kept on
+  # the main and marked (the proof red), reworked, completed, and the mark released.
+  defp expect!(nil, _root, _seen), do: :ok
+
+  defp expect!(:refuse_after_integration, root, seen) do
+    ids = Map.new(seen.tasks, &{&1.code, &1.id})
+
+    refused = fn code ->
+      first_time(seen.log, ids[code], &(&1.from == :in_review and &1.to != :done))
+    end
+
+    t2_refused = refused.("T-002")
+    t3_integrated = first_time(seen.log, ids["T-003"], &(&1.to == :in_review))
+
+    step!(
+      t2_refused,
+      "the reviewer never refused T-002 (no transition out of in_review but done)"
+    )
+
+    step!(
+      refused.("T-004"),
+      "the reviewer never refused T-004 (no transition out of in_review but done)"
+    )
+
+    step!(
+      t3_integrated && t3_integrated < t2_refused,
+      "T-003 did not reach the main before T-002's first review ended: the order of the " <>
+        "scenario did not hold. Transitions (ms, code, from, to):\n" <> timeline(seen.log, ids)
+    )
+
+    t2_reviews = review_reports(ids["T-002"])
+    t4_reviews = review_reports(ids["T-004"])
+
+    step!(
+      length(t2_reviews) >= 2,
+      "T-002 was not reviewed again after the refusal: #{inspect(t2_reviews)}"
+    )
+
+    step!(
+      length(t4_reviews) >= 2,
+      "T-004 was not reviewed again after the refusal: #{inspect(t4_reviews)}"
+    )
+
+    step!(
+      hd(t2_reviews) =~ "refs/factory/refused/T-002",
+      "the note of T-002's refused review does not cite its mark (the proof did not go red?):\n" <>
+        hd(t2_reviews)
+    )
+
+    step!(
+      MapSet.member?(seen.marks, "T-002"),
+      "the mark refs/factory/refused/T-002 was never seen on the main"
+    )
+
+    step!(
+      hd(t4_reviews) =~ "Reverted from" and not MapSet.member?(seen.marks, "T-004"),
+      "T-004 was not reverted with the proof green (marks seen: #{inspect(MapSet.to_list(seen.marks))}):\n" <>
+        hd(t4_reviews)
+    )
+
+    step!(
+      subjects(root, "Revert T-004: the reviewer refused it") != "",
+      "no commit `Revert T-004: the reviewer refused it` on the main"
+    )
+
+    step!(subjects(root, "Revert T-002") == "", "the main has a revert of T-002, kept by T-003")
+
+    step!(
+      Integration.refused(root) == [],
+      "marks left after every task completed: #{inspect(Integration.refused(root))}"
+    )
+
+    suite = [
+      "tools/wait.js",
+      Path.join(seen.dir, "suite-ms.txt"),
+      Path.join(seen.dir, "final.txt"),
+      "suite"
+    ]
+
+    {:ok, %{code: code, stdout: out}} = Command.run(root, "node", suite)
+    step!(code == 0, "the suite is red on the final main:\n#{out}")
+
+    IO.puts(
+      "\nrefuse-after-integration, transitions (ms, code, from, to):\n" <>
+        timeline(seen.log, ids) <>
+        "\nT-002 refused review:\n" <>
+        hd(t2_reviews) <> "\nT-004 refused review:\n" <> hd(t4_reviews)
+    )
+  end
+
+  defp expect_discarded!(:refuse_after_integration, base) do
+    left = leftovers(base, now() + 60_000)
+    step!(left == [], "leftovers *.removing-* in the worktree base after 60 s: #{inspect(left)}")
+  end
+
+  defp expect_discarded!(_expect, _base), do: :ok
+
+  defp leftovers(base, deadline) do
+    # The base and each project directory under it (`Worktree.path/3`).
+    found =
+      Enum.flat_map(["*.removing-*", "*/*.removing-*"], &Path.wildcard(Path.join(base, &1)))
+
+    if found == [] or now() > deadline,
+      do: found,
+      else: Process.sleep(200) && leftovers(base, deadline)
+  end
+
+  defp step!(holds, message) do
+    if !holds, do: flunk("refuse-after-integration: " <> message)
+  end
+
+  defp first_time(log, id, match?) do
+    Enum.find_value(log, fn
+      {time, [:factory, :task, :transition], %{task_id: ^id} = meta} -> if match?.(meta), do: time
+      _event -> nil
+    end)
+  end
+
+  defp timeline(log, ids) do
+    codes = Map.new(ids, fn {code, id} -> {id, code} end)
+    transitions = for {time, [:factory, :task, :transition], meta} <- log, do: {time, meta}
+    t0 = transitions |> Enum.map(&elem(&1, 0)) |> Enum.min(fn -> 0 end)
+
+    Enum.map_join(transitions, "\n", fn {time, meta} ->
+      "  #{time - t0} #{codes[meta.task_id]} #{meta.from} -> #{meta.to}"
+    end)
+  end
+
+  defp review_reports(id) do
+    Repo.all(
+      from(c in Cycle,
+        where: c.task_id == ^id and c.role == "reviewer",
+        order_by: c.number,
+        select: c.report
+      )
+    )
+    |> Enum.map(&to_string/1)
+  end
+
+  defp subjects(root, grep),
+    do: git!(root, ["log", "--format=%s", "-F", "--grep=" <> grep])
+
   # --- environment ---------------------------------------------------------------------------
 
   defp init_repo!(root, suite_command) do
@@ -630,7 +890,7 @@ defmodule Factory.Bench.ThroughputTest do
     |> Enum.sort()
   end
 
-  test "plan!/3 builds the three shapes with the right dependencies" do
+  test "plan! builds the four shapes with the right dependencies and extra areas" do
     project = project!(System.tmp_dir!())
     command = fn file -> "node tools/wait.js #{file}" end
 
@@ -646,6 +906,36 @@ defmodule Factory.Bench.ThroughputTest do
     assert length(levels) == 7
     [a, b, c, d, e, f, g] = Enum.map(levels, & &1.code)
     assert edges(levels) == Enum.sort([{c, a}, {d, b}, {e, c}, {f, d}, {g, c}])
+
+    star = plan!(project_again(), {:star, 4}, command, %{"T-003" => ["T-003.needs"]})
+    assert edges(star) == [{"T-002", "T-001"}, {"T-003", "T-001"}, {"T-004", "T-001"}]
+    third = Enum.at(star, 2)
+
+    assert Repo.all(from(a in Area, where: a.task_id == ^third.id, select: a.path)) |> Enum.sort() ==
+             ["T-003.needs", "T-003.txt"]
+  end
+
+  test "the suite of wait.js fails while a *.needs names a missing file; a criterion does not look" do
+    dir = tmp("wait")
+    File.mkdir_p!(Path.join(dir, "tools"))
+    File.write!(Path.join(dir, "tools/wait.js"), @wait_js)
+    File.write!(Path.join(dir, "ms.txt"), "1")
+
+    run = fn label ->
+      {:ok, %{code: code}} = Command.run(dir, "node", ["tools/wait.js", "ms.txt", "n.txt", label])
+      code
+    end
+
+    try do
+      assert run.("suite") == 0
+      File.write!(Path.join(dir, "T-003.needs"), "T-002.txt")
+      assert run.("suite") == 1
+      assert run.("criterion") == 0
+      File.write!(Path.join(dir, "T-002.txt"), "ok")
+      assert run.("suite") == 0
+    after
+      File.rm_rf(dir)
+    end
   end
 
   defp project_again, do: project!(System.tmp_dir!())
@@ -669,6 +959,23 @@ defmodule Factory.Bench.ThroughputTest do
     assert result.batteries >= 4
   end
 
+  # The reviewer refuses T-002 and T-004 once, both already on the main. T-003 uses T-002 (its
+  # `.needs`): its build ends only once T-002 is on the main, and T-002's (slow) first review only
+  # once T-003 is there too, so the revert of T-002 breaks the suite and the one of T-004 does not.
+  # The order is a condition (`hold`), not a bet on latencies: under load those let T-002's review
+  # end first (seen on 13/11, a run with K4 reaching a peak of 2).
+  @refuse_after_integration %{
+    name: "refuse-after-integration/K4/R2",
+    shape: {:star, 5},
+    k: 4,
+    r: 2,
+    refuse: %{"T-002" => 1, "T-004" => 1},
+    needs: %{"T-003" => "T-002.txt"},
+    latency: %{{"reviewer", "T-002"} => 2 * @reviewer_ms},
+    hold: %{{"builder", "T-003"} => "T-002.txt", {"reviewer", "T-002"} => "T-003.txt"},
+    expect: :refuse_after_integration
+  }
+
   test "the full list of scenarios prints the table and writes the JSON" do
     scale = String.to_float(System.get_env("FACTORY_BENCH_SCALE") || "0.1")
 
@@ -677,7 +984,8 @@ defmodule Factory.Bench.ThroughputTest do
       %{name: "fan-12/K3/R1", shape: {:fan, 12}, k: 3, r: 1},
       %{name: "fan-12/K8/R1", shape: {:fan, 12}, k: 8, r: 1},
       %{name: "fan-12/K8/R8", shape: {:fan, 12}, k: 8, r: 8},
-      %{name: "levels/K8/R8", shape: {:levels, [2, 2, 3, 4, 3, 4, 2, 1, 1]}, k: 8, r: 8}
+      %{name: "levels/K8/R8", shape: {:levels, [2, 2, 3, 4, 3, 4, 2, 1, 1]}, k: 8, r: 8},
+      @refuse_after_integration
     ]
 
     only = System.get_env("FACTORY_BENCH_ONLY")
