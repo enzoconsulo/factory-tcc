@@ -19,6 +19,7 @@ defmodule Factory.Publishing.Worktree do
   require Logger
 
   alias Factory.Publishing.Git
+  alias Factory.RawFile
   alias Factory.Tools.Command
 
   @type root :: Path.t()
@@ -106,7 +107,7 @@ defmodule Factory.Publishing.Worktree do
     target = path(project_key, name, opts)
 
     with {:ok, entries} <- list(root) do
-      if registered?(entries, target) and File.dir?(target),
+      if registered?(entries, target) and File.dir?(target, [:raw]),
         do: {:ok, target, :reused},
         else: add_detached(root, target, ref, opts)
     end
@@ -116,7 +117,7 @@ defmodule Factory.Publishing.Worktree do
     with :ok <- check_disk(opts),
          :ok <- configure(root),
          :ok <- prune(root),
-         :ok <- File.mkdir_p(Path.dirname(target)),
+         :ok <- RawFile.mkdir_p(Path.dirname(target)),
          :ok <- clear_orphan(root, target),
          {:ok, _} <- git(root, ["worktree", "add", "--detach", target, ref]) do
       {:ok, target, :created}
@@ -124,7 +125,7 @@ defmodule Factory.Publishing.Worktree do
   end
 
   defp reuse_or_create(root, entries, target, code, opts) do
-    if registered?(entries, target) and File.dir?(target) do
+    if registered?(entries, target) and File.dir?(target, [:raw]) do
       {:ok, :reused}
     else
       with {:ok, _} <- create(root, target, code, opts), do: {:ok, :created}
@@ -141,7 +142,7 @@ defmodule Factory.Publishing.Worktree do
          :ok <- configure(root),
          :ok <- ensure_branch(root, branch(code), main),
          :ok <- prune(root),
-         :ok <- File.mkdir_p(Path.dirname(target)),
+         :ok <- RawFile.mkdir_p(Path.dirname(target)),
          :ok <- clear_orphan(root, target),
          {:ok, _} <- git(root, ["worktree", "add", target, branch(code)]) do
       {:ok, target}
@@ -162,7 +163,7 @@ defmodule Factory.Publishing.Worktree do
   # project id) is a wall: it is somebody's live tree.
   defp clear_orphan(root, target) do
     cond do
-      not File.exists?(target) ->
+      not File.exists?(target, [:raw]) ->
         :ok
 
       owner(target, common_dir(root)) == :foreign ->
