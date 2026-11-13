@@ -11,7 +11,8 @@ defmodule Factory.Queue.Integration do
   (dependencies, build) stays, which is what keeps it warm.
 
   `chain/3` replays each task's commits on top of the bench's head with `git rebase --onto`,
-  naming the commits by hash: the branch of a task is never moved. A conflict aborts that task's
+  naming the commits by hash: the branch of a task is never moved. A commit the bench already
+  holds as a patch drops out, as it does in the plain rebase. A conflict aborts that task's
   rebase and leaves it out of the chain, with the files (`chain/4` says when that is a verdict). `landed?/2` is the idempotence test: a
   task whose commits are already on the main (patch by patch) needs no battery.
 
@@ -126,6 +127,11 @@ defmodule Factory.Queue.Integration do
   the version underneath and goes on). Each chained task carries `commit`, the bench's head right
   after it, and `count`, how many commits it brought (0 when they became empty).
 
+  The upstream of each replay is the commit it lands on, not the fork point: git then leaves out
+  the commits whose patch is already there. Two substitutes of one replanned task each carry a
+  copy of the work the original left (`Factory.Queue.Inheritance`); the copy of the second one
+  drops out behind the first, instead of conflicting with what the first changed in it.
+
   A task whose commits conflict with the ones chained before it is not judged by that: the same
   rebase is tried straight onto `main`. It conflicts there too, then it is `conflicts` (with the
   files of that attempt: a verdict); it applies there, then it is `deferred` (the conflict is with
@@ -186,27 +192,27 @@ defmodule Factory.Queue.Integration do
       if tip == base do
         {:ok, %{code: code, commit: onto, count: 0}}
       else
-        code |> replay(bench, onto, base, tip) |> against_main(bench, onto, main, base, tip)
+        code |> replay(bench, onto, tip) |> against_main(bench, onto, main, tip)
       end
     end
   end
 
   # A conflict is a verdict only against the main. Behind other members of the chain it is not:
   # the same replay straight onto the main says whose it is.
-  defp against_main({:conflict, _files} = conflict, _bench, onto, onto, _base, _tip), do: conflict
+  defp against_main({:conflict, _files} = conflict, _bench, onto, onto, _tip), do: conflict
 
-  defp against_main({:conflict, files}, bench, onto, main, base, tip) do
-    case try_onto(bench, main, base, tip) do
+  defp against_main({:conflict, files}, bench, onto, main, tip) do
+    case try_onto(bench, main, tip) do
       :clean -> restore(bench, onto, {:deferred, files})
       {:conflict, own} -> restore(bench, onto, {:conflict, own})
       {:error, _} = error -> error
     end
   end
 
-  defp against_main(other, _bench, _onto, _main, _base, _tip), do: other
+  defp against_main(other, _bench, _onto, _main, _tip), do: other
 
-  defp try_onto(bench, main, base, tip) do
-    case git(bench, ["rebase", "--onto", main, base, tip]) do
+  defp try_onto(bench, main, tip) do
+    case git(bench, ["rebase", "--onto", main, main, tip]) do
       {:ok, _} -> :clean
       {:error, {:git_failed, _} = failure} -> settled(Worktree.settle_rebase(bench, failure))
       error -> error
@@ -221,8 +227,11 @@ defmodule Factory.Queue.Integration do
     with {:ok, _} <- git(bench, ["checkout", "-f", "--detach", onto]), do: answer
   end
 
-  defp replay(code, bench, onto, base, tip) do
-    case git(bench, ["rebase", "--onto", onto, base, tip]) do
+  # `onto` is also the upstream: the commits replayed are the ones `tip` has beyond it (the same
+  # as beyond the fork point, the bench descending from the main), less the ones whose patch
+  # `onto` already holds.
+  defp replay(code, bench, onto, tip) do
+    case git(bench, ["rebase", "--onto", onto, onto, tip]) do
       {:ok, _} ->
         chained(code, bench, onto)
 

@@ -186,6 +186,55 @@ defmodule Factory.Queue.IntegrationTest do
     refute Integration.landed?(root, "T-003")
   end
 
+  # Two substitutes of one replanned task each start from their own copy of the work the original
+  # left (`Factory.Queue.Inheritance`): the same patch, twice. The plain rebase drops the copy the
+  # main already holds; the chain has to do the same.
+  describe "a copy of work the main already holds" do
+    @inherited %{"lib/a.ex" => "a1\na2\na3\n", "lib/b.ex" => "b1\nb2\nb3\n"}
+
+    defp amend!(base, code, file, content) do
+      tree = Path.join(base, "tree-#{code}")
+      write(tree, file, content)
+      git!(tree, ["commit", "-am", "#{code}: fix #{file}"])
+    end
+
+    test "drops out of the chain when the first substitute landed and changed a file of it",
+         %{root: root, base: base, project: project, wt_opts: wt_opts} do
+      branch_with!(root, base, "T-010a", @inherited)
+      branch_with!(root, base, "T-010b", @inherited)
+      amend!(base, "T-010a", "lib/a.ex", "a1\na2 fixed by T-010a\na3\n")
+      amend!(base, "T-010b", "lib/b.ex", "b1\nb2 fixed by T-010b\nb3\n")
+      git!(root, ["merge", "--ff-only", "task/T-010a"])
+
+      {:ok, bench, head} = Integration.start(root, project.id, wt_opts)
+
+      assert {:ok, %{chained: [second], conflicts: [], deferred: []}} =
+               Integration.chain(bench, root, head, ["T-010b"])
+
+      assert second.count == 1
+      assert lines(Path.join(bench, "lib/a.ex")) == ~w(a1 a2 fixed by T-010a a3)
+      assert lines(Path.join(bench, "lib/b.ex")) == ~w(b1 b2 fixed by T-010b b3)
+    end
+
+    test "drops out of the chain behind the other substitute of the same lot, with no deferral",
+         %{root: root, base: base, project: project, wt_opts: wt_opts} do
+      branch_with!(root, base, "T-010a", @inherited)
+      branch_with!(root, base, "T-010b", @inherited)
+      amend!(base, "T-010a", "lib/a.ex", "a1\na2 fixed by T-010a\na3\n")
+      amend!(base, "T-010b", "lib/b.ex", "b1\nb2 fixed by T-010b\nb3\n")
+
+      {:ok, bench, head} = Integration.start(root, project.id, wt_opts)
+
+      assert {:ok, %{chained: [first, second], conflicts: [], deferred: [], top: top}} =
+               Integration.chain(bench, root, head, ["T-010a", "T-010b"])
+
+      assert [first.count, second.count] == [2, 1]
+      assert second.commit == top
+      assert lines(Path.join(bench, "lib/a.ex")) == ~w(a1 a2 fixed by T-010a a3)
+      assert lines(Path.join(bench, "lib/b.ex")) == ~w(b1 b2 fixed by T-010b b3)
+    end
+  end
+
   describe "the bench and the sweep" do
     test "it is not a task worktree and goes away with the last non-terminal task",
          %{root: root, project: project, wt_opts: wt_opts} do
