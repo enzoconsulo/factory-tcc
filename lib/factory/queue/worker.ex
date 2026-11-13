@@ -388,11 +388,13 @@ defmodule Factory.Queue.Worker do
       {:ok, %{mode: :shared}} ->
         fun.(task, opts)
 
-      {:ok, %{mode: :worktree, root: root}} ->
-        fun.(
-          put_in(task.project.path, root),
-          Keyword.put(workspace_opts, :main_root, task.project.path)
-        )
+      {:ok, %{mode: :worktree, root: root} = workspace} ->
+        work_opts =
+          workspace_opts
+          |> Keyword.put(:main_root, task.project.path)
+          |> put_inheritance(workspace)
+
+        fun.(put_in(task.project.path, root), work_opts)
 
       {:wait, :git_failed, seconds} ->
         Logger.info(
@@ -412,6 +414,12 @@ defmodule Factory.Queue.Worker do
         {:wall, seconds}
     end
   end
+
+  # The note of a replanned task's builder on where its tree starts (R-W3): it ends the message.
+  defp put_inheritance(opts, %{inheritance: note}) when is_binary(note),
+    do: Keyword.put(opts, :inheritance, note)
+
+  defp put_inheritance(opts, _workspace), do: Keyword.delete(opts, :inheritance)
 
   # Counts the consecutive walls that come from GIT failing, per `{task_id, role}`, in the mould
   # of `retry_environment/4`: up to `@integration_retries` the job goes back to the queue; the
@@ -1384,6 +1392,11 @@ defmodule Factory.Queue.Worker do
 
   defp run_or_skip(task, :reviewer, plan, _mechanical, opts) do
     run_agent(task, :reviewer, %{plan | message: plan.message <> diff_block(task)}, opts)
+  end
+
+  defp run_or_skip(task, :builder, plan, _mechanical, opts) do
+    message = Context.append(%{text: plan.message}, Keyword.get(opts, :inheritance))
+    run_agent(task, :builder, %{plan | message: message}, opts)
   end
 
   defp run_or_skip(task, role, plan, _mechanical, opts), do: run_agent(task, role, plan, opts)

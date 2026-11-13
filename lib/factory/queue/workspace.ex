@@ -22,6 +22,11 @@ defmodule Factory.Queue.Workspace do
        conflict is rare by construction (disjoint areas) but must converge: `restart/4` renames
        the old branch to `task/<code>-conflict-<n>` (kept to be read) and starts again from the
        main.
+    4. only for the builder of a replanned task (`replanned_from`), `Factory.Queue.Inheritance`:
+       a tree with no work of its own yet takes the work the original left on `task/<origin>`,
+       replayed onto the main; the result carries `inheritance:`, the note for the builder's
+       message saying where its tree starts (with the original's work, or from the main without
+       it, and why).
 
   Options: `:isolation` (overrides the config), `:worktree_base`, `:free_mb`, `:min_free_mb`
   (forwarded to `Worktree`), `:gate_opts` (the `ProjectGate` options, e.g. `server:`),
@@ -48,6 +53,7 @@ defmodule Factory.Queue.Workspace do
 
   alias Factory.Publishing.Git
   alias Factory.Publishing.Worktree
+  alias Factory.Queue.Inheritance
   alias Factory.Queue.Integration
   alias Factory.Queue.ProjectGate
   alias Factory.Queue.Setup
@@ -59,7 +65,8 @@ defmodule Factory.Queue.Workspace do
   @type workspace :: %{
           required(:root) => Path.t(),
           required(:mode) => :shared | :worktree,
-          optional(:created?) => boolean()
+          optional(:created?) => boolean(),
+          optional(:inheritance) => String.t()
         }
 
   @low_disk_wait_seconds 300
@@ -146,12 +153,38 @@ defmodule Factory.Queue.Workspace do
     with :ok <- sync_management(root),
          {:ok, tree, outcome} <-
            Worktree.ensure(root, id, task.code, Keyword.put(wt_opts, :report, true)),
-         :ok <- start_on_main(role, root, id, task.code, wt_opts) do
-      {:ok, %{root: tree, mode: :worktree, created?: outcome == :created}}
+         :ok <- start_on_main(role, root, id, task.code, wt_opts),
+         {:ok, inherited} <- inherit(role, task, root, tree) do
+      {:ok, Map.merge(%{root: tree, mode: :worktree, created?: outcome == :created}, inherited)}
     else
       {:error, reason} -> wait_for(reason, task)
     end
   end
+
+  # The builder of a replanned task starts from the work its original left on `task/<origin>`
+  # (`Factory.Queue.Inheritance`, R-W3); the note says where the tree starts, adopted or not.
+  defp inherit(:builder, task, root, tree) do
+    case origin_code(task) do
+      nil ->
+        {:ok, %{}}
+
+      origin ->
+        case Inheritance.adopt(root, tree, task.code, origin) do
+          {:error, _} = error -> error
+          result -> {:ok, %{inheritance: Inheritance.note(origin, task.code, result)}}
+        end
+    end
+  end
+
+  defp inherit(_role, _task, _root, _tree), do: {:ok, %{}}
+
+  # The original's code: preloaded (`replanned_from`), else read by `replanned_from_id`.
+  defp origin_code(%{replanned_from: %{code: code}}) when is_binary(code), do: code
+
+  defp origin_code(%{replanned_from_id: id}) when is_integer(id),
+    do: Repo.one(from(t in Task, where: t.id == ^id, select: t.code))
+
+  defp origin_code(_task), do: nil
 
   defp wait_for({:low_disk, free}, task) do
     Logger.warning("workspace: task #{task.code} waits, #{free} MB free on the worktrees disk")
@@ -192,6 +225,7 @@ defmodule Factory.Queue.Workspace do
     with {:ok, _aside} <- Worktree.detach(root, project_id, code, wt_opts),
          {:ok, kept} <- free_branch_name(root, branch, 1),
          {:ok, _} <- git(root, ["branch", "-m", branch, kept]),
+         :ok <- Inheritance.forget(root, code),
          {:ok, _tree} <- Worktree.ensure(root, project_id, code, wt_opts) do
       Logger.warning("workspace: #{code} conflicted with the main; old work kept in #{kept}")
       discard_leftovers(project_id, wt_opts)

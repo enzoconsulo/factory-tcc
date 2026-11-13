@@ -1,0 +1,210 @@
+defmodule Factory.Queue.Inheritance do
+  @moduledoc """
+  The work a replanned task inherits from its original, in `:worktree` (R-W3, FAB-407.5).
+
+  The replan cancels the original; its work stays on `task/<origin>` (`Factory.Queue.Workspace`
+  keeps a stopped task's unmerged branch), and the replanner writes the substitutes' criteria on
+  top of what the original already did. A substitute born from the main alone would not find it
+  (in `:shared` it leaked through the single tree and hid the defect). So the first builder of a
+  substitute (`adopt/4`, under the project gate, on a tree with no work of its own yet) takes the
+  original's work outside `_management/` as ONE commit `<code>: ...` on top of the main, built as a
+  3-way replay: the original's files at the point it forked from the main, replayed onto the main.
+  `_management/` stays the main's: the system wrote there since, and that is not the original's work.
+
+  It is adopted once: `refs/factory/inherited/<code>` keeps the original's tip it came from. A replay
+  that conflicts with the main leaves the tree on the main, as it was, and `note/3` tells the builder
+  where the original's work is. Every substitute of the original adopts the same work; the first one
+  integrated takes it to the main, and the others' copy of it drops out of their rebase.
+  """
+
+  alias Factory.Tools.Command
+
+  @type result ::
+          {:adopted, [Path.t()]}
+          | {:apart, [Path.t()], [Path.t()]}
+          | :nothing
+          | {:error, term()}
+
+  @outside_management ["--", ".", ":(exclude)_management"]
+
+  @doc """
+  Brings the work `origin` left on `task/<origin>` into `tree` (the worktree of `code`, on
+  `task/<code>`, already rebased onto the main of `root`). Results:
+
+    * `{:adopted, files}` — the tree has it (now, or since an earlier dispatch);
+    * `{:apart, files, conflicted}` — the original left `files` but they are not in the tree: the
+      replay conflicted on `conflicted` (the tree is back on the main), or (`conflicted == []`) the
+      tree already holds this task's own work, committed or loose, and is left alone;
+    * `:nothing` — no branch, or nothing outside `_management/` the main does not have already;
+    * `{:error, reason}` — git failed (the tree is put back where it was).
+  """
+  @spec adopt(Path.t(), Path.t(), String.t(), String.t()) :: result()
+  def adopt(root, tree, code, origin) do
+    case rev(root, "refs/factory/inherited/" <> code) do
+      {:ok, adopted} -> {:adopted, left_files(tree, adopted)}
+      :none -> from_branch(root, tree, code, origin)
+    end
+  end
+
+  defp from_branch(root, tree, code, origin) do
+    with {:ok, tip} <- rev(root, "refs/heads/task/" <> origin),
+         {:ok, head} <- git(tree, ["rev-parse", "HEAD"]),
+         {:ok, base} <- git(tree, ["merge-base", "HEAD", tip]),
+         {:ok, files} <- changed(tree, base, tip) do
+      cond do
+        files == [] ->
+          :nothing
+
+        not fresh?(root, tree) ->
+          {:apart, files, []}
+
+        true ->
+          replay(%{root: root, tree: tree, code: code, origin: origin}, tip, head, base, files)
+      end
+    else
+      :none -> :nothing
+      {:error, _} = error -> error
+    end
+  end
+
+  # The original's files outside `_management/`, as one commit on the fork point, replayed onto the
+  # main's head (`head`): the 3-way merge of a cherry-pick of the whole work.
+  defp replay(at, tip, head, base, files) do
+    message = "#{at.code}: start from the work #{at.origin} left on task/#{at.origin} (replanned)"
+
+    with {:ok, _} <- git(at.tree, ["reset", "-q", "--hard", base]),
+         {:ok, _} <-
+           git(at.tree, [
+             "restore",
+             "--source=" <> tip,
+             "--staged",
+             "--worktree" | @outside_management
+           ]),
+         {:ok, _} <- git(at.tree, ["commit", "-q", "-m", message]) do
+      at.tree
+      |> git(["rebase", "--onto", head, base])
+      |> replayed(at, tip, head, files)
+    else
+      error -> put_back(at.tree, head, error)
+    end
+  end
+
+  defp replayed({:ok, _}, at, tip, head, files) do
+    case git(at.tree, ["rev-parse", "HEAD"]) do
+      # Nothing left after the replay: the main has that work already.
+      {:ok, ^head} ->
+        :nothing
+
+      {:ok, _adopted} ->
+        with {:ok, _} <- git(at.root, ["update-ref", "refs/factory/inherited/" <> at.code, tip]),
+             do: {:adopted, files}
+
+      error ->
+        put_back(at.tree, head, error)
+    end
+  end
+
+  defp replayed({:error, {:git_failed, _}} = failure, at, _tip, head, files) do
+    conflicted = git(at.tree, ["diff", "--name-only", "--diff-filter=U"])
+    _ = git(at.tree, ["rebase", "--abort"])
+
+    case conflicted do
+      {:ok, out} when out != "" -> put_back(at.tree, head, {:apart, files, lines(out)})
+      _ -> put_back(at.tree, head, failure)
+    end
+  end
+
+  defp replayed(error, at, _tip, head, _files), do: put_back(at.tree, head, error)
+
+  defp put_back(tree, head, result) do
+    _ = git(tree, ["reset", "-q", "--hard", head])
+    result
+  end
+
+  # No commit of its own beyond the main and nothing loose: the only state the replay may reset.
+  defp fresh?(root, tree) do
+    with {:ok, main} <- git(root, ["symbolic-ref", "--short", "HEAD"]),
+         {:ok, "0"} <- git(tree, ["rev-list", "--count", main <> "..HEAD"]),
+         {:ok, ""} <- git(tree, ["status", "--porcelain"]) do
+      true
+    else
+      _ -> false
+    end
+  end
+
+  # What the original changed since it forked from the main, outside `_management/`.
+  defp changed(tree, base, tip) do
+    with {:ok, out} <- git(tree, ["diff", "--name-only", base, tip | @outside_management]),
+         do: {:ok, lines(out)}
+  end
+
+  defp left_files(tree, tip) do
+    with {:ok, base} <- git(tree, ["merge-base", "HEAD", tip]),
+         {:ok, files} <- changed(tree, base, tip) do
+      files
+    else
+      _ -> []
+    end
+  end
+
+  @doc """
+  Forgets that `code` adopted its original's work: its branch was put aside (`Workspace.restart/4`)
+  and the new one, born from the main, no longer has it; the next builder tries again.
+  """
+  @spec forget(Path.t(), String.t()) :: :ok
+  def forget(root, code) do
+    _ = git(root, ["update-ref", "-d", "refs/factory/inherited/" <> code])
+    :ok
+  end
+
+  @doc "What the builder of `code`, a substitute of `origin`, is told about where its tree starts."
+  @spec note(String.t(), String.t(), result()) :: String.t()
+  def note(origin, code, {:adopted, files}) do
+    "## Where your tree starts\n" <>
+      "#{code} replans #{origin}, which was cancelled. Your branch starts from the work #{origin} " <>
+      "left on `task/#{origin}`, applied on top of the main as one commit `#{code}: ...`" <>
+      files_line(files) <>
+      ". Build on it: what the criteria take for granted from #{origin} is already here; do not redo it."
+  end
+
+  def note(origin, code, {:apart, files, conflicted}) do
+    why =
+      if conflicted == [],
+        do: "your tree already holds work of #{code}, so it was not applied",
+        else:
+          "it conflicts with the main (in: #{Enum.join(conflicted, ", ")}), so it was not applied"
+
+    "## Where your tree starts\n" <>
+      "#{code} replans #{origin}, which was cancelled. #{origin}'s work is kept on the branch " <>
+      "`task/#{origin}`" <>
+      files_line(files) <>
+      "; #{why}: your tree starts from the main without it. What the criteria take for granted " <>
+      "from #{origin} is on that branch: read it there and bring what this task needs."
+  end
+
+  def note(origin, code, _nothing) do
+    "## Where your tree starts\n" <>
+      "#{code} replans #{origin}, which was cancelled and left no work (outside `_management/`) " <>
+      "that the main does not have: your tree starts from the main."
+  end
+
+  defp files_line([]), do: ""
+  defp files_line(files), do: " (files: #{Enum.join(files, ", ")})"
+
+  defp rev(root, ref) do
+    case git(root, ["rev-parse", "--verify", "--quiet", ref]) do
+      {:ok, hash} when hash != "" -> {:ok, hash}
+      _ -> :none
+    end
+  end
+
+  defp lines(output), do: String.split(output, ~r/\r?\n/, trim: true)
+
+  defp git(dir, args) do
+    case Command.run(dir, "git", args) do
+      {:ok, %{code: 0, stdout: out}} -> {:ok, String.trim(out)}
+      {:ok, result} -> {:error, {:git_failed, result}}
+      {:error, _} = error -> error
+    end
+  end
+end

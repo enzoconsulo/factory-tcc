@@ -4021,6 +4021,38 @@ No findings."}
       assert review_cycle(task).report =~ "conflicts on"
     end
 
+    # R-W3: the replan cancels the original; its work stays on its branch, and the substitute's
+    # builder starts from it and is told so.
+    test "a replanned task's builder starts from the original's work and its message says so",
+         %{project: project, opts: opts, base: base} do
+      origin =
+        wt_task!(project, %{status: :in_progress, code: "T-551", title: "page"}, "lib/a.ex", nil)
+
+      built!(project, origin, opts, "lib/a.ex", "the original page")
+      :ok = Worktree.remove(project.path, project.id, "T-551", base: base)
+      origin |> Ecto.Changeset.change(status: :cancelled) |> Repo.update!()
+
+      substitute =
+        wt_task!(
+          project,
+          %{status: :ready, code: "T-551a", title: "page, checked", replanned_from_id: origin.id},
+          "lib/a.ex",
+          nil
+        )
+
+      {:ok, needle} = Fake.start(script: [Fake.response()])
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(substitute.id, :builder, opts)
+
+      tree = Worktree.path(project.id, "T-551a", base: base)
+      assert File.read!(Path.join(tree, "lib/a.ex")) == "the original page"
+      assert [request | _] = Fake.seen(needle)
+      [initial_message | _] = request.messages
+      assert initial_message.content =~ "starts from the work T-551 left on `task/T-551`"
+      assert initial_message.content =~ "lib/a.ex"
+    end
+
     test "when the task completes its worktree is swept; a stopped task's is too",
          %{root: root, project: project, opts: opts, base: base} do
       done =

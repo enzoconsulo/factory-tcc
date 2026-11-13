@@ -220,6 +220,120 @@ defmodule Factory.Queue.WorkspaceTest do
     end
   end
 
+  # R-W3: the replan cancels the original and its work stays on `task/<origin>`; the substitutes'
+  # criteria take that work for granted, so the substitute's builder starts from it.
+  describe "a replanned task starts from the work its original left" do
+    # The original built `lib/page.ex` (and wrote its own markdown), was cancelled, its worktree
+    # swept (the branch stays, as `sweep/2` keeps an unmerged one); the main moved meanwhile.
+    defp cancelled_original(ctx, page \\ "the original page\n") do
+      %{task: task, root: root, opts: opts} = ctx
+      write(root, "_management/tasks/T-001-x.md", "status: in_progress\n")
+      {:ok, %{root: tree}} = Workspace.for_task(task, :builder, opts)
+      write(tree, "lib/page.ex", page)
+      write(tree, "_management/tasks/T-001-x.md", "notes of the original\n")
+      git!(tree, ["add", "-A"])
+      git!(tree, ["commit", "-m", "T-001: the page"])
+      :ok = Worktree.remove(root, task.project.id, "T-001", Workspace.worktree_opts(opts))
+
+      write(root, "_management/tasks/T-001-x.md", "status: cancelled\n")
+      write(root, "other.txt", "other\n")
+      git!(root, ["add", "-A"])
+      git!(root, ["commit", "-m", "main moves"])
+    end
+
+    defp substitute(%{task: task}),
+      do: %{code: "T-001a", project: task.project, replanned_from: %{code: "T-001"}}
+
+    test "the substitute's builder finds the original's file, on top of the main", ctx do
+      %{root: root, opts: opts} = ctx
+      cancelled_original(ctx)
+      main = git!(root, ["rev-parse", "main"])
+
+      assert {:ok, %{root: tree, inheritance: note}} =
+               Workspace.for_task(substitute(ctx), :builder, opts)
+
+      assert read(tree, "lib/page.ex") == "the original page"
+      assert read(tree, "other.txt") == "other"
+      # The system's files are the main's: the original's markdown does not come along.
+      assert read(tree, "_management/tasks/T-001-x.md") == "status: cancelled"
+      assert git!(tree, ["rev-parse", "HEAD~1"]) == main
+      assert git!(tree, ["log", "-1", "--pretty=%s"]) =~ ~r/^T-001a: /
+      assert note =~ "T-001"
+      assert note =~ "lib/page.ex"
+      assert note =~ "starts from the work"
+
+      # A later builder dispatch (a rework) adopts nothing twice and still says where it came from.
+      assert {:ok, %{inheritance: again}} = Workspace.for_task(substitute(ctx), :builder, opts)
+      assert git!(tree, ["rev-parse", "HEAD~1"]) == main
+      assert again =~ "starts from the work"
+      # The original's branch is left as it was.
+      assert git!(root, ["log", "-1", "--pretty=%s", "task/T-001"]) == "T-001: the page"
+    end
+
+    test "a work that conflicts with the main: the tree starts from the main and the note says so",
+         ctx do
+      %{root: root, opts: opts} = ctx
+      cancelled_original(ctx)
+      write(root, "lib/page.ex", "the main's own page\n")
+      git!(root, ["add", "-A"])
+      git!(root, ["commit", "-m", "main writes the page"])
+
+      assert {:ok, %{root: tree, inheritance: note}} =
+               Workspace.for_task(substitute(ctx), :builder, opts)
+
+      assert git!(tree, ["rev-parse", "HEAD"]) == git!(root, ["rev-parse", "main"])
+      assert read(tree, "lib/page.ex") == "the main's own page"
+      assert git!(tree, ["status", "--porcelain"]) == ""
+      assert note =~ "task/T-001"
+      assert note =~ "starts from the main"
+      assert note =~ "lib/page.ex"
+    end
+
+    test "a restart puts the adopted work aside: the note no longer claims the tree has it",
+         ctx do
+      %{root: root, opts: opts} = ctx
+      cancelled_original(ctx)
+      assert {:ok, %{root: tree}} = Workspace.for_task(substitute(ctx), :builder, opts)
+      assert read(tree, "lib/page.ex") == "the original page"
+
+      write(root, "lib/page.ex", "the main's own page\n")
+      git!(root, ["add", "-A"])
+      git!(root, ["commit", "-m", "main writes the page"])
+
+      assert {:ok, %{root: ^tree, inheritance: note}} =
+               Workspace.for_task(substitute(ctx), :builder, opts)
+
+      assert git!(root, ["log", "-1", "--pretty=%s", "task/T-001a-conflict-1"]) =~ ~r/^T-001a: /
+      assert read(tree, "lib/page.ex") == "the main's own page"
+      assert note =~ "starts from the main"
+    end
+
+    test "no branch left by the original: the tree is the main's and the note says so", ctx do
+      %{root: root, opts: opts} = ctx
+
+      assert {:ok, %{root: tree, inheritance: note}} =
+               Workspace.for_task(substitute(ctx), :builder, opts)
+
+      assert git!(tree, ["rev-parse", "HEAD"]) == git!(root, ["rev-parse", "main"])
+      assert note =~ "starts from the main"
+    end
+
+    test "only the builder inherits; a task that was not replanned gets no note", ctx do
+      %{task: task, opts: opts} = ctx
+      cancelled_original(ctx)
+
+      assert {:ok, %{root: tree} = verifier} =
+               Workspace.for_task(substitute(ctx), :verifier, opts)
+
+      refute Map.has_key?(verifier, :inheritance)
+      refute File.exists?(Path.join(tree, "lib/page.ex"))
+
+      other = %{task | code: "T-002"}
+      assert {:ok, plain} = Workspace.for_task(other, :builder, opts)
+      refute Map.has_key?(plain, :inheritance)
+    end
+  end
+
   describe "the setup stage" do
     defp declare_setup(root, command) do
       stages = [
