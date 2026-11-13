@@ -309,7 +309,10 @@ defmodule Factory.Queue.Integration do
   @doc "Forgets the range `record/4` wrote for `code` (its work is out of the main again)."
   @spec forget(Path.t(), String.t()) :: :ok
   def forget(root, code) do
-    for side <- ["from", "to"], do: git(root, ["update-ref", "-d", integrated_ref(code, side)])
+    Enum.each(["from", "to"], fn side ->
+      _ = git(root, ["update-ref", "-d", integrated_ref(code, side)])
+    end)
+
     :ok
   end
 

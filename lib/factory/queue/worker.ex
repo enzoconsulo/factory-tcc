@@ -1399,8 +1399,6 @@ defmodule Factory.Queue.Worker do
     run_agent(task, :builder, %{plan | message: message}, opts)
   end
 
-  defp run_or_skip(task, role, plan, _mechanical, opts), do: run_agent(task, role, plan, opts)
-
   # The reviewer's message ends with the task's committed diff (after the cached prefix, like the
   # verifier's `<mechanical-pass>`): what the machine knows for free is not hunted with turns.
   # No commit, or git failing: no block (a warning in the log), the dispatch goes on.
