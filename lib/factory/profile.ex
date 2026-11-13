@@ -53,7 +53,7 @@ defmodule Factory.Profile do
   end
 
   defp elixir(path) do
-    case File.read(Path.join(path, "mix.exs")) do
+    case read(Path.join(path, "mix.exs")) do
       {:ok, content} ->
         if String.contains?(content, ":phoenix"), do: ~w(elixir phoenix), else: ~w(elixir)
 
@@ -63,7 +63,7 @@ defmodule Factory.Profile do
   end
 
   defp node_js(path) do
-    case File.read(Path.join(path, "package.json")) do
+    case read(Path.join(path, "package.json")) do
       {:ok, content} ->
         ["node"]
         |> add_if(content, "\"react\"", "react")
@@ -77,7 +77,7 @@ defmodule Factory.Profile do
   defp python(path) do
     markers = ~w(pyproject.toml uv.lock requirements.txt)
 
-    present = Enum.filter(markers, &File.exists?(Path.join(path, &1)))
+    present = Enum.filter(markers, &File.exists?(Path.join(path, &1), [:raw]))
 
     if present == [], do: [], else: python_labels(path, present)
   end
@@ -99,7 +99,7 @@ defmodule Factory.Profile do
   end
 
   defp read_downcased(file) do
-    case File.read(file) do
+    case read(file) do
       {:ok, text} -> String.downcase(text)
       {:error, _reason} -> ""
     end
@@ -110,7 +110,7 @@ defmodule Factory.Profile do
   end
 
   defp proof(path) do
-    with {:ok, raw} <- File.read(Path.join(path, "_management/ci.json")),
+    with {:ok, raw} <- read(Path.join(path, "_management/ci.json")),
          {:ok, data} <- Jason.decode(raw) do
       proof_command(data)
     else
@@ -139,7 +139,7 @@ defmodule Factory.Profile do
   end
 
   defp guide_titles(path) do
-    case File.read(Path.join(path, "_management/GUIDE.md")) do
+    case read(Path.join(path, "_management/GUIDE.md")) do
       {:ok, content} ->
         headings =
           content
@@ -157,7 +157,7 @@ defmodule Factory.Profile do
   end
 
   defp module_count(path) do
-    case File.read(Path.join(path, "_management/MAP.md")) do
+    case read(Path.join(path, "_management/MAP.md")) do
       {:ok, content} ->
         count = content |> String.split("\n") |> Enum.count(&String.starts_with?(&1, "### `"))
         "MAP.md indexes #{count} modules"
@@ -166,6 +166,10 @@ defmodule Factory.Profile do
         nil
     end
   end
+
+  # `File.read/1`, raw (FAB-503.5): the profile is derived per dispatch, a handful of probes per
+  # project that would otherwise each queue on `file_server_2`.
+  defp read(file), do: :file.read_file(file, [:raw])
 
   defp block([], nil, []), do: ""
 
