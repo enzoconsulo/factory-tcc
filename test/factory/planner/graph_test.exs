@@ -131,6 +131,31 @@ defmodule Factory.Planner.GraphTest do
     end
   end
 
+  describe "contract_faults/1" do
+    defp readers(owners) do
+      for(id <- owners, do: task(id, areas: ["lib/a.ex"])) ++
+        [task(8, reads: ["lib/a.ex"]), task(9, reads: ["lib/a.ex"])]
+    end
+
+    test "a file two tasks read and nobody writes" do
+      assert [{"lib/a.ex", [8, 9], []}] = Graph.contract_faults(readers([]))
+    end
+
+    test "a file two tasks read and two tasks write" do
+      assert [{"lib/a.ex", [8, 9], [1, 2]}] = Graph.contract_faults(readers([1, 2]))
+    end
+
+    test "one writer is the contract; one reader is not a fan" do
+      assert [] = Graph.contract_faults(readers([1]))
+      assert [] = Graph.contract_faults([task(8, reads: ["lib/a.ex"])])
+    end
+
+    test "a file of the factory needs no owner" do
+      tasks = for id <- 1..2, do: task(id, reads: ["_management/MAPA.md"])
+      assert [] = Graph.contract_faults(tasks)
+    end
+  end
+
   describe "shared_without_path/1" do
     test "the same area in two tasks with no path between them" do
       tasks = [task(1, areas: ["lib/a.ex"]), task(2, areas: ["lib/a.ex"])]

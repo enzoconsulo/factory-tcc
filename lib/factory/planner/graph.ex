@@ -86,14 +86,43 @@ defmodule Factory.Planner.Graph do
     @ci_file in owned or not MapSet.disjoint?(owned, MapSet.union(reads(b), areas(b)))
   end
 
-  @doc "Paths in the `areas` of 3 or more tasks: `[{path, [ids]}]`, sorted by path."
+  @doc """
+  Paths in the `areas` of 3 or more tasks, in any order (with or without a dependency between
+  them): `[{path, [ids]}]`, sorted by path. Such a file is an axis: the tasks that write it can
+  only run one after the other.
+  """
   @spec hub_files([task()]) :: [{String.t(), [id()]}]
   def hub_files(tasks) do
     tasks
-    |> Enum.flat_map(fn task -> Enum.map(areas(task), &{&1, task["id"]}) end)
-    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> by_path(&areas/1)
     |> Enum.filter(fn {_path, ids} -> length(ids) >= 3 end)
     |> Enum.sort()
+  end
+
+  @doc """
+  Files in the `reads` of 2 or more tasks that are not in the `areas` of exactly ONE task:
+  `[{path, readers, owners}]`, sorted by path, `owners` empty when nobody writes the file. A
+  file several tasks read is a contract, and a contract has one writer. That the writer comes
+  before the readers is not checked here: a read of another task's area is a dependency
+  (`missing_edges/1`). A file under `_management/` with no owner is the factory's own.
+  """
+  @spec contract_faults([task()]) :: [{String.t(), [id()], [id()]}]
+  def contract_faults(tasks) do
+    owners = by_path(tasks, &areas/1)
+
+    for {path, readers} <- Enum.sort(by_path(tasks, &reads/1)),
+        length(readers) >= 2,
+        owned_by = Map.get(owners, path, []),
+        length(owned_by) != 1,
+        owned_by != [] or not String.starts_with?(path, "_management/") do
+      {path, readers, owned_by}
+    end
+  end
+
+  defp by_path(tasks, paths) do
+    tasks
+    |> Enum.flat_map(fn task -> Enum.map(paths.(task), &{&1, task["id"]}) end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
   end
 
   @doc """

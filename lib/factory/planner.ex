@@ -119,13 +119,16 @@ defmodule Factory.Planner do
   # The file of the usage tasks of a phase (FAB-705.4, `Factory.SimulatedUsers`).
   @usage_tasks_file "_management/simulated_users/tasks.json"
   @review_from 8
+  # The two rules about who writes a file apply to smaller plans, and to plans of any kind.
+  @ownership_from 4
 
   @doc """
   Plans `request` for `project` (new or existing) by dispatching the `"planner"` role.
 
   Options: `:model` (default `#{inspect(@default_model)}`), `:max_turns` (default
   #{@default_max_turns}), `:width_review` (default `true`; `false` skips the one extra answer a
-  narrow plan of 8+ tasks gets - the canary measures the FIRST answer), `:needle` (the `Factory.Provider.Fake` needle, required in tests) and
+  narrow plan of 8+ tasks gets, and the one a plan of #{@ownership_from}+ tasks gets for a file three tasks
+  write or a shared file with no single owner - the canary measures the FIRST answer), `:needle` (the `Factory.Provider.Fake` needle, required in tests) and
   `:root` (default `project.path`, passed to the `Factory.Provider.ClaudeCLI` confinement audit).
 
   The plan has 8 to 12 tasks, **unless `project` already has at least one `done` task** - then
@@ -166,18 +169,22 @@ defmodule Factory.Planner do
 
   # The shape of the graph that was written, and how much of the width review is still open: the
   # caller records both (the state of the roadmap phase) and the log keeps a line.
-  defp attach_shape({:ok, written}, %{shape: shape, review: review}) do
-    left = review_count(review)
-
-    Logger.info(
-      "Planner: graph of #{shape.tasks} task(s), depth #{shape.depth}, width #{shape.width}, " <>
-        "speedup #{shape.speedup}; #{left} width issue(s) left."
-    )
-
-    {:ok, Map.merge(written, %{shape: shape, width_left: left})}
+  defp attach_shape({:ok, written}, %{shape: shape, review: review} = plan) do
+    log_shape(plan)
+    {:ok, Map.merge(written, %{shape: shape, width_left: review_count(review)})}
   end
 
   defp attach_shape(failed, _plan), do: failed
+
+  # The one line a measurement reads instead of querying the database: the four numbers of the
+  # accepted plan (width, depth, speedup, axis files) and what the review left open.
+  defp log_shape(%{shape: shape, review: review}) do
+    Logger.info(
+      "Planner: graph of #{shape.tasks} task(s), depth #{shape.depth}, width #{shape.width}, " <>
+        "speedup #{shape.speedup}, #{length(review.hubs)} axis file(s); " <>
+        "#{review_count(review)} width issue(s) left."
+    )
+  end
 
   # A plan that validated can still fail to write: its paid responses are recorded all the same.
   defp write_or_record(request, project, plan, responses, model, opts) do
@@ -253,12 +260,13 @@ defmodule Factory.Planner do
   def replan(%Task{} = task, reason, opts \\ []) when is_binary(reason) do
     task = Repo.preload(task, [:project, :areas, :criteria])
     model = Keyword.get(opts, :model, @default_model)
-    opts = Keyword.put(opts, :phase, :replan)
+    opts = opts |> Keyword.put(:phase, :replan) |> Keyword.put(:live_tasks, live_tasks(task))
 
     range = @replan_min_tasks..@replan_max_tasks
 
     case converse(replan_request(task, reason), task.project, opts, range) do
       {:ok, plan, responses} ->
+        log_shape(plan)
         substitutes = Enum.map(plan.tasks, &Map.put(&1, :specialist, nil))
         write_replan(task, substitutes, reason, responses, model)
 
@@ -295,16 +303,19 @@ defmodule Factory.Planner do
   end
 
   # A NEW plan of 8+ tasks that comes back narrow goes to the planner ONCE more, with every
-  # occurrence and the numbers in one message. Unlike a refusal, whatever the second answer is
-  # (even as narrow, even refused, or no answer at all) the plan is not lost: the first valid
-  # plan stands, and what is left narrow is recorded.
+  # occurrence and the numbers in one message. So does a plan of ANY kind (new, maintenance,
+  # replanning) from 4 tasks up in which three or more tasks write the same file, or a file two
+  # or more tasks read has no single owner. Unlike a refusal, whatever the second answer is
+  # (even the same, even refused, or no answer at all) the plan is not lost: the first valid
+  # plan stands, and what is left open is recorded.
   defp widen(plan, content, first, project, opts, range) do
-    if Keyword.get(opts, :phase) == :plan and Keyword.get(opts, :width_review, true) and
-         plan.shape.tasks >= @review_from and review_count(plan.review) > 0 do
+    review = open_review(plan, opts)
+
+    if review_count(review) > 0 do
       messages = [
         %{role: :user, content: content},
         %{role: :assistant, content: response_text(first.blocks)},
-        %{role: :user, content: width_message(plan)}
+        %{role: :user, content: width_message(plan.shape, review)}
       ]
 
       messages |> ask(project, opts) |> second_answer(plan, first, range, opts)
@@ -322,7 +333,21 @@ defmodule Factory.Planner do
     end
   end
 
-  defp width_message(%{shape: shape, review: review}) do
+  # What of the review is asked of THIS plan: everything in a new plan of 8+ tasks, only the
+  # ownership of files in any other plan from 4 tasks up (live tasks of the project included,
+  # in replanning), nothing below that or with `width_review: false`.
+  defp open_review(%{shape: shape, review: review}, opts) do
+    ownership = %{review | edges: [], chains: [], narrow: false}
+
+    cond do
+      not Keyword.get(opts, :width_review, true) -> %{ownership | hubs: [], contracts: []}
+      Keyword.get(opts, :phase) == :plan and shape.tasks >= @review_from -> review
+      review.scope >= @ownership_from -> ownership
+      true -> %{ownership | hubs: [], contracts: []}
+    end
+  end
+
+  defp width_message(shape, review) do
     lines =
       Enum.map(review.edges, fn {b, a} ->
         "- task #{b} depends on task #{a}, but task #{b} reads no file task #{a} owns and " <>
@@ -330,42 +355,119 @@ defmodule Factory.Planner do
       end) ++
         Enum.map(review.hubs, fn {path, ids} ->
           "- `#{path}` is an area of tasks #{Enum.join(ids, ", ")}: a file belongs to ONE " <>
-            "task. Let a contract task write it for everyone."
+            "task. Write one file per feature, and let the common file only register or " <>
+            "import them: a contract task writes it once, for everyone."
         end) ++
+        Enum.map(review.contracts, &contract_line/1) ++
         Enum.map(review.chains, fn ids ->
           "- tasks #{Enum.join(ids, " -> ")} form a chain where nobody else waits for each " <>
             "link: merge them into one task, or cut the dependencies."
         end) ++
         if(review.narrow, do: ["- the shape is narrow (see the numbers above)."], else: [])
 
-    Enum.join(
-      [
-        "The plan is valid but NARROW: #{shape.tasks} tasks, depth #{shape.depth}, " <>
-          "width #{shape.width}, speedup #{shape.speedup} (tasks / depth). The build time is " <>
-          "the depth of the graph: tasks whose dependencies are done and whose areas do not " <>
-          "cross run at the same time.",
-        Enum.join(lines, "\n"),
-        "Answer again with the WHOLE plan in a JSON block, wider. If it genuinely cannot be " <>
-          "wider, answer with the same plan."
-      ],
-      "\n\n"
-    )
+    Enum.join(width_frame(shape, review, Enum.join(lines, "\n")), "\n\n")
   end
 
-  defp review(tasks) do
+  defp width_frame(shape, %{edges: [], chains: [], narrow: false}, lines) do
+    [
+      "The plan is valid, but its #{shape.tasks} tasks do not agree on who writes each file. " <>
+        "Tasks that write the same file can only run one after the other, and a file several " <>
+        "tasks read needs ONE task that writes it before them.",
+      lines,
+      "Answer again with the WHOLE plan in a JSON block, with those files fixed. If it " <>
+        "genuinely cannot be done, answer with the same plan."
+    ]
+  end
+
+  defp width_frame(shape, _review, lines) do
+    [
+      "The plan is valid but NARROW: #{shape.tasks} tasks, depth #{shape.depth}, " <>
+        "width #{shape.width}, speedup #{shape.speedup} (tasks / depth). The build time is " <>
+        "the depth of the graph: tasks whose dependencies are done and whose areas do not " <>
+        "cross run at the same time.",
+      lines,
+      "Answer again with the WHOLE plan in a JSON block, wider. If it genuinely cannot be " <>
+        "wider, answer with the same plan."
+    ]
+  end
+
+  defp contract_line({path, readers, []}) do
+    "- `#{path}` is read by tasks #{Enum.join(readers, ", ")} and no task writes it (it is " <>
+      "not in the project either): put it in the areas of ONE task, before the ones that read it."
+  end
+
+  defp contract_line({path, readers, owners}) do
+    "- `#{path}` is read by tasks #{Enum.join(readers, ", ")} and written by tasks " <>
+      "#{Enum.join(owners, ", ")}: a file others read is a contract. ONE task writes it, " <>
+      "before the ones that read it."
+  end
+
+  # `hubs` and `contracts` look at the plan TOGETHER with the live tasks of the project (given
+  # only in replanning), and keep what involves a task of the plan: a file the live tasks
+  # already share among themselves is not this plan's to fix.
+  defp review(tasks, opts) do
     shape = Graph.shape(tasks)
+    ids = Enum.map(tasks, & &1["id"])
+    scope = tasks ++ Keyword.get(opts, :live_tasks, [])
+    root = Keyword.get(opts, :plan_tree)
 
     %{
       edges: Graph.unjustified_edges(tasks),
-      hubs: Graph.hub_files(tasks),
+      hubs:
+        scope
+        |> Graph.hub_files()
+        |> Enum.filter(fn {_path, writers} -> any_of?(writers, ids) end),
+      contracts:
+        scope
+        |> Graph.contract_faults()
+        |> Enum.filter(fn {_path, readers, owners} -> any_of?(readers ++ owners, ids) end)
+        |> Enum.reject(&in_tree?(&1, root)),
       chains: Graph.chains(tasks),
-      narrow: shape.depth > 0.6 * shape.tasks or shape.width < 2
+      narrow: shape.depth > 0.6 * shape.tasks or shape.width < 2,
+      scope: length(scope)
     }
   end
 
+  defp any_of?(found, ids), do: Enum.any?(found, &(&1 in ids))
+
+  # A file nobody in the plan writes is no fault when the project already has it.
+  defp in_tree?({_path, _readers, [_ | _]}, _root), do: false
+  defp in_tree?({_path, _readers, []}, nil), do: false
+  defp in_tree?({path, _readers, []}, root), do: File.exists?(Path.join(root, path))
+
   defp review_count(review) do
-    length(review.edges) + length(review.hubs) + length(review.chains) +
-      if(review.narrow, do: 1, else: 0)
+    length(review.edges) + length(review.hubs) + length(review.contracts) +
+      length(review.chains) + if(review.narrow, do: 1, else: 0)
+  end
+
+  # The tasks of the project still to be delivered, other than the one being replanned, in the
+  # shape `Factory.Planner.Graph` reads. What a written task reads is the last line of its
+  # context (`context_with_reads/2`).
+  defp live_tasks(%Task{} = original) do
+    from(t in Task,
+      where: t.project_id == ^original.project_id and t.id != ^original.id,
+      where: t.status not in [:done, :cancelled],
+      order_by: t.code,
+      preload: [:areas]
+    )
+    |> Repo.all()
+    |> Enum.map(fn task ->
+      %{
+        "id" => task.code,
+        "areas" => Enum.map(task.areas, & &1.path),
+        "reads" => written_reads(task.context),
+        "dependencies" => []
+      }
+    end)
+  end
+
+  defp written_reads(nil), do: []
+
+  defp written_reads(context) do
+    case Regex.run(~r/(?:\A|\n)Reads: ([^\n]+)\s*\z/, context) do
+      [_, files] -> String.split(files, ", ", trim: true)
+      nil -> []
+    end
   end
 
   defp retry(content, first, error, project, opts, range) do
@@ -850,7 +952,7 @@ Put the file in the `areas` of the " <>
          phases: normalize_phases(phases),
          stack_proposal: stack_proposal(raw),
          shape: Graph.shape(tasks),
-         review: review(tasks)
+         review: review(tasks, opts)
        }}
     end
   end

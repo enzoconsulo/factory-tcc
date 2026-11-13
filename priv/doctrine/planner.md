@@ -156,6 +156,7 @@ written. Prefer a smaller coherent plan to a large one with a circular dependenc
 - A dependency is data flow: B depends on A only if B reads, imports or runs a file A creates. Name that file in `reads` (files, never directories). Presentation order, priority or "feels like it comes first" is not a dependency.
 - Plan in waves: foundation -> contract (shared files and interfaces, written ONCE) -> independent slices -> integration.
 - A file belongs to ONE task. Manifest, lockfile, routes, settings, export index: the contract task writes it for everyone; the slices only create their own files.
+- A file two or more tasks read is a contract: exactly ONE task writes it, before them. A file in the `areas` of three or more tasks sends the plan back: one file per feature, and the common file only registers or imports them.
 - If B can only start after A, nobody else waits for A, and both fit in one sitting, they are ONE task.
 - Two tasks with the same area and no path between them are refused. A plan that comes out narrow (a chain, edges with no file, a file in 3+ tasks) goes back to you once with the numbers.
 
