@@ -262,7 +262,7 @@ defmodule Factory.Delivery do
   defp released?(code, tasks) do
     case Enum.find(tasks, &(&1.code == code)) do
       nil -> false
-      task -> released_task?(task, tasks, MapSet.new())
+      task -> released_task?(task, tasks, [])
     end
   end
 
@@ -271,8 +271,8 @@ defmodule Factory.Delivery do
   defp released_task?(%{status: :cancelled, id: id}, tasks, seen) do
     substitutes = Enum.filter(tasks, &(&1.from == id))
 
-    substitutes != [] and not MapSet.member?(seen, id) and
-      Enum.all?(substitutes, &released_task?(&1, tasks, MapSet.put(seen, id)))
+    substitutes != [] and id not in seen and
+      Enum.all?(substitutes, &released_task?(&1, tasks, [id | seen]))
   end
 
   defp released_task?(_task, _tasks, _seen), do: false
