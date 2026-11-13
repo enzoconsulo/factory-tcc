@@ -190,11 +190,11 @@ defmodule Factory.Conception do
   @spec commit_artifacts(Project.t(), String.t()) :: :ok | {:warn, term()}
   def commit_artifacts(%Project{path: root}, what \\ "conception artifacts") do
     cond do
-      not File.dir?(Path.join(root, ".git")) ->
+      not File.dir?(Path.join(root, ".git"), [:raw]) ->
         Logger.warning("conception: #{root} has no git repository; artifacts left uncommitted")
         {:warn, :no_repository}
 
-      not File.dir?(Path.join(root, @relative_dir)) ->
+      not File.dir?(Path.join(root, @relative_dir), [:raw]) ->
         :ok
 
       true ->

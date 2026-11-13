@@ -88,6 +88,7 @@ defmodule Factory.Conception.Phases do
   alias Factory.Provider
   alias Factory.Provider.Block
   alias Factory.Provider.Request
+  alias Factory.RawFile
   alias Factory.Repo
   alias Factory.Security.Audit
   alias Factory.SimulatedUsers
@@ -127,7 +128,7 @@ defmodule Factory.Conception.Phases do
   @doc "`{:ok, roadmap}` read from `roadmap.json`, or `{:error, :no_roadmap}`."
   @spec roadmap(Project.t()) :: {:ok, map()} | {:error, term()}
   def roadmap(%Project{} = project) do
-    with {:ok, text} <- File.read(file(project, "roadmap.json")),
+    with {:ok, text} <- :file.read_file(file(project, "roadmap.json"), [:raw]),
          {:ok, %{"phases" => [_ | _]} = map} <- Jason.decode(text) do
       {:ok, map}
     else
@@ -138,7 +139,7 @@ defmodule Factory.Conception.Phases do
   @doc "The state of the roadmap (`%{\"phases\" => %{}}` when nothing happened yet)."
   @spec state(Project.t()) :: map()
   def state(%Project{} = project) do
-    with {:ok, text} <- File.read(file(project, @state_file)),
+    with {:ok, text} <- :file.read_file(file(project, @state_file), [:raw]),
          {:ok, %{} = map} <- Jason.decode(text) do
       Map.put_new(map, "phases", %{})
     else
@@ -146,9 +147,11 @@ defmodule Factory.Conception.Phases do
     end
   end
 
+  # Raw (FAB-503.5): the state is read and saved on every move of the roadmap, and would queue
+  # each time on `file_server_2`.
   defp save_state(project, state) do
-    File.mkdir_p!(Conception.directory(project))
-    File.write!(file(project, @state_file), Jason.encode!(state, pretty: true))
+    RawFile.mkdir_p!(Conception.directory(project))
+    File.write!(file(project, @state_file), Jason.encode!(state, pretty: true), [:raw])
     _ = Conception.commit_artifacts(project, "roadmap state")
     state
   end
