@@ -322,7 +322,7 @@ defmodule Factory.Index.CodeMap do
       _ ->
         root
         |> Path.join("**/*")
-        |> RawWildcard.wildcard()
+        |> RawWildcard.wildcard(skip: Files.ignored_dirs())
         |> Enum.filter(&File.regular?(&1, [:raw]))
         |> Enum.map(&Path.relative_to(&1, root))
     end

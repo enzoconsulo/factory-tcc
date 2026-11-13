@@ -93,6 +93,87 @@ defmodule Factory.Tools.FileServerLoadTest do
     assert results |> Enum.map(&elem(&1, 2)) |> Enum.uniq() |> length() == 1
   end
 
+  # Measured in the final pass on a project with a small node_modules (14 618 paths, 13 745 of
+  # them under ignored directories): `search` with its default pattern took 10.6 s and
+  # `list("**/*.tsx")` 3.7 s, against 0.1 s for a pattern that stays out of them. The walk entered
+  # every ignored directory only for its paths to be dropped afterwards.
+  test "listing and searching never enter an ignored directory the pattern does not name",
+       %{root: root} do
+    File.mkdir_p!(Path.join(root, "src"))
+    File.write!(Path.join(root, "src/app.js"), "useState")
+    # A FILE named like an ignored directory is still the project's own.
+    File.write!(Path.join(root, "build"), "useState")
+
+    for n <- 1..30 do
+      File.mkdir_p!(Path.join(root, "node_modules/pkg#{n}/lib"))
+      File.write!(Path.join(root, "node_modules/pkg#{n}/lib/index.js"), "useState")
+    end
+
+    {visits, {:ok, listed}} = directory_visits(fn -> Files.list(root, "**/*") end)
+    assert listed == ["build", "src/app.js"]
+    assert inside(visits, "node_modules") == []
+
+    {visits, {:ok, hits}} = directory_visits(fn -> Files.search(root, "useState") end)
+    assert Enum.map(hits, &elem(&1, 0)) == ["build", "src/app.js"]
+    assert inside(visits, "node_modules") == []
+
+    # A pattern that names the directory walks it, as before.
+    assert {:ok, ["node_modules/pkg1/lib/index.js"]} =
+             Files.list(root, "node_modules/pkg1/**/*.js")
+  end
+
+  defp inside(visits, name), do: Enum.filter(visits, &(name in Path.split(&1)))
+
+  # The directories the walk listed (`RawWildcard.list_dir/1`, called by `:filelib`), in order.
+  # A process does not receive the trace of its own calls: the walk runs in another one.
+  defp directory_visits(fun) do
+    pattern = {Factory.Index.RawWildcard, :list_dir, 1}
+    # A pattern only takes hold on a loaded module.
+    Code.ensure_loaded!(Factory.Index.RawWildcard)
+    1 = :erlang.trace_pattern(pattern, true, [:global])
+    me = self()
+
+    walker =
+      spawn_link(fn ->
+        receive do
+          :go -> send(me, {:walked, self(), fun.()})
+        end
+
+        receive do
+          :done -> :ok
+        end
+      end)
+
+    1 = :erlang.trace(walker, true, [:call])
+    send(walker, :go)
+
+    result =
+      receive do
+        {:walked, ^walker, result} -> result
+      after
+        30_000 -> flunk("the walk did not end")
+      end
+
+    ref = :erlang.trace_delivered(walker)
+
+    receive do
+      {:trace_delivered, ^walker, ^ref} -> :ok
+    end
+
+    send(walker, :done)
+    :erlang.trace_pattern(pattern, false, [:global])
+    {visited([]), result}
+  end
+
+  defp visited(acc) do
+    receive do
+      {:trace, _pid, :call, {Factory.Index.RawWildcard, :list_dir, [dir]}} ->
+        visited([IO.chardata_to_string(dir) | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
   defp write_tool!(bin, tool, marker) do
     if match?({:win32, _}, :os.type()) do
       File.write!(Path.join(bin, tool <> ".cmd"), "@echo #{marker}\r\n")

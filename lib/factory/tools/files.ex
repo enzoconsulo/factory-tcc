@@ -243,12 +243,14 @@ defmodule Factory.Tools.Files do
     with :ok <- safe_pattern(pattern),
          {:ok, absolute} <- Confinement.resolve(root, ".") do
       named = pattern |> segments() |> MapSet.new()
+      # The walk does not enter what `ignored?/2` would drop afterwards.
+      skip = Enum.reject(@ignored_dirs, &MapSet.member?(named, &1))
 
       files =
         absolute
         |> Path.join(pattern)
         |> String.replace("\\", "/")
-        |> RawWildcard.wildcard()
+        |> RawWildcard.wildcard(skip: skip)
         |> Enum.filter(&File.regular?(&1, [:raw]))
         |> Enum.map(&relative(absolute, &1))
         |> Enum.reject(&ignored?(&1, named))
