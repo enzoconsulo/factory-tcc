@@ -53,6 +53,7 @@ defmodule Factory.Queue.Workspace do
 
   require Logger
 
+  alias Factory.Events
   alias Factory.Publishing.Git
   alias Factory.Publishing.Worktree
   alias Factory.Queue.Inheritance
@@ -373,6 +374,10 @@ defmodule Factory.Queue.Workspace do
   go the same way (renamed under the gate, deleted after it is released), except the one of the
   main's lockfiles: the next dispatch will want it.
 
+  Each sweep reports what it cost under the gate: the event `[:factory, :worktree, :sweep]`
+  (`%{duration_ms:, trees:, removed:}`, `%{project_id:}`; `trees` counts the task worktrees it
+  visited) and one `info` line.
+
   `busy: :defer` (the sweep after a task stops) does not skip a busy gate: the sweep is redone in
   the background, waiting its turn at the gate, one per project at a time (the gate may be held by
   a sweep that read the task before it stopped; skipping would leave its worktree for good when no
@@ -432,28 +437,40 @@ defmodule Factory.Queue.Workspace do
   end
 
   defp sweep_all(project, opts) do
+    started = System.monotonic_time(:millisecond)
     wt_opts = worktree_opts(opts)
 
-    {done, entries} =
+    {done, entries, visited} =
       case Worktree.list(project.path) do
         {:ok, entries} ->
-          removed =
-            entries
-            |> Enum.flat_map(&task_entry(&1, project, wt_opts))
-            |> Enum.flat_map(&sweep_entry(&1, project, wt_opts))
-
+          trees = Enum.flat_map(entries, &task_entry(&1, project, wt_opts))
+          removed = Enum.flat_map(trees, &sweep_entry(&1, project, wt_opts))
           set_aside_orphans(entries, project, wt_opts)
-          {removed, entries}
+          {removed, entries, length(trees)}
 
         {:error, reason} ->
           Logger.warning("workspace: sweep could not list the worktrees: #{inspect(reason)}")
-          {[], nil}
+          {[], nil, 0}
       end
 
     drop_bench(project, wt_opts)
     if entries, do: set_aside_stores(project, entries, wt_opts)
     _ = Worktree.prune(project.path)
+    report_sweep(project, visited, length(done), System.monotonic_time(:millisecond) - started)
     done
+  end
+
+  defp report_sweep(project, trees, removed, ms) do
+    Events.emit(
+      [:factory, :worktree, :sweep],
+      %{duration_ms: ms, trees: trees, removed: removed},
+      %{project_id: project.id}
+    )
+
+    Logger.info(
+      "workspace: sweep of project #{project.id}: #{trees} trees, #{removed} removed, " <>
+        "#{ms} ms under the gate"
+    )
   end
 
   # The stores of the lockfiles no worktree still on disk has (a removed one was renamed away),
