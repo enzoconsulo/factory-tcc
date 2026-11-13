@@ -36,6 +36,7 @@ defmodule Factory.Canary do
   alias Factory.Dispatch
   alias Factory.Projects.Project
   alias Factory.Queue.Worker
+  alias Factory.RawFile
   alias Factory.Tasks.Area
   alias Factory.Tasks.Criterion
   alias Factory.Tasks.Task
@@ -447,14 +448,20 @@ command: #{command}
 
   @skipped ~w(node_modules _build deps .git)
 
-  # Own walk (not `File.cp_r`) so the heavy directories are never copied at all.
-  defp copy_tree(from, to) do
-    File.mkdir_p!(to)
+  # Own walk (not `File.cp_r`) so the heavy directories are never copied at all. Raw
+  # (FAB-503.5): a kept tree is a few hundred calls that, through `file_server_2`, waited 60 s
+  # in its queue under the suite.
+  #
+  # Public (but `@doc false`) only so its file_server calls can be counted.
+  @doc false
+  @spec copy_tree(Path.t(), Path.t()) :: :ok
+  def copy_tree(from, to) do
+    RawFile.mkdir_p!(to)
 
-    for name <- File.ls!(from), name not in @skipped do
+    for name <- RawFile.ls!(from), name not in @skipped do
       src = Path.join(from, name)
       dst = Path.join(to, name)
-      if File.dir?(src), do: copy_tree(src, dst), else: File.cp!(src, dst)
+      if File.dir?(src, [:raw]), do: copy_tree(src, dst), else: RawFile.cp!(src, dst)
     end
 
     :ok
