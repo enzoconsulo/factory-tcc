@@ -36,6 +36,18 @@ defmodule Factory.Criteria.SuiteTest do
     })
   end
 
+  describe "defining_files/1 — the files whose owner answers for the suite (R-N1)" do
+    test "the declaring ci.json and the manifests present at the root, nothing absent" do
+      root = project([{"_management/ci.json", ci_json("npm test")}, {"package.json", "{}"}])
+
+      assert Suite.defining_files(root) == ["_management/ci.json", "package.json"]
+    end
+
+    test "without a declared suite, no file defines one" do
+      assert Suite.defining_files(project([{"package.json", "{}"}])) == []
+    end
+  end
+
   describe "marker-file detection, one test per ecosystem" do
     test "mix.exs is Elixir" do
       root = project([{"mix.exs", ""}])

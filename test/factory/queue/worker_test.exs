@@ -3055,6 +3055,284 @@ No findings."}
     end
   end
 
+  # R-N1 (FAB-405.5): when the ONLY criterion that proved nothing is the project's implicit suite,
+  # the defect is not the plan's: it belongs to whoever wrote the suite's command, and the task
+  # areas say who that is. The suite is `node --test test/` with a `test/` directory: on Node 24
+  # it runs no test and comes back `:broken_tool` (the script name is also a directory).
+  describe "R-N1 — a project suite that proves nothing goes to the task that owns its command" do
+    alias Factory.Autopilot.Server, as: AutopilotServer
+
+    setup do
+      provider_before = Application.get_env(:factory, :provider)
+      Application.put_env(:factory, :provider, TestProvider)
+      Application.put_env(:factory, :test_controller, self())
+      Application.put_env(:factory, :test_mode, :respond)
+
+      on_exit(fn ->
+        case provider_before do
+          nil -> Application.delete_env(:factory, :provider)
+          module -> Application.put_env(:factory, :provider, module)
+        end
+
+        Application.delete_env(:factory, :test_controller)
+        Application.delete_env(:factory, :test_mode)
+        Application.delete_env(:factory, :test_needle)
+      end)
+
+      :ok
+    end
+
+    defp broken_suite_root! do
+      root = git_root!()
+      write(root, "ok.js", "process.exit(0)")
+      write(root, "test/.keep", "")
+      write_suite!(root, "node --test test/")
+      root
+    end
+
+    defp write_suite!(root, command) do
+      write(
+        root,
+        "_management/ci.json",
+        Jason.encode!(%{"stages" => [%{"name" => "tests", "command" => command}]})
+      )
+    end
+
+    defp judged!(project, areas) do
+      task = task!(project, %{status: :in_testing, attempts: 0, title: "judged"})
+      Enum.each(areas, &area!(task, &1))
+      criterion_with_command!(task, "it runs", "node ok.js")
+      task
+    end
+
+    defp suite_owner!(project, status) do
+      owner = task!(project, %{status: status, title: "the suite's owner"})
+      area!(owner, "_management/ci.json")
+      owner
+    end
+
+    # A planner that WOULD split the task: if it is ever called, the judged task ends cancelled.
+    defp planner_needle! do
+      {:ok, needle} = Fake.start(script: [plan_response(2)])
+      Application.put_env(:factory, :test_needle, needle)
+      needle
+    end
+
+    defp set_status!(task, status),
+      do: task |> Ecto.Changeset.change(status: status) |> Repo.update!()
+
+    test "(b) the judged task owns the suite's file: back to its builder with the output, no planner" do
+      root = broken_suite_root!()
+      task = judged!(project_at!(root), ["_management/ci.json", "lib/a.ex"])
+      needle = planner_needle!()
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      reloaded = Repo.get!(TaskSchema, task.id)
+      assert reloaded.status == :in_progress
+      assert reloaded.attempts == 1
+      assert [cycle] = cycles_of(task)
+      assert cycle.outcome == "suite_broken"
+      assert cycle.report =~ "[implicit]"
+      assert cycle.report =~ "node --test test/"
+      assert cycle.report =~ "Cannot find module"
+      assert cycle.report =~ "did not run any test"
+      assert Fake.seen(needle) == []
+      assert_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    test "(c) another open task owns it: the judged one waits, with no cycle, no attempt and no planner" do
+      root = broken_suite_root!()
+      project = project_at!(root)
+      owner = suite_owner!(project, :in_testing)
+      task = judged!(project, ["lib/b.ex"])
+      needle = planner_needle!()
+
+      assert {:wall, seconds} = Worker.execute(task.id, :verifier)
+      assert seconds > 0
+
+      reloaded = Repo.get!(TaskSchema, task.id)
+      assert reloaded.status == :in_testing
+      assert reloaded.attempts == 0
+      assert cycles_of(task) == []
+      assert Repo.get!(TaskSchema, owner.id).status == :in_testing
+      assert Fake.seen(needle) == []
+      refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    test "(c) the wait pays no verifier session, even with a criterion only the agent can judge" do
+      root = broken_suite_root!()
+      project = project_at!(root)
+      _owner = suite_owner!(project, :in_progress)
+      task = judged!(project, ["lib/b.ex"])
+      criterion_without_command!(task, "it reads well")
+      {:ok, needle} = Fake.start(script: [Fake.response()])
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert {:wall, _seconds} = Worker.execute(task.id, :verifier)
+      assert Fake.seen(needle) == []
+      assert cycles_of(task) == []
+    end
+
+    test "(d) the owner is already done: blocked with the command, the file and the output, no planner" do
+      root = broken_suite_root!()
+      project = project_at!(root)
+      _owner = suite_owner!(project, :done)
+      task = judged!(project, ["lib/b.ex"])
+      needle = planner_needle!()
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      blocked = Repo.get!(TaskSchema, task.id)
+      assert blocked.status == :blocked
+      assert blocked.attempts == 0
+      assert blocked.replanned_from_id == nil
+      assert [ladder] = cycles_of(task)
+      assert ladder.role == "ladder"
+      assert ladder.report =~ "node --test test/"
+      assert ladder.report =~ "_management/ci.json"
+      assert ladder.report =~ "no open task"
+      assert ladder.report =~ "Cannot find module"
+      assert Fake.seen(needle) == []
+      refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    test "(a) a broken criterion of the task itself still replans, and the planner reads its output" do
+      {task, _root} = verifier_task!([{"it runs", "node --no-such-flag-xyz"}])
+      needle = planner_needle!()
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert Repo.get!(TaskSchema, task.id).status == :cancelled
+      assert [request] = Fake.seen(needle)
+      assert inspect(request.messages) =~ "bad option"
+    end
+
+    test "(a) with the suite broken too, the planner is told which broken command is the project's suite" do
+      {task, root} = verifier_task!([{"it runs", "node --no-such-flag-xyz"}])
+      write(root, "test/.keep", "")
+      write_suite!(root, "node --test test/")
+      needle = planner_needle!()
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert Repo.get!(TaskSchema, task.id).status == :cancelled
+      assert [request] = Fake.seen(needle)
+      message = inspect(request.messages)
+      assert message =~ "`node --test test/` is the project's suite"
+      assert message =~ "Cannot find module"
+    end
+
+    test "(c) settles: the owner fixes the command and finishes, the judged task is judged again and passes, no cycle spent" do
+      root = broken_suite_root!()
+      project = project_at!(root)
+      owner = suite_owner!(project, :in_testing)
+      task = judged!(project, ["lib/b.ex"])
+      needle = planner_needle!()
+
+      assert {:wall, _seconds} = Worker.execute(task.id, :verifier)
+
+      write_suite!(root, "node ok.js")
+      set_status!(owner, :done)
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      reloaded = Repo.get!(TaskSchema, task.id)
+      assert reloaded.status == :in_review
+      assert reloaded.attempts == 0
+      assert [cycle] = cycles_of(task)
+      assert cycle.outcome == "approved"
+      assert Fake.seen(needle) == []
+    end
+
+    test "(c) -> (d): the owner blocks with the command still broken, the judged task blocks with the motive, no planner" do
+      root = broken_suite_root!()
+      project = project_at!(root)
+      owner = suite_owner!(project, :in_testing)
+      task = judged!(project, ["lib/b.ex"])
+      needle = planner_needle!()
+
+      assert {:wall, _seconds} = Worker.execute(task.id, :verifier)
+
+      set_status!(owner, :blocked)
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      blocked = Repo.get!(TaskSchema, task.id)
+      assert blocked.status == :blocked
+      assert blocked.attempts == 0
+      assert [ladder] = cycles_of(task)
+      assert ladder.report =~ "no open task"
+      assert ladder.report =~ "_management/ci.json"
+      assert Fake.seen(needle) == []
+    end
+
+    test "an owner that waits on the judged task is not open: no wait that could never end" do
+      root = broken_suite_root!()
+      project = project_at!(root)
+      task = judged!(project, ["lib/b.ex"])
+      owner = suite_owner!(project, :backlog)
+      Repo.insert!(%Dependency{task_id: owner.id, depends_on_id: task.id})
+      needle = planner_needle!()
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert Repo.get!(TaskSchema, task.id).status == :blocked
+      assert Fake.seen(needle) == []
+    end
+
+    test "the autopilot does not count the wait as a round without progress while the owner is in flight" do
+      root = broken_suite_root!()
+      project = project_at!(root)
+      owner = suite_owner!(project, :in_progress)
+      task = judged!(project, ["lib/b.ex"])
+      _needle = planner_needle!()
+
+      directory =
+        Path.join(System.tmp_dir!(), "rn1-autopilot-#{System.unique_integer([:positive])}")
+
+      on_exit(fn -> File.rm_rf(directory) end)
+
+      test_pid = self()
+      {:ok, calls} = Agent.start_link(fn -> 0 end)
+
+      build_fun = fn _id, _opts ->
+        send(test_pid, :built)
+
+        case Agent.get_and_update(calls, &{&1, &1 + 1}) do
+          0 -> {:ok, [owner, task]}
+          _ -> :no_work
+        end
+      end
+
+      {:ok, pid} =
+        AutopilotServer.start_link(
+          project_id: project.id,
+          dir: directory,
+          name: nil,
+          build_fun: build_fun,
+          retry_ms: 60_000,
+          reconcile_ms: 60_000
+        )
+
+      {:ok, _} = AutopilotServer.enable(pid, 50.0, 10)
+      assert_receive :built
+      assert :sys.get_state(pid).in_flight == MapSet.new([owner.id, task.id])
+
+      for _ <- 1..2, do: assert({:wall, _} = Worker.execute(task.id, :verifier))
+
+      state = :sys.get_state(pid)
+      assert MapSet.member?(state.in_flight, task.id)
+      assert state.replanning == []
+
+      public = AutopilotServer.state(pid)
+      assert public.enabled?
+      refute public.stop_reason
+      assert public.rounds_without_progress == 0
+      assert public.rounds_done == 0
+    end
+  end
+
   describe "exhausted/3 — replan once per lineage when the cycles run out" do
     setup do
       provider_before = Application.get_env(:factory, :provider)
@@ -3667,6 +3945,45 @@ No findings."}
       assert Repo.get!(TaskSchema, task.id).status == :in_progress
       assert main_head(root) == before
       refute File.exists?(Path.join(root, "lib/a.ex"))
+    end
+
+    # FAB-405.5 (R-N1), case (b) in `:worktree`: the task wrote the suite's command in its own
+    # tree, and it runs no test (Node 24 `node --test test/` with a `test/` directory).
+    test "the task that wrote a suite proving nothing goes back to its builder with the output; the main does not move",
+         %{root: root, project: project, opts: opts} do
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-506", title: "the suite"},
+          "_management/ci.json",
+          "ls _management/ci.json"
+        )
+
+      area!(task, "test/")
+
+      suite =
+        Jason.encode!(%{"stages" => [%{"name" => "tests", "command" => "node --test test/"}]})
+
+      tree = built!(project, task, opts, "_management/ci.json", suite)
+      write(tree, "test/.keep", "")
+      {:ok, _} = git(tree, ["add", "-A"])
+      {:ok, %{code: 0}} = git(tree, ["commit", "-m", "T-506: the test directory"])
+
+      before = main_head(root)
+      {:ok, needle} = Fake.start(script: [plan_response(2)])
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+
+      reloaded = Repo.get!(TaskSchema, task.id)
+      assert reloaded.status == :in_progress
+      assert reloaded.attempts == 1
+      assert main_head(root) == before
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.outcome == "suite_broken"
+      assert cycle.report =~ "node --test test/"
+      assert cycle.report =~ "Cannot find module"
+      assert Fake.seen(needle) == []
     end
 
     test "two tasks built from the same main integrate one after the other, linear",

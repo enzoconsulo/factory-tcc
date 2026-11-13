@@ -185,11 +185,97 @@ defmodule Factory.Gates.Verifier do
     case class do
       :broken_tool ->
         "no proof: the command could not evaluate anything (#{commands}) — the criterion " <>
-          "needs fixing; this is NOT a defect of the delivery"
+          "needs fixing; this is NOT a defect of the delivery" <>
+          suite_among_broken(results) <> broken_outputs(results)
 
       :environment ->
         "no proof: the machine got in the way of #{commands} (environment: timeout, locked " <>
           "file or exhausted resource) in 3 runs in a row; this is NOT a defect of the delivery"
+    end
+  end
+
+  @doc """
+  Are the project's suite (the implicit criterion) the ONLY broken commands of the pass? Then the
+  defect is not the plan's: it belongs to whoever wrote the suite's command (FAB-405.5).
+  """
+  @spec only_suite_broken?([Criteria.result()]) :: boolean()
+  def only_suite_broken?(results) do
+    case Criteria.broken_criteria(results) do
+      [] -> false
+      broken -> Enum.all?(broken, &Map.get(&1, :implicit, false))
+    end
+  end
+
+  @doc """
+  The note a task that OWNS a file defining the suite (`files`) receives when that suite proved
+  nothing: fixing it is part of its delivery. Goes after the pass report, which has the output.
+  """
+  @spec suite_owner_note([Criteria.result()], [String.t()]) :: String.t()
+  def suite_owner_note(results, files) do
+    "Note: the project's suite (#{suite_commands(results)}) did not run any test, and a file " <>
+      "that defines it is in this task's areas (#{quoted(files)}): fixing it is part of the " <>
+      "delivery. Run the suite's command yourself before finishing."
+  end
+
+  @doc """
+  The motive for blocking a task whose suite proved nothing when NO open task owns the files
+  that define it (`files`): no rework of this task and no replan fixes it, a corrective task
+  must. Names the command and the files, and carries the tail of the output.
+  """
+  @spec suite_orphan_motive([Criteria.result()], [String.t()]) :: String.t()
+  def suite_orphan_motive(results, files) do
+    "no proof: the project's suite (#{suite_commands(results)}) did not run any test, and no " <>
+      "open task owns the files that define it (#{quoted(files)}); this is NOT a defect of " <>
+      "this task's delivery, and replanning it would not fix the suite: a corrective task " <>
+      "must fix those files" <> broken_outputs(results)
+  end
+
+  defp suite_commands(results) do
+    results
+    |> Criteria.broken_criteria()
+    |> Enum.filter(&Map.get(&1, :implicit, false))
+    |> Enum.map_join("; ", &"`#{&1.command}`")
+  end
+
+  defp quoted(files), do: Enum.map_join(files, ", ", &"`#{&1}`")
+
+  # The planner reads the motive alone: it must know which broken command is the project's suite
+  # (not a criterion of this task, so it is not in the task's list).
+  defp suite_among_broken(results) do
+    case suite_commands(results) do
+      "" ->
+        ""
+
+      commands ->
+        " — #{commands} is the project's suite (declared in `_management/ci.json`), not a " <>
+          "criterion of this task"
+    end
+  end
+
+  @output_head_lines 8
+  @output_tail_lines 20
+
+  # The head and the tail of each broken command's output: a runner says why it ran nothing at
+  # one end or the other (Node throws on the first line and sums up on the last).
+  defp broken_outputs(results) do
+    results
+    |> Criteria.broken_criteria()
+    |> Enum.reject(&(Map.get(&1, :output, "") in ["", nil]))
+    |> Enum.map_join("", fn result ->
+      "\n\nOutput of `#{result.command}`:\n```\n#{head_and_tail(result.output)}\n```"
+    end)
+  end
+
+  defp head_and_tail(output) do
+    lines = output |> String.split(~r/\r?\n/) |> Enum.reject(&(String.trim(&1) == ""))
+
+    if length(lines) <= @output_head_lines + @output_tail_lines do
+      Enum.join(lines, "\n")
+    else
+      Enum.join(
+        Enum.take(lines, @output_head_lines) ++ ["[...]"] ++ Enum.take(lines, -@output_tail_lines),
+        "\n"
+      )
     end
   end
 

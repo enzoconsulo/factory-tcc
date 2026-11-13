@@ -71,6 +71,25 @@ defmodule Factory.Criteria.Suite do
 
   defp none, do: {:error, :no_ecosystem}
 
+  @doc """
+  The files that define the DECLARED suite of the tree at `root`: `_management/ci.json` (which
+  names the command) and every manifest of `Factory.Ecosystems.manifests/0` present at the root
+  (which may hold the script the command calls). Empty when no suite is declared — the verifier
+  gate runs only the declared one (`detect: false`). The task whose areas cover one of them is
+  the one that answers for a suite that proves nothing (FAB-405.5).
+  """
+  @spec defining_files(Path.t()) :: [String.t()]
+  def defining_files(root) do
+    case declared(root) do
+      nil ->
+        []
+
+      _command ->
+        present = Enum.filter(Ecosystems.manifests(), &File.regular?(Path.join(root, &1)))
+        Enum.uniq([@ci_file | present])
+    end
+  end
+
   defp detected(root) do
     case Ecosystems.detect(root) do
       nil -> {:error, :no_ecosystem}

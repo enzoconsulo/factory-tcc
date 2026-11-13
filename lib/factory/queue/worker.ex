@@ -117,6 +117,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Rework.Policy
   alias Factory.Rework.Rejection
   alias Factory.Security.Audit
+  alias Factory.Tasks.AreaPath
   alias Factory.Tasks.Cycle
   alias Factory.Tasks.Dispatch, as: DispatchRow
   alias Factory.Tasks.Scheduler
@@ -1479,7 +1480,8 @@ defmodule Factory.Queue.Worker do
   defp run_or_skip(task, :verifier, plan, results, opts) do
     track = Tracks.for_domain(task.project.domain)
 
-    if Verifier.agent_needed?(track, results, verifier_agent_mode(opts)) do
+    if Verifier.agent_needed?(track, results, verifier_agent_mode(opts)) and
+         not waits_for_suite_owner?(task, results) do
       message =
         plan.message <> "\n\n" <> Verifier.mechanical_block(Criteria.report(results))
 
@@ -2072,6 +2074,9 @@ defmodule Factory.Queue.Worker do
 
       {:retry_reviewer, motive} ->
         retry_reviewer(task, role, summary, motive)
+
+      {:suite_owner, road} ->
+        suite_road(task, role, summary, road)
 
       {to, gate_reason, gate_report} ->
         case gate_git(task, role, to, opts) do
@@ -2695,6 +2700,9 @@ defmodule Factory.Queue.Worker do
       FailureClass.fixer(class) == :machine ->
         {:retry_environment, Verifier.no_proof_motive(results, class)}
 
+      Verifier.only_suite_broken?(results) ->
+        suite_outcome(verdict, task)
+
       true ->
         {:blocked, :no_proof, Verifier.no_proof_motive(results, class), :plan_defect}
     end
@@ -2717,6 +2725,98 @@ defmodule Factory.Queue.Worker do
 
   defp verifier_outcome(verdict, task) do
     {if_approved(verdict.approved, :in_review, task), verdict.reason, verdict.report}
+  end
+
+  # Only the project's suite proved nothing (R-N1, FAB-405.5): the task whose areas cover a file
+  # that defines it (`Suite.defining_files/1`) answers for it, never the plan.
+  #
+  #   * this task -> its builder, spending an attempt (the delivery broke the suite);
+  #   * another OPEN task -> this one waits, unjudged (no cycle, no attempt), and is judged again
+  #     when that task settles; then a suite still broken falls in the next case;
+  #   * nobody open -> blocked with the motive, WITHOUT the planner: replanning an innocent task
+  #     does not fix the suite, a corrective task does.
+  defp suite_outcome(%{results: results} = verdict, task) do
+    files = Suite.defining_files(task.project.path)
+
+    case suite_owner(task, files) do
+      :self ->
+        {if_approved(false, :in_progress, task), :suite_broken,
+         verdict.report <> "\n\n" <> Verifier.suite_owner_note(results, files)}
+
+      {:other, owner} ->
+        {:suite_owner, {:wait, owner}}
+
+      :nobody ->
+        {:suite_owner, {:block, Verifier.suite_orphan_motive(results, files)}}
+    end
+  end
+
+  @settled_statuses [:done, :blocked, :cancelled]
+
+  defp suite_owner(task, files) do
+    if owns_any?(task.areas, files) do
+      :self
+    else
+      case open_suite_owner(task, files) do
+        nil -> :nobody
+        owner -> {:other, owner}
+      end
+    end
+  end
+
+  defp owns_any?(areas, files),
+    do: Enum.any?(areas, fn area -> Enum.any?(files, &AreaPath.covers?(area.path, &1)) end)
+
+  # An owner that waits (directly or through others) on the judged task would never settle
+  # before it: it is not open, so the wait always has an end.
+  defp open_suite_owner(task, files) do
+    tasks = load_project_tasks(task.project_id)
+    edges = Map.new(tasks, &{&1.id, Enum.map(&1.dependencies, fn dep -> dep.depends_on_id end)})
+
+    Enum.find(tasks, fn other ->
+      other.id != task.id and other.status not in @settled_statuses and
+        owns_any?(other.areas, files) and not waits_on?(edges, [other.id], task.id, [])
+    end)
+  end
+
+  defp waits_on?(_edges, [], _target, _seen), do: false
+
+  defp waits_on?(edges, [id | rest], target, seen) do
+    if id in seen do
+      waits_on?(edges, rest, target, seen)
+    else
+      next = Map.get(edges, id, [])
+      target in next or waits_on?(edges, next ++ rest, target, [id | seen])
+    end
+  end
+
+  # The verifier session would be paid on every pass of the wait and its verdict could not
+  # change the road: on the software track a pass whose only problem is a suite owned by
+  # another open task skips it.
+  defp waits_for_suite_owner?(task, results) do
+    Tracks.for_domain(task.project.domain) == :software and Criteria.refused(results) == [] and
+      not Criteria.failed?(results) and Verifier.only_suite_broken?(results) and
+      match?({:other, _owner}, suite_owner(task, Suite.defining_files(task.project.path)))
+  end
+
+  # The two roads of `suite_outcome/2` that settle nothing through the gate: the wait for another
+  # open owner (a wall: no transition, no cycle, no attempt) and the block when nobody owns it.
+  defp suite_road(task, role, summary, {:wait, owner}) do
+    Logger.warning(
+      "queue: task #{task.id} (#{role}): the project's suite proved nothing and its command " <>
+        "belongs to #{owner.code} (#{owner.status}); the job waits for it without judgement"
+    )
+
+    emit_stop(task, {:wall, :suite_owner}, summary)
+    {:wall, wait_seconds(:suite_owner)}
+  end
+
+  defp suite_road(task, role, summary, {:block, motive}) do
+    forget_environment_walls(task.id, role)
+    _ = block(task, motive)
+    sweep_worktrees(task, [])
+    emit_stop(task, summary.outcome, summary)
+    :ok
   end
 
   # What the inconclusive criteria say as a whole: one broken tool is enough to make it the
