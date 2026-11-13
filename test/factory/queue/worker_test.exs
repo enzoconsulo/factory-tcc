@@ -4021,6 +4021,244 @@ No findings."}
       assert review_cycle(task).report =~ "conflicts on"
     end
 
+    # --- R-W2b: the revert advances the main only with the suite green on it ---------------------
+
+    # The T-1 of the card integrates `lib/util.txt`; the T-2, born after it, integrates
+    # `lib/report.txt`. Then the project declares its suite (`_management/ci.json`, committed on
+    # the main after both, so neither verification ran it).
+    defp two_integrated!(project, root, opts, suite) do
+      util =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-561", title: "add util"},
+          "lib/util.txt",
+          "ls lib/util.txt"
+        )
+
+      built!(project, util, opts, "lib/util.txt", "formatDate")
+      quiet_verifier()
+      assert :ok = Worker.execute(util.id, :verifier, opts)
+
+      report =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-562", title: "add report"},
+          "lib/report.txt",
+          "ls lib/report.txt"
+        )
+
+      built!(project, report, opts, "lib/report.txt", "uses formatDate")
+      quiet_verifier()
+      assert :ok = Worker.execute(report.id, :verifier, opts)
+
+      assert Enum.map([util, report], &Repo.get!(TaskSchema, &1.id).status) ==
+               [:in_review, :in_review]
+
+      declare_suite!(root, suite)
+      util
+    end
+
+    defp declare_suite!(root, command) do
+      write(
+        root,
+        "_management/ci.json",
+        Jason.encode!(%{"stages" => [%{"name" => "tests", "command" => command}]})
+      )
+
+      {:ok, _} = git(root, ["add", "-A"])
+      {:ok, %{code: 0}} = git(root, ["commit", "-m", "chore(management): the suite"])
+    end
+
+    defp ref?(root, ref) do
+      match?({:ok, %{code: 0}}, git(root, ["rev-parse", "--verify", "--quiet", ref]))
+    end
+
+    # Two builds, two verifications and a review: slow on Windows under load, not stuck.
+    @tag timeout: 240_000
+    test "R-W2b: a revert the suite fails on leaves the main as it is, marked, and the task in rework",
+         %{root: root, project: project, opts: opts} do
+      util = two_integrated!(project, root, opts, "test -f lib/util.txt")
+      to = head(root, "refs/factory/integrated/T-561/to")
+
+      refuse!(util, opts)
+
+      assert Repo.get!(TaskSchema, util.id).status == :in_progress
+      assert tracked?(root, "HEAD", "lib/util.txt")
+      assert tracked?(root, "HEAD", "lib/report.txt")
+      refute Enum.any?(commit_subjects(root, "HEAD"), &String.starts_with?(&1, "Revert"))
+      assert head(root, "refs/factory/refused/T-561") == to
+      # The rework starts from the code the main holds.
+      assert head(root, "task/T-561") == to
+      assert review_cycle(util).report =~ "test -f lib/util.txt"
+    end
+
+    # Two builds, two verifications and a review: slow on Windows under load, not stuck.
+    @tag timeout: 240_000
+    test "R-W2b: a revert the suite passes on reaches the main and forgets the range",
+         %{root: root, project: project, opts: opts} do
+      util = two_integrated!(project, root, opts, "test -f lib/report.txt")
+
+      refuse!(util, opts)
+
+      assert Repo.get!(TaskSchema, util.id).status == :in_progress
+      refute tracked?(root, "HEAD", "lib/util.txt")
+      assert tracked?(root, "HEAD", "lib/report.txt")
+      assert hd(commit_subjects(root, "HEAD")) == "Revert T-561: the reviewer refused it"
+      refute ref?(root, "refs/factory/integrated/T-561/from")
+      refute ref?(root, "refs/factory/integrated/T-561/to")
+      refute ref?(root, "refs/factory/refused/T-561")
+      assert head(root, "task/T-561~1") == main_head(root)
+      assert tracked?(root, "task/T-561", "lib/util.txt")
+      assert review_cycle(util).report =~ "Reverted from"
+    end
+
+    # The seam: the suite itself integrates a T-3 on the main (a commit of code) the first
+    # `moves` times it runs, as a verifier would while the revert's battery is out of the gate.
+    defp seam!(root, base, moves) do
+      counter = Path.join(base, "seam-#{System.unique_integer([:positive])}.count")
+
+      write(
+        root,
+        "tools/seam.js",
+        """
+        const fs = require('fs');
+        const path = require('path');
+        const { execFileSync } = require('child_process');
+        const root = #{Jason.encode!(root)};
+        const counter = #{Jason.encode!(counter)};
+        const n = fs.existsSync(counter) ? Number(fs.readFileSync(counter, 'utf8')) : 0;
+        fs.writeFileSync(counter, String(n + 1));
+        if (n < #{moves}) {
+          const file = 'lib/t3-' + n + '.txt';
+          fs.writeFileSync(path.join(root, file), 't3');
+          execFileSync('git', ['-C', root, 'add', file]);
+          execFileSync('git', ['-C', root, 'commit', '-q', '-m', 'T-563: integrated meanwhile']);
+        }
+        """
+      )
+
+      {:ok, _} = git(root, ["add", "-A"])
+      {:ok, %{code: 0}} = git(root, ["commit", "-m", "the seam"])
+      counter
+    end
+
+    # Two builds, two verifications and a review: slow on Windows under load, not stuck.
+    @tag timeout: 240_000
+    test "R-W2b: the main moved in code during the battery: a second round proves and reverts on the new head",
+         %{root: root, project: project, opts: opts, base: base} do
+      counter = seam!(root, base, 1)
+      util = two_integrated!(project, root, opts, "node tools/seam.js")
+
+      refuse!(util, opts)
+
+      assert File.read!(counter) == "2"
+      assert hd(commit_subjects(root, "HEAD")) == "Revert T-561: the reviewer refused it"
+      assert tracked?(root, "HEAD", "lib/t3-0.txt")
+      refute tracked?(root, "HEAD", "lib/util.txt")
+      refute ref?(root, "refs/factory/refused/T-561")
+      assert head(root, "task/T-561~1") == main_head(root)
+    end
+
+    # Two builds, two verifications and a review: slow on Windows under load, not stuck.
+    @tag timeout: 240_000
+    test "R-W2b: the main moved in code in both rounds: it keeps the refused work, marked",
+         %{root: root, project: project, opts: opts, base: base} do
+      counter = seam!(root, base, 99)
+      util = two_integrated!(project, root, opts, "node tools/seam.js")
+      to = head(root, "refs/factory/integrated/T-561/to")
+
+      refuse!(util, opts)
+
+      assert File.read!(counter) == "2"
+      assert Repo.get!(TaskSchema, util.id).status == :in_progress
+      assert tracked?(root, "HEAD", "lib/util.txt")
+      assert tracked?(root, "HEAD", "lib/t3-1.txt")
+      refute Enum.any?(commit_subjects(root, "HEAD"), &String.starts_with?(&1, "Revert"))
+      assert head(root, "refs/factory/refused/T-561") == to
+      assert head(root, "task/T-561") == to
+      assert review_cycle(util).report =~ "moved"
+    end
+
+    # Two builds, two verifications and a review: slow on Windows under load, not stuck.
+    @tag timeout: 240_000
+    test "R-W2b: the gate busy at the revert settles the verdict in the same job: no wall, one reviewer session",
+         %{root: root, project: project, opts: opts} do
+      util = two_integrated!(project, root, opts, "test -f lib/report.txt")
+      test = self()
+      project_id = project.id
+
+      # The gate is taken while the reviewer's session is in flight, as another job would.
+      responder = fn _request ->
+        if Process.get(:gate_taken) != true do
+          Process.put(:gate_taken, true)
+          caller = self()
+
+          holder =
+            spawn(fn ->
+              send(caller, {:held, ProjectGate.enter(project_id, :exclusive)})
+
+              receive do
+                :release -> ProjectGate.leave(project_id)
+              end
+            end)
+
+          assert_receive {:held, :ok}, 5_000
+          send(test, {:holder, holder})
+        end
+
+        :script
+      end
+
+      {:ok, needle} = Fake.start(script: refusing_reviewer(), responder: responder)
+      Application.put_env(:factory, :test_needle, needle)
+
+      result = Worker.execute(util.id, :reviewer, opts)
+
+      assert_received {:holder, holder}
+      send(holder, :release)
+
+      assert result == :ok
+      assert length(Fake.seen(needle)) == 2
+      assert Repo.get!(TaskSchema, util.id).status == :in_progress
+      assert review_cycle(util).report =~ "gate"
+      assert tracked?(root, "HEAD", "lib/util.txt")
+      assert ref?(root, "refs/factory/refused/T-561")
+    end
+
+    # Two builds, two verifications and a review: slow on Windows under load, not stuck.
+    @tag timeout: 240_000
+    test "R-W2b: the mark has a reader: the delivery package fails while the refused task is not done",
+         %{root: root, project: project, opts: opts} do
+      util = two_integrated!(project, root, opts, "test -f lib/util.txt")
+      refuse!(util, opts)
+      assert ref?(root, "refs/factory/refused/T-561")
+
+      util |> Ecto.Changeset.change(status: :blocked) |> Repo.update!()
+
+      assert {:failed, problems} = Factory.Delivery.check(root)
+      assert %{detail: detail} = Enum.find(problems, &(&1.item == :refused))
+      assert detail =~ "the main holds work the reviewer refused: T-561"
+
+      # The rework went through again (the cycle numbers follow the attempts).
+      util |> Ecto.Changeset.change(status: :in_review, attempts: 2) |> Repo.update!()
+      {:ok, needle} = Fake.start(script: approving_reviewer())
+      Application.put_env(:factory, :test_needle, needle)
+      assert :ok = Worker.execute(util.id, :reviewer, opts)
+      assert Repo.get!(TaskSchema, util.id).status == :done
+
+      refute ref?(root, "refs/factory/refused/T-561")
+      refute ref?(root, "refs/factory/integrated/T-561/from")
+      refute ref?(root, "refs/factory/integrated/T-561/to")
+
+      refute Enum.any?(
+               case Factory.Delivery.check(root) do
+                 :ok -> []
+                 {:failed, problems} -> problems
+               end,
+               &(&1.item == :refused)
+             )
+    end
+
     # R-W3: the replan cancels the original; its work stays on its branch, and the substitute's
     # builder starts from it and is told so.
     test "a replanned task's builder starts from the original's work and its message says so",

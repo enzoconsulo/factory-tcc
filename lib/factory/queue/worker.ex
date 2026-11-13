@@ -844,69 +844,173 @@ defmodule Factory.Queue.Worker do
   end
 
   # The main receives a task at the verifier's gate (`integrate/2`), before the reviewer reads it.
-  # A reviewer that refuses it takes the task's commits back out of the main (R-W2), by the same
-  # route and under the same gate: the revert is made in the task's tree (`Integration.undo/3`)
-  # and the main fast-forwards to it; the branch keeps the refused code as the declared base of
-  # the rework. A revert that conflicts with later work leaves the main as it is, marked
-  # (`refs/factory/refused/<code>`), and the rework starts from the code the main holds.
+  # A reviewer that refuses it takes the task's commits back out of the main (R-W2), and the main
+  # still has one writer that only advances with the battery green (R-W2b):
+  #
+  #   1. under the exclusive gate, the revert is made in the task's tree (`Integration.undo/3`) on
+  #      top of the main's head; nothing moves;
+  #   2. out of the gate, holding the battery slot, the project's suite runs on that revert
+  #      (`Integration.prove/2`): the main it would leave behind was never tested;
+  #   3. green, under the gate: the main fast-forwards to it if its head is still the one the
+  #      revert was built on; moved only in `_management/`, the revert is made again and lands
+  #      without a new battery (the rule of `catch_up/4`); moved in code, ONE more round.
+  #
+  # Anything else (red, inconclusive, the gate or the slot not free in time, git failing, the
+  # main moving twice) leaves the main as it is, marked (`refs/factory/refused/<code>`, read by
+  # `Factory.Delivery.check/1`), and the tree back where it was, so the rework starts from the
+  # code the main holds; a revert that conflicts with later work ends the same way. The reviewer's
+  # session already ran: the verdict is settled in this job, never a wall that pays it again.
+  @revert_rounds 2
+
   defp revert(task, opts) do
     {:ok, main_root} = Keyword.fetch(opts, :main_root)
     opts = Keyword.put_new(opts, :gate_attempts, @integration_gate_attempts)
+    revert_round(task, main_root, opts, 1, nil)
+  end
 
-    result =
-      Workspace.exclusively(task.project_id, opts, fn ->
-        Worktree.clear_stale_lock(main_root, Workspace.worktree_opts(opts))
+  defp revert_round(task, main_root, opts, round, tip) do
+    undo = fn -> Integration.undo(main_root, task.project.path, task.code) end
 
-        with :ok <- Workspace.sync_management(main_root),
-             do: undo(main_root, task)
-      end)
+    case under_gate(task, main_root, opts, undo) do
+      {:ok, undone} ->
+        tip = tip || undone.tip
 
-    case result do
-      {:ok, note} ->
-        {:ok, note}
+        case prove_revert(task, undone, opts) do
+          :green -> land_revert(task, main_root, opts, round, tip, undone)
+          {:unproven, why} -> keep_refused(task, main_root, tip, why)
+        end
 
-      {:wait, :gate_busy, seconds} ->
-        {:wall, seconds}
-
-      {:error, reason} ->
-        Logger.warning("queue: task #{task.id} - the revert failed: #{inspect(reason)}")
-
-        integration_wall(
-          task,
-          :reviewer,
-          @integration_error_wall_seconds,
-          "the revert of the refused work failed: " <> inspect(reason)
-        )
+      other ->
+        revert_settled(task, main_root, tip, other)
     end
   end
 
-  defp undo(main_root, task) do
-    main = main_name(main_root)
+  # `fun` under the exclusive gate, after the loose management files are committed on the main.
+  defp under_gate(task, main_root, opts, fun) do
+    Workspace.exclusively(task.project_id, opts, fn ->
+      Worktree.clear_stale_lock(main_root, Workspace.worktree_opts(opts))
+      with :ok <- Workspace.sync_management(main_root), do: fun.()
+    end)
+  end
 
-    case Integration.undo(main_root, task.project.path, task.code) do
-      :none ->
-        {:ok, nil}
-
-      {:ok, %{revert: revert, base: base, range: range}} ->
-        with {:ok, hash} <- Worktree.fast_forward(main_root, task.code, revert) do
-          Integration.forget(main_root, task.code)
-
-          {:ok,
-           "Reverted from #{main}: `#{hash}` (the reviewer refused `#{range}`); the rework " <>
-             "starts from `#{base}`, which applies the refused work again on top of #{main}."}
-        end
-
-      {:conflict, files, range} ->
-        _ = Integration.mark_refused(main_root, task.code)
-
-        {:ok,
-         "The revert of `#{range}` conflicts on #{main} in: #{Enum.join(files, ", ")}; #{main} " <>
-           "keeps the refused work (marked `refs/factory/refused/#{task.code}`) and the rework " <>
-           "starts from it."}
-
-      {:error, _} = error ->
-        error
+  defp prove_revert(task, %{revert: revert}, opts) do
+    case with_battery(task, opts, fn -> Integration.prove(task.project.path, revert) end) do
+      {:ok, results} -> proven(results)
+      {:wall, _seconds} -> {:unproven, "the battery slot did not come free in time"}
+      {:error, reason} -> {:unproven, "git failed setting up the proof: " <> inspect(reason)}
     end
+  end
+
+  defp proven(results) do
+    case Enum.reject(results, &(&1.state == :passed)) do
+      [] ->
+        :green
+
+      unproven ->
+        {:unproven, "the suite did not pass on the main without the task:\n" <> tails(unproven)}
+    end
+  end
+
+  @revert_tail_lines 20
+
+  defp tails(results), do: Enum.map_join(results, "\n", &tail/1)
+
+  defp tail(result) do
+    output =
+      result
+      |> Map.get(:output, "")
+      |> to_string()
+      |> String.split(~r/\r?\n/)
+      |> Enum.take(-@revert_tail_lines)
+      |> Enum.join("\n")
+      |> String.trim()
+
+    line = "- `#{result.command}` -> #{result.state}"
+    if output == "", do: line, else: line <> "\n```\n" <> output <> "\n```"
+  end
+
+  defp land_revert(task, main_root, opts, round, tip, undone) do
+    landed =
+      under_gate(task, main_root, opts, fn ->
+        with {:ok, now} <- main_head(main_root), do: land_on(main_root, task, undone, now)
+      end)
+
+    case landed do
+      :moved when round < @revert_rounds ->
+        revert_round(task, main_root, opts, round + 1, tip)
+
+      :moved ->
+        keep_refused(
+          task,
+          main_root,
+          tip,
+          "the main moved in code while the revert was being proven, #{round} times"
+        )
+
+      other ->
+        revert_settled(task, main_root, tip, other)
+    end
+  end
+
+  defp land_on(main_root, task, %{head: head} = undone, head),
+    do: fast_forward_revert(main_root, task, undone)
+
+  defp land_on(main_root, task, %{head: head}, now) do
+    if management_only?(main_root, head, now), do: redo_revert(main_root, task), else: :moved
+  end
+
+  # The main moved only in management files: the revert, already proven, is made again on top.
+  defp redo_revert(main_root, task) do
+    case Integration.undo(main_root, task.project.path, task.code) do
+      {:ok, undone} -> fast_forward_revert(main_root, task, undone)
+      other -> other
+    end
+  end
+
+  defp fast_forward_revert(main_root, task, %{revert: revert, base: base, range: range}) do
+    with {:ok, hash} <- Worktree.fast_forward(main_root, task.code, revert) do
+      Integration.forget(main_root, task.code)
+      main = main_name(main_root)
+
+      {:reverted,
+       "Reverted from #{main}: `#{hash}` (the reviewer refused `#{range}`; the suite passed " <>
+         "on the revert); the rework starts from `#{base}`, which applies the refused work " <>
+         "again on top of #{main}."}
+    end
+  end
+
+  defp revert_settled(_task, _main_root, _tip, {:reverted, note}), do: {:ok, note}
+  defp revert_settled(_task, _main_root, _tip, :none), do: {:ok, nil}
+
+  defp revert_settled(task, main_root, tip, {:conflict, files, range}) do
+    main = main_name(main_root)
+    _ = Integration.mark_refused(main_root, task.code)
+    _ = if tip, do: Integration.put_back(task.project.path, tip)
+
+    {:ok,
+     "The revert of `#{range}` conflicts on #{main} in: #{Enum.join(files, ", ")}; #{main} " <>
+       "keeps the refused work (marked `refs/factory/refused/#{task.code}`) and the rework " <>
+       "starts from it."}
+  end
+
+  defp revert_settled(task, main_root, tip, {:wait, :gate_busy, _seconds}),
+    do: keep_refused(task, main_root, tip, "the project gate did not come free in time")
+
+  defp revert_settled(task, main_root, tip, {:error, reason}) do
+    Logger.warning("queue: task #{task.id} - the revert failed: #{inspect(reason)}")
+    keep_refused(task, main_root, tip, "git failed: " <> inspect(reason))
+  end
+
+  # Without proof the main stays and the mark holds; the tree goes back to `tip`, the code the main
+  # has, where the rework starts.
+  defp keep_refused(task, main_root, tip, why) do
+    main = main_name(main_root)
+    _ = Integration.mark_refused(main_root, task.code)
+    _ = if tip, do: Integration.put_back(task.project.path, tip)
+
+    {:ok,
+     "The revert of the refused work was not proven, so #{main} keeps it (marked " <>
+       "`refs/factory/refused/#{task.code}`) and the rework starts from it: " <> why}
   end
 
   defp fast_forward(main_root, task, wt_opts, attempts) do
@@ -2221,6 +2325,7 @@ defmodule Factory.Queue.Worker do
   defp after_done(task, opts) do
     promote_dependents(task)
     feed_memory(task)
+    release_refs(task, opts)
 
     try do
       case Audit.maybe_enqueue(task) do
@@ -2239,6 +2344,15 @@ defmodule Factory.Queue.Worker do
     end
 
     sweep_worktrees(task, opts)
+  end
+
+  # A completed task leaves no ref (R-W2b): its integrated range and the mark of a refusal the main
+  # kept go away. `:shared` (no `:main_root`) never wrote them.
+  defp release_refs(task, opts) do
+    case Keyword.fetch(opts, :main_root) do
+      {:ok, main_root} -> Integration.release(main_root, task.code)
+      :error -> :ok
+    end
   end
 
   # Every worktree whose task stopped goes away (`Workspace.sweep/2`; a no-op in `:shared`). It

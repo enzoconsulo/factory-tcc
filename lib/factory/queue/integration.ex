@@ -36,6 +36,7 @@ defmodule Factory.Queue.Integration do
   alias Factory.Tracks
 
   @bench "_integration"
+  @refused "refs/factory/refused/"
   @default_limit 8
 
   @type member :: %{code: String.t(), commit: String.t()}
@@ -345,9 +346,20 @@ defmodule Factory.Queue.Integration do
   `{:conflict, files, range}` when the replay onto the main conflicts (a later task changed the
   same lines): the tree goes back to where it was and nothing moved. Any other git failure is
   `{:error, reason}`, the tree also put back.
+
+  Also in the answer: `head`, the main's head the revert was built on (the main may fast-forward to
+  `revert` only while it is still there), and `tip`, where the tree was before (`put_back/2`).
+  Nothing here moves the main: the worker proves `revert` first (`prove/2`, R-W2b).
   """
   @spec undo(Path.t(), Path.t(), String.t()) ::
-          {:ok, %{revert: String.t(), base: String.t(), range: String.t()}}
+          {:ok,
+           %{
+             revert: String.t(),
+             base: String.t(),
+             range: String.t(),
+             head: String.t(),
+             tip: String.t()
+           }}
           | {:conflict, [Path.t()], String.t()}
           | :none
           | {:error, term()}
@@ -363,6 +375,7 @@ defmodule Factory.Queue.Integration do
       |> inverse_onto(code, from, to, head)
       |> with_base(tree, code)
       |> undone(tree, tip, range)
+      |> with_heads(head, tip)
     else
       false -> :none
       :none -> :none
@@ -389,11 +402,65 @@ defmodule Factory.Queue.Integration do
     other
   end
 
+  defp with_heads({:ok, undone}, head, tip), do: {:ok, Map.merge(undone, %{head: head, tip: tip})}
+  defp with_heads(other, _head, _tip), do: other
+
+  @doc """
+  Runs the project's suite (`ci.json`, stage `tests`) on the commit `revert` in the task's `tree`,
+  checked out detached, and puts the tree back on the branch it was on: the main the revert would
+  leave behind, tested before it is the main (R-W2b). Only the suite: the refused task's own
+  criteria would fail by definition. `{:ok, []}` when the project declares no suite.
+  """
+  @spec prove(Path.t(), String.t()) :: {:ok, [map()]} | {:error, term()}
+  def prove(tree, revert) do
+    with {:ok, branch} <- git(tree, ["rev-parse", "--abbrev-ref", "HEAD"]),
+         {:ok, _} <- git(tree, ["checkout", "-q", "--detach", revert]) do
+      try do
+        {:ok, [] |> Suite.append(tree, detect: false) |> Server.run_criteria(tree)}
+      after
+        _ = git(tree, ["checkout", "-q", "-f", branch])
+      end
+    end
+  end
+
+  @doc "Puts the task's `tree` back at `tip`, the commit it was on before `undo/3`."
+  @spec put_back(Path.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  def put_back(tree, tip) do
+    _ = git(tree, ["rebase", "--abort"])
+    _ = git(tree, ["revert", "--abort"])
+    git(tree, ["reset", "-q", "--hard", tip])
+  end
+
+  @doc """
+  Forgets every ref of `code` (the range `record/4` wrote and the mark `mark_refused/2` put):
+  a task that completed leaves none (R-W2b).
+  """
+  @spec release(Path.t(), String.t()) :: :ok
+  def release(root, code) do
+    _ = git(root, ["update-ref", "-d", @refused <> code])
+    forget(root, code)
+  end
+
+  @doc """
+  The codes whose work the main holds although the reviewer refused it (`mark_refused/2`), sorted.
+  `[]` when there is none, or `root` is not a repository.
+  """
+  @spec refused(Path.t()) :: [String.t()]
+  def refused(root) do
+    case git(root, ["for-each-ref", "--format=%(refname)", @refused]) do
+      {:ok, output} ->
+        output |> lines() |> Enum.map(&String.replace_prefix(&1, @refused, "")) |> Enum.sort()
+
+      _ ->
+        []
+    end
+  end
+
   @doc "Marks the main's commit `to` as holding work the reviewer refused (`refs/factory/refused/<code>`)."
   @spec mark_refused(Path.t(), String.t()) :: :ok | {:error, term()}
   def mark_refused(root, code) do
     with {:ok, to} <- recorded(root, code, "to"),
-         {:ok, _} <- git(root, ["update-ref", "refs/factory/refused/" <> code, to]) do
+         {:ok, _} <- git(root, ["update-ref", @refused <> code, to]) do
       :ok
     else
       :none -> :ok
@@ -474,12 +541,6 @@ defmodule Factory.Queue.Integration do
          {:ok, _} <- git(tree, ["commit", "-q", "-m", message]) do
       git(tree, ["rev-parse", "HEAD"])
     end
-  end
-
-  defp put_back(tree, tip) do
-    _ = git(tree, ["rebase", "--abort"])
-    _ = git(tree, ["revert", "--abort"])
-    git(tree, ["reset", "-q", "--hard", tip])
   end
 
   @doc "The files that changed in the main between the commits `from` and `to`."

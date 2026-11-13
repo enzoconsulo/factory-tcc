@@ -15,8 +15,17 @@ defmodule Factory.Delivery do
     * `:checklist` - `CHECKLIST.md`, not empty and at most one page (60 non-empty lines): what
       only the human does (accounts, keys, domain, store, privacy law);
     * `:readme` - `README.md` has a `## Maintenance` (or `## Manutenção`) section that cites
-      `factory.plan`, the way to ask for a change or report a defect.
+      `factory.plan`, the way to ask for a change or report a defect;
+    * `:refused` - the main holds no work the reviewer refused (R-W2b): a mark
+      `refs/factory/refused/<code>` (`Factory.Queue.Integration.mark_refused/2`) of a task that is
+      not `done` means the revert of that work was never proven, so the main still carries it.
   """
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Factory.Queue.Integration
+  alias Factory.Repo
+  alias Factory.Tasks.Task
 
   @min_deploy_steps 3
   @max_checklist_lines 60
@@ -51,13 +60,13 @@ defmodule Factory.Delivery do
   ]
 
   @type problem :: %{
-          item: :deploy | :env_example | :ci | :checklist | :readme,
+          item: :deploy | :env_example | :ci | :checklist | :readme | :refused,
           detail: String.t()
         }
 
   @doc """
   Checks the package at `root`: `:ok`, or `{:failed, problems}` with one `%{item:, detail:}` per
-  missing item, in the order deploy, env_example, ci, checklist, readme.
+  missing item, in the order deploy, env_example, ci, checklist, readme, refused.
   """
   @spec check(Path.t()) :: :ok | {:failed, [problem()]}
   def check(root) do
@@ -67,7 +76,8 @@ defmodule Factory.Delivery do
         env_example(root),
         ci(root),
         checklist(root),
-        readme(root)
+        readme(root),
+        refused(root)
       ]
       |> Enum.reject(&(&1 == :ok))
 
@@ -210,6 +220,37 @@ defmodule Factory.Delivery do
     |> Enum.drop(1)
     |> Enum.take_while(&(not Regex.match?(~r/^##\s/, &1)))
     |> Enum.join("\n")
+  end
+
+  # The marks of tasks of this project (`projects.path == root`) that completed do not count: the
+  # completion releases them (`Factory.Queue.Worker`), a mark left from before only lags.
+  defp refused(root) do
+    case Integration.refused(root) do
+      [] ->
+        :ok
+
+      codes ->
+        case codes -- done(root, codes) do
+          [] ->
+            :ok
+
+          held ->
+            problem(
+              :refused,
+              "the main holds work the reviewer refused: " <> Enum.join(held, ", ")
+            )
+        end
+    end
+  end
+
+  defp done(root, codes) do
+    Repo.all(
+      from(t in Task,
+        join: p in assoc(t, :project),
+        where: p.path == ^root and t.code in ^codes and t.status == :done,
+        select: t.code
+      )
+    )
   end
 
   defp problem(item, detail), do: %{item: item, detail: detail}
