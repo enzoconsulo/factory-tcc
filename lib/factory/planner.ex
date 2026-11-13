@@ -355,7 +355,7 @@ defmodule Factory.Planner do
       end) ++
         Enum.map(review.hubs, fn {path, ids} ->
           "- `#{path}` is an area of tasks #{Enum.join(ids, ", ")}: a file belongs to ONE " <>
-            "task. Write one file per feature, and let the common file only register or " <>
+            "task. Keep one file per feature, and let the common file only register or " <>
             "import them: a contract task writes it once, for everyone."
         end) ++
         Enum.map(review.contracts, &contract_line/1) ++
