@@ -159,3 +159,97 @@ defmodule Factory.DeliveryTest do
     assert Delivery.check(root) == :ok
   end
 end
+
+defmodule Factory.DeliveryRefusedTest do
+  @moduledoc """
+  FAB-503.5: a mark `refs/factory/refused/<code>` fails the package while its task is not released:
+  `done`, or `cancelled` by a replan with every substitute released (recursively).
+  """
+
+  use Factory.DataCase, async: true
+
+  alias Factory.Delivery
+  alias Factory.Projects.Project
+  alias Factory.Tasks.Task
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "delivery-refused-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    on_exit(fn -> File.rm_rf(root) end)
+
+    for args <- [
+          ["init", "-q"],
+          ["config", "user.email", "factory@test.local"],
+          ["config", "user.name", "Factory Test"],
+          ["commit", "-q", "--allow-empty", "-m", "initial"],
+          ["update-ref", "refs/factory/refused/T-001", "HEAD"]
+        ],
+        do: {_, 0} = System.cmd("git", args, cd: root)
+
+    project =
+      %Project{}
+      |> Project.changeset(%{name: "delivery-#{System.unique_integer([:positive])}", path: root})
+      |> Repo.insert!()
+
+    %{root: root, project: project}
+  end
+
+  defp task!(project, code, status, from \\ nil) do
+    %Task{}
+    |> Task.changeset(%{
+      project_id: project.id,
+      code: code,
+      title: code,
+      status: status,
+      replanned_from_id: from && from.id
+    })
+    |> Repo.insert!()
+  end
+
+  defp refused_detail(root) do
+    case Delivery.check(root) do
+      :ok -> nil
+      {:failed, problems} -> Enum.find_value(problems, &(&1.item == :refused && &1.detail))
+    end
+  end
+
+  test "a cancelled original whose substitutes are all done no longer counts", %{
+    root: root,
+    project: project
+  } do
+    original = task!(project, "T-001", :cancelled)
+    task!(project, "T-001a", :done, original)
+    task!(project, "T-001b", :done, original)
+
+    assert refused_detail(root) == nil
+  end
+
+  test "a substitute still blocked keeps the mark of the original", %{
+    root: root,
+    project: project
+  } do
+    original = task!(project, "T-001", :cancelled)
+    task!(project, "T-001a", :done, original)
+    task!(project, "T-001b", :blocked, original)
+
+    assert refused_detail(root) =~ "the main holds work the reviewer refused: T-001"
+  end
+
+  test "a cancelled original with no substitute keeps its mark", %{root: root, project: project} do
+    task!(project, "T-001", :cancelled)
+
+    assert refused_detail(root) =~ "the main holds work the reviewer refused: T-001"
+  end
+
+  test "a substitute replanned in turn counts once its own substitutes are done", %{
+    root: root,
+    project: project
+  } do
+    original = task!(project, "T-001", :cancelled)
+    task!(project, "T-001a", :done, original)
+    second = task!(project, "T-001b", :cancelled, original)
+    task!(project, "T-001ba", :done, second)
+
+    assert refused_detail(root) == nil
+  end
+end

@@ -18,7 +18,8 @@ defmodule Factory.Delivery do
       `factory.plan`, the way to ask for a change or report a defect;
     * `:refused` - the main holds no work the reviewer refused (R-W2b): a mark
       `refs/factory/refused/<code>` (`Factory.Queue.Integration.mark_refused/2`) of a task that is
-      not `done` means the revert of that work was never proven, so the main still carries it.
+      not released (`done`, or `cancelled` with every substitute released) means the revert of
+      that work was never proven, so the main still carries it.
   """
 
   import Ecto.Query, only: [from: 2]
@@ -222,15 +223,20 @@ defmodule Factory.Delivery do
     |> Enum.join("\n")
   end
 
-  # The marks of tasks of this project (`projects.path == root`) that completed do not count: the
-  # completion releases them (`Factory.Queue.Worker`), a mark left from before only lags.
+  # The marks of RELEASED tasks of this project (`projects.path == root`) do not count. Released
+  # is `done` (the completion deletes the mark, `Factory.Queue.Worker`; one left from before only
+  # lags), or `cancelled` by a replan with at least one substitute (`replanned_from_id`) and every
+  # substitute released, recursively: the first substitute inherits the original's work on the
+  # main (R-W3), and the reviewer judged it again there. The mark is not deleted for that.
   defp refused(root) do
     case Integration.refused(root) do
       [] ->
         :ok
 
       codes ->
-        case codes -- done(root, codes) do
+        all = tasks(root)
+
+        case Enum.reject(codes, &released?(&1, all)) do
           [] ->
             :ok
 
@@ -243,15 +249,33 @@ defmodule Factory.Delivery do
     end
   end
 
-  defp done(root, codes) do
+  defp tasks(root) do
     Repo.all(
       from(t in Task,
         join: p in assoc(t, :project),
-        where: p.path == ^root and t.code in ^codes and t.status == :done,
-        select: t.code
+        where: p.path == ^root,
+        select: %{id: t.id, code: t.code, status: t.status, from: t.replanned_from_id}
       )
     )
   end
+
+  defp released?(code, tasks) do
+    case Enum.find(tasks, &(&1.code == code)) do
+      nil -> false
+      task -> released_task?(task, tasks, MapSet.new())
+    end
+  end
+
+  defp released_task?(%{status: :done}, _tasks, _seen), do: true
+
+  defp released_task?(%{status: :cancelled, id: id}, tasks, seen) do
+    substitutes = Enum.filter(tasks, &(&1.from == id))
+
+    substitutes != [] and not MapSet.member?(seen, id) and
+      Enum.all?(substitutes, &released_task?(&1, tasks, MapSet.put(seen, id)))
+  end
+
+  defp released_task?(_task, _tasks, _seen), do: false
 
   defp problem(item, detail), do: %{item: item, detail: detail}
 
