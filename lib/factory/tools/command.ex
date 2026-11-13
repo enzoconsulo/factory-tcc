@@ -842,6 +842,14 @@ defmodule Factory.Tools.Command do
     end
   end
 
+  @doc """
+  The absolute path of `program` on the inherited PATH, searched once and kept as `run/4`
+  keeps it (FAB-503.5): `System.cmd/3` given a bare name searches the PATH again on every
+  call, through `file_server_2`.
+  """
+  @spec executable(String.t()) :: {:ok, Path.t()} | {:error, {:executable_missing, String.t()}}
+  def executable(program), do: locate(program)
+
   # The search walks the PATH asking the disk for each entry and extension (measured: 14 calls
   # for `git` on the bash PATH, past 70 on cmd's), through `file_server_2`, so the search on the
   # INHERITED PATH is kept (`cached_find/2`). An activated PATH is the project's tool dirs

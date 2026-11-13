@@ -12,6 +12,8 @@ defmodule Factory.Tools.ProcessTree do
   | Unix | `kill -TERM -<pgid>`, then `-KILL` | a signal to the GROUP (negative pid) reaches the children |
   """
 
+  alias Factory.Tools.Command
+
   require Logger
 
   # How many times an EMPTY `tasklist` output is asked again before it reads as "dead".
@@ -57,7 +59,7 @@ defmodule Factory.Tools.ProcessTree do
                    "$_.ProcessId, $_.ParentProcessId, " <>
                    "([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() }"
 
-  defp kill_windows(pid), do: kill_windows(pid, &System.cmd/3, vm_started_ms())
+  defp kill_windows(pid), do: kill_windows(pid, &system_cmd/3, vm_started_ms())
 
   # Public (but `@doc false`) only so the rootless verdict can be tested with a runner that
   # plays the process table. `since` is when this VM started: the root was launched by it, so
@@ -167,9 +169,9 @@ defmodule Factory.Tools.ProcessTree do
 
   defp kill_unix(pid) do
     # The signal goes to the GROUP (negative pid), otherwise only the leader dies.
-    _ = System.cmd("kill", ["-TERM", "--", "-#{pid}"], stderr_to_stdout: true)
+    _ = system_cmd("kill", ["-TERM", "--", "-#{pid}"], stderr_to_stdout: true)
     Process.sleep(100)
-    _ = System.cmd("kill", ["-KILL", "--", "-#{pid}"], stderr_to_stdout: true)
+    _ = system_cmd("kill", ["-KILL", "--", "-#{pid}"], stderr_to_stdout: true)
     :ok
   rescue
     error -> {:error, {:kill_unavailable, error}}
@@ -180,7 +182,7 @@ defmodule Factory.Tools.ProcessTree do
   def alive?(pid) when is_integer(pid) and pid > 0 do
     case platform() do
       :windows -> alive_windows?(pid)
-      :unix -> match?({_, 0}, System.cmd("kill", ["-0", to_string(pid)], stderr_to_stdout: true))
+      :unix -> match?({_, 0}, system_cmd("kill", ["-0", to_string(pid)], stderr_to_stdout: true))
     end
   rescue
     _ -> false
@@ -188,7 +190,19 @@ defmodule Factory.Tools.ProcessTree do
 
   def alive?(_pid), do: false
 
-  defp alive_windows?(pid), do: tasklist_alive?(pid, &System.cmd/3)
+  defp alive_windows?(pid), do: tasklist_alive?(pid, &system_cmd/3)
+
+  # `System.cmd/3` with the program's absolute path, searched once on the inherited PATH and
+  # kept (`Command.executable/1`): given the bare name, `System.cmd/3` searches the PATH again
+  # on every call, a read through `file_server_2` per directory and extension (5 thousand calls
+  # of `taskkill`/`tasklist` in the suite, FAB-503.5). A program not found is passed as it came,
+  # so `System.cmd/3` raises the same `:enoent` as before.
+  defp system_cmd(program, args, opts) do
+    case Command.executable(program) do
+      {:ok, executable} -> System.cmd(executable, args, opts)
+      {:error, _missing} -> System.cmd(program, args, opts)
+    end
+  end
 
   # `tasklist` exits 0 even when nothing matches, so the verdict is the PID in the output. It
   # ALWAYS prints something (the row, or "INFO: No tasks are running..."), so an empty output is

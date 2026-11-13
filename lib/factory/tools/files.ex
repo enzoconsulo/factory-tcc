@@ -15,6 +15,7 @@ defmodule Factory.Tools.Files do
   change).
   """
 
+  alias Factory.Index.RawWildcard
   alias Factory.Queue.Exclusion
   alias Factory.Tools.Confinement
 
@@ -247,7 +248,7 @@ defmodule Factory.Tools.Files do
         absolute
         |> Path.join(pattern)
         |> String.replace("\\", "/")
-        |> Path.wildcard()
+        |> RawWildcard.wildcard()
         |> Enum.filter(&File.regular?(&1, [:raw]))
         |> Enum.map(&relative(absolute, &1))
         |> Enum.reject(&ignored?(&1, named))
