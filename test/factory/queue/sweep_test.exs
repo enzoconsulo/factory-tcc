@@ -17,6 +17,18 @@ defmodule Factory.Queue.SweepTest do
   alias Factory.Tasks.Task, as: TaskSchema
   alias Factory.Tools.Command
 
+  # "The sweep does not wait for the discard" is proven by the order (the sweep is back while the
+  # discard still waits for the `:go` the test sends afterwards), not by the sweep's own time: under
+  # load the sweep's dozen git commands took 2.7-10.8 s (26 runs of the three R-CI11 tests, 12
+  # repeats each, with `mix test test/factory/queue` and then also `test/factory/autopilot
+  # test/factory/publishing` running beside them in the same partition on Windows), past the old
+  # 3 s bound. The background discard showed up 1-93 ms after the sweep returned and was over
+  # 23-174 ms after the `:go`: 3x the worst is 0.52 s, the old 1 s bound is kept above it.
+  @background_ms 1_000
+  # How long the held discard waits for `:go`: far above `@background_ms`, and what a sweep that
+  # ran the discard itself would take to come back (with the discard over).
+  @hold_ms 10_000
+
   setup do
     base = Path.join(System.tmp_dir!(), "sweep-#{System.unique_integer([:positive])}")
     root = Path.join(base, "repo")
@@ -251,27 +263,30 @@ defmodule Factory.Queue.SweepTest do
       Repo.update!(Ecto.Changeset.change(task, status: :done))
       test = self()
 
+      # The discard waits for `:go`, which the test sends only once the sweep is back: a sweep
+      # that waited for it would come back after the hold, with the discard over.
       slow = fn path ->
         send(test, {:discarding, self(), path})
 
         receive do
-          :go -> Worktree.discard(path)
+          :go -> send(test, {:discarded, Worktree.discard(path)})
         after
-          5_000 -> :timeout
+          @hold_ms -> send(test, {:discarded, :timeout})
         end
       end
 
-      {micros, [_]} = :timer.tc(fn -> Workspace.sweep(project, [{:discard_fun, slow} | opts]) end)
+      assert [_] = Workspace.sweep(project, [{:discard_fun, slow} | opts])
 
-      # the sweep itself runs a dozen git commands (about a second on Windows): the bound is the hold
-      assert micros < 3_000_000
-      assert_receive {:discarding, pid, path}, 1_000
+      assert_receive {:discarding, pid, path}, @background_ms
+      refute_received {:discarded, _}
       assert pid != self()
+      assert Process.alive?(pid)
       assert path =~ ".removing-"
       assert File.dir?(path)
 
       send(pid, :go)
-      assert eventually(fn -> leftovers(Path.join(wt, to_string(project.id))) == [] end)
+      assert_receive {:discarded, :ok}, @background_ms
+      assert leftovers(Path.join(wt, to_string(project.id))) == []
     end
 
     test "one background discard per project: later sweeps ask for ONE more round", ctx do

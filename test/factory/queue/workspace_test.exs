@@ -14,6 +14,15 @@ defmodule Factory.Queue.WorkspaceTest do
   alias Factory.Queue.Workspace
   alias Factory.Tools.Command
 
+  # How long the slow setup of "the setup runs after the gate is released" may take to start: the
+  # worktree is created under the gate and then a whole `elixir` VM boots. Measured on Windows over
+  # 26 runs of the three R-CI11 tests (12 repeats each, with `mix test test/factory/queue` and then
+  # also `test/factory/autopilot test/factory/publishing` running beside them in the same
+  # partition): 7.4-38.3 s, median about 10 s; the old 300 x 50 ms polls were 15 s. 3x the worst.
+  # Once released, the setup was over in 0.32-2.45 s; the old 30 s await is kept above its 3x.
+  @setup_start_ms 115_000
+  @setup_done_ms 30_000
+
   setup do
     base = Path.join(System.tmp_dir!(), "ws-#{System.unique_integer([:positive])}")
     root = Path.join(base, "repo")
@@ -359,6 +368,7 @@ defmodule Factory.Queue.WorkspaceTest do
       assert runs(root) == ["yes"]
     end
 
+    @tag timeout: 180_000
     test "the setup runs after the gate is released and the result says the tree was created",
          ctx do
       %{task: task, root: root, opts: opts, wt: wt} = ctx
@@ -379,22 +389,30 @@ defmodule Factory.Queue.WorkspaceTest do
       declare_setup(root, "elixir #{script}")
 
       job = Elixir.Task.async(fn -> Workspace.for_task(task, :builder, opts) end)
-      assert wait_until(fn -> File.exists?(started) end), "the setup never started"
+
+      assert wait_until(fn -> File.exists?(started) end, @setup_start_ms),
+             "the setup never started"
 
       assert :ok = ProjectGate.enter(task.project.id, :exclusive, server: :setup_gate)
       ProjectGate.leave(task.project.id, server: :setup_gate)
 
       File.write!(release, "go")
-      assert {:ok, %{created?: true, mode: :worktree}} = Elixir.Task.await(job, 30_000)
+      assert {:ok, %{created?: true, mode: :worktree}} = Elixir.Task.await(job, @setup_done_ms)
 
       assert {:ok, %{created?: false}} = Workspace.for_task(task, :builder, opts)
     end
 
-    defp wait_until(fun, tries \\ 300) do
+    # Polls `fun` every 50 ms until it holds or `within_ms` of wall clock went by.
+    defp wait_until(fun, within_ms) do
+      deadline = System.monotonic_time(:millisecond) + within_ms
+      poll_until(fun, deadline)
+    end
+
+    defp poll_until(fun, deadline) do
       cond do
         fun.() -> true
-        tries == 0 -> false
-        true -> Process.sleep(50) && wait_until(fun, tries - 1)
+        System.monotonic_time(:millisecond) > deadline -> false
+        true -> Process.sleep(50) && poll_until(fun, deadline)
       end
     end
 

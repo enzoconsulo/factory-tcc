@@ -18,6 +18,14 @@ defmodule Factory.Autopilot.ServerTest do
   alias Factory.Tasks.Area
   alias Factory.Tasks.Task
 
+  # How long "a heartbeat takes out a task that left in_progress" waits for each round
+  # (`reconcile_ms: 30`; `retry_ms: 60_000` is the only other wake-up): measured on Windows over 26
+  # runs of the three R-CI11 tests (12 repeats each, with `mix test test/factory/queue` and then
+  # also `test/factory/autopilot test/factory/publishing` running beside them in the same
+  # partition), the first round came 16-392 ms after `enable/3` and the heartbeat's 37-288 ms after
+  # the task left in_progress, past ExUnit's 100 ms default. 3x the worst.
+  @heartbeat_ms 1_200
+
   # Quota-wall provider double: returns the exact signal ClaudeCLI and MessagesAPI return on
   # a real hit. It is the CONFIGURED provider because the queue job takes none by parameter.
   defmodule WallProvider do
@@ -769,12 +777,12 @@ defmodule Factory.Autopilot.ServerTest do
         autopilot!(project, directory, build_fun: build_fun, retry_ms: 60_000, reconcile_ms: 30)
 
       {:ok, _} = Server.enable(pid, 50.0, 10)
-      assert_receive :built
+      assert_receive :built, @heartbeat_ms
       assert :sys.get_state(pid).in_flight == MapSet.new([task.id])
 
       task |> Task.changeset(%{status: :in_testing}) |> Repo.update!()
 
-      assert_receive :built
+      assert_receive :built, @heartbeat_ms
       assert :sys.get_state(pid).in_flight == MapSet.new()
       assert Server.state(pid).rounds_done == 1
     end
