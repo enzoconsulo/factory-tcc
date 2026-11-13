@@ -211,9 +211,20 @@ defmodule Factory.Prompt.PrefixTest do
     end
 
     test "a large enough prefix does NOT warn" do
-      log = capture_log(fn -> Prefix.build("haiku-4.5", parts()) end)
+      # The module is async and capture_log/1 catches what ANY process logs in the window
+      # (the catalog's "no catalog entry", or this same warning from Dispatch/Planner tests
+      # building their own prefixes), so "the log is empty" is flaky. The claim is narrower:
+      # THIS process did not emit the minimum-size warning. Logger stamps every line with the
+      # :pid of its sender, and the format prints it first, which tells this test's lines
+      # apart from everyone else's.
+      own = Regex.escape("pid=" <> List.to_string(:erlang.pid_to_list(self())))
 
-      assert log == ""
+      log =
+        capture_log([format: "$metadata$message\n", metadata: [:pid]], fn ->
+          Prefix.build("haiku-4.5", parts())
+        end)
+
+      refute log =~ ~r/^#{own} prefix of .* BELOW the minimum/m
     end
 
     test "the same prefix caches on opus and does not cache on haiku" do
