@@ -33,6 +33,30 @@ defmodule Factory.Bench.ThroughputTest do
   alias Ecto.Adapters.SQL.Sandbox
   alias Factory.Repo
 
+  # Every process of a scenario (the workers, the pilot, Oban's stager, the polls of this test) is
+  # on the ONE connection of the shared sandbox, whose proxy drops, once a second, whoever has
+  # waited for it more than twice `queue_target`: 100 ms by default, a rule the pool of production
+  # does not have. The stager alone holds the connection in a transaction every 50 ms, for up to
+  # 95 ms on an idle machine (13/11); under load the wait passed the 100 ms and the drop took the
+  # poll of this test, the sweep, a reviewer and a verifier. The sandbox only reads the option from
+  # the Repo's own, so the Repo is restarted with it for this module. A request waits its turn; one
+  # that waits `@held_too_long_ms` still fails: a holder that keeps the connection while it does
+  # something else is not hidden.
+  @held_too_long_ms 10_000
+
+  setup_all do
+    previous = Application.fetch_env!(:factory, Repo)
+    restart_repo(Keyword.put(previous, :queue_target, div(@held_too_long_ms, 2)))
+    on_exit(fn -> restart_repo(previous) end)
+  end
+
+  defp restart_repo(config) do
+    Application.put_env(:factory, Repo, config)
+    :ok = Supervisor.terminate_child(Factory.Supervisor, Repo)
+    {:ok, _pid} = Supervisor.restart_child(Factory.Supervisor, Repo)
+    Sandbox.mode(Repo, :manual)
+  end
+
   # A scenario outlives the sandbox's default 120 s ownership timeout.
   setup do
     owner = Sandbox.start_owner!(Repo, shared: true, ownership_timeout: :infinity)
@@ -488,7 +512,8 @@ defmodule Factory.Bench.ThroughputTest do
     await_until(
       fn ->
         tick.()
-        done?(ids) or stalled!(watch, ids, project, driver)
+        current = statuses(ids)
+        Enum.all?(current, &(elem(&1, 1) == :done)) or stalled!(watch, current, project, driver)
       end,
       deadline
     )
@@ -516,9 +541,7 @@ defmodule Factory.Bench.ThroughputTest do
 
   # False while some task changed state within the stall window; past it, fails with the picture
   # of everything that could be holding the scenario, instead of waiting for the 30 min deadline.
-  defp stalled!(watch, ids, project, driver) do
-    current = statuses(ids)
-
+  defp stalled!(watch, current, project, driver) do
     idle_ms =
       Agent.get_and_update(watch, fn {previous, since} ->
         if current == previous,
@@ -560,10 +583,6 @@ defmodule Factory.Bench.ThroughputTest do
     tasks by status: #{inspect(current |> Enum.frequencies_by(&elem(&1, 1)))}
     tasks: #{inspect(current)}
     """
-  end
-
-  defp done?(ids) do
-    Repo.all(from(t in Task, where: t.id in ^ids, select: t.status)) |> Enum.all?(&(&1 == :done))
   end
 
   defp await_until(condition, deadline) do
@@ -943,6 +962,22 @@ defmodule Factory.Bench.ThroughputTest do
   test "BenchProvider: three simultaneous calls reach peak 3 and each lasts the role latency" do
     assert %{peak: 3, durations: durations} = provider_call("builder", 3)
     assert Enum.all?(durations, &(&1 >= 100))
+  end
+
+  test "a request waits its turn at the shared connection for more than a second" do
+    test = self()
+
+    holder =
+      Elixir.Task.async(fn ->
+        Repo.transaction(fn ->
+          send(test, :held)
+          Process.sleep(1_300)
+        end)
+      end)
+
+    assert_receive :held, 5_000
+    assert %{rows: [[1]]} = Repo.query!("SELECT 1")
+    assert {:ok, _} = Elixir.Task.await(holder, 5_000)
   end
 
   test "a minimal scenario runs end to end and reports every measure" do
