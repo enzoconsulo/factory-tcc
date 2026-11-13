@@ -773,6 +773,33 @@ defmodule Factory.Queue.WorkerTest do
       assert_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
     end
 
+    # R-N1, item 7: an area that matches no file (`package-lock.json` never written) makes
+    # `git add` refuse the whole commit, and the work stayed loose in the shared tree while the
+    # task went on to testing — where the neighbours were judged by it.
+    @tag :capture_log
+    test "a commit git refuses leaves the work loose: the task goes BACK to the builder with git's output, not to testing" do
+      root = git_root!()
+      write(root, "lib/a.ex", "declared")
+
+      project = project_at!(root)
+      task = task!(project, %{status: :ready, code: "T-210", title: "lockfile never written"})
+      area!(task, "lib/a.ex")
+      area!(task, "package-lock.json")
+
+      Application.put_env(:factory, :test_mode, :respond)
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      reloaded = Repo.get!(TaskSchema, task.id)
+      assert reloaded.status == :in_progress
+      assert reloaded.attempts == 2
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.outcome == "commit_refused"
+      assert cycle.report =~ "git did not commit"
+      assert cycle.report =~ "package-lock.json"
+      assert_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
     @tag :capture_log
     test "a refused commit inside the RUNNING builder job still enqueues the next builder job" do
       root = git_root!()

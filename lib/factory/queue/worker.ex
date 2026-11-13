@@ -3093,7 +3093,7 @@ defmodule Factory.Queue.Worker do
         {:secrets, secrets_text(task, findings)}
 
       {:error, {:git_failed, %{stdout: output}}} ->
-        warn_commit_failure(task, output)
+        warn_commit_failure(task, output, opts)
 
       {:error, reason} ->
         Logger.warning(
@@ -3151,13 +3151,29 @@ defmodule Factory.Queue.Worker do
   end
 
   # "nothing to commit" is not an error: the agent already committed, or changed nothing inside
-  # the areas. Anything else is a commit-infrastructure failure, so it only warns.
-  defp warn_commit_failure(task, output) do
-    unless String.contains?(output, "nothing to commit") do
-      Logger.warning("queue: task #{task.id} - git failed to commit the areas: " <> output)
-    end
+  # the areas. Anything else only warns while the areas hold nothing loose (a repository git
+  # cannot even read is the infrastructure), and always in `:worktree`, where the verifier commits
+  # again what is loose on the task's branch (`verify_committed/2`). In `:shared` nobody does: a
+  # commit git refused with the work still loose in the areas (an area matching no file makes
+  # `git add` refuse everything) did not deliver it, so the task goes back to the builder like
+  # any refused commit, never on to testing with the work loose in the tree its neighbours are
+  # judged in (R-N1, item 7).
+  defp warn_commit_failure(task, output, opts) do
+    cond do
+      String.contains?(output, "nothing to commit") ->
+        nil
 
-    nil
+      Keyword.has_key?(opts, :main_root) or uncommitted_areas(task) == [] ->
+        Logger.warning("queue: task #{task.id} - git failed to commit the areas: " <> output)
+        nil
+
+      true ->
+        Logger.warning("queue: task #{task.id} - git refused the commit of its areas: " <> output)
+
+        {:refused,
+         "commit refused: git did not commit the work in the task's areas: " <>
+           (output |> String.split(~r/\r?\n/, trim: true) |> Enum.join(" | "))}
+    end
   end
 
   # What the agent CONCLUDED: the text of the message that ended its session. A session that
