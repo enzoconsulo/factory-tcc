@@ -39,7 +39,9 @@ defmodule Factory.Queue.Workspace do
   worktree is CREATED (the result carries `created?: true`) and before every builder and verifier
   dispatch, the tree's lockfiles are compared with the ones it was last set up for; a different
   fingerprint installs again (the `setup` stage of `_management/ci.json`, else the default of the
-  ecosystem), or links/copies the main's dependencies when the task's areas touch no manifest.
+  ecosystem), or links the dependencies from the store of the tree's lockfiles (Node, installed
+  once per lockfile beside the worktrees) or copies the main's (Elixir) when the task's areas touch
+  no manifest.
   The reviewer only reads: it never installs on a reused tree. A failure only warns. The `setup`
   stage is not part of the verification battery. Options: `:setup_runner` (a double of the
   installer) and `:share_deps` (overrides `config :factory, :worktree_share_deps`).
@@ -115,8 +117,9 @@ defmodule Factory.Queue.Workspace do
   defp in_worktree(task, role, opts) do
     case exclusively(task.project.id, opts, fn -> prepare(task, role, opts) end) do
       {:ok, %{created?: created?, root: tree}} = ready ->
-        if created? or role in [:builder, :verifier],
-          do: Setup.refresh(task.project.path, tree, task.code, setup_opts(opts, touched(task)))
+        _ =
+          if created? or role in [:builder, :verifier],
+            do: Setup.refresh(task.project.path, tree, task.code, setup_opts(opts, touched(task)))
 
         ready
 
@@ -366,6 +369,10 @@ defmodule Factory.Queue.Workspace do
   `Worktree.prune/1`. Takes the project gate (a busy gate skips the sweep). A worktree of a live
   task is untouched. `opts` are those of `for_task/3`.
 
+  The dependency stores (`Factory.Queue.Setup`, `_deps/<lock_digest>`) that no live worktree uses
+  go the same way (renamed under the gate, deleted after it is released), except the one of the
+  main's lockfiles: the next dispatch will want it.
+
   `busy: :defer` (the sweep after a task stops) does not skip a busy gate: the sweep is redone in
   the background, waiting its turn at the gate, one per project at a time (the gate may be held by
   a sweep that read the task before it stopped; skipping would leave its worktree for good when no
@@ -427,7 +434,7 @@ defmodule Factory.Queue.Workspace do
   defp sweep_all(project, opts) do
     wt_opts = worktree_opts(opts)
 
-    done =
+    {done, entries} =
       case Worktree.list(project.path) do
         {:ok, entries} ->
           removed =
@@ -436,16 +443,50 @@ defmodule Factory.Queue.Workspace do
             |> Enum.flat_map(&sweep_entry(&1, project, wt_opts))
 
           set_aside_orphans(entries, project, wt_opts)
-          removed
+          {removed, entries}
 
         {:error, reason} ->
           Logger.warning("workspace: sweep could not list the worktrees: #{inspect(reason)}")
-          []
+          {[], nil}
       end
 
     drop_bench(project, wt_opts)
+    if entries, do: set_aside_stores(project, entries, wt_opts)
     _ = Worktree.prune(project.path)
     done
+  end
+
+  # The stores of the lockfiles no worktree still on disk has (a removed one was renamed away),
+  # except the main's: renamed to `_deps-<name>.removing-*` among the worktrees, which the discard
+  # deletes once the gate is released. A store being installed has a live worktree: it stays.
+  defp set_aside_stores(project, entries, wt_opts) do
+    dir = trees_dir(project.id, wt_opts)
+    stores = Setup.stores_dir(dir)
+
+    # git lists the main tree first (its path may be spelt otherwise than `project.path`).
+    live =
+      for %{path: path} <- Enum.drop(entries, 1), File.dir?(path), do: Setup.lock_digest(path)
+
+    keep = [Setup.lock_digest(project.path) | live]
+
+    _ =
+      with {:ok, names} <- File.ls(stores) do
+        for name <- names, name not in keep, do: set_aside_store(dir, stores, name)
+      end
+
+    :ok
+  end
+
+  defp set_aside_store(dir, stores, name) do
+    aside =
+      Path.join(
+        dir,
+        "#{Setup.stores_name()}-#{name}.removing-#{System.pid()}-" <>
+          "#{System.unique_integer([:positive])}"
+      )
+
+    with {:error, reason} <- File.rename(Path.join(stores, name), aside),
+         do: Logger.warning("workspace: store #{name} stays: #{inspect(reason)}")
   end
 
   # The integration bench (`Factory.Queue.Integration`) is kept while the project has a task that
@@ -470,6 +511,7 @@ defmodule Factory.Queue.Workspace do
   # worktree of another repository at the same path (`Worktree.orphans/4` leaves it out).
   defp set_aside_orphans(entries, project, wt_opts) do
     for %{code: code, tree: tree} <- Worktree.orphans(project.path, project.id, entries, wt_opts),
+        code != Setup.stores_name(),
         stopped_task?(project, code) do
       case Worktree.set_aside(tree) do
         {:ok, _aside} -> :ok

@@ -109,8 +109,9 @@ defmodule Factory.Queue.Integration do
     with {:ok, head} <- git(root, ["rev-parse", "HEAD"]),
          {:ok, bench, outcome} <-
            guard.(fn -> Worktree.ensure_detached(root, project_id, @bench, head, wt_opts) end) do
-      if outcome == :created,
-        do: Setup.refresh(root, bench, @bench, Workspace.setup_opts(wt_opts, []))
+      _ =
+        if outcome == :created,
+          do: Setup.refresh(root, bench, @bench, Workspace.setup_opts(wt_opts, []))
 
       _ = git(bench, ["rebase", "--abort"])
       _ = Worktree.clear_stale_lock(bench, wt_opts)

@@ -12,6 +12,7 @@ defmodule Factory.Queue.SweepTest do
   alias Factory.Projects.Project
   alias Factory.Publishing.Worktree
   alias Factory.Queue.ProjectGate
+  alias Factory.Queue.Setup
   alias Factory.Queue.Workspace
   alias Factory.Tasks.Area
   alias Factory.Tasks.Task, as: TaskSchema
@@ -470,5 +471,42 @@ defmodule Factory.Queue.SweepTest do
     }
 
     assert [] = Workspace.sweep(broken, isolation: :shared)
+  end
+
+  # FAB-503.5: a dependency store (`_deps/<lock_digest>`, `Factory.Queue.Setup`) lives as long as a
+  # worktree uses it, and the one of the main's lockfile stays for the next dispatch.
+  test "8. a store no live worktree uses goes away; the one of the main's lockfile stays", ctx do
+    %{root: root, project: project, wt: wt, opts: opts} = ctx
+    write(root, ".gitignore", "node_modules/
+")
+    write(root, "package.json", ~s({"name": "x"}
+))
+    write(root, "package-lock.json", ~s({"lockfileVersion": 3}
+))
+    git!(root, ["add", "-A"])
+    git!(root, ["commit", "-m", "node project"])
+
+    opts = [setup_runner: fn _, _, _ -> {:ok, %{code: 0, stdout: ""}} end] ++ opts
+    tree = tree_of(project, task!(project, "T-1", :in_progress), opts)
+    write(tree, "package-lock.json", ~s({"lockfileVersion": 3, "packages": {"a": {}}}
+))
+    git!(tree, ["commit", "-am", "T-1: a new dependency"])
+
+    main_digest = Setup.lock_digest(root)
+    live_digest = Setup.lock_digest(tree)
+    assert main_digest != live_digest
+
+    trees_dir = Path.join(wt, to_string(project.id))
+    stores = Path.join(trees_dir, "_deps")
+
+    for digest <- [main_digest, live_digest, "0ld"],
+        do: write(Path.join(stores, digest), "node_modules/pkg/index.js", "x
+")
+
+    Workspace.sweep(project, [discard: :sync] ++ opts)
+
+    assert Enum.sort(File.ls!(stores)) == Enum.sort([main_digest, live_digest])
+    assert leftovers(trees_dir) == []
+    assert File.dir?(tree)
   end
 end

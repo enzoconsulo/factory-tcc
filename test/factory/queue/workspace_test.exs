@@ -11,6 +11,7 @@ defmodule Factory.Queue.WorkspaceTest do
   alias Factory.Criteria.Suite
   alias Factory.Publishing.Worktree
   alias Factory.Queue.ProjectGate
+  alias Factory.Queue.Setup
   alias Factory.Queue.Workspace
   alias Factory.Tools.Command
 
@@ -451,6 +452,8 @@ defmodule Factory.Queue.WorkspaceTest do
 
   # FAB-503.5: the worktree is born with its dependencies and reinstalls only when the lockfile
   # changes. The installer is a double (`:setup_runner`) that records what it was asked to run.
+  # The main tree never gets a `node_modules` (nothing installs there): what a worktree shares
+  # comes from the store of its lockfile (`test/factory/queue/deps_store_test.exs`).
   describe "the dependencies of the worktree" do
     @npm_ci ["ci", "--prefer-offline", "--no-audit", "--no-fund"]
 
@@ -477,12 +480,20 @@ defmodule Factory.Queue.WorkspaceTest do
 
     defp link?(path), do: match?({:ok, %File.Stat{type: :symlink}}, File.lstat(path))
 
-    defp main_node_modules!(root) do
-      write(root, "node_modules/pkg-a/index.js", "module.exports = 1\n")
-      write(root, "node_modules/@scope/pkg-b/index.js", "module.exports = 2\n")
-      write(root, "node_modules/.package-lock.json", "{}\n")
-      write(root, "node_modules/.cache/main-only.txt", "main\n")
-      write(root, "node_modules/.vite/main-only.txt", "main\n")
+    # An installer double that, like `npm ci`, builds `node_modules` where it is called.
+    defp npm_double do
+      {:ok, log} = Agent.start_link(fn -> [] end)
+
+      runner = fn dir, program, args ->
+        Agent.update(log, &(&1 ++ [{dir, program, args}]))
+        write(dir, "node_modules/pkg-a/index.js", "module.exports = 1\n")
+        write(dir, "node_modules/@scope/pkg-b/index.js", "module.exports = 2\n")
+        write(dir, "node_modules/.package-lock.json", "{}\n")
+        write(dir, "node_modules/.cache/store.txt", "store\n")
+        {:ok, %{code: 0, stdout: ""}}
+      end
+
+      {runner, fn -> Agent.get(log, & &1) end}
     end
 
     test "a package-lock.json and no declared setup: the default npm ci runs", ctx do
@@ -542,7 +553,6 @@ defmodule Factory.Queue.WorkspaceTest do
       %{task: task, root: root, opts: opts} = ctx
       node_project!(root)
       declare_setup(root, "npm install --legacy-peer-deps")
-      main_node_modules!(root)
       {runner, runs} = recorder()
 
       task = with_areas(task, ["src/a.js"])
@@ -553,46 +563,50 @@ defmodule Factory.Queue.WorkspaceTest do
       assert runs.() == [{tree, "npm", ["install", "--legacy-peer-deps"]}]
     end
 
-    test "a task without manifest in its areas links the main's node_modules; removal keeps them",
+    test "a task without manifest in its areas links the store's node_modules; removal keeps them",
          ctx do
       %{task: task, root: root, opts: opts, wt: wt} = ctx
       node_project!(root)
-      main_node_modules!(root)
-      {runner, runs} = recorder()
+      {runner, runs} = npm_double()
       task = with_areas(task, ["src/a.js", "test/a.test.js"])
 
       assert {:ok, %{root: tree}} =
                Workspace.for_task(task, :builder, [setup_runner: runner] ++ opts)
 
-      assert runs.() == []
+      # Nothing installs in the main: the store of the tree's lockfile is installed, once.
+      refute File.exists?(Path.join(root, "node_modules"))
+      store = Path.join([wt, to_string(task.project.id), "_deps", Setup.lock_digest(tree)])
+      assert [{dir, "npm", @npm_ci}] = runs.()
+      assert Path.expand(dir) == Path.expand(store)
+
       modules = Path.join(tree, "node_modules")
       assert link?(Path.join(modules, "pkg-a"))
-      assert link?(Path.join(modules, "@scope"))
+      refute link?(Path.join(modules, "@scope"))
+      assert link?(Path.join(modules, "@scope/pkg-b"))
       assert read(modules, "pkg-a/index.js") == "module.exports = 1"
       assert read(modules, "@scope/pkg-b/index.js") == "module.exports = 2"
       assert File.regular?(Path.join(modules, ".package-lock.json"))
-      refute File.exists?(Path.join(modules, ".cache/main-only.txt"))
-      refute File.exists?(Path.join(modules, ".vite/main-only.txt"))
 
-      # What the battery writes in `.cache` stays in the worktree.
+      # `.cache` is the tree's own copy: what the battery writes there stays in the worktree.
+      assert read(modules, ".cache/store.txt") == "store"
+      refute link?(Path.join(modules, ".cache"))
       write(modules, ".cache/tree-only.txt", "tree\n")
-      refute File.exists?(Path.join(root, "node_modules/.cache/tree-only.txt"))
+      refute File.exists?(Path.join(store, "node_modules/.cache/tree-only.txt"))
 
       # The same lockfile again: nothing to do.
       assert {:ok, _} = Workspace.for_task(task, :verifier, [setup_runner: runner] ++ opts)
-      assert runs.() == []
+      assert length(runs.()) == 1
 
       assert {:ok, aside} = Worktree.detach(root, task.project.id, "T-001", base: wt)
       assert :ok = Worktree.discard(aside)
       refute File.exists?(tree)
-      assert read(root, "node_modules/pkg-a/index.js") == "module.exports = 1"
-      assert read(root, "node_modules/@scope/pkg-b/index.js") == "module.exports = 2"
+      assert read(store, "node_modules/pkg-a/index.js") == "module.exports = 1"
+      assert read(store, "node_modules/@scope/pkg-b/index.js") == "module.exports = 2"
     end
 
     test "the task that owns the manifest installs its own", ctx do
       %{task: task, root: root, opts: opts} = ctx
       node_project!(root)
-      main_node_modules!(root)
 
       for areas <- [["package.json"], ["src/", "package-lock.json"], ["."]] do
         {runner, runs} = recorder()
@@ -606,25 +620,16 @@ defmodule Factory.Queue.WorkspaceTest do
       end
     end
 
-    test "a different lockfile in the main, or sharing turned off: install", ctx do
-      %{task: task, root: root, opts: opts} = ctx
+    test "sharing turned off: the tree installs its own and no store is made", ctx do
+      %{task: task, root: root, opts: opts, wt: wt} = ctx
       node_project!(root)
-      main_node_modules!(root)
       task = with_areas(task, ["src/a.js"])
 
       {runner, runs} = recorder()
       opts_off = [setup_runner: runner, share_deps: false] ++ opts
       assert {:ok, %{root: tree}} = Workspace.for_task(task, :builder, opts_off)
       assert runs.() == [{tree, "npm", @npm_ci}]
-
-      write(root, "package-lock.json", ~s({"lockfileVersion": 3, "loose": true}\n))
-      other = %{task | code: "T-002"}
-      {runner, runs} = recorder()
-
-      assert {:ok, %{root: tree}} =
-               Workspace.for_task(other, :builder, [setup_runner: runner] ++ opts)
-
-      assert runs.() == [{tree, "npm", @npm_ci}]
+      refute File.exists?(Path.join([wt, to_string(task.project.id), "_deps"]))
     end
 
     test "Elixir: deps and _build of the main are copied, never shared", ctx do

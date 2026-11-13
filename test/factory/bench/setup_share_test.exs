@@ -1,9 +1,11 @@
 defmodule Factory.Bench.SetupShareTest do
   @moduledoc """
-  Bench (FAB-503.5): what a new worktree pays for its `node_modules`, linked from the main tree
-  (`Factory.Queue.Setup`) or installed. The main holds a fake `node_modules` of 3 000 files
-  (300 packages of 10 files); the "install" is a double that copies it into the worktree, the
-  floor of a real `npm ci` from a warm cache (no network, no resolution).
+  Bench (FAB-503.5): what a new worktree pays for its `node_modules`, linked from the store of
+  its lockfile (`Factory.Queue.Setup`) or installed. As in a real round, the main has NO
+  `node_modules`; the "install" is a double that copies a fake one of 3 000 files (300 packages
+  of 10 files, kept outside the repository) where it is called, the floor of a real `npm ci` from
+  a warm cache (no network, no resolution). The first tree pays the install in the store and the
+  links; the second, the links only.
 
   Excluded from `mix test` and from `mix factory.ci`. Run it with
 
@@ -48,11 +50,13 @@ defmodule Factory.Bench.SetupShareTest do
     git!(root, ["add", "-A"])
     git!(root, ["commit", "-m", "initial"])
 
+    fixture = Path.join(base, "fixture")
+
     for p <- 1..@packages, f <- 1..@files_per_package do
-      write(root, "node_modules/pkg-#{p}/lib/f#{f}.js", "module.exports = #{f}\n")
+      write(fixture, "node_modules/pkg-#{p}/lib/f#{f}.js", "module.exports = #{f}\n")
     end
 
-    %{base: base, root: root}
+    %{base: base, root: root, fixture: fixture}
   end
 
   defp dispatch(ctx, code, extra) do
@@ -75,16 +79,26 @@ defmodule Factory.Bench.SetupShareTest do
     {div(micros, 1000), tree}
   end
 
-  test "a new worktree: node_modules linked x installed", ctx do
-    copy = fn tree, _program, _args ->
-      {:ok, _} = File.cp_r(Path.join(ctx.root, "node_modules"), Path.join(tree, "node_modules"))
+  test "a new worktree: node_modules linked from the store x installed", ctx do
+    {:ok, installs} = Agent.start_link(fn -> 0 end)
+
+    copy = fn dir, _program, _args ->
+      Agent.update(installs, &(&1 + 1))
+      {:ok, _} = File.cp_r(Path.join(ctx.fixture, "node_modules"), Path.join(dir, "node_modules"))
       {:ok, %{code: 0, stdout: ""}}
     end
 
-    {linked_ms, linked} = dispatch(ctx, "T-001", setup_runner: copy)
-    {installed_ms, installed} = dispatch(ctx, "T-002", setup_runner: copy, share_deps: false)
+    {first_ms, first} = dispatch(ctx, "T-001", setup_runner: copy)
+    {linked_ms, linked} = dispatch(ctx, "T-002", setup_runner: copy)
+    {installed_ms, installed} = dispatch(ctx, "T-003", setup_runner: copy, share_deps: false)
 
-    assert {:ok, %File.Stat{type: :symlink}} = File.lstat(Path.join(linked, "node_modules/pkg-1"))
+    refute File.exists?(Path.join(ctx.root, "node_modules"))
+    assert Agent.get(installs, & &1) == 2
+
+    for tree <- [first, linked] do
+      assert {:ok, %File.Stat{type: :symlink}} =
+               File.lstat(Path.join(tree, "node_modules/pkg-1"))
+    end
 
     assert {:ok, %File.Stat{type: :directory}} =
              File.lstat(Path.join(installed, "node_modules/pkg-1"))
@@ -92,8 +106,9 @@ defmodule Factory.Bench.SetupShareTest do
     IO.puts("""
 
     worktree with #{@packages * @files_per_package} files in node_modules
-      linked:    #{linked_ms} ms
-      installed: #{installed_ms} ms (copy, the floor of a warm npm ci)
+      first of a lockfile: #{first_ms} ms (install in the store + links)
+      linked:              #{linked_ms} ms
+      installed:           #{installed_ms} ms (copy, the floor of a warm npm ci)
     """)
   end
 end
