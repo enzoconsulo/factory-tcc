@@ -16,9 +16,9 @@ defmodule Factory.Quota do
   `state/1` answers what the UI needs: is the quota hit now, and until when?
 
   It also keeps the last window UTILISATION the provider read at the end of a session
-  (`record_windows/2`, FAB-503.4): the CLI reports it in every stream, and the autopilot holds
-  new launches when `peak_utilization/2` passes `:quota_hold_utilization`. A window counts until
-  its own `resetsAt`; one without it counts for 5 h after the reading.
+  (`record_windows/2`, FAB-503.4): the CLI reports it in every stream, and the autopilot launches
+  one task at a time when `peak_utilization/2` passes `:quota_hold_utilization`. A window counts
+  until its own `resetsAt`; one without it counts for 5 h after the reading.
 
   The pause/resume actions are injectable closures so tests can prove the backoff and the
   parsing without a running Oban. A small fixed map of time zones is enough here; unknown

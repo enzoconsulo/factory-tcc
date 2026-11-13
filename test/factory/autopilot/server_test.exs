@@ -1971,7 +1971,7 @@ defmodule Factory.Autopilot.ServerTest do
       Repo.aggregate(from(t in Task, where: t.status == :in_progress), :count)
     end
 
-    test "utilisation 0.95 and nothing in flight: nothing is launched and it is not a stop", %{
+    test "utilisation 0.95: one task at a time, never none, and it is not a stop", %{
       project: project,
       directory: directory
     } do
@@ -1984,12 +1984,47 @@ defmodule Factory.Autopilot.ServerTest do
 
       assert public.enabled?
       refute public.stop_reason
-      assert in_progress_count() == 0
+      assert in_progress_count() == 1
+
+      # With that one in flight nothing else is launched.
+      send(pid, :retry)
+      :sys.get_state(pid)
+      assert in_progress_count() == 1
 
       :ok = Quota.record_windows(quota, windows(0.5))
       send(pid, :retry)
       :sys.get_state(pid)
       assert in_progress_count() == 3
+    end
+
+    # The raw reading of a served call: the 7-day window at 1.0, days from its reset. No session
+    # would renew it if nothing were launched, and the autopilot would wait for the week to turn.
+    test "a 7-day window at 1.0, far from its reset, does not leave the autopilot waiting", %{
+      project: project,
+      directory: directory
+    } do
+      for n <- 42..44, do: ready!(project, n)
+      quota = quiet_quota!()
+      now = DateTime.utc_now()
+
+      :ok =
+        Quota.record_windows(quota, %{
+          "five_hour" => %{
+            "utilization" => 0,
+            "resetsAt" => now |> DateTime.add(3600) |> DateTime.to_unix()
+          },
+          "seven_day" => %{
+            "utilization" => 1,
+            "resetsAt" => now |> DateTime.add(5 * 86_400) |> DateTime.to_unix()
+          }
+        })
+
+      pid = autopilot!(project, directory, quota: quota, retry_ms: 60_000)
+      {:ok, public} = Server.enable(pid, 50.0, 10)
+
+      assert public.enabled?
+      refute public.stop_reason
+      assert in_progress_count() == 1
     end
 
     test "without any utilisation reading the quota does not hold", %{

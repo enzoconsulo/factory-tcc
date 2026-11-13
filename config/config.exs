@@ -49,7 +49,7 @@ config :factory, Factory.Capacity,
   ceiling: 12,
   free_floor_mb: 1_000
 
-# Above this utilisation of any live quota window the autopilot launches nothing new (FAB-503.4).
+# Above this utilisation of any live quota window the autopilot launches one task at a time (FAB-503.4).
 config :factory, :quota_hold_utilization, 0.92
 
 # Once after start, orphaned jobs return to the queue and enabled autopilots restart.

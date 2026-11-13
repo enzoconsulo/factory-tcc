@@ -104,10 +104,18 @@ defmodule Factory.Autopilot.Server do
   The builder cap is declared (`Factory.Tasks.Scheduler.default_max_builders/0`, the machine's
   plan); the autopilot only REDUCES it. `build_situation/3` carries `capacity:` with three
   rooms, read at each decision: `memory_room` (`Factory.Capacity.memory_room/2` of the free
-  memory now; `:free_memory` seam), `quota_room` (0 when `Factory.Quota.peak_utilization/2` of
-  the last utilisation a session reported passes `:quota_hold_utilization`, default 0.92) and
-  `wall_room`. A room at 0 holds with something in flight and, with nothing, looks again in
+  memory now; `:free_memory` seam), `quota_room` (when `Factory.Quota.peak_utilization/2` of
+  the last utilisation a session reported passes `:quota_hold_utilization`, default 0.92, the
+  launches go ONE AT A TIME: 1 with nothing in flight, else 0) and `wall_room`. A room at 0
+  holds with something in flight and, with nothing, looks again in
   `Decision.capacity_wait_ms/0` - never a stop.
+
+  The utilisation is a prediction, so it only narrows the launch and never empties it: the
+  reading is renewed by a session that ends, and a window can stay above the hold for days (the
+  7-day one) or report 1.0 while calls are still served. Launching nothing would leave the
+  autopilot waiting, with no session to renew the reading, until that window resets. One at a
+  time, at most one session meets the wall, and the wall itself is what stops the launches
+  (`{:sleep, reopens_at}`, with its reason).
 
   After a quota wall (a `{:wall, _}` stop event, a round reported with `wall?: true`, or a
   sleep) the slots fall to half the plan (`wall_slots`, at least 1) and grow by one per task
@@ -868,10 +876,12 @@ defmodule Factory.Autopilot.Server do
 
   # The admission rooms (FAB-503.4); `nil` is "no limit known".
   defp capacity_now(state, quota) do
+    in_flight = MapSet.size(state.in_flight)
+
     %{
       memory_room: memory_room(state.free_memory),
-      quota_room: quota_room(Map.get(quota, :utilization)),
-      wall_room: state.wall_slots && max(state.wall_slots - MapSet.size(state.in_flight), 0)
+      quota_room: quota_room(Map.get(quota, :utilization), in_flight),
+      wall_room: state.wall_slots && max(state.wall_slots - in_flight, 0)
     }
   end
 
@@ -884,11 +894,12 @@ defmodule Factory.Autopilot.Server do
 
   defp memory_room(_unknown), do: nil
 
-  defp quota_room(utilization) do
+  # Above the hold: one at a time, never none (see the moduledoc).
+  defp quota_room(utilization, in_flight) do
     hold = Application.get_env(:factory, :quota_hold_utilization, @default_quota_hold)
 
     case Quota.peak_utilization(utilization) do
-      peak when is_number(peak) and peak > hold -> 0
+      peak when is_number(peak) and peak > hold -> max(1 - in_flight, 0)
       _below_or_unknown -> nil
     end
   end

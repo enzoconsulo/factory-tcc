@@ -28,8 +28,8 @@ defmodule Factory.Autopilot.Decision do
      (`:max_rounds`); something in flight -> `:hold`.
   10. **no capacity** (FAB-503.4): the machine and the quota only REDUCE the declared ceiling.
       `capacity` carries rooms (`nil` or absent = no limit): `memory_room` (sessions that fit
-      in the free memory now), `quota_room` (0 when the last known utilisation passed the
-      hold) and `wall_room` (slots left after a quota wall). Any room at 0: something in
+      in the free memory now), `quota_room` (one at a time once the last known utilisation
+      passed the hold) and `wall_room` (slots left after a quota wall). Any room at 0: something in
       flight -> `:hold`; nothing in flight -> `{:wait, capacity_wait_ms()}`, look again — it
       is NOT a stop reason.
 
