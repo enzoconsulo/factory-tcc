@@ -1621,6 +1621,46 @@ No findings."
       assert ClaudeCLI.run_prefixes(empty, []) == ClaudeCLI.windows_bash_prefixes(empty)
     end
 
+    test "run_prefixes/2: a vouched toolchain command brings its installer before ci.json exists (FAB-305.4)" do
+      empty = tmp_root("cli-prefixes-installer")
+      File.mkdir_p!(empty)
+      on_exit(fn -> File.rm_rf(empty) end)
+
+      node = ClaudeCLI.run_prefixes(empty, run_prefixes: ["npm test", "npm run typecheck"])
+
+      assert "npm install" in node
+      assert "npm ci" in node
+      refute "mix deps.get" in node
+
+      for vouched <- ["npx vitest run", "node --test", "pnpm test"] do
+        assert "npm install" in ClaudeCLI.run_prefixes(empty, run_prefixes: [vouched])
+      end
+
+      elixir = ClaudeCLI.run_prefixes(empty, run_prefixes: ["mix test"])
+
+      assert "mix deps.get" in elixir
+      refute "npm install" in elixir
+
+      installers = ["npm install", "npm ci", "mix deps.get"]
+
+      for vouched <- [[], ["git status"], ["uv run pytest"], ["npmx test"]] do
+        prefixes = ClaudeCLI.run_prefixes(empty, run_prefixes: vouched)
+        assert Enum.filter(prefixes, &(&1 in installers)) == []
+      end
+
+      assert {:ok, ["npm", "install"]} =
+               ClaudeCLI.ToolServer.approved_command(node, %{
+                 "program" => "npm",
+                 "args" => ["install"]
+               })
+
+      assert :error =
+               ClaudeCLI.ToolServer.approved_command(
+                 ClaudeCLI.run_prefixes(empty, run_prefixes: ["git status"]),
+                 %{"program" => "npm", "args" => ["install"]}
+               )
+    end
+
     test "windows_bash_prefixes/1: a MISSING ci.json is not an error, only the fixed git set" do
       empty = tmp_root("cli-prefixes-empty")
       File.mkdir_p!(empty)

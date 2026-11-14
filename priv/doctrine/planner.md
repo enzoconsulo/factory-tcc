@@ -33,7 +33,8 @@ When the project does not exist yet (no `_management/ci.json`), the FIRST task o
 always the foundation: it declares `_management/ci.json` in `areas` and a criterion that creates
 it. The factory takes the implicit suite command and the command prefixes the agent may run on
 Windows (including the installer — `npm install`/`mix deps.get`) from that file; without it the
-next agent cannot even install a dependency.
+next agent cannot even install a dependency. The foundation installs too, through the toolchain
+of its own criteria (`npm test` brings `npm install`); `ci.json` serves the agents after it.
 
 The file declares:
 - `"ecosystem"`: `"node"`, `"elixir"`, `"python"`, `"rust"`, `"go"` or `"dotnet"`;

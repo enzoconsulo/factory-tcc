@@ -44,3 +44,6 @@ The canonical message is `T-NNN: title` (`Factory.Publishing.Git.message/2`). Th
 takes files inside the task's declared `areas` plus the task's own markdown. If you write
 anything outside them, `commit/3` **refuses the whole commit** — nothing is added, not even the
 in-scope files, until the extra file is resolved. Stay inside what the task declared.
+
+When the task creates or changes a dependency manifest, run the installer before rehearsing the
+criteria and deliver the lockfile it writes: it travels with the manifest in your areas.

@@ -653,11 +653,14 @@ defmodule Factory.Provider.ClaudeCLI do
 
   # The project's declared commands plus the ones the caller vouches for (`opts[:run_prefixes]`:
   # the task's own plain criteria commands). A foundation task has no `ci.json` yet, so without
-  # these it could rehearse nothing but git reads.
+  # these it could rehearse nothing but git reads. A vouched command also brings the installer
+  # of its toolchain: whoever may run `npm test` must be able to install what it needs.
   @doc false
   @spec run_prefixes(Path.t(), keyword()) :: [String.t()]
-  def run_prefixes(root, opts),
-    do: Enum.uniq(windows_bash_prefixes(root) ++ Keyword.get(opts, :run_prefixes, []))
+  def run_prefixes(root, opts) do
+    vouched = Keyword.get(opts, :run_prefixes, [])
+    Enum.uniq(windows_bash_prefixes(root) ++ vouched ++ toolchain_installers(vouched))
+  end
 
   defp native_windows?({:win32, _}), do: true
   defp native_windows?(_other), do: false
@@ -677,6 +680,22 @@ defmodule Factory.Provider.ClaudeCLI do
     "elixir" => ["mix deps.get"],
     "node" => ["npm install", "npm ci"]
   }
+
+  # The ecosystem a vouched command belongs to, by its program (the first token). A program
+  # absent here, or an ecosystem with no installer above, brings nothing.
+  @ecosystem_by_program %{
+    "mix" => "elixir",
+    "npm" => "node",
+    "npx" => "node",
+    "node" => "node",
+    "pnpm" => "node"
+  }
+
+  defp toolchain_installers(prefixes) do
+    prefixes
+    |> Enum.map(&(&1 |> String.split() |> List.first()))
+    |> Enum.flat_map(&Map.get(@installer_by_ecosystem, Map.get(@ecosystem_by_program, &1), []))
+  end
 
   @ci_file "_management/ci.json"
 
