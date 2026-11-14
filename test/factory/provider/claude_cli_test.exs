@@ -1661,6 +1661,32 @@ No findings."
                )
     end
 
+    test "run_prefixes/2: a Node toolchain also brings the installer of the browser its test runner asks for (FAB-305.4)" do
+      empty = tmp_root("cli-prefixes-browser")
+      File.mkdir_p!(empty)
+      on_exit(fn -> File.rm_rf(empty) end)
+
+      assert "npx playwright install" in ClaudeCLI.run_prefixes(empty,
+               run_prefixes: ["npm run e2e"]
+             )
+
+      refute "npx playwright install" in ClaudeCLI.run_prefixes(empty, run_prefixes: ["mix test"])
+      refute "npx playwright install" in ClaudeCLI.run_prefixes(empty, [])
+
+      root = tmp_root("cli-prefixes-browser-node")
+      File.mkdir_p!(Path.join(root, "_management"))
+      on_exit(fn -> File.rm_rf(root) end)
+
+      ci = %{
+        "ecosystem" => "node",
+        "stages" => [%{"name" => "tests", "command" => "npm test"}]
+      }
+
+      File.write!(Path.join(root, "_management/ci.json"), Jason.encode!(ci))
+
+      assert "npx playwright install" in ClaudeCLI.windows_bash_prefixes(root)
+    end
+
     test "windows_bash_prefixes/1: a MISSING ci.json is not an error, only the fixed git set" do
       empty = tmp_root("cli-prefixes-empty")
       File.mkdir_p!(empty)

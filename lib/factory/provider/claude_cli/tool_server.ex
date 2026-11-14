@@ -36,7 +36,6 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   which `Factory.Tools.Command` does not have.
   """
 
-  alias Factory.Tools.Command
   alias Factory.Tools.Refusal
 
   @server_name "factory"
@@ -411,8 +410,9 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   # Bound tools return `{:ok, _}` / `{:error, reason}`; `report_result` returns its reply map,
   # `run` a `Factory.Tools.Command` result (an error when it fails or does not end normally).
   # Refusal reasons become sentences through `Factory.Tools.Refusal`.
-  defp text({:ok, %{reason: :timeout}}, _root),
-    do: {true, "killed after #{div(Command.default_timeout(), 1000)} s; run a narrower command"}
+  # The time the command itself had: an installer runs with ten minutes, the rest with two.
+  defp text({:ok, %{reason: :timeout, duration_ms: duration_ms}}, _root),
+    do: {true, "killed after #{div(duration_ms, 1000)} s; run a narrower command"}
 
   defp text({:ok, %{code: code, stdout: stdout, reason: reason}}, _root),
     do: {code != 0 or reason != :normal, "exit #{code} (#{reason})\n#{readable(stdout)}"}

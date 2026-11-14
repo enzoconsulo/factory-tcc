@@ -674,15 +674,8 @@ defmodule Factory.Provider.ClaudeCLI do
     "git show"
   ]
 
-  # Dependency installer per ecosystem DECLARED in `ci.json` (the declaration, not detection
-  # by marker file: the same source `Factory.Criteria.Suite` prefers over a guess).
-  @installer_by_ecosystem %{
-    "elixir" => ["mix deps.get"],
-    "node" => ["npm install", "npm ci"]
-  }
-
   # The ecosystem a vouched command belongs to, by its program (the first token). A program
-  # absent here, or an ecosystem with no installer above, brings nothing.
+  # absent here, or an ecosystem with no installer in `Factory.Ecosystems`, brings nothing.
   @ecosystem_by_program %{
     "mix" => "elixir",
     "npm" => "node",
@@ -694,7 +687,7 @@ defmodule Factory.Provider.ClaudeCLI do
   defp toolchain_installers(prefixes) do
     prefixes
     |> Enum.map(&(&1 |> String.split() |> List.first()))
-    |> Enum.flat_map(&Map.get(@installer_by_ecosystem, Map.get(@ecosystem_by_program, &1), []))
+    |> Enum.flat_map(&installers(Map.get(@ecosystem_by_program, &1)))
   end
 
   @ci_file "_management/ci.json"
@@ -721,11 +714,20 @@ defmodule Factory.Provider.ClaudeCLI do
   defp declared_installer(root) do
     with {:ok, raw} <- File.read(Path.join(root, @ci_file)),
          {:ok, %{"ecosystem" => ecosystem}} <- Jason.decode(raw) do
-      Map.get(@installer_by_ecosystem, ecosystem, [])
+      installers(ecosystem)
     else
       _no_declared_ecosystem -> []
     end
   end
+
+  # The installers of an ecosystem DECLARED in `ci.json` or implied by a vouched program (the
+  # declaration, not detection by marker file: the same source `Factory.Criteria.Suite` prefers
+  # over a guess). The list itself lives in `Factory.Ecosystems`, which `Factory.Agents.Tools`
+  # reads for the time limit: dependencies, and for Node the browser of the test runner.
+  defp installers(ecosystem) when is_binary(ecosystem),
+    do: Factory.Ecosystems.installers(ecosystem)
+
+  defp installers(_none), do: []
 
   # Inline JSON keeps `command_line/1` pure. Quoted as "..." with each inner quote as \",
   # the only form both the `sh` and the Windows `.bat` launchers unquote correctly.

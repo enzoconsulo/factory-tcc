@@ -50,4 +50,7 @@ anything outside them, `commit/3` **refuses the whole commit** — nothing is ad
 in-scope files, until the extra file is resolved. Stay inside what the task declared.
 
 When the task creates or changes a dependency manifest, run the installer before rehearsing the
-criteria and deliver the lockfile it writes: it travels with the manifest in your areas.
+criteria and deliver the lockfile it writes: it travels with the manifest in your areas. When
+the tool of a criterion says a browser or a binary is missing and names its installer (for
+example `npx playwright install chromium`), run that installer: it is approved like the one of
+the dependencies.

@@ -20,10 +20,14 @@ defmodule Factory.Agents.Tools do
   wrapper around it) unless it is read-only (`status`, `diff`, `log`, `show`): a builder
   cannot bypass `Factory.Publishing.Git.commit/3` and its area confinement. The system's own
   commit runs `git` through `Command`, not through this tool, so it is unaffected. This is
-  not a full command allowlist: other programs can still be launched.
+  not a full command allowlist: other programs can still be launched. A command that starts
+  with an installer of `Factory.Ecosystems` (`npm ci`, `mix deps.get`, `npx playwright install`)
+  runs with the installer's ten minutes; every other one keeps `Command`'s default limit.
+  `opts[:runner]` is a `(root, program, argv, opts -> Command.run/4 result)` double for tests.
   """
 
   alias Factory.Catalog.Levers
+  alias Factory.Ecosystems
   alias Factory.Tasks.Area
   alias Factory.Tools.Catalog
   alias Factory.Tools.CatalogEntry
@@ -133,6 +137,8 @@ defmodule Factory.Agents.Tools do
 
   defp build_tool("run", root, _areas, _collector, opts) do
     battery = Keyword.get(opts, :battery)
+    runner = Keyword.get(opts, :runner) || (&Command.run/4)
+    execute = fn root, program, argv -> execute(runner, root, program, argv) end
 
     fn args, _root ->
       program = fetch(args, "program")
@@ -140,7 +146,7 @@ defmodule Factory.Agents.Tools do
 
       case Guards.check_git(program, argv) do
         :allowed ->
-          in_battery(battery, program, argv, &execute/3, root)
+          in_battery(battery, program, argv, execute, root)
 
         {:refused, _reason, explanation} ->
           {:error, "refused: " <> explanation}
@@ -182,8 +188,16 @@ defmodule Factory.Agents.Tools do
   defp split(text) when is_binary(text), do: OptionParser.split(text)
   defp split(list) when is_list(list), do: Enum.map(list, &to_string/1)
 
-  defp execute(root, program, argv),
-    do: root |> Command.run(program, argv) |> for_model()
+  defp execute(runner, root, program, argv),
+    do: root |> runner.(program, argv, limit(program, argv)) |> for_model()
+
+  # An installer downloads: the two minutes of a rehearsal would kill it on a slow network and
+  # hand the agent the same blocker the approval was meant to remove (FAB-305.4).
+  defp limit(program, argv) do
+    if Ecosystems.installer?(split(program) ++ split(argv)),
+      do: [timeout: Ecosystems.installer_timeout()],
+      else: []
+  end
 
   # Only what goes back to the model is capped; `Command.run/4` itself is untouched.
   defp for_model({:ok, %{stdout: stdout} = result}),

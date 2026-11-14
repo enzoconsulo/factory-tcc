@@ -74,4 +74,25 @@ defmodule Factory.EcosystemsTest do
     assert "mix.exs" in Ecosystems.manifests()
     refute ".csproj" in Ecosystems.manifests()
   end
+
+  describe "installers an agent may run by hand (FAB-305.4)" do
+    test "installers/1 answers by the atom or by the string a ci.json declares" do
+      assert Ecosystems.installers(:elixir) == ["mix deps.get"]
+
+      assert Ecosystems.installers("node") ==
+               ["npm install", "npm ci", "npx playwright install"]
+
+      assert Ecosystems.installers(:rust) == []
+      assert Ecosystems.installers("cobol") == []
+    end
+
+    test "installer?/1 matches token by token and the limit is ten minutes" do
+      assert Ecosystems.installer?(["npx", "playwright", "install", "chromium"])
+      assert Ecosystems.installer?(["mix", "deps.get"])
+      refute Ecosystems.installer?(["npx", "playwright", "test"])
+      refute Ecosystems.installer?(["npmx", "ci"])
+      refute Ecosystems.installer?([])
+      assert Ecosystems.installer_timeout() == 600_000
+    end
+  end
 end

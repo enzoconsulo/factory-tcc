@@ -1,7 +1,10 @@
 defmodule Factory.Ecosystems do
   @moduledoc """
   Detects a project's language, the command that runs its test suite, its lockfiles and the
-  installer a worktree runs when `_management/ci.json` declares no `setup` stage.
+  installer a worktree runs when `_management/ci.json` declares no `setup` stage. It is also
+  the one source of the installer commands an agent may run by hand (`installers/1`), read by
+  `Factory.Provider.ClaudeCLI` to approve them and by `Factory.Agents.Tools` to give them the
+  installer's time limit.
 
   Detection by marker file is a heuristic: a repository may contain several markers (an
   Elixir project with npm assets, a Python API with a Node frontend). The first catalog entry
@@ -23,6 +26,11 @@ defmodule Factory.Ecosystems do
   `share` is what a worktree may take from the main tree instead of installing
   (`Factory.Queue.Setup`): `{:link, dirs}` (one directory link per entry), `{:copy, dirs}`, or
   `:none` (FAB-503.5).
+
+  `installers` are the command prefixes that install what the toolchain needs and that an agent
+  may run by hand: the dependencies of the manifest and, for Node, the browser a test runner
+  asks for (`npx playwright install chromium`). They are matched token by token, so
+  `npx playwright install` never approves `npx playwright test` (FAB-305.4).
   """
   @type t :: %{
           id: atom(),
@@ -31,6 +39,7 @@ defmodule Factory.Ecosystems do
           test_command: String.t(),
           lockfiles: [String.t()],
           setup: [{String.t(), String.t()}],
+          installers: [String.t()],
           share: {:link | :copy, [String.t()]} | :none
         }
 
@@ -42,6 +51,7 @@ defmodule Factory.Ecosystems do
       test_command: "mix test",
       lockfiles: ["mix.lock"],
       setup: [{"mix.lock", "mix deps.get"}],
+      installers: ["mix deps.get"],
       share: {:copy, ["deps", "_build"]}
     },
     %{
@@ -54,6 +64,7 @@ defmodule Factory.Ecosystems do
         {"package-lock.json", "npm ci --prefer-offline --no-audit --no-fund"},
         {"pnpm-lock.yaml", "pnpm install --frozen-lockfile"}
       ],
+      installers: ["npm install", "npm ci", "npx playwright install"],
       share: {:link, ["node_modules"]}
     },
     %{
@@ -63,6 +74,7 @@ defmodule Factory.Ecosystems do
       test_command: "pytest",
       lockfiles: ["uv.lock", "poetry.lock"],
       setup: [{"uv.lock", "uv sync"}],
+      installers: [],
       share: :none
     },
     %{
@@ -72,6 +84,7 @@ defmodule Factory.Ecosystems do
       test_command: "cargo test",
       lockfiles: ["Cargo.lock"],
       setup: [],
+      installers: [],
       share: :none
     },
     %{
@@ -81,6 +94,7 @@ defmodule Factory.Ecosystems do
       test_command: "go test ./...",
       lockfiles: ["go.sum"],
       setup: [],
+      installers: [],
       share: :none
     },
     %{
@@ -90,6 +104,7 @@ defmodule Factory.Ecosystems do
       test_command: "dotnet test",
       lockfiles: ["packages.lock.json"],
       setup: [],
+      installers: [],
       share: :none
     }
   ]
@@ -105,6 +120,37 @@ defmodule Factory.Ecosystems do
   @doc "Every lockfile of the catalog."
   @spec lockfiles() :: [String.t()]
   def lockfiles, do: Enum.flat_map(@catalog, & &1.lockfiles)
+
+  # The same ten minutes `Factory.Queue.Setup` gives the installer of a worktree.
+  @installer_timeout_ms 600_000
+
+  @doc "The time limit of an installer, in milliseconds (ten minutes)."
+  @spec installer_timeout() :: pos_integer()
+  def installer_timeout, do: @installer_timeout_ms
+
+  @doc """
+  The installer prefixes of the ecosystem with this id (the atom, or the string a `ci.json`
+  declares); `[]` for an ecosystem that is unknown or has none.
+  """
+  @spec installers(atom() | String.t()) :: [String.t()]
+  def installers(id) do
+    case Enum.find(@catalog, &(to_string(&1.id) == to_string(id))) do
+      %{installers: installers} -> installers
+      nil -> []
+    end
+  end
+
+  @doc """
+  Whether the command, as its list of tokens, starts with an installer of any ecosystem, token
+  by token: `["npx", "playwright", "install", "chromium"]` does, `["npx", "playwright", "test"]`
+  and `["npmx", "ci"]` do not.
+  """
+  @spec installer?([String.t()]) :: boolean()
+  def installer?(tokens) do
+    @catalog
+    |> Enum.flat_map(& &1.installers)
+    |> Enum.any?(&List.starts_with?(tokens, String.split(&1)))
+  end
 
   @doc "Every manifest of the catalog named by its exact file name (the extensions are left out)."
   @spec manifests() :: [String.t()]

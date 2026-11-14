@@ -632,17 +632,51 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
       assert text =~ "ok "
     end
 
-    test "a timeout is a sentence", %{root: root} do
-      ran = fn _, _ ->
-        {:ok, %{code: nil, stdout: "", stderr: "", duration_ms: 1, reason: :timeout}}
+    test "a timeout is a sentence that tells the time the command had", %{root: root} do
+      for {duration_ms, seconds} <- [{120_004, 120}, {600_123, 600}] do
+        ran = fn _, _ ->
+          {:ok, %{code: nil, stdout: "", stderr: "", duration_ms: duration_ms, reason: :timeout}}
+        end
+
+        session = session_with(root, %{"run" => ran}, run_prefixes: ["echo"])
+
+        assert %{"isError" => true, "content" => [%{"text" => text}]} =
+                 call(session, "run", %{"program" => "echo"})
+
+        assert text == "killed after #{seconds} s; run a narrower command"
+      end
+    end
+
+    test "the browser installer of a Node toolchain reaches run; another npx command does not (FAB-305.4)",
+         %{root: root} do
+      test = self()
+
+      ran = fn args, _ ->
+        send(test, {:ran, args})
+        {:ok, %{code: 0, stdout: "done", stderr: "", duration_ms: 1, reason: :normal}}
       end
 
-      session = session_with(root, %{"run" => ran}, run_prefixes: ["echo"])
+      prefixes = ClaudeCLI.run_prefixes(root, run_prefixes: ["npm run e2e"])
+      session = session_with(root, %{"run" => ran}, run_prefixes: prefixes)
 
-      assert %{"isError" => true, "content" => [%{"text" => text}]} =
-               call(session, "run", %{"program" => "echo"})
+      for args <- [
+            ["playwright", "install", "chromium"],
+            ["playwright", "install", "--with-deps", "chromium"]
+          ] do
+        assert %{"content" => [%{"text" => text}]} =
+                 call(session, "run", %{"program" => "npx", "args" => args})
 
-      assert text == "killed after 120 s; run a narrower command"
+        assert text =~ "exit 0"
+        assert_received {:ran, %{"program" => "npx", "args" => ^args}}
+      end
+
+      for args <- [["playwright", "test"], ["cowsay", "install"]] do
+        assert %{"isError" => true, "content" => [%{"text" => text}]} =
+                 call(session, "run", %{"program" => "npx", "args" => args})
+
+        assert text =~ "refused: command not approved"
+        refute_received {:ran, _}
+      end
     end
 
     test "read announces offset and limit in its schema", %{session: session} do

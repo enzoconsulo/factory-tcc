@@ -279,6 +279,54 @@ defmodule Factory.Agents.ToolsTest do
     end
   end
 
+  describe "run — an installer gets the installer's limit (FAB-305.4)" do
+    setup %{root: root, collector: collector} do
+      test = self()
+
+      runner = fn tree, program, argv, opts ->
+        send(test, {:ran, tree, program, argv, opts})
+        {:ok, %{code: 0, stdout: "", stderr: "", duration_ms: 1, reason: :normal}}
+      end
+
+      {:ok, tools} = Tools.build("builder", root, [], collector, runner: runner)
+      {:ok, run: tools["run"]}
+    end
+
+    test "the installer of any toolchain runs with ten minutes", %{run: run, root: root} do
+      for {program, argv} <- [
+            {"npx", ["playwright", "install", "chromium"]},
+            {"npx", ["playwright", "install", "--with-deps", "chromium"]},
+            {"npm", ["ci"]},
+            {"npm", ["install"]},
+            {"mix", ["deps.get"]}
+          ] do
+        assert {:ok, %{code: 0}} = run.(%{"program" => program, "args" => argv}, root)
+        assert_received {:ran, ^root, ^program, ^argv, opts}
+        assert opts[:timeout] == 600_000
+      end
+    end
+
+    test "a program that carries the whole line is judged token by token", %{run: run, root: root} do
+      assert {:ok, _} = run.(%{"program" => "npm ci"}, root)
+      assert_received {:ran, ^root, "npm ci", [], opts}
+      assert opts[:timeout] == 600_000
+    end
+
+    test "every other command keeps the default limit", %{run: run, root: root} do
+      for {program, argv} <- [
+            {"npm", ["test"]},
+            {"npx", ["playwright", "test"]},
+            {"npx", ["cowsay", "install"]},
+            {"mix", ["test"]},
+            {"npmx", ["ci"]}
+          ] do
+        assert {:ok, _} = run.(%{"program" => program, "args" => argv}, root)
+        assert_received {:ran, ^root, ^program, ^argv, opts}
+        assert Keyword.get(opts, :timeout, 120_000) == 120_000
+      end
+    end
+  end
+
   describe "run output cap, read window and refusals" do
     test "a 100 KB output reaches the model as head + marker + tail", %{
       root: root,
