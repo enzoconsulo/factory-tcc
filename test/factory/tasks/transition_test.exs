@@ -542,4 +542,72 @@ defmodule Factory.Tasks.TransitionTest do
                Transition.apply(task, :ready)
     end
   end
+
+  describe "text from outside never fails the insert (R-N2)" do
+    # What `cmd` in pt-BR prints for a missing command: "não é" in CP850, not UTF-8.
+    @cp850 "'vitest' n" <> <<0xC6>> <> "o " <> <<0x82>> <> " reconhecido"
+
+    test "a report with bytes that are not UTF-8 is recorded with the invalid ones marked",
+         %{project: project} do
+      task = task!(project, %{status: :in_testing, attempts: 1})
+
+      assert {:ok, _} =
+               Transition.apply(task, :in_progress,
+                 role: "verifier",
+                 outcome: "criterion_failed",
+                 report: @cp850
+               )
+
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert String.valid?(cycle.report)
+      assert cycle.report == "'vitest' n\uFFFDo \uFFFD reconhecido"
+    end
+
+    test "a report in valid UTF-8 is recorded byte for byte", %{project: project} do
+      task = task!(project, %{status: :in_testing, attempts: 1})
+      report = "'vitest' não é reconhecido como um comando interno — ação 日本"
+
+      assert {:ok, _} =
+               Transition.apply(task, :in_progress, role: "verifier", report: report)
+
+      assert [%Cycle{report: ^report}] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+    end
+
+    test "a NUL byte, which Postgres refuses in text, is marked too", %{project: project} do
+      task = task!(project, %{status: :in_testing, attempts: 1})
+
+      assert {:ok, _} =
+               Transition.apply(task, :in_progress,
+                 role: "verifier",
+                 report: "before" <> <<0>> <> "after"
+               )
+
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.report == "before\uFFFDafter"
+    end
+
+    test "the motive of a block and the outcomes go through the same cleaning",
+         %{project: project} do
+      task = task!(project, %{status: :in_testing, attempts: 1})
+
+      assert {:ok, %Task{status: :blocked}} =
+               Transition.apply(task, :blocked,
+                 role: "ladder",
+                 outcome: "blocked" <> <<0xC6>>,
+                 report: "the verifier raised: " <> @cp850,
+                 dispatch: %{
+                   provider: "fake",
+                   model: "none",
+                   turns: 0,
+                   outcome: "error" <> <<0x82>>
+                 }
+               )
+
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.outcome == "blocked\uFFFD"
+      assert cycle.report =~ "the verifier raised: 'vitest' n\uFFFDo"
+      assert [dispatch] = Repo.all(from(d in Dispatch, where: d.cycle_id == ^cycle.id))
+      assert dispatch.outcome == "error\uFFFD"
+    end
+  end
 end

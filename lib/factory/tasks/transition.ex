@@ -26,6 +26,11 @@ defmodule Factory.Tasks.Transition do
 
   The task row is read `FOR UPDATE` inside the transaction, so concurrent transitions on the
   same task serialize.
+
+  The free text it writes (`:report`, `:outcome`, the strings of `:dispatch`) often comes from
+  outside: a command's output, an exception's message. It goes through
+  `Factory.Tools.Output.storable/1` first, so a byte that is not UTF-8 is recorded as a marker
+  instead of failing the `INSERT` and undoing the whole transition.
   """
 
   # `apply/3` is this module's public name; the Kernel function of the same arity is unused.
@@ -42,6 +47,7 @@ defmodule Factory.Tasks.Transition do
   alias Factory.Tasks.Task
   alias Factory.Tasks.Usage
   alias Factory.Team.Lessons
+  alias Factory.Tools.Output
 
   @type error ::
           {:invalid_transition, atom(), atom()}
@@ -167,8 +173,8 @@ defmodule Factory.Tasks.Transition do
       # Before the increment (see the moduledoc).
       number: max(task.attempts, 1),
       role: role,
-      outcome: Keyword.get(opts, :outcome),
-      report: Keyword.get(opts, :report)
+      outcome: Output.storable(Keyword.get(opts, :outcome)),
+      report: Output.storable(Keyword.get(opts, :report))
     })
   end
 
@@ -179,10 +185,13 @@ defmodule Factory.Tasks.Transition do
 
       attrs ->
         Multi.insert(multi, :dispatch, fn %{cycle: cycle} ->
-          Dispatch.changeset(%Dispatch{}, Map.put(attrs, :cycle_id, cycle.id))
+          Dispatch.changeset(%Dispatch{}, attrs |> storable() |> Map.put(:cycle_id, cycle.id))
         end)
     end
   end
+
+  # Only the top-level strings (provider, model, outcome): the entry lists are the system's.
+  defp storable(attrs), do: Map.new(attrs, fn {key, value} -> {key, Output.storable(value)} end)
 
   defp usages(multi, opts) do
     opts

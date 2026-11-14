@@ -127,6 +127,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Team.Resolution
   alias Factory.Tools.CatalogEntry
   alias Factory.Tools.Command
+  alias Factory.Tools.Output
   alias Factory.Tools.ReportResult
   alias Factory.Tracks
 
@@ -2979,7 +2980,8 @@ defmodule Factory.Queue.Worker do
             number: max(task.attempts, 1),
             role: "ladder",
             outcome: "blocked",
-            report: motive
+            # The one cycle written outside `Transition`: the motive carries text from outside.
+            report: Output.storable(motive)
           }),
           on_conflict: :nothing
         )

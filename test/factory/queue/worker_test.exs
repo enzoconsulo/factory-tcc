@@ -1439,6 +1439,35 @@ defmodule Factory.Queue.WorkerTest do
       assert Repo.get!(TaskSchema, task.id).status == :in_testing
     end
 
+    # R-N2: a command whose output is not UTF-8 (what `cmd` in pt-BR prints for a missing
+    # program, in CP850) rejects the task like any failed criterion; it does not take the gate down.
+    test "VERIFIER: a failed criterion whose output is not UTF-8 goes back to the builder with the cycle recorded" do
+      root = git_root!()
+
+      write(
+        root,
+        "bytes.js",
+        "process.stdout.write(Buffer.concat([Buffer.from(\"'vitest' n\"), " <>
+          "Buffer.from([0xc6]), Buffer.from('o '), Buffer.from([0x82]), " <>
+          "Buffer.from(' reconhecido')]));\nprocess.exitCode = 1;\n"
+      )
+
+      task = task!(project_at!(root), %{status: :in_testing, attempts: 1})
+      criterion_with_command!(task, "the suite runs", "node bytes.js")
+      key = {Worker, :exception_walls, task.id, :verifier}
+      on_exit(fn -> :persistent_term.erase(key) end)
+
+      assert :ok = Worker.execute(task.id, :verifier)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_progress
+      assert :persistent_term.get(key, :gone) == :gone
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.outcome == "criterion_failed"
+      assert String.valid?(cycle.report)
+      assert cycle.report =~ "'vitest' n\uFFFDo \uFFFD reconhecido"
+      assert_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
     test "VERIFIER: a passing project suite approves, and a suite identical to the criterion runs once" do
       root = python_like_root!("git rev-parse --git-dir")
       task = task!(project_at!(root), %{status: :in_testing, attempts: 0})

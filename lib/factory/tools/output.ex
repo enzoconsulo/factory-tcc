@@ -41,5 +41,25 @@ defmodule Factory.Tools.Output do
     end
   end
 
+  @doc """
+  Text from outside (a command's output, an exception's message) as the DATABASE can hold it:
+  every sequence that is not UTF-8, and every NUL byte (Postgres refuses it in `text`), becomes
+  the marker `�`. Nothing is decoded by guess (CP850, Latin-1, UTF-16): a wrong letter
+  misleads, the marker does not. Valid text comes back byte for byte.
+
+      iex> Factory.Tools.Output.storable("n" <> <<0xC6>> <> "o " <> <<0x82>>)
+      "n�o �"
+      iex> Factory.Tools.Output.storable("não é" <> <<0>>)
+      "não é�"
+      iex> Factory.Tools.Output.storable(nil)
+      nil
+  """
+  @spec storable(term()) :: term()
+  def storable(text) when is_binary(text) do
+    text |> String.replace_invalid() |> String.replace(<<0>>, "�")
+  end
+
+  def storable(other), do: other
+
   defp clean(binary), do: String.replace_invalid(binary, "")
 end
