@@ -16,6 +16,7 @@ defmodule Factory.Queue.Worker.Commit do
   alias Factory.Gates.Reviewer
   alias Factory.Publishing.Git
   alias Factory.Queue.Worker
+  alias Factory.Queue.Worker.Judge
   alias Factory.Repo
   alias Factory.Tasks.Task
   alias Factory.Tools.ReportResult
@@ -199,7 +200,7 @@ defmodule Factory.Queue.Worker.Commit do
       String.contains?(output, "nothing to commit") ->
         nil
 
-      Keyword.has_key?(opts, :main_root) or Worker.uncommitted_areas(task) == [] ->
+      Keyword.has_key?(opts, :main_root) or Judge.uncommitted_areas(task) == [] ->
         Logger.warning("queue: task #{task.id} - git failed to commit the areas: " <> output)
         nil
 

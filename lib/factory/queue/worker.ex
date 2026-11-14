@@ -92,7 +92,6 @@ defmodule Factory.Queue.Worker do
   alias Factory.Catalog.Levers
   alias Factory.Conception.Phases
   alias Factory.Criteria
-  alias Factory.Criteria.FailureClass
   alias Factory.Criteria.Suite
   alias Factory.Dispatch
   alias Factory.Events
@@ -109,6 +108,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Queue.Integration
   alias Factory.Queue.ProjectGate
   alias Factory.Queue.Worker.Commit
+  alias Factory.Queue.Worker.Judge
   alias Factory.Queue.Workspace
   alias Factory.Recovery
   alias Factory.Repo
@@ -117,7 +117,6 @@ defmodule Factory.Queue.Worker do
   alias Factory.Rework.Policy
   alias Factory.Rework.Rejection
   alias Factory.Security.Audit
-  alias Factory.Tasks.AreaPath
   alias Factory.Tasks.Cycle
   alias Factory.Tasks.Dispatch, as: DispatchRow
   alias Factory.Tasks.Scheduler
@@ -1313,7 +1312,7 @@ defmodule Factory.Queue.Worker do
   end
 
   defp green?({member, results}) do
-    match?({:in_review, _, _}, judge(:verifier, member.work, no_session_summary(results)))
+    match?({:in_review, _, _}, Judge.judge(:verifier, member.work, no_session_summary(results)))
   end
 
   # No verdict comes out of a red top: each half is a lot of its own, the second one rebuilt on
@@ -1483,7 +1482,7 @@ defmodule Factory.Queue.Worker do
     track = Tracks.for_domain(task.project.domain)
 
     if Verifier.agent_needed?(track, results, verifier_agent_mode(opts)) and
-         not waits_for_suite_owner?(task, results) do
+         not Judge.waits_for_suite_owner?(task, results) do
       message =
         plan.message <> "\n\n" <> Verifier.mechanical_block(Criteria.report(results))
 
@@ -1612,7 +1611,7 @@ defmodule Factory.Queue.Worker do
         # task never replanned is split instead of left to a human.
         # The motive quotes the pilot's cap, so it is written BEFORE the transition: the event
         # of `blocked` can make the pilot decide (and stop) before this process reads it.
-        motive = budget_motive(task)
+        motive = Judge.budget_motive(task)
 
         _ =
           with {:ok, blocked} <- Transition.apply(task, :blocked) do
@@ -2070,7 +2069,7 @@ defmodule Factory.Queue.Worker do
   end
 
   defp finish(task, role, summary, plan, started_at, opts) do
-    case judge(role, task, summary) do
+    case Judge.judge(role, task, summary) do
       {:retry_environment, motive} ->
         retry_environment(task, role, summary, motive)
 
@@ -2078,7 +2077,7 @@ defmodule Factory.Queue.Worker do
         retry_reviewer(task, role, summary, motive)
 
       {:suite_owner, road} ->
-        suite_road(task, role, summary, road)
+        Judge.suite_road(task, role, summary, road)
 
       {to, gate_reason, gate_report} ->
         case gate_git(task, role, to, opts) do
@@ -2170,7 +2169,7 @@ defmodule Factory.Queue.Worker do
     {to, gate_reason} =
       case commit_status do
         :leaked -> {:blocked, :secrets_found}
-        :refused -> {if_approved(false, :in_testing, task), :commit_refused}
+        :refused -> {Judge.if_approved(false, :in_testing, task), :commit_refused}
         :ok -> {to, gate_reason}
       end
 
@@ -2208,7 +2207,7 @@ defmodule Factory.Queue.Worker do
         _ =
           exhausted(
             blocked,
-            stop_reason(gate_reason, gate_report, plan_defect?),
+            Judge.stop_reason(gate_reason, gate_report, plan_defect?),
             preserve_opts(task, opts)
           )
 
@@ -2293,7 +2292,7 @@ defmodule Factory.Queue.Worker do
 
     case dispatch(task.id, :in_testing, opts) do
       {:ok, %Task{status: :blocked} = blocked} ->
-        _ = exhausted(blocked, exhaustion_reason())
+        _ = exhausted(blocked, Judge.exhaustion_reason())
         :ok
 
       {:ok, _} ->
@@ -2370,7 +2369,8 @@ defmodule Factory.Queue.Worker do
   # Every worktree whose task stopped goes away (`Workspace.sweep/2`; a no-op in `:shared`). It
   # reads the project from the database: the task in hand may carry its worktree as `project.path`.
   # Never raises.
-  defp sweep_worktrees(task, opts) do
+  @doc false
+  def sweep_worktrees(task, opts) do
     project = Repo.preload(task, :project, force: true).project
 
     # `busy: :defer`: the sweep holding the gate may have read this task before it stopped, and
@@ -2413,7 +2413,8 @@ defmodule Factory.Queue.Worker do
     end
   end
 
-  defp load_project_tasks(project_id) do
+  @doc false
+  def load_project_tasks(project_id) do
     Repo.all(
       from(t in Task, where: t.project_id == ^project_id, preload: [:areas, :dependencies])
     )
@@ -2432,7 +2433,8 @@ defmodule Factory.Queue.Worker do
     end
   end
 
-  defp emit_stop(task, outcome, summary) do
+  @doc false
+  def emit_stop(task, outcome, summary) do
     Events.dispatch_stop(%{
       task_id: task.id,
       outcome: outcome,
@@ -2564,7 +2566,8 @@ defmodule Factory.Queue.Worker do
 
   defp reviewer_key(task_id, role), do: {Factory.Queue.Worker, :reviewer_walls, task_id, role}
 
-  defp forget_environment_walls(task_id, role) do
+  @doc false
+  def forget_environment_walls(task_id, role) do
     _ = :persistent_term.erase(environment_key(task_id, role))
     :ok
   end
@@ -2589,287 +2592,18 @@ defmodule Factory.Queue.Worker do
   @wait_after_unreadable_output_seconds 60
 
   # With a reopen time (quota), honour it with a floor; without one, use the default.
-  defp wait_seconds({:quota, %DateTime{} = reopens_at}) do
+  @doc false
+  def wait_seconds({:quota, %DateTime{} = reopens_at}) do
     reopens_at
     |> DateTime.diff(DateTime.utc_now(), :second)
     |> max(@min_wait_after_wall_seconds)
   end
 
-  defp wait_seconds(:unreadable_output), do: @wait_after_unreadable_output_seconds
-  defp wait_seconds(:environment), do: @wait_after_unreadable_output_seconds
-  defp wait_seconds(:exception), do: @wait_after_unreadable_output_seconds
-  defp wait_seconds(:no_report), do: @wait_after_unreadable_output_seconds
-  defp wait_seconds(_other), do: @default_wait_after_wall_seconds
-
-  defp judge(:builder, _task, _summary), do: {:in_testing, :end_turn, nil}
-
-  # The software track judges the mechanical pass alone. The generic track also merges the proof
-  # levels the checker reported, and keeps the gate report (its `Proof levels:` line is the only
-  # written proof of which level closed each criterion).
-  #
-  # Two things the gate cannot read from the labels alone (FAB-404.4). A `blocker` the verifier
-  # reported, with no criterion failed, is a defect of the PLAN: it goes to the planner. And a
-  # session that RAN but closed with no report, or by turn cap / error, gave no verdict: what
-  # would otherwise approve (or fail by a label it never had the chance to give) runs again
-  # without a cycle (`retry_reviewer/4`), and the third time blocks.
-  defp judge(:verifier, task, summary) do
-    results = Map.fetch!(summary, :mechanical)
-    reports = Map.get(summary, :reports, [])
-
-    verdict =
-      case Tracks.for_domain(task.project.domain) do
-        :software -> Verifier.judge(results, reports)
-        :generic -> Verifier.judge_generic(results, reports, task_text(task))
-      end
-
-    blocker = Verifier.declared_blocker(reports)
-    undecided? = verdict.approved or verdict.reason == :missing_label
-
-    cond do
-      blocker != nil and undecided? ->
-        {:blocked, :criterion_unprovable, Verifier.unprovable_motive(blocker), :plan_defect}
-
-      undecided? and session_without_verdict?(summary, results, reports) ->
-        {:retry_reviewer, "the verifier produced no report"}
-
-      true ->
-        verifier_outcome(verdict, task)
-    end
-  end
-
-  # Findings and the conformance line come from the structured reports and the agent's FINAL
-  # message only: a draft retracted two turns earlier, or a finding quoted from a previous
-  # cycle, is narration and never a finding. A review with no verdict declared anywhere, or one
-  # that ended by turn cap / error and would approve, approves nothing (`retry_reviewer/4`).
-  defp judge(:reviewer, task, summary) do
-    reports = ReportResult.format_reports(Map.get(summary, :reports, []))
-    final = final_message(summary)
-    conformance = Reviewer.parse_conformance(reports <> "\n" <> final)
-
-    findings = Enum.uniq(Reviewer.parse_findings(final) ++ Reviewer.parse_findings(reports))
-    verdict = Reviewer.judge(conformance, findings)
-
-    declared? = Reviewer.conformance_declared?(reports) or Reviewer.conformance_declared?(final)
-    complete? = declared? and summary.outcome == :end_turn
-
-    if verdict.approved and not complete? do
-      {:retry_reviewer, "the reviewer produced no report"}
-    else
-      judged_review(task, verdict)
-    end
-  end
-
-  # The session ran, was needed (some criterion has no command: that is all it is for) and left
-  # without a report, or stopped by turn cap / error. A verification the machine decided alone
-  # (`no_session`) owes no verdict; neither does one whose criteria all carry a command.
-  defp session_without_verdict?(summary, results, reports) do
-    not Map.get(summary, :no_session, false) and Enum.any?(results, &is_nil(&1.command)) and
-      (summary.outcome != :end_turn or reports == [])
-  end
-
-  # Approval only closes a task whose work is committed: HEAD holds it, or there was nothing
-  # left to commit. Work still loose in the areas goes back to the builder.
-  defp judged_review(task, verdict) do
-    case if(verdict.approved, do: uncommitted_areas(task), else: []) do
-      [] ->
-        {if_approved(verdict.approved, :done, task), verdict.reason, warnings_text(verdict)}
-
-      loose ->
-        {if_approved(false, :done, task), :uncommitted_work,
-         "Not done: the work is not committed (changes in the task's areas): " <>
-           Enum.join(loose, ", ")}
-    end
-  end
-
-  # Loose changes inside the task's areas. A repository that cannot be read does not block: it
-  # is the infrastructure, not the work (the same rule as the commit itself).
-  @doc false
-  def uncommitted_areas(task) do
-    case Git.uncommitted(task.project.path, Enum.map(task.areas, & &1.path)) do
-      {:ok, loose} -> loose
-      _ -> []
-    end
-  end
-
-  # `:criterion_unrunnable` stops the task at once (reworking cannot fix a criterion; the worker
-  # then asks `exhausted/3` what to do), with the motive as the cycle report.
-  defp verifier_outcome(%{reason: :criterion_unrunnable} = verdict, _task) do
-    {:blocked, :criterion_unrunnable, Verifier.unrunnable_motive(verdict.results), :plan_defect}
-  end
-
-  # A command that proved nothing is not always the delivery's fault (FAB-405.5). Who has to act
-  # decides the road: the builder (it spends an attempt), the machine (the same verifier job
-  # runs again, spending nothing) or the plan (the single exit `exhausted/3`).
-  defp verifier_outcome(%{reason: :no_proof, results: results} = verdict, task) do
-    class = no_proof_class(results)
-
-    cond do
-      Criteria.failed?(results) or FailureClass.counts_cycle?(class) ->
-        {if_approved(false, :in_progress, task), :no_proof, verdict.report}
-
-      FailureClass.fixer(class) == :machine ->
-        {:retry_environment, Verifier.no_proof_motive(results, class)}
-
-      Verifier.only_suite_broken?(results) ->
-        suite_outcome(verdict, task)
-
-      true ->
-        {:blocked, :no_proof, Verifier.no_proof_motive(results, class), :plan_defect}
-    end
-  end
-
-  # No rubric for a judged criterion is a defect of the plan: no rework can write it.
-  defp verifier_outcome(%{reason: :missing_rubric} = verdict, _task) do
-    {:blocked, :missing_rubric, Verifier.missing_rubric_motive(verdict.results), :plan_defect}
-  end
-
-  # The label is the checker's to give; the builder cannot fix its absence. Kept with the
-  # builder for now (the checker's side is tightened elsewhere), but the report says whose it is.
-  defp verifier_outcome(%{reason: :missing_label} = verdict, task) do
-    note =
-      "\n\nNote: a criterion has no proof level because the checker did not report one — " <>
-        "this is not a defect of the delivery."
-
-    {if_approved(false, :in_progress, task), :missing_label, verdict.report <> note}
-  end
-
-  defp verifier_outcome(verdict, task) do
-    {if_approved(verdict.approved, :in_review, task), verdict.reason, verdict.report}
-  end
-
-  # Only the project's suite proved nothing (R-N1, FAB-405.5): the task whose areas cover a file
-  # that defines it (`Suite.defining_files/1`) answers for it, never the plan.
-  #
-  #   * this task -> its builder, spending an attempt (the delivery broke the suite);
-  #   * another OPEN task -> this one waits, unjudged (no cycle, no attempt), and is judged again
-  #     when that task settles; then a suite still broken falls in the next case;
-  #   * nobody open -> blocked with the motive, WITHOUT the planner: replanning an innocent task
-  #     does not fix the suite, a corrective task does.
-  defp suite_outcome(%{results: results} = verdict, task) do
-    files = Suite.defining_files(task.project.path)
-
-    case suite_owner(task, files) do
-      :self ->
-        {if_approved(false, :in_progress, task), :suite_broken,
-         verdict.report <> "\n\n" <> Verifier.suite_owner_note(results, files)}
-
-      {:other, owner} ->
-        {:suite_owner, {:wait, owner}}
-
-      :nobody ->
-        {:suite_owner, {:block, Verifier.suite_orphan_motive(results, files)}}
-    end
-  end
-
-  @settled_statuses [:done, :blocked, :cancelled]
-
-  defp suite_owner(task, files) do
-    if owns_any?(task.areas, files) do
-      :self
-    else
-      case open_suite_owner(task, files) do
-        nil -> :nobody
-        owner -> {:other, owner}
-      end
-    end
-  end
-
-  defp owns_any?(areas, files),
-    do: Enum.any?(areas, fn area -> Enum.any?(files, &AreaPath.covers?(area.path, &1)) end)
-
-  # An owner that waits (directly or through others) on the judged task would never settle
-  # before it: it is not open, so the wait always has an end.
-  defp open_suite_owner(task, files) do
-    tasks = load_project_tasks(task.project_id)
-    edges = Map.new(tasks, &{&1.id, Enum.map(&1.dependencies, fn dep -> dep.depends_on_id end)})
-
-    Enum.find(tasks, fn other ->
-      other.id != task.id and other.status not in @settled_statuses and
-        owns_any?(other.areas, files) and not waits_on?(edges, [other.id], task.id, [])
-    end)
-  end
-
-  defp waits_on?(_edges, [], _target, _seen), do: false
-
-  defp waits_on?(edges, [id | rest], target, seen) do
-    if id in seen do
-      waits_on?(edges, rest, target, seen)
-    else
-      next = Map.get(edges, id, [])
-      target in next or waits_on?(edges, next ++ rest, target, [id | seen])
-    end
-  end
-
-  # The verifier session would be paid on every pass of the wait and its verdict could not
-  # change the road: on the software track a pass whose only problem is a suite owned by
-  # another open task skips it.
-  defp waits_for_suite_owner?(task, results) do
-    Tracks.for_domain(task.project.domain) == :software and Criteria.refused(results) == [] and
-      not Criteria.failed?(results) and Verifier.only_suite_broken?(results) and
-      match?({:other, _owner}, suite_owner(task, Suite.defining_files(task.project.path)))
-  end
-
-  # The two roads of `suite_outcome/2` that settle nothing through the gate: the wait for another
-  # open owner (a wall: no transition, no cycle, no attempt) and the block when nobody owns it.
-  defp suite_road(task, role, summary, {:wait, owner}) do
-    Logger.warning(
-      "queue: task #{task.id} (#{role}): the project's suite proved nothing and its command " <>
-        "belongs to #{owner.code} (#{owner.status}); the job waits for it without judgement"
-    )
-
-    emit_stop(task, {:wall, :suite_owner}, summary)
-    {:wall, wait_seconds(:suite_owner)}
-  end
-
-  defp suite_road(task, role, summary, {:block, motive}) do
-    forget_environment_walls(task.id, role)
-    _ = block(task, motive)
-    sweep_worktrees(task, [])
-    emit_stop(task, summary.outcome, summary)
-    :ok
-  end
-
-  # What the inconclusive criteria say as a whole: one broken tool is enough to make it the
-  # criterion's problem; otherwise the machine got in the way.
-  defp no_proof_class(results) do
-    if Criteria.broken_criteria(results) != [], do: :broken_tool, else: :environment
-  end
-
-  # A `low` finding does not reject (`Reviewer.judge/2`): it rides in the cycle report as a
-  # warning, so it stays visible without costing a cycle.
-  defp warnings_text(%{approved: true, warnings: [_ | _] = warnings}) do
-    "Warnings (low severity, not a rejection):
-" <>
-      Enum.map_join(warnings, "
-", &("- " <> Reviewer.format(&1)))
-  end
-
-  defp warnings_text(_verdict), do: nil
-
-  defp task_text(task), do: (task.goal || "") <> "\n\n" <> (task.context || "")
-
-  defp if_approved(true, target, _task), do: target
-
-  # Attempts exhausted: block instead of going back to `in_progress`; `maybe_enqueue/3` enqueues
-  # nothing because `blocked` has no role.
-  defp if_approved(false, _target, task) do
-    if task.attempts >= Ladder.max_attempts(), do: :blocked, else: :in_progress
-  end
-
-  defp budget_motive(task) do
-    "spent US$ #{money(History.task_spent(task.id))}, above the redispatch cap " <>
-      money(History.redispatch_cap(task))
-  end
-
-  defp money(nil), do: "?"
-  defp money(number), do: :erlang.float_to_binary(number / 1, decimals: 2)
-
-  # The gate's own report is the motive when the stop is a defect of the plan: the verdict says
-  # so explicitly (`:plan_defect`), never by searching its text.
-  defp stop_reason(_gate_reason, gate_report, true), do: gate_report
-  defp stop_reason(_gate_reason, _gate_report, false), do: exhaustion_reason()
-
-  defp exhaustion_reason, do: "exhausted the #{Ladder.max_attempts()} cycles"
+  def wait_seconds(:unreadable_output), do: @wait_after_unreadable_output_seconds
+  def wait_seconds(:environment), do: @wait_after_unreadable_output_seconds
+  def wait_seconds(:exception), do: @wait_after_unreadable_output_seconds
+  def wait_seconds(:no_report), do: @wait_after_unreadable_output_seconds
+  def wait_seconds(_other), do: @default_wait_after_wall_seconds
 
   @doc """
   THE decision for a task that cannot go on — the one place where "what now?" is answered,
@@ -2973,7 +2707,8 @@ defmodule Factory.Queue.Worker do
     exception -> {:error, {:crashed, Exception.message(exception)}}
   end
 
-  defp block(task, motive) do
+  @doc false
+  def block(task, motive) do
     attrs = [role: "ladder", outcome: "blocked", report: motive]
 
     case task.status do
