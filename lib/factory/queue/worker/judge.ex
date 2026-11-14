@@ -19,6 +19,7 @@ defmodule Factory.Queue.Worker.Judge do
   alias Factory.Gates.Verifier
   alias Factory.Publishing.Git
   alias Factory.Queue.Worker
+  alias Factory.Queue.Worker.Session
   alias Factory.Queue.Worker.Walls
   alias Factory.Rework.Ladder
   alias Factory.Tasks.AreaPath
@@ -68,7 +69,7 @@ defmodule Factory.Queue.Worker.Judge do
   # that ended by turn cap / error and would approve, approves nothing (`retry_reviewer/4`).
   def judge(:reviewer, task, summary) do
     reports = ReportResult.format_reports(Map.get(summary, :reports, []))
-    final = Worker.final_message(summary)
+    final = Session.final_message(summary)
     conformance = Reviewer.parse_conformance(reports <> "\n" <> final)
 
     findings = Enum.uniq(Reviewer.parse_findings(final) ++ Reviewer.parse_findings(reports))

@@ -16,6 +16,7 @@ defmodule Factory.Queue.Worker.Plan do
   alias Factory.Gates.Reviewer
   alias Factory.Queue.Worker
   alias Factory.Queue.Worker.Judge
+  alias Factory.Queue.Worker.Session
   alias Factory.Repo
   alias Factory.Rework.Diagnosis
   alias Factory.Rework.Ladder
@@ -108,7 +109,7 @@ defmodule Factory.Queue.Worker.Plan do
     model = model_for(role, :base, Tracks.for_domain(task.project.domain))
 
     planned = Dispatch.plan_entries(task, role: role)
-    message_for = &Worker.initial_message(&1, role, model, planned)
+    message_for = &Session.initial_message(&1, role, model, planned)
 
     {message, doctrine} = message_for.(task)
 
@@ -134,7 +135,7 @@ defmodule Factory.Queue.Worker.Plan do
     planned = Dispatch.plan_entries(task, role: :builder)
 
     message_for = fn t ->
-      {initial, doctrine} = Worker.initial_message(t, :builder, model, planned)
+      {initial, doctrine} = Session.initial_message(t, :builder, model, planned)
 
       text =
         [Policy.for_dispatch(policy), rejection_block(gate_cycle), initial]

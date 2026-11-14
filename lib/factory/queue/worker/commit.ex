@@ -15,8 +15,8 @@ defmodule Factory.Queue.Worker.Commit do
   alias Factory.Cost.Usage, as: CostUsage
   alias Factory.Gates.Reviewer
   alias Factory.Publishing.Git
-  alias Factory.Queue.Worker
   alias Factory.Queue.Worker.Judge
+  alias Factory.Queue.Worker.Session
   alias Factory.Repo
   alias Factory.Tasks.Task
   alias Factory.Tools.ReportResult
@@ -45,7 +45,7 @@ defmodule Factory.Queue.Worker.Commit do
     from_text =
       if role == :reviewer do
         summary
-        |> Worker.final_message()
+        |> Session.final_message()
         |> Reviewer.parse_findings()
         |> Enum.map(&Reviewer.format/1)
         |> Enum.reject(&String.contains?(base, &1))
