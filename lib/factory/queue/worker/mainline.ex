@@ -12,7 +12,7 @@ defmodule Factory.Queue.Worker.Mainline do
 
   alias Factory.Publishing.Worktree
   alias Factory.Queue.Integration
-  alias Factory.Queue.Worker
+  alias Factory.Queue.Worker.Lots
   alias Factory.Queue.Worker.MechanicalPass
   alias Factory.Queue.Worker.Walls
   alias Factory.Queue.Workspace
@@ -111,7 +111,7 @@ defmodule Factory.Queue.Worker.Mainline do
         Worktree.clear_stale_lock(main_root, Workspace.worktree_opts(opts))
 
         with :ok <- Workspace.sync_management(main_root),
-             {:ok, from} <- Worker.main_head(main_root),
+             {:ok, from} <- Lots.main_head(main_root),
              {:ok, hash} <-
                fast_forward(main_root, task, Workspace.worktree_opts(opts), @integration_attempts) do
           record_range(main_root, task.code, from, hash)
@@ -249,7 +249,7 @@ defmodule Factory.Queue.Worker.Mainline do
   defp land_revert(task, main_root, opts, round, tip, undone) do
     landed =
       under_gate(task, main_root, opts, fn ->
-        with {:ok, now} <- Worker.main_head(main_root), do: land_on(main_root, task, undone, now)
+        with {:ok, now} <- Lots.main_head(main_root), do: land_on(main_root, task, undone, now)
       end)
 
     case landed do
@@ -273,7 +273,7 @@ defmodule Factory.Queue.Worker.Mainline do
     do: fast_forward_revert(main_root, task, undone)
 
   defp land_on(main_root, task, %{head: head}, now) do
-    if Worker.management_only?(main_root, head, now),
+    if Lots.management_only?(main_root, head, now),
       do: redo_revert(main_root, task),
       else: :moved
   end
