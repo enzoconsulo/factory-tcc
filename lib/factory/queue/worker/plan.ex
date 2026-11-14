@@ -1,0 +1,318 @@
+defmodule Factory.Queue.Worker.Plan do
+  @moduledoc """
+  How a dispatch runs: model, turn cap, message and the note for the cycle report. The builder
+  asks `Factory.Rework.Ladder` from the second attempt on, within the round's redispatch
+  budget; the specialist, the last failed gate and a blocker the task declared are read here.
+
+  Part of `Factory.Queue.Worker`, which holds the job and the orchestration; the functions here
+  are called by it and by its other parts, never from outside the queue.
+  """
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Factory.Autopilot.History
+  alias Factory.Criteria
+  alias Factory.Dispatch
+  alias Factory.Gates.Reviewer
+  alias Factory.Queue.Worker
+  alias Factory.Queue.Worker.Judge
+  alias Factory.Repo
+  alias Factory.Rework.Diagnosis
+  alias Factory.Rework.Ladder
+  alias Factory.Rework.Policy
+  alias Factory.Rework.Rejection
+  alias Factory.Tasks.Cycle
+  alias Factory.Tasks.Dispatch, as: DispatchRow
+  alias Factory.Tasks.Task
+  alias Factory.Tasks.Transition
+  alias Factory.Team
+  alias Factory.Team.Resolution
+  alias Factory.Tracks
+
+  # Fallback for `config :factory, :models` (concrete model id per role and ladder tier). The
+  # ladder only says `:base | :reinforced`; this is where it becomes an id. Only the builder is
+  # reinforced: verifier and reviewer keep their own model. A role may also carry `generic:`,
+  # its model on the generic track (absent = `base`): the verifier's agent only sees what the
+  # mechanical pass left (FAB-305.8), cheap-model work on the software track; on the generic
+  # track it judges against a rubric, and a cheap judgement there is a false approval.
+  @default_models %{
+    builder: %{base: "sonnet-5", reinforced: "opus-5"},
+    verifier: %{base: "haiku-4.5", reinforced: "haiku-4.5", generic: "sonnet-5"},
+    reviewer: %{base: "sonnet-5", reinforced: "sonnet-5"}
+  }
+  @max_turns 30
+  @round_window_hours 6
+  @round_wait_floor_seconds 60
+
+  # How this dispatch runs: model, turn cap, message and a note for the cycle report. Only the
+  # builder asks the ladder; a first run (`attempts == 0`) gets the base model and the whole
+  # task. `attempts` is read here, never written (only `Transition` writes it).
+  @doc false
+  def plan(task, :builder, opts) do
+    finished = finished_runs(task)
+
+    situation = %{
+      replanned_from: task.replanned_from_id,
+      dispatches_in_round:
+        Keyword.get_lazy(opts, :dispatches_in_round, fn -> dispatches_in_round(task) end),
+      specialists_used: specialists_used(task, finished)
+    }
+
+    with :ok <- check_redispatch_budget(task),
+         step <- Ladder.next_step(Map.put(situation, :attempts, finished)) do
+      plan_from_step(task, step, finished)
+    end
+  end
+
+  def plan(task, role, _opts), do: {:ok, first_plan(task, role)}
+
+  # A task being dispatched AGAIN (`attempts >= 1`) must fit in its own cap — checked only
+  # here, before anything starts, so no dispatch in flight is ever cut. A task over its cap
+  # is blocked: left `in_progress` with no job it would keep the autopilot waiting forever.
+  defp check_redispatch_budget(task) do
+    case redispatch_check(task) do
+      :ok ->
+        :ok
+
+      {:stop, reason} ->
+        # Spend is a sign of SIZE like exhausted cycles: same decision (`exhausted/3`), so a
+        # task never replanned is split instead of left to a human.
+        # The motive quotes the pilot's cap, so it is written BEFORE the transition: the event
+        # of `blocked` can make the pilot decide (and stop) before this process reads it.
+        motive = Judge.budget_motive(task)
+
+        _ =
+          with {:ok, blocked} <- Transition.apply(task, :blocked) do
+            Worker.exhausted(blocked, motive)
+          end
+
+        # The stop event is emitted once, by `execute/3`, for every `{:stop, _}` of the plan.
+        {:stop, reason}
+    end
+  end
+
+  # The first run (zero attempts) is not a redispatch: nothing to check.
+  defp redispatch_check(task) when task.attempts == 0, do: :ok
+  defp redispatch_check(task), do: History.check_redispatch(task)
+
+  defp plan_from_step(task, step, finished) do
+    case step do
+      {:stop, reason} -> {:stop, reason}
+      {:ok, _decision} when finished == 0 -> {:ok, first_plan(task, :builder)}
+      {:ok, %{step: step}} when step in [:replan, :block] -> {:stop, step}
+      {:ok, decision} -> {:ok, rework_plan(task, decision, finished)}
+    end
+  end
+
+  defp first_plan(task, role) do
+    model = model_for(role, :base, Tracks.for_domain(task.project.domain))
+
+    planned = Dispatch.plan_entries(task, role: role)
+    message_for = &Worker.initial_message(&1, role, model, planned)
+
+    {message, doctrine} = message_for.(task)
+
+    %{
+      model: model,
+      max_turns: @max_turns,
+      message: message,
+      doctrine: doctrine,
+      message_for: message_for,
+      entries: planned,
+      note: nil
+    }
+  end
+
+  defp rework_plan(task, decision, finished) do
+    gate_cycle = last_gate_cycle(task)
+
+    policy =
+      Diagnosis.diagnose(last_failure(task, gate_cycle), Keyword.put([], :attempts, finished))
+
+    resolution = resolve_specialist(task, decision)
+    model = model_for(:builder, decision.model)
+    planned = Dispatch.plan_entries(task, role: :builder)
+
+    message_for = fn t ->
+      {initial, doctrine} = Worker.initial_message(t, :builder, model, planned)
+
+      text =
+        [Policy.for_dispatch(policy), rejection_block(gate_cycle), initial]
+        |> Enum.reject(&is_nil/1)
+        |> Enum.join("\n\n")
+
+      {text, doctrine}
+    end
+
+    {message, doctrine} = message_for.(task)
+
+    %{
+      model: model,
+      max_turns: policy.turns,
+      message: message,
+      doctrine: doctrine,
+      message_for: message_for,
+      entries: planned,
+      note: "Ladder: #{decision.step} (#{decision.reason}). #{describe(resolution)}"
+    }
+  end
+
+  defp rejection_block(nil), do: nil
+
+  defp rejection_block(cycle),
+    do: Rejection.block(gate_of(cycle), cycle.number, cycle.report)
+
+  # `attempts` counts builder HAND-OFFS: it already includes the run in flight (a rework
+  # transition into `in_progress` spends it). The ladder reasons about runs that FINISHED and
+  # failed, so a task in `in_progress` has `attempts - 1` of them; the 1st dispatch of a
+  # `ready` task has none. Feeding the raw counter made cycle 2 look like the 2nd failure and
+  # cycle 3 look exhausted.
+  defp finished_runs(%Task{status: :in_progress} = task), do: max(task.attempts - 1, 0)
+  defp finished_runs(_task), do: 0
+
+  # A "round" does not exist in the Oban queue, so it is a time window: dispatches RECORDED for
+  # the task in the last `@round_window_hours`. A quota wall (snooze) records no dispatch, so
+  # a task that only hit a wall never fills the cap; old dispatches age out, so the task is
+  # never stuck for good. A legitimate task has at most 9 (3 cycles x 3 roles).
+  defp dispatches_in_round(%Task{id: task_id}) do
+    since = DateTime.add(DateTime.utc_now(), -@round_window_hours * 3600, :second)
+
+    Repo.one(
+      from d in DispatchRow,
+        join: c in Cycle,
+        on: c.id == d.cycle_id,
+        where: c.task_id == ^task_id and d.inserted_at >= ^since,
+        select: count(d.id)
+    )
+  end
+
+  # Seconds until the OLDEST dispatch inside the round window leaves it (floor
+  # `@round_wait_floor_seconds`, also used when none is recorded: the count came from `opts`).
+  @doc false
+  def round_frees_in(%Task{id: task_id}) do
+    window = @round_window_hours * 3600
+    since = DateTime.add(DateTime.utc_now(), -window, :second)
+
+    oldest =
+      Repo.one(
+        from d in DispatchRow,
+          join: c in Cycle,
+          on: c.id == d.cycle_id,
+          where: c.task_id == ^task_id and d.inserted_at >= ^since,
+          select: min(d.inserted_at)
+      )
+
+    case oldest do
+      nil ->
+        @round_wait_floor_seconds
+
+      at ->
+        at
+        |> DateTime.add(window, :second)
+        |> DateTime.diff(DateTime.utc_now(), :second)
+        |> max(@round_wait_floor_seconds)
+    end
+  end
+
+  @doc """
+  The concrete model id the ladder tier (`:base | :reinforced`) maps to for `role` on `track`.
+
+  On the `:generic` track a role's `generic:` entry wins over the tier; without one (or on the
+  `:software` track) the tier decides, and a missing tier falls back to `base`. A role map
+  configured by hand replaces the default one whole, so a hand-set `verifier.base` with no
+  `generic:` holds on both tracks.
+  """
+  @spec model_for(atom(), :base | :reinforced, Tracks.t()) :: String.t()
+  def model_for(role, tier, track \\ :software) do
+    models = Application.get_env(:factory, :models, @default_models)
+    by_role = Map.get(models, role) || Map.fetch!(@default_models, role)
+    track_model(by_role, track) || Map.get(by_role, tier) || Map.fetch!(by_role, :base)
+  end
+
+  defp track_model(by_role, :generic), do: Map.get(by_role, :generic)
+  defp track_model(_by_role, _track), do: nil
+
+  # The specialist is dropped (generic reinforced builder) only on `:switch_specialist`.
+  defp resolve_specialist(_task, %{specialist: :generic_reinforced}),
+    do: Resolution.resolve(:builder, nil, [])
+
+  defp resolve_specialist(task, _decision), do: Team.resolve(task, :builder)
+
+  defp describe(%Resolution{specialist: nil}), do: "Specialist: none (generic builder)."
+  defp describe(%Resolution{specialist: s}), do: "Specialist: #{s.identifier}."
+
+  # Every builder run so far used the task's specialist: the switch is what ends that.
+  defp specialists_used(%Task{specialist_id: nil}, _finished), do: []
+
+  defp specialists_used(task, finished) do
+    identifier =
+      case Team.resolve(task, :builder) do
+        %Resolution{specialist: %{identifier: identifier}} -> identifier
+        _other -> nil
+      end
+
+    List.duplicate(identifier, finished)
+  end
+
+  # The cycle that sent the task back last: a verifier or reviewer that did not approve, or a
+  # builder whose commit was refused (changes outside the areas). An approval is not a
+  # rejection, and any other builder cycle is not a gate.
+  defp last_gate_cycle(task) do
+    Repo.one(
+      from c in Cycle,
+        where:
+          c.task_id == ^task.id and
+            ((c.role in ["verifier", "reviewer"] and c.outcome != "approved") or
+               (c.role == "builder" and c.outcome == "commit_refused")),
+        order_by: [desc: c.id],
+        limit: 1
+    )
+  end
+
+  defp gate_of(%Cycle{role: "verifier"}), do: :verifier
+  defp gate_of(%Cycle{role: "reviewer"}), do: :reviewer
+  defp gate_of(%Cycle{role: "builder"}), do: :commit
+
+  # The failure of the last gate, read from its recorded report: the findings and conformance
+  # the reviewer wrote, the criteria the verifier's command pass failed, and the blocker the
+  # builder declared in its own last cycle.
+  defp last_failure(task, cycle) do
+    report = if cycle, do: cycle.report || "", else: ""
+
+    %{
+      findings: Reviewer.parse_findings(report),
+      conformance: Reviewer.parse_conformance(report),
+      failed_criteria: failed_criteria(cycle, report),
+      blocker: declared_blocker(task),
+      goal: task.goal || task.title
+    }
+  end
+
+  defp failed_criteria(%Cycle{role: "verifier"}, report) do
+    report |> Criteria.failed_from_report() |> Enum.map(&"#{&1.text} (`#{&1.command}`)")
+  end
+
+  defp failed_criteria(_cycle, _report), do: []
+
+  # `## blocker` is the section `ReportResult` writes into the builder's cycle report.
+  @blocker_section ~r/^## blocker\n(.*?)(?:\n\n## |\n\n---|\z)/ms
+
+  defp declared_blocker(task) do
+    report =
+      Repo.one(
+        from c in Cycle,
+          where: c.task_id == ^task.id and c.role == "builder",
+          order_by: [desc: c.id],
+          limit: 1,
+          select: c.report
+      )
+
+    with true <- is_binary(report),
+         [_whole, text] <- Regex.run(@blocker_section, report),
+         trimmed when trimmed != "" <- String.trim(text) do
+      trimmed
+    else
+      _no_blocker -> nil
+    end
+  end
+end
