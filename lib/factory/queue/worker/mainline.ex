@@ -13,6 +13,7 @@ defmodule Factory.Queue.Worker.Mainline do
   alias Factory.Publishing.Worktree
   alias Factory.Queue.Integration
   alias Factory.Queue.Worker
+  alias Factory.Queue.Worker.MechanicalPass
   alias Factory.Queue.Worker.Walls
   alias Factory.Queue.Workspace
 
@@ -208,7 +209,9 @@ defmodule Factory.Queue.Worker.Mainline do
   end
 
   defp prove_revert(task, %{revert: revert}, opts) do
-    case Worker.with_battery(task, opts, fn -> Integration.prove(task.project.path, revert) end) do
+    case MechanicalPass.with_battery(task, opts, fn ->
+           Integration.prove(task.project.path, revert)
+         end) do
       {:ok, results} -> proven(results)
       {:wall, _seconds} -> {:unproven, "the battery slot did not come free in time"}
       {:error, reason} -> {:unproven, "git failed setting up the proof: " <> inspect(reason)}

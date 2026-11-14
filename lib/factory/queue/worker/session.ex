@@ -22,8 +22,8 @@ defmodule Factory.Queue.Worker.Session do
   alias Factory.Provider
   alias Factory.Publishing.Git
   alias Factory.Queue.Battery
-  alias Factory.Queue.Worker
   alias Factory.Queue.Worker.Judge
+  alias Factory.Queue.Worker.MechanicalPass
   alias Factory.Tasks.Task
   alias Factory.Tools.CatalogEntry
   alias Factory.Tools.ReportResult
@@ -256,7 +256,7 @@ defmodule Factory.Queue.Worker.Session do
   # The `run` tool of a builder (or of the verifier's session) waits for the battery slot only
   # when it runs what the verifier runs: a rehearsable criterion or the suite.
   defp battery_option(task, role, opts) when role in [:builder, :verifier] do
-    case Worker.battery_slot(opts) do
+    case MechanicalPass.battery_slot(opts) do
       nil ->
         []
 

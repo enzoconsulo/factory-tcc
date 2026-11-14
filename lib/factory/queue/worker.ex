@@ -87,21 +87,19 @@ defmodule Factory.Queue.Worker do
   alias Ecto.Multi
   alias Factory.Autopilot.History
   alias Factory.Conception.Phases
-  alias Factory.Criteria.Suite
   alias Factory.Events
   alias Factory.Memory.Context
   alias Factory.Memory.Feed
-  alias Factory.Milestone.Server
   alias Factory.Planner
   alias Factory.Provider
   alias Factory.Publishing.Git
   alias Factory.Publishing.Worktree
-  alias Factory.Queue.Battery
   alias Factory.Queue.Integration
   alias Factory.Queue.ProjectGate
   alias Factory.Queue.Worker.Commit
   alias Factory.Queue.Worker.Judge
   alias Factory.Queue.Worker.Mainline
+  alias Factory.Queue.Worker.MechanicalPass
   alias Factory.Queue.Worker.Plan
   alias Factory.Queue.Worker.Session
   alias Factory.Queue.Worker.Walls
@@ -425,7 +423,8 @@ defmodule Factory.Queue.Worker do
     end
   end
 
-  defp gate_opts(opts) do
+  @doc false
+  def gate_opts(opts) do
     case Keyword.get(opts, :gate) do
       name when is_atom(name) and name not in [nil, true, false] -> [server: name]
       _ -> []
@@ -444,7 +443,7 @@ defmodule Factory.Queue.Worker do
 
       # The verifier's mechanical pass runs HERE, once, inside the same `try` as the agent: an
       # exception in it takes the same recovery path. `nil` for the other roles.
-      case mechanical_pass(task, role, opts) do
+      case MechanicalPass.mechanical_pass(task, role, opts) do
         {:wall, seconds} ->
           # Git could not even rebase the worktree: nothing was judged (infrastructure).
           Events.dispatch_stop(%{
@@ -507,156 +506,6 @@ defmodule Factory.Queue.Worker do
         })
 
         :ok
-    end
-  end
-
-  # The mechanical pass of the verifier gate (criteria + the project suite), run ONCE per
-  # execution BEFORE any session; the judgement reuses these same results. In `:worktree` mode it
-  # starts by putting the task's branch on top of the main: a conflict is ONE failed implicit
-  # criterion (the others would run on an old base), git failing is a wall.
-  defp mechanical_pass(task, :verifier, opts) do
-    case Mainline.rebase_on_main(task, opts) do
-      :ok -> verify_committed(task, opts)
-      {:conflict, result} -> [result]
-      {:wall, seconds} -> {:wall, seconds}
-      {:halt, motive} -> {:halt, motive}
-    end
-  end
-
-  defp mechanical_pass(_task, _role, _opts), do: nil
-
-  # In `:worktree` mode the verifier proves, and integrates, only what is COMMITTED on the task's
-  # branch. Work still loose in the areas means the builder's commit was refused by git (a hook,
-  # a lock): the system repeats it. A lock is a wall (counted); any other refusal is ONE failed
-  # implicit criterion carrying git's output, so the builder learns what to fix. `:shared` has no
-  # `:main_root` and skips this.
-  defp verify_committed(task, opts) do
-    with true <- Keyword.has_key?(opts, :main_root),
-         {:ok, [_ | _]} <-
-           Git.uncommitted(task.project.path, Enum.map(task.areas, & &1.path)) do
-      retry_commit(task, opts)
-    else
-      _ -> run_criteria(task, opts)
-    end
-  end
-
-  defp retry_commit(task, opts) do
-    case Commit.git_commit(task, opts) do
-      {:ok, _output} ->
-        retried_note(task, opts)
-
-      {:error, {:git_failed, %{stdout: output}}} = error ->
-        cond do
-          String.contains?(output, "nothing to commit") -> run_criteria(task, opts)
-          git_lock?(output) -> commit_wall(task, error)
-          true -> [undelivered(output)]
-        end
-
-      {:error, reason} ->
-        [undelivered(inspect(reason))]
-    end
-  rescue
-    error -> [undelivered(Exception.message(error))]
-  end
-
-  defp retried_note(task, opts) do
-    note =
-      case Git.hash(task.project.path) do
-        {:ok, hash} -> "Commit retried by the verifier: `#{hash}`"
-        {:error, _} -> "Commit retried by the verifier."
-      end
-
-    case run_criteria(task, opts) do
-      {:wall, _seconds} = wall -> wall
-      results -> {:retried, note, results, opts}
-    end
-  end
-
-  defp commit_wall(task, {:error, {:git_failed, %{stdout: output}}}) do
-    Logger.warning("queue: task #{task.id} - the verifier's commit hit a git lock: " <> output)
-
-    Walls.integration_wall(
-      task,
-      :verifier,
-      Mainline.integration_wall_seconds(),
-      "the commit of the work was blocked by a git lock: " <> output
-    )
-  end
-
-  defp git_lock?(output) do
-    Regex.match?(~r/index\.lock|cannot lock ref|another git process/i, output)
-  end
-
-  defp undelivered(output) do
-    %{
-      text: "the work is committed on the task's branch",
-      command: "git commit",
-      state: :failed,
-      refusal: nil,
-      class: :delivery,
-      rerun: false,
-      implicit: true,
-      output: output,
-      exit_status: 1,
-      mirror: false
-    }
-  end
-
-  # In `:worktree` the battery (the criteria and the suite) takes the project's battery slot: a
-  # builder's rehearsal of the same commands in another tree would share ports, databases and
-  # caches with it. A slot that does not come free in time is a wall, not an attempt.
-  defp run_criteria(task, opts), do: with_battery(task, opts, fn -> run_criteria(task) end)
-
-  # Runs `fun` holding the project's battery slot (`:worktree` only; `:shared` runs it bare).
-  @doc false
-  def with_battery(task, opts, fun) do
-    case battery_slot(opts) do
-      nil ->
-        fun.()
-
-      slot ->
-        case Battery.enter(task.project_id, slot) do
-          :ok ->
-            try do
-              fun.()
-            after
-              Battery.leave(task.project_id, slot)
-            end
-
-          {:busy, reason} ->
-            seconds = ProjectGate.retry_seconds()
-
-            Logger.info(
-              "queue: project #{task.project_id} battery busy (#{reason}); verifier of task #{task.id} waits #{seconds}s"
-            )
-
-            {:wall, seconds}
-        end
-    end
-  end
-
-  # The criteria marked `needs_app` run with the app up, in the task's tree (R-E3e).
-  defp run_criteria(task) do
-    task.criteria
-    |> Enum.map(&mechanical_criterion/1)
-    |> Suite.append(task.project.path, detect: false)
-    |> Server.run_criteria(task.project.path)
-  end
-
-  defp mechanical_criterion(criterion) do
-    %{
-      text: criterion.text,
-      command: criterion.command,
-      checked: false,
-      implicit: false,
-      needs_app: Map.get(criterion, :needs_app, false)
-    }
-  end
-
-  @doc false
-  def battery_slot(opts) do
-    if Workspace.isolation(opts) == :worktree and Keyword.get(opts, :gate) != false do
-      %{server: gate_opts(opts), wait_ms: Keyword.get(opts, :battery_wait_ms)}
     end
   end
 
@@ -909,7 +758,7 @@ defmodule Factory.Queue.Worker do
   defp prove_lot(survivors, built, opts) do
     lists =
       Enum.map(survivors, fn member ->
-        Enum.map(member.task.criteria, &mechanical_criterion/1)
+        Enum.map(member.task.criteria, &MechanicalPass.mechanical_criterion/1)
       end)
 
     lead = Keyword.fetch!(opts, :lot_lead)
@@ -917,7 +766,9 @@ defmodule Factory.Queue.Worker do
     # The chain may bring the lockfile of a task not integrated yet: the bench installs again.
     _ = Integration.refresh_setup(opts[:main_root], built, Workspace.worktree_opts(opts))
 
-    case with_battery(lead, opts, fn -> Integration.run_criteria(lists, built.bench) end) do
+    case MechanicalPass.with_battery(lead, opts, fn ->
+           Integration.run_criteria(lists, built.bench)
+         end) do
       {:wall, seconds} ->
         lot_wall(seconds, opts)
 
