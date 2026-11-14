@@ -101,6 +101,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Queue.ProjectGate
   alias Factory.Queue.Worker.Commit
   alias Factory.Queue.Worker.Judge
+  alias Factory.Queue.Worker.Mainline
   alias Factory.Queue.Worker.Plan
   alias Factory.Queue.Worker.Session
   alias Factory.Queue.Worker.Walls
@@ -117,14 +118,6 @@ defmodule Factory.Queue.Worker do
   alias Factory.Tracks
 
   @roles [:builder, :verifier, :reviewer]
-  # `:worktree` integration: how often the main may be caught up with before giving up, and the
-  # waits for a main that moved in a way that needs a new verification (a wall) or for git failing.
-  @integration_attempts 3
-  @integration_wall_seconds 5
-  @integration_error_wall_seconds 30
-  # The integration insists on the gate for ~120 s (240 x 500 ms) before giving up: waiting there
-  # is free, going back to the queue costs a whole battery.
-  @integration_gate_attempts 240
 
   @doc "The roles the queue knows — the same queues configured in `config :factory, Oban`."
   @spec roles() :: [atom()]
@@ -522,7 +515,7 @@ defmodule Factory.Queue.Worker do
   # starts by putting the task's branch on top of the main: a conflict is ONE failed implicit
   # criterion (the others would run on an old base), git failing is a wall.
   defp mechanical_pass(task, :verifier, opts) do
-    case rebase_on_main(task, opts) do
+    case Mainline.rebase_on_main(task, opts) do
       :ok -> verify_committed(task, opts)
       {:conflict, result} -> [result]
       {:wall, seconds} -> {:wall, seconds}
@@ -585,7 +578,7 @@ defmodule Factory.Queue.Worker do
     Walls.integration_wall(
       task,
       :verifier,
-      @integration_wall_seconds,
+      Mainline.integration_wall_seconds(),
       "the commit of the work was blocked by a git lock: " <> output
     )
   end
@@ -615,7 +608,8 @@ defmodule Factory.Queue.Worker do
   defp run_criteria(task, opts), do: with_battery(task, opts, fn -> run_criteria(task) end)
 
   # Runs `fun` holding the project's battery slot (`:worktree` only; `:shared` runs it bare).
-  defp with_battery(task, opts, fun) do
+  @doc false
+  def with_battery(task, opts, fun) do
     case battery_slot(opts) do
       nil ->
         fun.()
@@ -663,321 +657,6 @@ defmodule Factory.Queue.Worker do
   def battery_slot(opts) do
     if Workspace.isolation(opts) == :worktree and Keyword.get(opts, :gate) != false do
       %{server: gate_opts(opts), wait_ms: Keyword.get(opts, :battery_wait_ms)}
-    end
-  end
-
-  defp rebase_on_main(task, opts) do
-    case Keyword.fetch(opts, :main_root) do
-      :error ->
-        :ok
-
-      {:ok, main_root} ->
-        wt_opts = Workspace.worktree_opts(opts)
-
-        case Worktree.rebase(main_root, task.project_id, task.code, wt_opts) do
-          # A good rebase does not zero the integration wall count: only a settled outcome does
-          # (`finish_settled/7`), or a fast-forward that keeps failing would never reach the cap.
-          {:ok, _rebased} ->
-            :ok
-
-          {:error, {:conflict, files}} ->
-            {:conflict,
-             integration_failure(
-               main_root,
-               "conflict with the main in: " <> Enum.join(files, ", ")
-             )}
-
-          {:error, reason} ->
-            Logger.warning(
-              "queue: task #{task.id} - the rebase on the main failed: #{inspect(reason)}"
-            )
-
-            Walls.integration_wall(
-              task,
-              :verifier,
-              @integration_wall_seconds,
-              "the rebase on the main failed: " <> inspect(reason)
-            )
-        end
-    end
-  end
-
-  defp integration_failure(main_root, output) do
-    %{
-      text: "integrates with the main branch",
-      command: "git rebase " <> main_name(main_root),
-      state: :failed,
-      refusal: nil,
-      class: :delivery,
-      rerun: false,
-      implicit: true,
-      output: output,
-      exit_status: 1,
-      mirror: false
-    }
-  end
-
-  defp main_name(main_root) do
-    case Worktree.main_branch(main_root) do
-      {:ok, name} -> name
-      _ -> "main"
-    end
-  end
-
-  # An approved verification is only approved once the task is ON the main: with the gate in
-  # exclusive mode, the loose management files are committed and the main fast-forwards to the
-  # task's branch (already rebased and verified). The main may have moved since the rebase, but
-  # only by management commits (the verifier queue is 1-wide): then the branch is rebased again
-  # and the fast-forward retried without verifying again. Anything else is a wall.
-  defp integrate(task, opts) do
-    {:ok, main_root} = Keyword.fetch(opts, :main_root)
-    opts = Keyword.put_new(opts, :gate_attempts, @integration_gate_attempts)
-
-    result =
-      Workspace.exclusively(task.project_id, opts, fn ->
-        Worktree.clear_stale_lock(main_root, Workspace.worktree_opts(opts))
-
-        with :ok <- Workspace.sync_management(main_root),
-             {:ok, from} <- main_head(main_root),
-             {:ok, hash} <-
-               fast_forward(main_root, task, Workspace.worktree_opts(opts), @integration_attempts) do
-          record_range(main_root, task.code, from, hash)
-          {:ok, hash}
-        end
-      end)
-
-    case result do
-      {:ok, hash} ->
-        {:ok, "Integrated into #{main_name(main_root)}: `#{hash}`"}
-
-      {:wait, :gate_busy, seconds} ->
-        {:wall, seconds}
-
-      {:wall, seconds} ->
-        {:wall, seconds}
-
-      {:error, reason} ->
-        Logger.warning("queue: task #{task.id} - the integration failed: #{inspect(reason)}")
-
-        Walls.integration_wall(
-          task,
-          :verifier,
-          @integration_error_wall_seconds,
-          "the integration failed: " <> inspect(reason)
-        )
-    end
-  end
-
-  # Which of the main's commits are the task's, for a reviewer that refuses it (`revert/2`). A
-  # range that cannot be written only warns: the task is on the main all the same.
-  defp record_range(main_root, code, from, to) do
-    case Integration.record(main_root, code, from, to) do
-      :ok ->
-        :ok
-
-      error ->
-        Logger.warning(
-          "queue: #{code} - the integrated range could not be recorded (a refusal will not " <>
-            "revert it): #{inspect(error)}"
-        )
-    end
-  end
-
-  # The main receives a task at the verifier's gate (`integrate/2`), before the reviewer reads it.
-  # A reviewer that refuses it takes the task's commits back out of the main (R-W2), and the main
-  # still has one writer that only advances with the battery green (R-W2b):
-  #
-  #   1. under the exclusive gate, the revert is made in the task's tree (`Integration.undo/3`) on
-  #      top of the main's head; nothing moves;
-  #   2. out of the gate, holding the battery slot, the project's suite runs on that revert
-  #      (`Integration.prove/2`): the main it would leave behind was never tested;
-  #   3. green, under the gate: the main fast-forwards to it if its head is still the one the
-  #      revert was built on; moved only in `_management/`, the revert is made again and lands
-  #      without a new battery (the rule of `catch_up/4`); moved in code, ONE more round.
-  #
-  # Anything else (red, inconclusive, the gate or the slot not free in time, git failing, the
-  # main moving twice) leaves the main as it is, marked (`refs/factory/refused/<code>`, read by
-  # `Factory.Delivery.check/1`), and the tree back where it was, so the rework starts from the
-  # code the main holds; a revert that conflicts with later work ends the same way. The reviewer's
-  # session already ran: the verdict is settled in this job, never a wall that pays it again.
-  @revert_rounds 2
-
-  defp revert(task, opts) do
-    {:ok, main_root} = Keyword.fetch(opts, :main_root)
-    opts = Keyword.put_new(opts, :gate_attempts, @integration_gate_attempts)
-    revert_round(task, main_root, opts, 1, nil)
-  end
-
-  defp revert_round(task, main_root, opts, round, tip) do
-    undo = fn -> Integration.undo(main_root, task.project.path, task.code) end
-
-    case under_gate(task, main_root, opts, undo) do
-      {:ok, undone} ->
-        tip = tip || undone.tip
-
-        case prove_revert(task, undone, opts) do
-          :green -> land_revert(task, main_root, opts, round, tip, undone)
-          {:unproven, why} -> keep_refused(task, main_root, tip, why)
-        end
-
-      other ->
-        revert_settled(task, main_root, tip, other)
-    end
-  end
-
-  # `fun` under the exclusive gate, after the loose management files are committed on the main.
-  defp under_gate(task, main_root, opts, fun) do
-    Workspace.exclusively(task.project_id, opts, fn ->
-      Worktree.clear_stale_lock(main_root, Workspace.worktree_opts(opts))
-      with :ok <- Workspace.sync_management(main_root), do: fun.()
-    end)
-  end
-
-  defp prove_revert(task, %{revert: revert}, opts) do
-    case with_battery(task, opts, fn -> Integration.prove(task.project.path, revert) end) do
-      {:ok, results} -> proven(results)
-      {:wall, _seconds} -> {:unproven, "the battery slot did not come free in time"}
-      {:error, reason} -> {:unproven, "git failed setting up the proof: " <> inspect(reason)}
-    end
-  end
-
-  defp proven(results) do
-    case Enum.reject(results, &(&1.state == :passed)) do
-      [] ->
-        :green
-
-      unproven ->
-        {:unproven, "the suite did not pass on the main without the task:\n" <> tails(unproven)}
-    end
-  end
-
-  @revert_tail_lines 20
-
-  defp tails(results), do: Enum.map_join(results, "\n", &tail/1)
-
-  defp tail(result) do
-    output =
-      result
-      |> Map.get(:output, "")
-      |> to_string()
-      |> String.split(~r/\r?\n/)
-      |> Enum.take(-@revert_tail_lines)
-      |> Enum.join("\n")
-      |> String.trim()
-
-    line = "- `#{result.command}` -> #{result.state}"
-    if output == "", do: line, else: line <> "\n```\n" <> output <> "\n```"
-  end
-
-  defp land_revert(task, main_root, opts, round, tip, undone) do
-    landed =
-      under_gate(task, main_root, opts, fn ->
-        with {:ok, now} <- main_head(main_root), do: land_on(main_root, task, undone, now)
-      end)
-
-    case landed do
-      :moved when round < @revert_rounds ->
-        revert_round(task, main_root, opts, round + 1, tip)
-
-      :moved ->
-        keep_refused(
-          task,
-          main_root,
-          tip,
-          "the main moved in code while the revert was being proven, #{round} times"
-        )
-
-      other ->
-        revert_settled(task, main_root, tip, other)
-    end
-  end
-
-  defp land_on(main_root, task, %{head: head} = undone, head),
-    do: fast_forward_revert(main_root, task, undone)
-
-  defp land_on(main_root, task, %{head: head}, now) do
-    if management_only?(main_root, head, now), do: redo_revert(main_root, task), else: :moved
-  end
-
-  # The main moved only in management files: the revert, already proven, is made again on top.
-  defp redo_revert(main_root, task) do
-    case Integration.undo(main_root, task.project.path, task.code) do
-      {:ok, undone} -> fast_forward_revert(main_root, task, undone)
-      other -> other
-    end
-  end
-
-  defp fast_forward_revert(main_root, task, %{revert: revert, base: base, range: range}) do
-    with {:ok, hash} <- Worktree.fast_forward(main_root, task.code, revert) do
-      Integration.forget(main_root, task.code)
-      main = main_name(main_root)
-
-      {:reverted,
-       "Reverted from #{main}: `#{hash}` (the reviewer refused `#{range}`; the suite passed " <>
-         "on the revert); the rework starts from `#{base}`, which applies the refused work " <>
-         "again on top of #{main}."}
-    end
-  end
-
-  defp revert_settled(_task, _main_root, _tip, {:reverted, note}), do: {:ok, note}
-  defp revert_settled(_task, _main_root, _tip, :none), do: {:ok, nil}
-
-  defp revert_settled(task, main_root, tip, {:conflict, files, range}) do
-    main = main_name(main_root)
-    _ = Integration.mark_refused(main_root, task.code)
-    _ = if tip, do: Integration.put_back(task.project.path, tip)
-
-    {:ok,
-     "The revert of `#{range}` conflicts on #{main} in: #{Enum.join(files, ", ")}; #{main} " <>
-       "keeps the refused work (marked `refs/factory/refused/#{task.code}`) and the rework " <>
-       "starts from it."}
-  end
-
-  defp revert_settled(task, main_root, tip, {:wait, :gate_busy, _seconds}),
-    do: keep_refused(task, main_root, tip, "the project gate did not come free in time")
-
-  defp revert_settled(task, main_root, tip, {:error, reason}) do
-    Logger.warning("queue: task #{task.id} - the revert failed: #{inspect(reason)}")
-    keep_refused(task, main_root, tip, "git failed: " <> inspect(reason))
-  end
-
-  # Without proof the main stays and the mark holds; the tree goes back to `tip`, the code the main
-  # has, where the rework starts.
-  defp keep_refused(task, main_root, tip, why) do
-    main = main_name(main_root)
-    _ = Integration.mark_refused(main_root, task.code)
-    _ = if tip, do: Integration.put_back(task.project.path, tip)
-
-    {:ok,
-     "The revert of the refused work was not proven, so #{main} keeps it (marked " <>
-       "`refs/factory/refused/#{task.code}`) and the rework starts from it: " <> why}
-  end
-
-  defp fast_forward(main_root, task, wt_opts, attempts) do
-    case Worktree.fast_forward(main_root, task.code) do
-      {:ok, hash} ->
-        {:ok, hash}
-
-      {:error, :not_fast_forward} when attempts > 0 ->
-        catch_up(main_root, task, wt_opts, attempts)
-
-      {:error, :not_fast_forward} ->
-        {:wall, @integration_wall_seconds}
-
-      {:error, reason} ->
-        {:error, reason}
-    end
-  end
-
-  defp catch_up(main_root, task, wt_opts, attempts) do
-    with {:ok, paths} <- Worktree.ahead_paths(main_root, task.code),
-         true <- Enum.all?(paths, &String.starts_with?(&1, "_management/")),
-         {:ok, _} <- Worktree.rebase(main_root, task.project_id, task.code, wt_opts) do
-      fast_forward(main_root, task, wt_opts, attempts - 1)
-    else
-      # The main moved in more than management files: only a new verification can tell.
-      false -> {:wall, @integration_wall_seconds}
-      error -> error
     end
   end
 
@@ -1086,11 +765,12 @@ defmodule Factory.Queue.Worker do
       }
     ]
 
-    note = "Integrated into #{main_name(main_root)}: `#{head}` (already on the main)"
+    note = "Integrated into #{Mainline.main_name(main_root)}: `#{head}` (already on the main)"
     settle_member(member, results, note, opts)
   end
 
-  defp main_head(main_root) do
+  @doc false
+  def main_head(main_root) do
     case Command.run(main_root, "git", ["rev-parse", "HEAD"]) do
       {:ok, %{code: 0, stdout: out}} -> {:ok, String.trim(out)}
       other -> {:error, other}
@@ -1209,7 +889,7 @@ defmodule Factory.Queue.Worker do
           _ =
             settle_member(
               Map.fetch!(by_code, code),
-              [integration_failure(main_root, output)],
+              [Mainline.integration_failure(main_root, output)],
               nil,
               opts
             )
@@ -1275,7 +955,7 @@ defmodule Factory.Queue.Worker do
     main_root = opts[:main_root]
     lead = Keyword.fetch!(opts, :lot_lead)
     wt_opts = Workspace.worktree_opts(opts)
-    gate_opts = Keyword.put_new(opts, :gate_attempts, @integration_gate_attempts)
+    gate_opts = Keyword.put_new(opts, :gate_attempts, Mainline.integration_gate_attempts())
 
     result =
       Workspace.exclusively(lead.project_id, gate_opts, fn ->
@@ -1301,7 +981,7 @@ defmodule Factory.Queue.Worker do
         lot_wall(seconds, opts)
 
       {:error, :not_fast_forward} ->
-        lot_wall(@integration_wall_seconds, opts)
+        lot_wall(Mainline.integration_wall_seconds(), opts)
 
       {:error, reason} ->
         lot_error("the integration of the lot failed: " <> inspect(reason), opts)
@@ -1312,7 +992,7 @@ defmodule Factory.Queue.Worker do
   defp record_lot(main_root, proven, from, commits) do
     Enum.reduce(proven, from, fn {member, _results}, previous ->
       to = Map.fetch!(commits, member.task.code)
-      record_range(main_root, member.task.code, previous, to)
+      Mainline.record_range(main_root, member.task.code, previous, to)
       to
     end)
   end
@@ -1330,12 +1010,13 @@ defmodule Factory.Queue.Worker do
           rebuild_chain(proven, lead, opts)
 
         true ->
-          {:wall, @integration_wall_seconds}
+          {:wall, Mainline.integration_wall_seconds()}
       end
     end
   end
 
-  defp management_only?(main_root, from, to) do
+  @doc false
+  def management_only?(main_root, from, to) do
     case Integration.moved_paths(main_root, from, to) do
       {:ok, paths} -> Enum.all?(paths, &String.starts_with?(&1, "_management/"))
       _ -> false
@@ -1352,7 +1033,7 @@ defmodule Factory.Queue.Worker do
            Integration.chain(bench, main_root, head, codes) do
       {:ok, %{top: top, commits: Map.new(chained, &{&1.code, &1.commit})}}
     else
-      {:ok, _left_out} -> {:wall, @integration_wall_seconds}
+      {:ok, _left_out} -> {:wall, Mainline.integration_wall_seconds()}
       error -> error
     end
   end
@@ -1364,7 +1045,9 @@ defmodule Factory.Queue.Worker do
       :ok
     else
       main_root = opts[:main_root]
-      note = "Integrated into #{main_name(main_root)}: `#{hash}` (batch of #{length(proven)})"
+
+      note =
+        "Integrated into #{Mainline.main_name(main_root)}: `#{hash}` (batch of #{length(proven)})"
 
       for {member, results} <- proven do
         reset_branch(member, Map.fetch!(commits, member.task.code))
@@ -1402,7 +1085,8 @@ defmodule Factory.Queue.Worker do
     {:wall, seconds}
   end
 
-  defp lot_error(motive, opts), do: lot_failure(@integration_error_wall_seconds, motive, opts)
+  defp lot_error(motive, opts),
+    do: lot_failure(Mainline.integration_error_wall_seconds(), motive, opts)
 
   defp lot_failure(seconds, motive, opts) do
     lead = Keyword.fetch!(opts, :lot_lead)
@@ -1479,7 +1163,7 @@ defmodule Factory.Queue.Worker do
   # (`integrate/2`), a refused review reverts it (`revert/2`). Every other verdict, and every
   # verdict in `:shared` mode, goes straight on.
   defp gate_git(task, :reviewer, to, opts) when to != :done do
-    if Keyword.has_key?(opts, :main_root), do: revert(task, opts), else: {:ok, nil}
+    if Keyword.has_key?(opts, :main_root), do: Mainline.revert(task, opts), else: {:ok, nil}
   end
 
   defp gate_git(task, role, to, opts), do: integrate_if_approved(task, role, to, opts)
@@ -1487,7 +1171,7 @@ defmodule Factory.Queue.Worker do
   defp integrate_if_approved(task, :verifier, :in_review, opts) do
     cond do
       Keyword.has_key?(opts, :pre_integrated) -> {:ok, Keyword.fetch!(opts, :pre_integrated)}
-      Keyword.has_key?(opts, :main_root) -> integrate(task, opts)
+      Keyword.has_key?(opts, :main_root) -> Mainline.integrate(task, opts)
       true -> {:ok, nil}
     end
   end
