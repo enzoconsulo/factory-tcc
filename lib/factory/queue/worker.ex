@@ -451,7 +451,7 @@ defmodule Factory.Queue.Worker do
     :ok
   end
 
-  defp integration_key(task_id, role), do: {__MODULE__, :integration_walls, task_id, role}
+  defp integration_key(task_id, role), do: {Factory.Queue.Worker, :integration_walls, task_id, role}
 
   # The project gate: builders share the tree, the verifier needs it quiet (exclusive), the
   # reviewer reads the committed diff and does not take it. A refusal is a wall: no transition,
@@ -2329,7 +2329,7 @@ defmodule Factory.Queue.Worker do
     :ok
   end
 
-  defp exception_key(task_id, role), do: {__MODULE__, :exception_walls, task_id, role}
+  defp exception_key(task_id, role), do: {Factory.Queue.Worker, :exception_walls, task_id, role}
 
   # Everything that follows a completion. The phase security audit is enqueued last and may
   # never undo or delay the completion: a failure to enqueue only warns.
@@ -2491,7 +2491,7 @@ defmodule Factory.Queue.Worker do
     :ok
   end
 
-  defp walls_key(task_id, role), do: {__MODULE__, :unreadable_output_walls, task_id, role}
+  defp walls_key(task_id, role), do: {Factory.Queue.Worker, :unreadable_output_walls, task_id, role}
 
   # The verifier's command came back inconclusive because of the MACHINE (FAB-405.5): the same
   # job runs again — no transition, no cycle, no attempt — up to `@environment_retries` times in
@@ -2560,14 +2560,14 @@ defmodule Factory.Queue.Worker do
     :ok
   end
 
-  defp reviewer_key(task_id, role), do: {__MODULE__, :reviewer_walls, task_id, role}
+  defp reviewer_key(task_id, role), do: {Factory.Queue.Worker, :reviewer_walls, task_id, role}
 
   defp forget_environment_walls(task_id, role) do
     _ = :persistent_term.erase(environment_key(task_id, role))
     :ok
   end
 
-  defp environment_key(task_id, role), do: {__MODULE__, :environment_walls, task_id, role}
+  defp environment_key(task_id, role), do: {Factory.Queue.Worker, :environment_walls, task_id, role}
 
   # No transition, no judgement, no cycle: only the stop event, so the turn's spend is not
   # lost, and `{:wall, seconds}` for `perform/1` to snooze.
