@@ -91,7 +91,6 @@ defmodule Factory.Queue.Worker do
   alias Factory.Autopilot.History
   alias Factory.Catalog.Levers
   alias Factory.Conception.Phases
-  alias Factory.Cost.Usage, as: CostUsage
   alias Factory.Criteria
   alias Factory.Criteria.FailureClass
   alias Factory.Criteria.Suite
@@ -109,6 +108,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Queue.Battery
   alias Factory.Queue.Integration
   alias Factory.Queue.ProjectGate
+  alias Factory.Queue.Worker.Commit
   alias Factory.Queue.Workspace
   alias Factory.Recovery
   alias Factory.Repo
@@ -451,7 +451,8 @@ defmodule Factory.Queue.Worker do
     :ok
   end
 
-  defp integration_key(task_id, role), do: {Factory.Queue.Worker, :integration_walls, task_id, role}
+  defp integration_key(task_id, role),
+    do: {Factory.Queue.Worker, :integration_walls, task_id, role}
 
   # The project gate: builders share the tree, the verifier needs it quiet (exclusive), the
   # reviewer reads the committed diff and does not take it. A refusal is a wall: no transition,
@@ -611,7 +612,7 @@ defmodule Factory.Queue.Worker do
   end
 
   defp retry_commit(task, opts) do
-    case git_commit(task, opts) do
+    case Commit.git_commit(task, opts) do
       {:ok, _output} ->
         retried_note(task, opts)
 
@@ -2159,7 +2160,7 @@ defmodule Factory.Queue.Worker do
          opts
        ) do
     # Only the builder commits, BEFORE `dispatch/3` applies the transition below.
-    {commit_report, commit_status} = commit_for(role, task, opts)
+    {commit_report, commit_status} = Commit.commit_for(role, task, opts)
     leaked? = commit_status == :leaked
 
     # A secret in the work BLOCKS the task (never the testing queue): a human must remove it,
@@ -2178,7 +2179,7 @@ defmodule Factory.Queue.Worker do
     dispatch_opts = [
       role: Atom.to_string(role),
       outcome: outcome,
-      report: cycle_report(role, summary, gate_report, commit_report, plan),
+      report: Commit.cycle_report(role, summary, gate_report, commit_report, plan),
       dispatch: %{
         provider: inspect(Provider.configured()),
         model: plan.model,
@@ -2189,7 +2190,7 @@ defmodule Factory.Queue.Worker do
         started_at: started_at,
         finished_at: DateTime.utc_now()
       },
-      usages: usages_to_record(summary, plan.model)
+      usages: Commit.usages_to_record(summary, plan.model)
     ]
 
     requeue = Map.get(Scheduler.role_by_status(), to) == role
@@ -2491,7 +2492,8 @@ defmodule Factory.Queue.Worker do
     :ok
   end
 
-  defp walls_key(task_id, role), do: {Factory.Queue.Worker, :unreadable_output_walls, task_id, role}
+  defp walls_key(task_id, role),
+    do: {Factory.Queue.Worker, :unreadable_output_walls, task_id, role}
 
   # The verifier's command came back inconclusive because of the MACHINE (FAB-405.5): the same
   # job runs again — no transition, no cycle, no attempt — up to `@environment_retries` times in
@@ -2567,7 +2569,8 @@ defmodule Factory.Queue.Worker do
     :ok
   end
 
-  defp environment_key(task_id, role), do: {Factory.Queue.Worker, :environment_walls, task_id, role}
+  defp environment_key(task_id, role),
+    do: {Factory.Queue.Worker, :environment_walls, task_id, role}
 
   # No transition, no judgement, no cycle: only the stop event, so the turn's spend is not
   # lost, and `{:wall, seconds}` for `perform/1` to snooze.
@@ -2680,7 +2683,8 @@ defmodule Factory.Queue.Worker do
 
   # Loose changes inside the task's areas. A repository that cannot be read does not block: it
   # is the infrastructure, not the work (the same rule as the commit itself).
-  defp uncommitted_areas(task) do
+  @doc false
+  def uncommitted_areas(task) do
     case Git.uncommitted(task.project.path, Enum.map(task.areas, & &1.path)) do
       {:ok, loose} -> loose
       _ -> []
@@ -2994,201 +2998,13 @@ defmodule Factory.Queue.Worker do
     {:blocked, motive}
   end
 
-  # What the engine observed, merged with what the agent reported via `report_result`, then the
-  # gate report and the commit report when there are any.
-  defp cycle_report(role, summary, gate_report, commit_report, plan) do
-    system =
-      if Map.get(summary, :no_session, false) do
-        "Role #{role}: decided by the mechanical pass, no model session."
-      else
-        "Role #{role}: loop ended with #{summary.outcome} after #{summary.turns} turn(s); " <>
-          "estimated spend US$ #{summary.spent_usd}. Model: #{plan.model}." <>
-          if(plan.note, do: " " <> plan.note, else: "")
-      end
-
-    base =
-      case ReportResult.format_reports(Map.get(summary, :reports, [])) do
-        "" -> system
-        agent_report -> system <> "\n\n---\n\n" <> agent_report
-      end
-
-    # Findings the reviewer wrote only in its message must survive into the cycle row: the next
-    # rework diagnoses from it.
-    from_text =
-      if role == :reviewer do
-        summary
-        |> final_message()
-        |> Reviewer.parse_findings()
-        |> Enum.map(&Reviewer.format/1)
-        |> Enum.reject(&String.contains?(base, &1))
-        |> Enum.join("
-")
-      end
-
-    [base, gate_report, commit_report, from_text]
-    |> Enum.reject(&(&1 in [nil, ""]))
-    |> Enum.join("\n\n---\n\n")
-  end
-
-  # The task's `areas` PLUS its markdown file: the file the builder ALWAYS touches. Without it
-  # `Git.commit/3` would refuse the whole commit as "changes outside the areas".
-  # The areas of the project's OTHER tasks still in flight (builder, verifier or reviewer): their
-  # uncommitted work shares this tree. `Factory.Publishing.Git.commit/4` tolerates it.
-  defp sibling_areas(task) do
-    Repo.all(
-      from(a in Factory.Tasks.Area,
-        join: t in Task,
-        on: t.id == a.task_id,
-        where:
-          t.project_id == ^task.project_id and t.id != ^task.id and
-            t.status in [:in_progress, :in_testing, :in_review],
-        select: a.path
-      )
-    )
-  end
-
-  # In `:worktree` mode the tree holds only the task's own work: nothing is tolerated.
-  defp tolerated(task, opts) do
-    if Keyword.has_key?(opts, :main_root), do: [], else: sibling_areas(task)
-  end
-
-  defp commit_paths(task) do
-    Enum.map(task.areas, & &1.path) ++ task_markdown(task) ++ security_reports(task)
-  end
-
-  # The phase audit (`Factory.Security.Audit`) writes `_management/security/phase-*.md` and
-  # commits nothing: left untracked, it refused EVERY later builder commit as "outside the
-  # areas" (Q10b, p1b). The next task's commit carries it, like the task's own markdown.
-  defp security_reports(task) do
-    task.project.path
-    |> Path.join("_management/security/phase-*.md")
-    |> String.replace("\\", "/")
-    |> Path.wildcard()
-    |> Enum.map(&("_management/security/" <> Path.basename(&1)))
-  end
-
-  # The relative path of `_management/tasks/<code>-*.md`, found by glob since the slug is not in
-  # the database. Empty when the file does not exist. Backslashes are normalised BEFORE the glob:
-  # a Windows project path with them makes `Path.wildcard/1` match nothing.
-  defp task_markdown(task) do
-    task.project.path
-    |> Path.join("_management/tasks/#{task.code}-*.md")
-    |> String.replace("\\", "/")
-    |> Path.wildcard()
-    |> Enum.map(&("_management/tasks/" <> Path.basename(&1)))
-  end
-
-  # Commits the task's areas. Returns the text to append to the cycle report, or `nil` when
-  # there is nothing to say. Failures only warn: it is the commit infrastructure that was
-  # unavailable, not the task's work that failed. The `rescue` covers `Command.run/4` raising
-  # when the working directory does not exist.
-  defp commit_areas(task, opts) do
-    case git_commit(task, opts) do
-      {:ok, _output} ->
-        commit_text(task)
-
-      {:error, {:changes_outside_areas, outside}} ->
-        Logger.warning(
-          "queue: task #{task.id} has changes outside its `areas`; commit refused: " <>
-            inspect(outside)
-        )
-
-        {:refused,
-         "commit refused: changes outside the task's areas: " <> Enum.join(outside, ", ")}
-
-      {:error, {:secrets, findings}} ->
-        {:secrets, secrets_text(task, findings)}
-
-      {:error, {:git_failed, %{stdout: output}}} ->
-        warn_commit_failure(task, output, opts)
-
-      {:error, reason} ->
-        Logger.warning(
-          "queue: task #{task.id} - the areas commit could not be attempted: " <> inspect(reason)
-        )
-
-        nil
-    end
-  rescue
-    error ->
-      Logger.warning(
-        "queue: task #{task.id} - the areas commit raised: " <>
-          Exception.format(:error, error, __STACKTRACE__)
-      )
-
-      nil
-  end
-
-  defp git_commit(task, opts) do
-    Git.commit(task.project.path, commit_paths(task), Git.message(task.code, task.title),
-      tolerate: tolerated(task, opts)
-    )
-  end
-
-  defp commit_for(:builder, task, opts) do
-    case commit_areas(task, opts) do
-      {:secrets, text} -> {text, :leaked}
-      {:refused, text} -> {text, :refused}
-      text -> {text, :ok}
-    end
-  end
-
-  defp commit_for(_role, _task, _opts), do: {nil, :ok}
-
-  # Where and which kind — never the value, which must not reach the database or the logs.
-  defp secrets_text(task, findings) do
-    where = Enum.map_join(findings, ", ", &"#{&1.file}:#{&1.line} (#{&1.pattern})")
-    Logger.warning("queue: task #{task.id} - commit refused, secret found: #{where}")
-    "Commit refused: secret found in the work (remove it and rerun): " <> where
-  end
-
-  defp commit_text(task) do
-    case Git.hash(task.project.path) do
-      {:ok, hash} ->
-        "Commit: `#{hash}`"
-
-      {:error, reason} ->
-        Logger.warning(
-          "queue: task #{task.id} committed its areas, but could not read the hash: " <>
-            inspect(reason)
-        )
-
-        nil
-    end
-  end
-
-  # "nothing to commit" is not an error: the agent already committed, or changed nothing inside
-  # the areas. Anything else only warns while the areas hold nothing loose (a repository git
-  # cannot even read is the infrastructure), and always in `:worktree`, where the verifier commits
-  # again what is loose on the task's branch (`verify_committed/2`). In `:shared` nobody does: a
-  # commit git refused with the work still loose in the areas (an area matching no file makes
-  # `git add` refuse everything) did not deliver it, so the task goes back to the builder like
-  # any refused commit, never on to testing with the work loose in the tree its neighbours are
-  # judged in (R-N1, item 7).
-  defp warn_commit_failure(task, output, opts) do
-    cond do
-      String.contains?(output, "nothing to commit") ->
-        nil
-
-      Keyword.has_key?(opts, :main_root) or uncommitted_areas(task) == [] ->
-        Logger.warning("queue: task #{task.id} - git failed to commit the areas: " <> output)
-        nil
-
-      true ->
-        Logger.warning("queue: task #{task.id} - git refused the commit of its areas: " <> output)
-
-        {:refused,
-         "commit refused: git did not commit the work in the task's areas: " <>
-           (output |> String.split(~r/\r?\n/, trim: true) |> Enum.join(" | "))}
-    end
-  end
-
   # What the agent CONCLUDED: the text of the message that ended its session. A session that
   # ended with no message (turn cap, error) has none, and then the last assistant text on the
   # way is the best there is. Never the narration of every turn.
-  defp final_message(%{final_text: text}) when is_binary(text), do: text
+  @doc false
+  def final_message(%{final_text: text}) when is_binary(text), do: text
 
-  defp final_message(summary) do
+  def final_message(summary) do
     summary.messages
     |> Enum.filter(&(&1.role == :assistant))
     |> Enum.map(&message_text/1)
@@ -3201,16 +3017,5 @@ defmodule Factory.Queue.Worker do
     |> List.wrap()
     |> Enum.filter(&(&1[:type] == :text))
     |> Enum.map_join("\n", &(&1[:text] || ""))
-  end
-
-  defp usages_to_record(summary, model) do
-    summary.usages
-    |> Enum.with_index(1)
-    |> Enum.map(fn {reported, turn} ->
-      # `dispatch_id: 0` is a placeholder; `Transition` replaces it with the real id. An
-      # unpriced model still yields its row (tokens kept, `cost_known: false`).
-      {:ok, record} = CostUsage.to_record(model, reported, dispatch_id: 0, turn: turn)
-      record
-    end)
   end
 end
