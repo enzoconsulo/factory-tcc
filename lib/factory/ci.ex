@@ -8,6 +8,8 @@ defmodule Factory.CI do
   the rule is testable without running real commands; `run_stage/1` talks to the OS.
   """
 
+  alias Factory.Tools.Output
+
   @default_path "_management/ci.json"
 
   @type stage :: %{
@@ -100,6 +102,11 @@ defmodule Factory.CI do
   @doc """
   Runs ONE stage as a subprocess. On Windows `mix` is a `.bat` that `System.cmd/3` cannot
   find, so the call goes through `cmd /c`.
+
+  The output comes back as valid text: a subprocess may write bytes that are not UTF-8 (the
+  pt-BR `cmd` speaks CP850), and printing them raw raises in `:io.put_chars/2`, which took
+  the whole battery down without the failure names or the summary. Invalid bytes are marked
+  here, at the source, so every caller can print or interpolate what it receives.
   """
   @spec run_stage(stage()) :: {:ok | :error, integer(), String.t()}
   def run_stage(%{command: command}) do
@@ -112,7 +119,7 @@ defmodule Factory.CI do
         env: [{"MIX_ENV", nil}]
       )
 
-    {if(code == 0, do: :ok, else: :error), code, output}
+    {if(code == 0, do: :ok, else: :error), code, Output.storable(output)}
   end
 
   defp invocation(executable) do

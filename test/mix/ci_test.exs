@@ -1,7 +1,8 @@
 defmodule Factory.CITest do
   @moduledoc """
   Locks the battery rules: ORDER, stopping at the first error, and skipping `types` in fast
-  mode. No real stage runs: the runner is injected.
+  mode. For those rules no real stage runs: the runner is injected. Only the `run_stage/1`
+  block starts a subprocess, because its subject is the OS boundary.
   """
 
   use ExUnit.Case, async: true
@@ -138,6 +139,46 @@ defmodule Factory.CITest do
 
       assert called() == ["types"]
       assert Enum.map(results, & &1.outcome) == [:ok]
+    end
+  end
+
+  describe "run_stage/1 hands out valid text" do
+    # A real subprocess: the defect only exists at the OS boundary. The script writes through
+    # a raw port because `IO.binwrite/2` on `:stdio` would re-encode the byte as UTF-8.
+    defp failing_stage(bytes) do
+      script =
+        Path.join(System.tmp_dir!(), "ci_stage_#{System.unique_integer([:positive])}.exs")
+
+      File.write!(script, """
+      port = :erlang.open_port({:fd, 0, 1}, [:out, :binary])
+      true = :erlang.port_command(port, #{inspect(bytes, binaries: :as_binaries)})
+      :erlang.port_close(port)
+      System.halt(3)
+      """)
+
+      on_exit(fn -> File.rm(script) end)
+      %{name: "tests", command: "elixir #{script}", fast: true, description: ""}
+    end
+
+    test "a failing stage that writes a byte outside UTF-8 comes back printable, marked" do
+      stage = failing_stage("before " <> <<0xA3>> <> " after")
+
+      assert {:error, 3, output} = CI.run_stage(stage)
+
+      assert String.valid?(output), "raw bytes reached the caller: #{inspect(output)}"
+      assert output =~ "before � after"
+
+      # What killed `mix factory.ci`: the task prints a failing stage through the Mix shell,
+      # and `:io.put_chars/2` raises on invalid character data.
+      printed = ExUnit.CaptureIO.capture_io(:stderr, fn -> Mix.Shell.IO.error(output) end)
+      assert printed =~ "before � after"
+    end
+
+    test "valid UTF-8 output comes back byte for byte" do
+      stage = failing_stage("falhou: não é válido")
+
+      assert {:error, 3, output} = CI.run_stage(stage)
+      assert output =~ "falhou: não é válido"
     end
   end
 
