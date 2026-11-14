@@ -18,8 +18,8 @@ defmodule Factory.Queue.Worker.Judge do
   alias Factory.Gates.Reviewer
   alias Factory.Gates.Verifier
   alias Factory.Publishing.Git
-  alias Factory.Queue.Worker
   alias Factory.Queue.Worker.Session
+  alias Factory.Queue.Worker.Settle
   alias Factory.Queue.Worker.Walls
   alias Factory.Rework.Ladder
   alias Factory.Tasks.AreaPath
@@ -206,7 +206,7 @@ defmodule Factory.Queue.Worker.Judge do
   # An owner that waits (directly or through others) on the judged task would never settle
   # before it: it is not open, so the wait always has an end.
   defp open_suite_owner(task, files) do
-    tasks = Worker.load_project_tasks(task.project_id)
+    tasks = Settle.load_project_tasks(task.project_id)
     edges = Map.new(tasks, &{&1.id, Enum.map(&1.dependencies, fn dep -> dep.depends_on_id end)})
 
     Enum.find(tasks, fn other ->
@@ -251,8 +251,8 @@ defmodule Factory.Queue.Worker.Judge do
 
   def suite_road(task, role, summary, {:block, motive}) do
     Walls.forget_environment_walls(task.id, role)
-    _ = Worker.block(task, motive)
-    Worker.sweep_worktrees(task, [])
+    _ = Settle.block(task, motive)
+    Settle.sweep_worktrees(task, [])
     Walls.emit_stop(task, summary.outcome, summary)
     :ok
   end

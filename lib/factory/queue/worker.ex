@@ -85,32 +85,19 @@ defmodule Factory.Queue.Worker do
   require Logger
 
   alias Ecto.Multi
-  alias Factory.Autopilot.History
-  alias Factory.Conception.Phases
   alias Factory.Events
-  alias Factory.Memory.Context
-  alias Factory.Memory.Feed
-  alias Factory.Planner
-  alias Factory.Provider
-  alias Factory.Queue.Integration
   alias Factory.Queue.ProjectGate
-  alias Factory.Queue.Worker.Commit
-  alias Factory.Queue.Worker.Judge
   alias Factory.Queue.Worker.Lots
-  alias Factory.Queue.Worker.Mainline
   alias Factory.Queue.Worker.MechanicalPass
   alias Factory.Queue.Worker.Plan
   alias Factory.Queue.Worker.Session
+  alias Factory.Queue.Worker.Settle
   alias Factory.Queue.Worker.Walls
   alias Factory.Queue.Workspace
-  alias Factory.Recovery
   alias Factory.Repo
-  alias Factory.Security.Audit
-  alias Factory.Tasks.Cycle
   alias Factory.Tasks.Scheduler
   alias Factory.Tasks.Task
   alias Factory.Tasks.Transition
-  alias Factory.Tools.Output
   alias Factory.Tracks
 
   @roles [:builder, :verifier, :reviewer]
@@ -126,6 +113,11 @@ defmodule Factory.Queue.Worker do
   @doc "The doctrine `task` receives for `role`: see `Factory.Queue.Worker.Session.doctrine_for/3`."
   @spec doctrine_for(Task.t(), atom(), keyword()) :: String.t()
   defdelegate doctrine_for(task, role, opts \\ []), to: Session
+
+  @doc "THE decision for a task that cannot go on: see `Factory.Queue.Worker.Settle.exhausted/3`."
+  @spec exhausted(Task.t(), String.t(), keyword()) ::
+          {:replanned, [Task.t()]} | {:blocked, String.t()}
+  defdelegate exhausted(task, reason, opts \\ []), to: Settle
 
   @doc """
   The job changeset for `task_id` in the given `role`, ready for `Oban.insert/3`. Unique per
@@ -491,8 +483,11 @@ defmodule Factory.Queue.Worker do
     case Session.run_or_skip(task, role, plan, mechanical, opts) do
       {:finished, summary} ->
         case Walls.classify_outcome(summary, task.id, role) do
-          :wall -> Walls.hold(task, role, summary)
-          :judge -> finish(task, role, summary, Session.plan_for(plan, summary), started_at, opts)
+          :wall ->
+            Walls.hold(task, role, summary)
+
+          :judge ->
+            Settle.finish(task, role, summary, Session.plan_for(plan, summary), started_at, opts)
         end
 
       {:dead, reason} ->
@@ -523,418 +518,4 @@ defmodule Factory.Queue.Worker do
   end
 
   defp ensure_in_progress(_task, _role), do: :ok
-
-  @doc false
-  def finish(task, role, summary, plan, started_at, opts) do
-    case Judge.judge(role, task, summary) do
-      {:retry_environment, motive} ->
-        Walls.retry_environment(task, role, summary, motive)
-
-      {:retry_reviewer, motive} ->
-        Walls.retry_reviewer(task, role, summary, motive)
-
-      {:suite_owner, road} ->
-        Judge.suite_road(task, role, summary, road)
-
-      {to, gate_reason, gate_report} ->
-        case gate_git(task, role, to, opts) do
-          {:ok, note} ->
-            report = join_reports(join_reports(gate_report, opts[:commit_retry_note]), note)
-            verdict = {to, gate_reason, report, false}
-            finish_settled(task, role, summary, plan, started_at, verdict, opts)
-
-          {:wall, seconds} ->
-            Walls.emit_stop(task, {:wall, :integration}, summary)
-            {:wall, seconds}
-
-          {:halt, motive} ->
-            Walls.halt_integration(task, motive)
-            Walls.emit_stop(task, summary.outcome, summary)
-            :ok
-        end
-
-      # The fourth element says the stop is a defect of the PLAN (a broken criterion), so the
-      # gate's own report is the motive `exhausted/3` receives.
-      {to, gate_reason, gate_report, :plan_defect} ->
-        finish_settled(
-          task,
-          role,
-          summary,
-          plan,
-          started_at,
-          {to, gate_reason, gate_report, true},
-          opts
-        )
-    end
-  end
-
-  # The git side of a verdict in `:worktree` mode: an approved verification integrates
-  # (`integrate/2`), a refused review reverts it (`revert/2`). Every other verdict, and every
-  # verdict in `:shared` mode, goes straight on.
-  defp gate_git(task, :reviewer, to, opts) when to != :done do
-    if Keyword.has_key?(opts, :main_root), do: Mainline.revert(task, opts), else: {:ok, nil}
-  end
-
-  defp gate_git(task, role, to, opts), do: integrate_if_approved(task, role, to, opts)
-
-  defp integrate_if_approved(task, :verifier, :in_review, opts) do
-    cond do
-      Keyword.has_key?(opts, :pre_integrated) -> {:ok, Keyword.fetch!(opts, :pre_integrated)}
-      Keyword.has_key?(opts, :main_root) -> Mainline.integrate(task, opts)
-      true -> {:ok, nil}
-    end
-  end
-
-  defp integrate_if_approved(_task, _role, _to, _opts), do: {:ok, nil}
-
-  defp join_reports(report, nil), do: report
-  defp join_reports(nil, note), do: note
-  defp join_reports(report, note), do: report <> "
-
-" <> note
-
-  # The streak of exceptions is the only one zeroed AFTER `settle/7` returns: recording the
-  # verdict can itself raise (the `INSERT` of the cycle), and that exception has to find the
-  # streak it adds to, or it is the 1st forever and the gate runs again without end. The lot
-  # closes each member through here too, so the lead's streak follows the same rule.
-  defp finish_settled(task, role, summary, plan, started_at, verdict, opts) do
-    Walls.forget_environment_walls(task.id, role)
-    Walls.forget_reviewer_walls(task.id, role)
-    Walls.forget_integration_walls(task.id, role)
-    result = settle(task, role, summary, plan, started_at, verdict, opts)
-    Walls.forget_exception_walls(task.id, role)
-    result
-  end
-
-  defp settle(
-         task,
-         role,
-         summary,
-         plan,
-         started_at,
-         {to, gate_reason, gate_report, plan_defect?},
-         opts
-       ) do
-    # Only the builder commits, BEFORE `dispatch/3` applies the transition below.
-    {commit_report, commit_status} = Commit.commit_for(role, task, opts)
-    leaked? = commit_status == :leaked
-
-    # A secret in the work BLOCKS the task (never the testing queue): a human must remove it,
-    # and a replan would only re-split work that is not too big. A refused commit (changes
-    # outside the areas) is a rejection of the builder: the work is not delivered, so the task
-    # takes the same ladder as any rework (counts an attempt, blocks once exhausted).
-    {to, gate_reason} =
-      case commit_status do
-        :leaked -> {:blocked, :secrets_found}
-        :refused -> {Judge.if_approved(false, :in_testing, task), :commit_refused}
-        :ok -> {to, gate_reason}
-      end
-
-    outcome = to_string(gate_reason)
-
-    dispatch_opts = [
-      role: Atom.to_string(role),
-      outcome: outcome,
-      report: Commit.cycle_report(role, summary, gate_report, commit_report, plan),
-      dispatch: %{
-        provider: inspect(Provider.configured()),
-        model: plan.model,
-        turns: summary.turns,
-        outcome: outcome,
-        injected_entries: Session.injected_entries(plan, task, role),
-        requested_entries: Map.get(summary, :requested_entries, []),
-        started_at: started_at,
-        finished_at: DateTime.utc_now()
-      },
-      usages: Commit.usages_to_record(summary, plan.model)
-    ]
-
-    requeue = Map.get(Scheduler.role_by_status(), to) == role
-
-    case dispatch(task.id, to, [{:requeue, requeue} | dispatch_opts]) do
-      {:ok, %Task{status: :blocked}} when leaked? ->
-        Logger.warning("queue: task #{task.code} blocked: secret found in the work")
-        Walls.emit_stop(task, summary.outcome, summary)
-
-      # A criterion whose command cannot run is a defect of the PLAN, which only the planner can
-      # fix: it goes through the single exit `exhausted/3` like any task that cannot go on, with
-      # the gate's motive as the reason (first in its lineage: replanned, so the planner rewrites
-      # the criterion; already replanned: `blocked`).
-      {:ok, %Task{status: :blocked} = blocked} ->
-        _ =
-          exhausted(
-            blocked,
-            Judge.stop_reason(gate_reason, gate_report, plan_defect?),
-            preserve_opts(task, opts)
-          )
-
-        Walls.emit_stop(task, summary.outcome, summary)
-
-      {:ok, _} ->
-        _ = if to == :done, do: after_done(main_task(task, opts), opts)
-        Walls.emit_stop(task, summary.outcome, summary)
-
-      {:error, reason} ->
-        # The target transition became illegal while the agent was in flight (the task was
-        # blocked or cancelled) and the whole transaction rolled back, usages included.
-        # Emitting the stop event anyway keeps the measured spend in telemetry.
-        Logger.warning(
-          "queue: end of task #{task.id} (#{role}) did not apply the transition to " <>
-            "#{to}: #{inspect(reason)}; emitting stop with outcome :error to keep the spend"
-        )
-
-        Walls.emit_stop(task, :error, summary)
-    end
-
-    :ok
-  end
-
-  # What follows a verdict on the whole project (promotion, memory, audit, phases) reads the
-  # project's real root, not the task's worktree.
-  defp main_task(task, opts) do
-    if Keyword.has_key?(opts, :main_root),
-      do: Repo.preload(task, :project, force: true),
-      else: task
-  end
-
-  # In `:worktree` mode the partial work of an exhausted task is kept on ITS branch, inside its
-  # worktree (the root the dispatch ran in), never on the main tree.
-  defp preserve_opts(task, opts) do
-    sweep =
-      Keyword.take(opts, [:isolation, :worktree_base, :gate_opts, :gate_attempts, :gate_sleep_ms])
-
-    if Keyword.has_key?(opts, :main_root),
-      do: [{:preserve_root, task.project.path} | sweep],
-      else: sweep
-  end
-
-  # Everything that follows a completion. The phase security audit is enqueued last and may
-  # never undo or delay the completion: a failure to enqueue only warns.
-  defp after_done(task, opts) do
-    promote_dependents(task)
-    feed_memory(task)
-    release_refs(task, opts)
-
-    try do
-      case Audit.maybe_enqueue(task) do
-        {:ok, _new_jobs} -> :ok
-        :disabled -> :ok
-      end
-
-      _ = Phases.maybe_enqueue(task)
-      :ok
-    rescue
-      exception ->
-        Logger.warning(
-          "queue: task #{task.id} completed, but enqueuing the phase audit or the roadmap " <>
-            "failed: " <> Exception.message(exception)
-        )
-    end
-
-    sweep_worktrees(task, opts)
-  end
-
-  # A completed task leaves no ref (R-W2b): its integrated range and the mark of a refusal the main
-  # kept go away. `:shared` (no `:main_root`) never wrote them.
-  defp release_refs(task, opts) do
-    case Keyword.fetch(opts, :main_root) do
-      {:ok, main_root} -> Integration.release(main_root, task.code)
-      :error -> :ok
-    end
-  end
-
-  # Every worktree whose task stopped goes away (`Workspace.sweep/2`; a no-op in `:shared`). It
-  # reads the project from the database: the task in hand may carry its worktree as `project.path`.
-  # Never raises.
-  @doc false
-  def sweep_worktrees(task, opts) do
-    project = Repo.preload(task, :project, force: true).project
-
-    # `busy: :defer`: the sweep holding the gate may have read this task before it stopped, and
-    # after the last task no round comes to sweep again.
-    sweep_opts =
-      opts
-      |> Keyword.take([:isolation, :worktree_base, :gate_opts, :gate_attempts, :gate_sleep_ms])
-      |> Keyword.put(:busy, :defer)
-
-    _ = Workspace.sweep(project, sweep_opts)
-    :ok
-  rescue
-    exception ->
-      Logger.warning(
-        "queue: worktree sweep after task #{task.id} failed: #{Exception.message(exception)}"
-      )
-  end
-
-  # A finished task is new history (its notes, verification and review): ingest the project's
-  # management files so the NEXT dispatch can retrieve it. Incremental by chunk hash, so files
-  # that did not change cost nothing. `Feed.run/1` never raises or stops the completion.
-  defp feed_memory(task) do
-    Context.forget(task.id)
-    _ = Feed.run(task.project)
-    :ok
-  end
-
-  # Called only when the task completes. Promotion failures only warn: the completion is
-  # already applied and must not be undone.
-  defp promote_dependents(task) do
-    case task.project_id |> load_project_tasks() |> Scheduler.promote() do
-      {:ok, %{promote: promotable}} ->
-        Enum.each(promotable, &promote_to_ready(task, &1))
-
-      {:error, reason} ->
-        Logger.warning(
-          "queue: task #{task.id} completed, but promoting its dependents failed: " <>
-            inspect(reason)
-        )
-    end
-  end
-
-  @doc false
-  def load_project_tasks(project_id) do
-    Repo.all(
-      from(t in Task, where: t.project_id == ^project_id, preload: [:areas, :dependencies])
-    )
-  end
-
-  defp promote_to_ready(completed, dependent) do
-    case Transition.apply(dependent, :ready) do
-      {:ok, _} ->
-        :ok
-
-      {:error, reason} ->
-        Logger.warning(
-          "queue: task #{completed.id} completed, but promoting #{dependent.code} " <>
-            "to ready failed: " <> inspect(reason)
-        )
-    end
-  end
-
-  @doc """
-  THE decision for a task that cannot go on — the one place where "what now?" is answered,
-  whatever stopped it (cycles exhausted, spend above the redispatch cap).
-
-    * no `replanned_from` -> the planner splits it (`Factory.Planner.replan/3`): the original is
-      cancelled and 2 to 4 substitutes are born, in one transaction. Returns
-      `{:replanned, substitutes}`;
-    * already the result of a replan (self-correction happens once per lineage), or the
-      planner's answer was refused (invalid JSON, wrong size, provider error) -> `blocked`
-      with the motive recorded in a `ladder` cycle, nothing else written. Returns
-      `{:blocked, motive}`.
-
-  `reason` says why the task stopped; the planner receives it with the cycle reports.
-  Option `:planner` carries the options of `Factory.Planner.replan/3`.
-  """
-  @spec exhausted(Task.t(), String.t(), keyword()) ::
-          {:replanned, [Task.t()]} | {:blocked, String.t()}
-  def exhausted(%Task{} = task, reason, opts \\ []) do
-    result = do_exhausted(task, reason, opts)
-    sweep_worktrees(task, opts)
-    result
-  end
-
-  defp do_exhausted(task, reason, opts) do
-    if task.replanned_from_id in [nil, ""] do
-      announce_replan(task, :requested)
-      _ = preserve_partial_work(task, Keyword.get(opts, :preserve_root), opts)
-      before = History.task_spent(task.id)
-      result = replan(task, reason, Keyword.get(opts, :planner, []))
-      # The substitutes with nothing to wait for are `ready` BEFORE the autopilot is told the
-      # planner is done: that event lifts its brake, and it must find them dispatchable.
-      promote_substitutes(result, task)
-      announce_replan(task, :done)
-      # The planner run is a dispatch like any other: its spend reaches the autopilot cap.
-      Events.dispatch_stop(%{
-        task_id: task.id,
-        outcome: :replanned,
-        turns: 1,
-        spent_usd: max(History.task_spent(task.id) - before, 0.0)
-      })
-
-      case result do
-        {:ok, %{tasks: substitutes}} ->
-          Logger.warning("queue: task #{task.code} replanned into #{length(substitutes)} tasks")
-          {:replanned, substitutes}
-
-        {:error, error} ->
-          block(task, "#{reason}; replanning refused: #{inspect(error)}")
-      end
-    else
-      block(task, "#{reason}; it is already the result of a replan: once per lineage")
-    end
-  end
-
-  # The original's uncommitted work inside its areas would stay in the tree after the cancel and
-  # make the substitutes' commits fail with `changes_outside_areas`: it is committed first
-  # (same code as the crash recovery). Never raises.
-  #
-  # In `:worktree` the work lives on the task's own branch, inside its worktree: with no
-  # `preserve_root` (a path that never entered the worktree) nothing is committed in the main tree
-  # — `Workspace.sweep/2` keeps it there once the task stops.
-  defp preserve_partial_work(task, nil, opts) do
-    if Workspace.isolation(opts) == :worktree, do: nil, else: commit_partial_work(task, nil)
-  end
-
-  defp preserve_partial_work(task, root, _opts), do: commit_partial_work(task, root)
-
-  defp commit_partial_work(task, root) do
-    task = Repo.preload(task, [:areas, :project])
-
-    Recovery.preserve_work(
-      task,
-      root || task.project.path,
-      "#{task.code}: partial work kept before the replan"
-    )
-  rescue
-    exception ->
-      Logger.warning(
-        "queue: partial work of #{task.code} not kept: #{Exception.message(exception)}"
-      )
-
-      nil
-  end
-
-  defp promote_substitutes({:ok, _written}, task), do: promote_dependents(task)
-  defp promote_substitutes({:error, _reason}, _task), do: :ok
-
-  # The autopilot listens: while a task is being split it must not keep launching rounds.
-  defp announce_replan(task, phase) do
-    Events.task_replan(%{task_id: task.id, project_id: task.project_id, phase: phase})
-  end
-
-  # Never raises: a crash in the planner must end as a block with a motive, not as a task
-  # left half-way.
-  defp replan(task, reason, planner_opts) do
-    result = Planner.replan(task, reason, planner_opts)
-    _ = if match?({:ok, _}, result), do: Phases.maybe_enqueue_reassess(task.project_id)
-    result
-  rescue
-    exception -> {:error, {:crashed, Exception.message(exception)}}
-  end
-
-  @doc false
-  def block(task, motive) do
-    attrs = [role: "ladder", outcome: "blocked", report: motive]
-
-    case task.status do
-      :blocked ->
-        Repo.insert(
-          Cycle.changeset(%Cycle{}, %{
-            task_id: task.id,
-            number: max(task.attempts, 1),
-            role: "ladder",
-            outcome: "blocked",
-            # The one cycle written outside `Transition`: the motive carries text from outside.
-            report: Output.storable(motive)
-          }),
-          on_conflict: :nothing
-        )
-
-      _other ->
-        Transition.apply(task, :blocked, attrs)
-    end
-
-    Logger.warning("queue: task #{task.code} blocked: #{motive}")
-    {:blocked, motive}
-  end
 end

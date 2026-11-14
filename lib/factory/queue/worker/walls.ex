@@ -15,6 +15,7 @@ defmodule Factory.Queue.Worker.Walls do
   alias Factory.Events
   alias Factory.Queue.Worker
   alias Factory.Queue.Worker.Judge
+  alias Factory.Queue.Worker.Settle
   alias Factory.Tasks.Task
 
   # Consecutive unreadable-output walls the same job takes before falling through to judgement.
@@ -43,8 +44,8 @@ defmodule Factory.Queue.Worker.Walls do
 
   @doc false
   def halt_integration(task, motive) do
-    _ = Worker.block(task, motive)
-    Worker.sweep_worktrees(task, [])
+    _ = Settle.block(task, motive)
+    Settle.sweep_worktrees(task, [])
     :ok
   end
 
@@ -81,8 +82,8 @@ defmodule Factory.Queue.Worker.Walls do
     else
       forget_exception_walls(task.id, role)
       motive = "the #{role} raised: " <> exception_motive(exception, stacktrace)
-      result = Worker.block(task, motive)
-      Worker.sweep_worktrees(task, [])
+      result = Settle.block(task, motive)
+      Settle.sweep_worktrees(task, [])
       emit_stop(task, :error, summary)
       result
     end
@@ -99,7 +100,7 @@ defmodule Factory.Queue.Worker.Walls do
 
     case Worker.dispatch(task.id, :in_testing, opts) do
       {:ok, %Task{status: :blocked} = blocked} ->
-        _ = Worker.exhausted(blocked, Judge.exhaustion_reason())
+        _ = Settle.exhausted(blocked, Judge.exhaustion_reason())
         :ok
 
       {:ok, _} ->
@@ -229,8 +230,8 @@ defmodule Factory.Queue.Worker.Walls do
       {:wall, wait_seconds(:environment)}
     else
       forget_environment_walls(task.id, role)
-      _ = Worker.block(task, motive)
-      Worker.sweep_worktrees(task, [])
+      _ = Settle.block(task, motive)
+      Settle.sweep_worktrees(task, [])
       emit_stop(task, summary.outcome, summary)
       :ok
     end
@@ -261,8 +262,8 @@ defmodule Factory.Queue.Worker.Walls do
       {:wall, wait_seconds(:no_report)}
     else
       forget_reviewer_walls(task.id, role)
-      _ = Worker.block(task, motive)
-      Worker.sweep_worktrees(task, [])
+      _ = Settle.block(task, motive)
+      Settle.sweep_worktrees(task, [])
       emit_stop(task, summary.outcome, summary)
       :ok
     end

@@ -14,9 +14,9 @@ defmodule Factory.Queue.Worker.Plan do
   alias Factory.Criteria
   alias Factory.Dispatch
   alias Factory.Gates.Reviewer
-  alias Factory.Queue.Worker
   alias Factory.Queue.Worker.Judge
   alias Factory.Queue.Worker.Session
+  alias Factory.Queue.Worker.Settle
   alias Factory.Repo
   alias Factory.Rework.Diagnosis
   alias Factory.Rework.Ladder
@@ -84,7 +84,7 @@ defmodule Factory.Queue.Worker.Plan do
 
         _ =
           with {:ok, blocked} <- Transition.apply(task, :blocked) do
-            Worker.exhausted(blocked, motive)
+            Settle.exhausted(blocked, motive)
           end
 
         # The stop event is emitted once, by `execute/3`, for every `{:stop, _}` of the plan.

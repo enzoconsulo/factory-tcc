@@ -21,6 +21,7 @@ defmodule Factory.Queue.Worker.Lots do
   alias Factory.Queue.Worker.MechanicalPass
   alias Factory.Queue.Worker.Plan
   alias Factory.Queue.Worker.Session
+  alias Factory.Queue.Worker.Settle
   alias Factory.Queue.Worker.Walls
   alias Factory.Queue.Workspace
   alias Factory.Repo
@@ -169,7 +170,7 @@ defmodule Factory.Queue.Worker.Lots do
         do: Keyword.put(opts, :pre_integrated, integrated_note),
         else: opts
 
-    Worker.finish(
+    Settle.finish(
       member.work,
       :verifier,
       Session.no_session_summary(results),
