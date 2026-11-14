@@ -81,6 +81,10 @@ config :factory, :isolation, :shared
 # megabytes of `:worktree_min_free_mb`.
 config :factory, :worktree_root, nil
 config :factory, :worktree_min_free_mb, 1024
+# The least time between two worktree sweeps started by the autopilot's round, per project
+# (`Factory.Autopilot.Server.build_round/2`): the sweep holds the project gate, and the worker
+# already sweeps when a task stops. 0 sweeps on every round.
+config :factory, :worktree_round_sweep_ms, 60_000
 # How many tasks the verifier of a task may verify and integrate TOGETHER in `:worktree`, with one
 # battery on the integration bench (`Factory.Queue.Integration`). 1 is the plain path: one battery
 # per task.

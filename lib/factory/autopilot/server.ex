@@ -15,6 +15,8 @@ defmodule Factory.Autopilot.Server do
   continue. Later steps (`in_testing`/`in_review`) are enqueued by the transitions themselves.
   The worktree sweep it starts first (`Factory.Queue.Workspace.sweep/2`, git) runs in
   `Factory.TaskSupervisor` and is not waited for, so the server never blocks on git (FAB-505.1).
+  It starts at most once per `:worktree_round_sweep_ms` per project (default one minute; 0 is
+  every round); the first round after the boot or after `enable/3` always starts it.
 
   ## End of round: the `[:factory, :dispatch, :stop]` event
 
@@ -168,6 +170,7 @@ defmodule Factory.Autopilot.Server do
   @default_min_rewake :timer.seconds(30)
   # Above this utilisation of any live quota window, nothing new is launched (FAB-503.4).
   @default_quota_hold 0.92
+  @default_round_sweep_ms 60_000
 
   @typedoc "What the UI shows: both caps, what was consumed, and the wake-up when sleeping."
   @type public_state :: %{
@@ -292,10 +295,15 @@ defmodule Factory.Autopilot.Server do
   # launch is not needed: the sweep never touches the worktree of a live task, it and the job
   # take turns at the project gate, and a dispatch that finds the disk still low waits (a wall,
   # no attempt). `opts[:sweep]` carries the `Workspace.sweep/2` options. Never stops the round.
+  #
+  # It starts at most once per `:worktree_round_sweep_ms` per project: the round is consulted every
+  # few seconds and this sweep is only the safety net (the worker sweeps when a task stops, the
+  # boot once), yet started on every round it held the project gate a tenth of the time.
   defp sweep_worktrees(project_id, opts) do
     sweep_opts = Keyword.get(opts, :sweep, [])
 
     with :worktree <- Workspace.isolation(sweep_opts),
+         true <- round_sweep_due?(project_id, round_sweep_ms(opts)),
          %Project{} = project <- Repo.get(Project, project_id) do
       sweep = fn -> Workspace.sweep(project, sweep_opts) end
       _ = Elixir.Task.Supervisor.start_child(Factory.TaskSupervisor, sweep)
@@ -303,6 +311,43 @@ defmodule Factory.Autopilot.Server do
 
     :ok
   end
+
+  # `opts[:round_sweep_ms]`, else the config; anything that is not an integer >= 0 is the default.
+  defp round_sweep_ms(opts) do
+    configured = Application.get_env(:factory, :worktree_round_sweep_ms, @default_round_sweep_ms)
+
+    case Keyword.get(opts, :round_sweep_ms, configured) do
+      interval when is_integer(interval) and interval >= 0 -> interval
+      _ -> @default_round_sweep_ms
+    end
+  end
+
+  # The monotonic time the last round sweep of the project started, one `:persistent_term` key per
+  # project since `build_round/2` runs outside any process too. It does not survive a restart, and
+  # losing it costs one sweep. An interval of 0 sweeps on every round and keeps no mark.
+  defp round_sweep_due?(_project_id, 0), do: true
+
+  defp round_sweep_due?(project_id, interval) do
+    key = round_sweep_key(project_id)
+    now = System.monotonic_time(:millisecond)
+
+    case :persistent_term.get(key, nil) do
+      last when is_integer(last) and now - last < interval ->
+        false
+
+      _ ->
+        :persistent_term.put(key, now)
+        true
+    end
+  end
+
+  # Enabling the autopilot forgets the mark: its first round sweeps.
+  defp forget_round_sweep(project_id) do
+    _ = :persistent_term.erase(round_sweep_key(project_id))
+    :ok
+  end
+
+  defp round_sweep_key(project_id), do: {__MODULE__, :round_sweep, project_id}
 
   # A task whose agent died (Stop, a crash) is left `in_progress` with its job completed; only
   # `ready` tasks are dispatched, so without this it would never run again. Never stops a round.
@@ -473,6 +518,8 @@ defmodule Factory.Autopilot.Server do
   def handle_call({:enable, spend_cap, max_rounds}, _from, state) do
     case Decision.enable(spend_cap, max_rounds) do
       {:ok, config} ->
+        :ok = forget_round_sweep(state.project_id)
+
         new_state =
           %{
             state

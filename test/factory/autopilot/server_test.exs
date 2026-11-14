@@ -2201,4 +2201,120 @@ defmodule Factory.Autopilot.ServerTest do
       assert_receive :swept, 10_000
     end
   end
+
+  describe "the round starts the worktree sweep at most once per interval (FAB-505.1)" do
+    # A project gate that lets every sweep in at once and reports both ends of it to the test:
+    # one `:sweeping` and one `:swept` per sweep the round started.
+    defp counting_gate(test_pid), do: spawn_link(fn -> counting_gate_loop(test_pid) end)
+
+    defp counting_gate_loop(test_pid) do
+      receive do
+        {:"$gen_call", from, {:enter, _project, _mode, _pid, _ttl, _wait}} ->
+          send(test_pid, :sweeping)
+          GenServer.reply(from, :ok)
+          counting_gate_loop(test_pid)
+
+        {:"$gen_call", from, {:leave, _project, _pid}} ->
+          GenServer.reply(from, :ok)
+          send(test_pid, :swept)
+          counting_gate_loop(test_pid)
+      end
+    end
+
+    defp assert_swept do
+      assert_receive :sweeping, 2_000
+      assert_receive :swept, 5_000
+    end
+
+    # A real directory (not a repository): the sweep's git fails and only warns.
+    defp sweepable!(project, directory, isolation \\ :worktree) do
+      root = Path.join(directory, "repo")
+      File.mkdir_p!(root)
+      project = project |> Project.changeset(%{path: root}) |> Repo.update!()
+
+      sweep = [
+        isolation: isolation,
+        worktree_base: Path.join(directory, "worktrees"),
+        gate_opts: [server: counting_gate(self())],
+        gate_wait_ms: 10_000
+      ]
+
+      {project, sweep}
+    end
+
+    @tag :capture_log
+    test "two rounds in a row start one sweep", %{project: project, directory: directory} do
+      {project, sweep} = sweepable!(project, directory)
+
+      Server.build_round(project.id, sweep: sweep)
+      Server.build_round(project.id, sweep: sweep)
+
+      assert_swept()
+      refute_receive :sweeping, 500
+    end
+
+    @tag :capture_log
+    test "a round past the interval sweeps again", %{project: project, directory: directory} do
+      {project, sweep} = sweepable!(project, directory)
+      opts = [sweep: sweep, round_sweep_ms: 50]
+
+      Server.build_round(project.id, opts)
+      Server.build_round(project.id, opts)
+      assert_swept()
+      refute_receive :sweeping, 20
+
+      Process.sleep(60)
+      Server.build_round(project.id, opts)
+      assert_swept()
+    end
+
+    @tag :capture_log
+    test "the interval comes from :worktree_round_sweep_ms, and 0 sweeps on every round",
+         %{project: project, directory: directory} do
+      {project, sweep} = sweepable!(project, directory)
+      before = Application.fetch_env(:factory, :worktree_round_sweep_ms)
+      Application.put_env(:factory, :worktree_round_sweep_ms, 0)
+
+      on_exit(fn ->
+        case before do
+          {:ok, value} -> Application.put_env(:factory, :worktree_round_sweep_ms, value)
+          :error -> Application.delete_env(:factory, :worktree_round_sweep_ms)
+        end
+      end)
+
+      for _round <- 1..3, do: Server.build_round(project.id, sweep: sweep)
+
+      for _round <- 1..3, do: assert_swept()
+      refute_receive :sweeping, 200
+    end
+
+    test "the default interval is one minute" do
+      assert Application.fetch_env!(:factory, :worktree_round_sweep_ms) == 60_000
+    end
+
+    test ":shared starts no sweep", %{project: project, directory: directory} do
+      {project, sweep} = sweepable!(project, directory, :shared)
+
+      Server.build_round(project.id, sweep: sweep)
+      Server.build_round(project.id, sweep: sweep)
+
+      refute_receive :sweeping, 300
+    end
+
+    @tag :capture_log
+    test "the first round after enabling the autopilot sweeps, whatever the last one was",
+         %{project: project, directory: directory} do
+      {project, sweep} = sweepable!(project, directory)
+      ready!(project, 97)
+
+      Server.build_round(project.id, sweep: sweep, limit: 0)
+      assert_swept()
+
+      build_fun = fn id, opts -> Server.build_round(id, Keyword.put(opts, :sweep, sweep)) end
+      pid = autopilot!(project, directory, build_fun: build_fun)
+      assert {:ok, %{enabled?: true}} = Server.enable(pid, 50.0, 10)
+
+      assert_swept()
+    end
+  end
 end
