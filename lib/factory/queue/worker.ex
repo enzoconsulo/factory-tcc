@@ -2135,12 +2135,17 @@ defmodule Factory.Queue.Worker do
 
 " <> note
 
+  # The streak of exceptions is the only one zeroed AFTER `settle/7` returns: recording the
+  # verdict can itself raise (the `INSERT` of the cycle), and that exception has to find the
+  # streak it adds to, or it is the 1st forever and the gate runs again without end. The lot
+  # closes each member through here too, so the lead's streak follows the same rule.
   defp finish_settled(task, role, summary, plan, started_at, verdict, opts) do
     forget_environment_walls(task.id, role)
-    forget_exception_walls(task.id, role)
     forget_reviewer_walls(task.id, role)
     forget_integration_walls(task.id, role)
-    settle(task, role, summary, plan, started_at, verdict, opts)
+    result = settle(task, role, summary, plan, started_at, verdict, opts)
+    forget_exception_walls(task.id, role)
+    result
   end
 
   defp settle(

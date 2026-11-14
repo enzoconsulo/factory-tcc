@@ -16,6 +16,7 @@ defmodule Factory.Queue.VerifyBatchTest do
   @moduletag :capture_log
   @moduletag timeout: 120_000
 
+  alias Ecto.Adapters.SQL
   alias Factory.Projects.Project
   alias Factory.Publishing.Worktree
   alias Factory.Queue.Worker
@@ -338,6 +339,38 @@ defmodule Factory.Queue.VerifyBatchTest do
       assert batteries(counter) == 1
       assert length(subjects(root)) == 4
       assert Enum.all?(~w(T-601 T-602 T-603), &ancestor?(root, &1))
+    end
+
+    # R-N2: the lot closes through the same `settle/7`; a trigger refuses the verifier's cycle
+    # row, so recording the verdict of the first member raises inside the lot.
+    @tag :capture_log
+    test "an exception while the lot's verdicts are recorded counts on the lead: two walls, the third blocks it",
+         %{opts: opts} = ctx do
+      [a, b, c] = letters!(ctx)
+      on_exit(fn -> :persistent_term.erase({Worker, :exception_walls, a.id, :verifier}) end)
+
+      SQL.query!(Repo, """
+      CREATE FUNCTION rn2_refuse_cycle() RETURNS trigger AS $$
+      BEGIN
+        RAISE EXCEPTION 'the cycle row was refused';
+      END;
+      $$ LANGUAGE plpgsql
+      """)
+
+      SQL.query!(Repo, """
+      CREATE TRIGGER rn2_refuse_cycle BEFORE INSERT ON cycles
+      FOR EACH ROW WHEN (NEW.role = 'verifier') EXECUTE FUNCTION rn2_refuse_cycle()
+      """)
+
+      for _wall <- 1..2 do
+        assert {:wall, 60} = Worker.execute(a.id, :verifier, opts)
+        assert Enum.map([a, b, c], &status/1) == [:in_testing, :in_testing, :in_testing]
+        assert cycles(a) == []
+      end
+
+      assert {:blocked, motive} = Worker.execute(a.id, :verifier, opts)
+      assert motive =~ "the verifier raised: "
+      assert [status(a), status(b), status(c)] == [:blocked, :in_testing, :in_testing]
     end
 
     test "a task that conflicts with the main itself is rejected with the files; the others are integrated",

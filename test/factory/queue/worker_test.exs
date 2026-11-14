@@ -1351,6 +1351,94 @@ defmodule Factory.Queue.WorkerTest do
       assert :persistent_term.get(key, :gone) == :gone
     end
 
+    # R-N2: the seam is the database itself. A trigger refuses the verifier's cycle row, so the
+    # `INSERT` of the closing transaction raises a `Postgrex.Error` inside `settle/7`, exactly
+    # where the measured failure was born. The DDL lives in the test's sandboxed transaction.
+    defp refuse_verifier_cycles! do
+      SQL.query!(Repo, """
+      CREATE FUNCTION rn2_refuse_cycle() RETURNS trigger AS $$
+      BEGIN
+        RAISE EXCEPTION 'the cycle row was refused';
+      END;
+      $$ LANGUAGE plpgsql
+      """)
+
+      SQL.query!(Repo, """
+      CREATE TRIGGER rn2_refuse_cycle BEFORE INSERT ON cycles
+      FOR EACH ROW WHEN (NEW.role = 'verifier') EXECUTE FUNCTION rn2_refuse_cycle()
+      """)
+    end
+
+    defp verifier_cycles(switch) when switch in ["ENABLE", "DISABLE"],
+      do: SQL.query!(Repo, "ALTER TABLE cycles #{switch} TRIGGER rn2_refuse_cycle")
+
+    defp closing_task! do
+      root = python_like_root!("git rev-parse --git-dir")
+      task = task!(project_at!(root), %{status: :in_testing, attempts: 1})
+      criterion_with_command!(task, "the repo exists", "git rev-parse --git-dir")
+      on_exit(fn -> :persistent_term.erase({Worker, :exception_walls, task.id, :verifier}) end)
+
+      {:ok, needle} = Fake.start(script: List.duplicate(Fake.response(), 6))
+      Application.put_env(:factory, :test_needle, needle)
+      task
+    end
+
+    defp wall_while_closing!(task) do
+      assert {:wall, 60} = Worker.execute(task.id, :verifier)
+
+      reloaded = Repo.get!(TaskSchema, task.id)
+      assert reloaded.status == :in_testing
+      assert reloaded.attempts == 1
+      assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
+    end
+
+    @tag :capture_log
+    test "VERIFIER: an exception while the verdict is recorded is a counted wall: two walls, the third blocks" do
+      task = closing_task!()
+      refuse_verifier_cycles!()
+      :ok = Events.subscribe()
+
+      for _wall <- 1..2 do
+        wall_while_closing!(task)
+
+        assert_receive {:factory, [:factory, :dispatch, :stop], _m, %{outcome: {:wall, :error}}},
+                       2_000
+      end
+
+      assert {:blocked, motive} = Worker.execute(task.id, :verifier)
+      assert motive =~ "the verifier raised: "
+      assert motive =~ "the cycle row was refused"
+
+      blocked = Repo.get!(TaskSchema, task.id)
+      assert blocked.status == :blocked
+      assert blocked.attempts == 1
+      assert [ladder] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert ladder.role == "ladder"
+
+      assert_receive {:factory, [:factory, :dispatch, :stop], _m, %{outcome: :error}}, 2_000
+      refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    @tag :capture_log
+    test "VERIFIER: a verdict recorded without raising zeroes the streak of exceptions while closing" do
+      task = closing_task!()
+      refuse_verifier_cycles!()
+
+      for _wall <- 1..2, do: wall_while_closing!(task)
+
+      verifier_cycles("DISABLE")
+      assert :ok = Worker.execute(task.id, :verifier)
+      assert Repo.get!(TaskSchema, task.id).status == :in_review
+
+      # Back to the verifier's door, as a rework that was built again would be.
+      Repo.delete_all(from(c in Cycle, where: c.task_id == ^task.id))
+      Repo.update_all(from(t in TaskSchema, where: t.id == ^task.id), set: [status: :in_testing])
+      verifier_cycles("ENABLE")
+
+      for _wall <- 1..2, do: wall_while_closing!(task)
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+    end
+
     test "VERIFIER: a passing project suite approves, and a suite identical to the criterion runs once" do
       root = python_like_root!("git rev-parse --git-dir")
       task = task!(project_at!(root), %{status: :in_testing, attempts: 0})
