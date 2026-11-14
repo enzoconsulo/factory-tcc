@@ -19,6 +19,7 @@ defmodule Factory.Queue.Worker.Judge do
   alias Factory.Gates.Verifier
   alias Factory.Publishing.Git
   alias Factory.Queue.Worker
+  alias Factory.Queue.Worker.Walls
   alias Factory.Rework.Ladder
   alias Factory.Tasks.AreaPath
   alias Factory.Tools.ReportResult
@@ -243,15 +244,15 @@ defmodule Factory.Queue.Worker.Judge do
         "belongs to #{owner.code} (#{owner.status}); the job waits for it without judgement"
     )
 
-    Worker.emit_stop(task, {:wall, :suite_owner}, summary)
-    {:wall, Worker.wait_seconds(:suite_owner)}
+    Walls.emit_stop(task, {:wall, :suite_owner}, summary)
+    {:wall, Walls.wait_seconds(:suite_owner)}
   end
 
   def suite_road(task, role, summary, {:block, motive}) do
-    Worker.forget_environment_walls(task.id, role)
+    Walls.forget_environment_walls(task.id, role)
     _ = Worker.block(task, motive)
     Worker.sweep_worktrees(task, [])
-    Worker.emit_stop(task, summary.outcome, summary)
+    Walls.emit_stop(task, summary.outcome, summary)
     :ok
   end
 

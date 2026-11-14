@@ -109,6 +109,7 @@ defmodule Factory.Queue.Worker do
   alias Factory.Queue.ProjectGate
   alias Factory.Queue.Worker.Commit
   alias Factory.Queue.Worker.Judge
+  alias Factory.Queue.Worker.Walls
   alias Factory.Queue.Workspace
   alias Factory.Recovery
   alias Factory.Repo
@@ -154,8 +155,6 @@ defmodule Factory.Queue.Worker do
   @max_turns 30
   @round_window_hours 6
   @round_wait_floor_seconds 60
-  # Consecutive unreadable-output walls the same job takes before falling through to judgement.
-  @unreadable_output_wall_limit 3
   # Safety net only: the loop has its own caps and `:on_crash` covers death; this `receive`
   # must just not wait forever if both fail at once.
   @agent_wait :timer.minutes(30)
@@ -164,9 +163,6 @@ defmodule Factory.Queue.Worker do
   @integration_attempts 3
   @integration_wall_seconds 5
   @integration_error_wall_seconds 30
-  # How many walls in a row a GIT failure of the integration may take (the rebase of the
-  # verifier, `integrate/2`, the workspace): the next one blocks the task with git's reason.
-  @integration_retries 5
   # The integration insists on the gate for ~120 s (240 x 500 ms) before giving up: waiting there
   # is free, going back to the queue costs a whole battery.
   @integration_gate_attempts 240
@@ -402,8 +398,13 @@ defmodule Factory.Queue.Worker do
           "queue: workspace of task #{task.id} (#{role}) not ready (git failed); waits #{seconds}s"
         )
 
-        case integration_wall(task, role, seconds, "the workspace could not be prepared by git") do
-          {:halt, motive} -> halt_integration(task, motive)
+        case Walls.integration_wall(
+               task,
+               role,
+               seconds,
+               "the workspace could not be prepared by git"
+             ) do
+          {:halt, motive} -> Walls.halt_integration(task, motive)
           wall -> wall
         end
 
@@ -421,37 +422,6 @@ defmodule Factory.Queue.Worker do
     do: Keyword.put(opts, :inheritance, note)
 
   defp put_inheritance(opts, _workspace), do: Keyword.delete(opts, :inheritance)
-
-  # Counts the consecutive walls that come from GIT failing, per `{task_id, role}`, in the mould
-  # of `retry_environment/4`: up to `@integration_retries` the job goes back to the queue; the
-  # next one is `{:halt, motive}` (the caller blocks the task: no planner, no cycle, no model
-  # step). Any outcome that is not such a wall zeroes it (`forget_integration_walls/2`).
-  defp integration_wall(task, role, seconds, motive) do
-    key = integration_key(task.id, role)
-    streak = :persistent_term.get(key, 0) + 1
-
-    if streak <= @integration_retries do
-      :persistent_term.put(key, streak)
-      {:wall, seconds}
-    else
-      forget_integration_walls(task.id, role)
-      {:halt, "git kept failing on the integration (#{@integration_retries} walls): " <> motive}
-    end
-  end
-
-  defp halt_integration(task, motive) do
-    _ = block(task, motive)
-    sweep_worktrees(task, [])
-    :ok
-  end
-
-  defp forget_integration_walls(task_id, role) do
-    _ = :persistent_term.erase(integration_key(task_id, role))
-    :ok
-  end
-
-  defp integration_key(task_id, role),
-    do: {Factory.Queue.Worker, :integration_walls, task_id, role}
 
   # The project gate: builders share the tree, the verifier needs it quiet (exclusive), the
   # reviewer reads the committed diff and does not take it. A refusal is a wall: no transition,
@@ -528,7 +498,7 @@ defmodule Factory.Queue.Worker do
 
         {:halt, motive} ->
           # Git failed for the Nth time in a row: the task is blocked with git's reason.
-          halt_integration(task, motive)
+          Walls.halt_integration(task, motive)
 
           Events.dispatch_stop(%{
             task_id: task_id,
@@ -551,7 +521,7 @@ defmodule Factory.Queue.Worker do
       # in the Oban job process. Without this the job is discarded (`max_attempts: 1`) and the
       # task stays where it was, with no stop event, so the autopilot waits forever.
       exception ->
-        case recover_from_exception(task, role, exception, __STACKTRACE__) do
+        case Walls.recover_from_exception(task, role, exception, __STACKTRACE__) do
           :reraise -> reraise exception, __STACKTRACE__
           outcome -> outcome
         end
@@ -561,8 +531,8 @@ defmodule Factory.Queue.Worker do
   defp dispatch_and_judge(task, role, plan, mechanical, opts, started_at) do
     case run_or_skip(task, role, plan, mechanical, opts) do
       {:finished, summary} ->
-        case classify_outcome(summary, task.id, role) do
-          :wall -> hold(task, role, summary)
+        case Walls.classify_outcome(summary, task.id, role) do
+          :wall -> Walls.hold(task, role, summary)
           :judge -> finish(task, role, summary, plan_for(plan, summary), started_at, opts)
         end
 
@@ -645,7 +615,7 @@ defmodule Factory.Queue.Worker do
   defp commit_wall(task, {:error, {:git_failed, %{stdout: output}}}) do
     Logger.warning("queue: task #{task.id} - the verifier's commit hit a git lock: " <> output)
 
-    integration_wall(
+    Walls.integration_wall(
       task,
       :verifier,
       @integration_wall_seconds,
@@ -754,7 +724,7 @@ defmodule Factory.Queue.Worker do
               "queue: task #{task.id} - the rebase on the main failed: #{inspect(reason)}"
             )
 
-            integration_wall(
+            Walls.integration_wall(
               task,
               :verifier,
               @integration_wall_seconds,
@@ -821,7 +791,7 @@ defmodule Factory.Queue.Worker do
       {:error, reason} ->
         Logger.warning("queue: task #{task.id} - the integration failed: #{inspect(reason)}")
 
-        integration_wall(
+        Walls.integration_wall(
           task,
           :verifier,
           @integration_error_wall_seconds,
@@ -1100,7 +1070,7 @@ defmodule Factory.Queue.Worker do
       if Repo.get!(Task, lead.id).status == :in_testing do
         Events.dispatch_start(%{task_id: lead.id, role: :verifier, model: "none"})
 
-        case recover_from_exception(lead, :verifier, exception, __STACKTRACE__) do
+        case Walls.recover_from_exception(lead, :verifier, exception, __STACKTRACE__) do
           :reraise -> reraise exception, __STACKTRACE__
           outcome -> outcome
         end
@@ -1465,9 +1435,9 @@ defmodule Factory.Queue.Worker do
   defp lot_failure(seconds, motive, opts) do
     lead = Keyword.fetch!(opts, :lot_lead)
 
-    case integration_wall(lead, :verifier, seconds, motive) do
+    case Walls.integration_wall(lead, :verifier, seconds, motive) do
       {:halt, reason} ->
-        halt_integration(lead, reason)
+        Walls.halt_integration(lead, reason)
         :ok
 
       {:wall, seconds} ->
@@ -2071,10 +2041,10 @@ defmodule Factory.Queue.Worker do
   defp finish(task, role, summary, plan, started_at, opts) do
     case Judge.judge(role, task, summary) do
       {:retry_environment, motive} ->
-        retry_environment(task, role, summary, motive)
+        Walls.retry_environment(task, role, summary, motive)
 
       {:retry_reviewer, motive} ->
-        retry_reviewer(task, role, summary, motive)
+        Walls.retry_reviewer(task, role, summary, motive)
 
       {:suite_owner, road} ->
         Judge.suite_road(task, role, summary, road)
@@ -2087,12 +2057,12 @@ defmodule Factory.Queue.Worker do
             finish_settled(task, role, summary, plan, started_at, verdict, opts)
 
           {:wall, seconds} ->
-            emit_stop(task, {:wall, :integration}, summary)
+            Walls.emit_stop(task, {:wall, :integration}, summary)
             {:wall, seconds}
 
           {:halt, motive} ->
-            halt_integration(task, motive)
-            emit_stop(task, summary.outcome, summary)
+            Walls.halt_integration(task, motive)
+            Walls.emit_stop(task, summary.outcome, summary)
             :ok
         end
 
@@ -2141,11 +2111,11 @@ defmodule Factory.Queue.Worker do
   # streak it adds to, or it is the 1st forever and the gate runs again without end. The lot
   # closes each member through here too, so the lead's streak follows the same rule.
   defp finish_settled(task, role, summary, plan, started_at, verdict, opts) do
-    forget_environment_walls(task.id, role)
-    forget_reviewer_walls(task.id, role)
-    forget_integration_walls(task.id, role)
+    Walls.forget_environment_walls(task.id, role)
+    Walls.forget_reviewer_walls(task.id, role)
+    Walls.forget_integration_walls(task.id, role)
     result = settle(task, role, summary, plan, started_at, verdict, opts)
-    forget_exception_walls(task.id, role)
+    Walls.forget_exception_walls(task.id, role)
     result
   end
 
@@ -2197,7 +2167,7 @@ defmodule Factory.Queue.Worker do
     case dispatch(task.id, to, [{:requeue, requeue} | dispatch_opts]) do
       {:ok, %Task{status: :blocked}} when leaked? ->
         Logger.warning("queue: task #{task.code} blocked: secret found in the work")
-        emit_stop(task, summary.outcome, summary)
+        Walls.emit_stop(task, summary.outcome, summary)
 
       # A criterion whose command cannot run is a defect of the PLAN, which only the planner can
       # fix: it goes through the single exit `exhausted/3` like any task that cannot go on, with
@@ -2211,11 +2181,11 @@ defmodule Factory.Queue.Worker do
             preserve_opts(task, opts)
           )
 
-        emit_stop(task, summary.outcome, summary)
+        Walls.emit_stop(task, summary.outcome, summary)
 
       {:ok, _} ->
         _ = if to == :done, do: after_done(main_task(task, opts), opts)
-        emit_stop(task, summary.outcome, summary)
+        Walls.emit_stop(task, summary.outcome, summary)
 
       {:error, reason} ->
         # The target transition became illegal while the agent was in flight (the task was
@@ -2226,7 +2196,7 @@ defmodule Factory.Queue.Worker do
             "#{to}: #{inspect(reason)}; emitting stop with outcome :error to keep the spend"
         )
 
-        emit_stop(task, :error, summary)
+        Walls.emit_stop(task, :error, summary)
     end
 
     :ok
@@ -2250,86 +2220,6 @@ defmodule Factory.Queue.Worker do
       do: [{:preserve_root, task.project.path} | sweep],
       else: sweep
   end
-
-  # An exception inside a gate (the verifier or the reviewer) is the factory's failure, never a
-  # rejection of the delivery: it does not move the task, record a cycle or spend an attempt (the
-  # builder would be handed the factory's stack as a defect). It is a counted wall, in the mold of
-  # `retry_environment/4`: up to `@exception_walls` in a row the job runs again; the next blocks
-  # the task, straight, without the planner. The builder keeps the old recovery: its exception
-  # hands the work to `in_testing`.
-  @exception_walls 2
-
-  defp recover_from_exception(task, role, exception, stacktrace) when role != :builder do
-    report = Exception.format(:error, exception, stacktrace)
-    Logger.error("queue: task #{task.id} (#{role}) raised inside its gate: " <> report)
-
-    key = exception_key(task.id, role)
-    streak = :persistent_term.get(key, 0) + 1
-    summary = %{turns: 0, spent_usd: 0.0}
-
-    if streak <= @exception_walls do
-      :persistent_term.put(key, streak)
-      emit_stop(task, {:wall, :error}, summary)
-      {:wall, wait_seconds(:exception)}
-    else
-      forget_exception_walls(task.id, role)
-      motive = "the #{role} raised: " <> exception_motive(exception, stacktrace)
-      result = block(task, motive)
-      sweep_worktrees(task, [])
-      emit_stop(task, :error, summary)
-      result
-    end
-  end
-
-  defp recover_from_exception(task, role, exception, stacktrace) do
-    report = Exception.format(:error, exception, stacktrace)
-
-    Logger.error(
-      "queue: task #{task.id} (#{role}) raised before completing the dispatch: " <> report
-    )
-
-    opts = [role: Atom.to_string(role), outcome: "error", report: report]
-
-    case dispatch(task.id, :in_testing, opts) do
-      {:ok, %Task{status: :blocked} = blocked} ->
-        _ = exhausted(blocked, Judge.exhaustion_reason())
-        :ok
-
-      {:ok, _} ->
-        :ok
-
-      {:error, reason} ->
-        Logger.warning(
-          "queue: task #{task.id} (#{role}) did not leave its state after an exception: " <>
-            inspect(reason)
-        )
-    end
-
-    emit_stop(task, :error, %{turns: 0, spent_usd: 0.0})
-    :reraise
-  end
-
-  # The message and the first three lines of the stack: the full stack stays in the log.
-  defp exception_motive(exception, stacktrace) do
-    frames =
-      stacktrace
-      |> Enum.take(3)
-      |> Enum.map_join(
-        "
-",
-        &("  " <> Exception.format_stacktrace_entry(&1))
-      )
-
-    Exception.message(exception) <> "
-" <> frames
-  end
-
-  defp forget_exception_walls(task_id, role) do
-    _ = :persistent_term.erase(exception_key(task_id, role))
-    :ok
-  end
-
-  defp exception_key(task_id, role), do: {Factory.Queue.Worker, :exception_walls, task_id, role}
 
   # Everything that follows a completion. The phase security audit is enqueued last and may
   # never undo or delay the completion: a failure to enqueue only warns.
@@ -2432,178 +2322,6 @@ defmodule Factory.Queue.Worker do
         )
     end
   end
-
-  @doc false
-  def emit_stop(task, outcome, summary) do
-    Events.dispatch_stop(%{
-      task_id: task.id,
-      outcome: outcome,
-      turns: summary.turns,
-      spent_usd: summary.spent_usd
-    })
-  end
-
-  # A wall only when the outcome IS `:error` and the reason is a quota hit, an unavailable
-  # sandbox or unreadable provider output: the turn stopped before producing any work.
-  defp classify_outcome(%{outcome: :error, error_reason: reason}, task_id, role),
-    do: classify_wall(reason, task_id, role)
-
-  # Any other outcome is normal judgement and breaks the unreadable-output streak.
-  defp classify_outcome(_summary, task_id, role) do
-    forget_walls(task_id, role)
-    :judge
-  end
-
-  # Quota and sandbox: a legitimate wait with no cap, but they reset the unreadable streak.
-  defp classify_wall({:quota, _reopens_at}, task_id, role) do
-    forget_walls(task_id, role)
-    :wall
-  end
-
-  defp classify_wall(:sandbox_unavailable, task_id, role) do
-    forget_walls(task_id, role)
-    :wall
-  end
-
-  defp classify_wall(:unreadable_output, task_id, role) do
-    if count_wall(task_id, role) < @unreadable_output_wall_limit do
-      :wall
-    else
-      forget_walls(task_id, role)
-      :judge
-    end
-  end
-
-  # An error that IS the work's (`:timeout`, `:outside_confinement`, turn cap).
-  defp classify_wall(_other, task_id, role) do
-    forget_walls(task_id, role)
-    :judge
-  end
-
-  # The streak of consecutive unreadable-output walls, keyed by the same pair as the job's
-  # `unique`. Increments and returns the new total.
-  defp count_wall(task_id, role) do
-    key = walls_key(task_id, role)
-    total = :persistent_term.get(key, 0) + 1
-    :persistent_term.put(key, total)
-    total
-  end
-
-  defp forget_walls(task_id, role) do
-    _ = :persistent_term.erase(walls_key(task_id, role))
-    :ok
-  end
-
-  defp walls_key(task_id, role),
-    do: {Factory.Queue.Worker, :unreadable_output_walls, task_id, role}
-
-  # The verifier's command came back inconclusive because of the MACHINE (FAB-405.5): the same
-  # job runs again — no transition, no cycle, no attempt — up to `@environment_retries` times in
-  # a row for the same `{task_id, role}`; the next one blocks the task with a motive, straight,
-  # without the planner (replanning does not fix an environment). Any other outcome resets the
-  # streak (`finish/5`). The stop event still goes out, in the shape of a wall, so the autopilot
-  # keeps counting the turn.
-  @environment_retries 2
-
-  defp retry_environment(task, role, summary, motive) do
-    key = environment_key(task.id, role)
-    streak = :persistent_term.get(key, 0) + 1
-
-    if streak <= @environment_retries do
-      :persistent_term.put(key, streak)
-
-      Logger.warning(
-        "queue: task #{task.id} (#{role}) proved nothing because of the environment " <>
-          "(#{streak}/#{@environment_retries}); the job runs again without judgement"
-      )
-
-      emit_stop(task, {:wall, :environment}, summary)
-      {:wall, wait_seconds(:environment)}
-    else
-      forget_environment_walls(task.id, role)
-      _ = block(task, motive)
-      sweep_worktrees(task, [])
-      emit_stop(task, summary.outcome, summary)
-      :ok
-    end
-  end
-
-  # A reviewer that closed its session with no verdict at all (no report, no conformance line, or
-  # a turn cap / error) reviewed nothing, and "nothing found" is not approval. The same job
-  # runs again — no transition, no attempt of the builder — up to `@reviewer_retries` times in a
-  # row for the same `{task_id, role}`; the next one blocks the task with a motive. A review
-  # that DID declare a verdict resets the streak (`finish_settled/6`). The streak has its own
-  # key: `classify_outcome/3` erases the unreadable-output one on every normal outcome.
-  @reviewer_retries 2
-
-  defp retry_reviewer(task, role, summary, motive) do
-    key = reviewer_key(task.id, role)
-    streak = :persistent_term.get(key, 0) + 1
-
-    if streak <= @reviewer_retries do
-      :persistent_term.put(key, streak)
-
-      Logger.warning(
-        "queue: task #{task.id} (#{role}) produced no review " <>
-          "(#{streak}/#{@reviewer_retries}); the job runs again without judgement"
-      )
-
-      emit_stop(task, {:wall, :no_report}, summary)
-      {:wall, wait_seconds(:no_report)}
-    else
-      forget_reviewer_walls(task.id, role)
-      _ = block(task, motive)
-      sweep_worktrees(task, [])
-      emit_stop(task, summary.outcome, summary)
-      :ok
-    end
-  end
-
-  defp forget_reviewer_walls(task_id, role) do
-    _ = :persistent_term.erase(reviewer_key(task_id, role))
-    :ok
-  end
-
-  defp reviewer_key(task_id, role), do: {Factory.Queue.Worker, :reviewer_walls, task_id, role}
-
-  @doc false
-  def forget_environment_walls(task_id, role) do
-    _ = :persistent_term.erase(environment_key(task_id, role))
-    :ok
-  end
-
-  defp environment_key(task_id, role),
-    do: {Factory.Queue.Worker, :environment_walls, task_id, role}
-
-  # No transition, no judgement, no cycle: only the stop event, so the turn's spend is not
-  # lost, and `{:wall, seconds}` for `perform/1` to snooze.
-  defp hold(task, role, summary) do
-    Logger.warning(
-      "queue: task #{task.id} (#{role}) hit a wall (#{inspect(summary.error_reason)}); " <>
-        "returned to the queue without judgement"
-    )
-
-    emit_stop(task, {:wall, summary.error_reason}, summary)
-    {:wall, wait_seconds(summary.error_reason)}
-  end
-
-  @default_wait_after_wall_seconds 300
-  @min_wait_after_wall_seconds 30
-  @wait_after_unreadable_output_seconds 60
-
-  # With a reopen time (quota), honour it with a floor; without one, use the default.
-  @doc false
-  def wait_seconds({:quota, %DateTime{} = reopens_at}) do
-    reopens_at
-    |> DateTime.diff(DateTime.utc_now(), :second)
-    |> max(@min_wait_after_wall_seconds)
-  end
-
-  def wait_seconds(:unreadable_output), do: @wait_after_unreadable_output_seconds
-  def wait_seconds(:environment), do: @wait_after_unreadable_output_seconds
-  def wait_seconds(:exception), do: @wait_after_unreadable_output_seconds
-  def wait_seconds(:no_report), do: @wait_after_unreadable_output_seconds
-  def wait_seconds(_other), do: @default_wait_after_wall_seconds
 
   @doc """
   THE decision for a task that cannot go on — the one place where "what now?" is answered,
