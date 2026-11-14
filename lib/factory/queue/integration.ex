@@ -276,18 +276,19 @@ defmodule Factory.Queue.Integration do
   @doc """
   Whether the work of `task/<code>` is already on the main: every commit it still has beyond the
   main is a patch the main holds (`git cherry` compares patches, so a rebased copy counts), or it
-  has none left because the main holds the very same commits, and then the main must carry a
-  commit of the task (`<code>: ...`) so that a branch with nothing built yet is not mistaken for
-  one already integrated.
+  has none left because the main holds the very same commits. In both cases the main must also
+  carry a commit of the task itself (`<code>: ...`): a branch with nothing built yet is not one
+  already integrated, and neither is a substitute whose only commit is the copy of its original's
+  work (`Factory.Queue.Inheritance`) that a sibling took to the main under the sibling's code.
+  That one goes to the battery: its copy drops out of the chain and its criteria run.
   """
   @spec landed?(Path.t(), String.t()) :: boolean()
   def landed?(root, code) do
     with {:ok, main} <- Worktree.main_branch(root),
          {:ok, output} <- git(root, ["cherry", main, Worktree.branch(code)]) do
-      case lines(output) do
-        [] -> task_commit_on?(root, main, code)
-        lines -> Enum.all?(lines, &String.starts_with?(&1, "-"))
-      end
+      output
+      |> lines()
+      |> Enum.all?(&String.starts_with?(&1, "-")) and task_commit_on?(root, main, code)
     else
       _ -> false
     end

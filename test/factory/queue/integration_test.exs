@@ -10,6 +10,7 @@ defmodule Factory.Queue.IntegrationTest do
 
   alias Factory.Projects.Project
   alias Factory.Publishing.Worktree
+  alias Factory.Queue.Inheritance
   alias Factory.Queue.Integration
   alias Factory.Queue.Workspace
   alias Factory.Tasks.Task, as: TaskSchema
@@ -196,6 +197,34 @@ defmodule Factory.Queue.IntegrationTest do
       tree = Path.join(base, "tree-#{code}")
       write(tree, file, content)
       git!(tree, ["commit", "-am", "#{code}: fix #{file}"])
+    end
+
+    # A substitute of `T-010` as the worker makes it: a tree on the main that adopts the work the
+    # original left (`Inheritance.adopt/4` writes the commit, with its real subject).
+    defp substitute!(root, base, code) do
+      if git!(root, ["branch", "--list", "task/T-010"]) == "",
+        do: branch_with!(root, base, "T-010", @inherited)
+
+      tree = Path.join(base, "tree-#{code}")
+      git!(root, ["worktree", "add", "-b", "task/" <> code, tree, "main"])
+      assert {:adopted, _files} = Inheritance.adopt(root, tree, code, "T-010")
+      tree
+    end
+
+    test "is not the landing of the substitute that carries it: only its sibling's code is on the main",
+         %{root: root, base: base} do
+      substitute!(root, base, "T-010a")
+      substitute!(root, base, "T-010b")
+      amend!(base, "T-010a", "lib/a.ex", "a1
+a2 fixed by T-010a
+a3
+")
+      git!(root, ["merge", "--ff-only", "task/T-010a"])
+
+      # The copy of T-010b is a patch the main holds, under the code of T-010a.
+      assert git!(root, ["cherry", "main", "task/T-010b"]) =~ ~r/^- \S+$/
+      refute Integration.landed?(root, "T-010b")
+      assert Integration.landed?(root, "T-010a")
     end
 
     test "drops out of the chain when the first substitute landed and changed a file of it",
