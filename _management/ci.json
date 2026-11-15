@@ -42,6 +42,12 @@
       "description": "the whole suite, offline and without quota"
     },
     {
+      "name": "foundation",
+      "command": "mix factory.foundation",
+      "fast": false,
+      "description": "the foundation proof: the table ecosystem x scenario with the degree of each cell (docs/foundation-proof.md)"
+    },
+    {
       "name": "types",
       "command": "mix dialyzer",
       "fast": false,
