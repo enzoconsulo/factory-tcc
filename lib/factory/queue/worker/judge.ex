@@ -18,6 +18,7 @@ defmodule Factory.Queue.Worker.Judge do
   alias Factory.Gates.Reviewer
   alias Factory.Gates.Verifier
   alias Factory.Publishing.Git
+  alias Factory.Queue.Worker.Plan
   alias Factory.Queue.Worker.Session
   alias Factory.Queue.Worker.Settle
   alias Factory.Queue.Worker.Walls
@@ -281,8 +282,15 @@ defmodule Factory.Queue.Worker.Judge do
 
   # Attempts exhausted: block instead of going back to `in_progress`; `maybe_enqueue/3` enqueues
   # nothing because `blocked` has no role.
+  #
+  # A refused cycle whose builder declared a `blocker` takes the same exit at once (FAB-405.5):
+  # the builder said no change inside its areas meets the criteria, so another cycle would only
+  # repeat the warning. The planner, who owns criteria and scope, reads it through `exhausted/3`.
+  # The blocker that counts is the one of the last builder cycle ALREADY recorded.
   def if_approved(false, _target, task) do
-    if task.attempts >= Ladder.max_attempts(), do: :blocked, else: :in_progress
+    if task.attempts >= Ladder.max_attempts() or Plan.declared_blocker(task) != nil,
+      do: :blocked,
+      else: :in_progress
   end
 
   @doc false
@@ -295,10 +303,18 @@ defmodule Factory.Queue.Worker.Judge do
   defp money(number), do: :erlang.float_to_binary(number / 1, decimals: 2)
 
   # The gate's own report is the motive when the stop is a defect of the plan: the verdict says
-  # so explicitly (`:plan_defect`), never by searching its text.
+  # so explicitly (`:plan_defect`), never by searching its text. Otherwise a blocker the builder
+  # declared is the motive, whole, followed by what the gate refused; with neither, the cycles
+  # ran out.
   @doc false
-  def stop_reason(_gate_reason, gate_report, true), do: gate_report
-  def stop_reason(_gate_reason, _gate_report, false), do: exhaustion_reason()
+  def stop_reason(_gate_reason, gate_report, true, _blocker), do: gate_report
+  def stop_reason(_gate_reason, _gate_report, false, nil), do: exhaustion_reason()
+
+  def stop_reason(gate_reason, _gate_report, false, blocker),
+    do: "#{builder_blocker_prefix()}#{blocker}; the gate refused the cycle (#{gate_reason})"
+
+  @doc false
+  def builder_blocker_prefix, do: "the builder declared a blocker: "
 
   @doc false
   def exhaustion_reason, do: "exhausted the #{Ladder.max_attempts()} cycles"

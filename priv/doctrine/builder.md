@@ -28,9 +28,13 @@ After `report_result` answers, end the session: no summary, no closing message; 
 ## The `blocker` channel
 
 Use it when a criterion asks for an impossible command, two criteria contradict each other, a
-dependency does not exist, or the Context is factually wrong — something **someone else can
-verify**, not "the task is hard". It is the only way the planner, who owns criteria and scope,
-finds out; nobody reads `summary` as a replanning request.
+dependency does not exist, the Context is factually wrong, or the fix needs a file outside your
+areas, or a command that is not approved (name the file or the command, and the change) —
+something **someone else can verify**, not "the task is hard". It is the only way the planner,
+who owns criteria and scope, finds out; nobody reads `summary` as a replanning request.
+
+A blocker in a cycle the gates refuse sends the task back to the planner instead of to you:
+declare it only when no change inside your areas can meet the criteria.
 
 ## Two tracks
 

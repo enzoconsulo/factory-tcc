@@ -24,6 +24,7 @@ defmodule Factory.Queue.Worker.Settle do
   alias Factory.Queue.Worker.Commit
   alias Factory.Queue.Worker.Judge
   alias Factory.Queue.Worker.Mainline
+  alias Factory.Queue.Worker.Plan
   alias Factory.Queue.Worker.Session
   alias Factory.Queue.Worker.Walls
   alias Factory.Queue.Workspace
@@ -144,6 +145,10 @@ defmodule Factory.Queue.Worker.Settle do
 
     outcome = to_string(gate_reason)
 
+    # Read BEFORE the transition records this dispatch's cycle: it is the blocker `if_approved/3`
+    # saw when it chose `:blocked` (for a refused commit, the one of the previous builder cycle).
+    builder_blocker = blocker_behind(to, commit_status, task)
+
     dispatch_opts = [
       role: Atom.to_string(role),
       outcome: outcome,
@@ -176,7 +181,7 @@ defmodule Factory.Queue.Worker.Settle do
         _ =
           exhausted(
             blocked,
-            Judge.stop_reason(gate_reason, gate_report, plan_defect?),
+            Judge.stop_reason(gate_reason, gate_report, plan_defect?, builder_blocker),
             preserve_opts(task, opts)
           )
 
@@ -200,6 +205,13 @@ defmodule Factory.Queue.Worker.Settle do
 
     :ok
   end
+
+  # The blocker the builder declared, when the task is stopping for anything but a secret: it is
+  # the reason `exhausted/3` gives the planner (FAB-405.5).
+  defp blocker_behind(:blocked, commit_status, task) when commit_status != :leaked,
+    do: Plan.declared_blocker(task)
+
+  defp blocker_behind(_to, _commit_status, _task), do: nil
 
   # What follows a verdict on the whole project (promotion, memory, audit, phases) reads the
   # project's real root, not the task's worktree.

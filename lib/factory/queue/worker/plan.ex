@@ -298,7 +298,10 @@ defmodule Factory.Queue.Worker.Plan do
   # `## blocker` is the section `ReportResult` writes into the builder's cycle report.
   @blocker_section ~r/^## blocker\n(.*?)(?:\n\n## |\n\n---|\z)/ms
 
-  defp declared_blocker(task) do
+  # Read here for the next builder's diagnosis and by `Judge.if_approved/3`, which sends a refused
+  # cycle with a blocker to the planner instead of back to the builder (FAB-405.5).
+  @doc false
+  def declared_blocker(task) do
     report =
       Repo.one(
         from c in Cycle,
