@@ -13,6 +13,7 @@ defmodule Factory.Provider.ClaudeCLI.RealTransportTest do
   alias Factory.Provider.ClaudeCLI
   alias Factory.Provider.ClaudeCLI.ToolServer
   alias Factory.Provider.Request
+  alias Factory.Tools.Command
 
   @moduletag :real_cli
   @moduletag timeout: 300_000
@@ -97,12 +98,11 @@ defmodule Factory.Provider.ClaudeCLI.RealTransportTest do
 
   defp summary(other), do: inspect(other, limit: 20)
 
+  # Through `Command`: on Windows the CLI is a `claude.cmd`, which `System.cmd/3` cannot start.
   defp cli_version do
-    case System.cmd(ClaudeCLI.executable(), ["--version"], stderr_to_stdout: true) do
-      {out, 0} -> String.trim(out)
+    case Command.run(File.cwd!(), ClaudeCLI.executable(), ["--version"]) do
+      {:ok, %{code: 0, stdout: out}} -> String.trim(out)
       _ -> "unknown"
     end
-  rescue
-    _ -> "unknown"
   end
 end
