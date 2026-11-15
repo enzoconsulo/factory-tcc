@@ -34,8 +34,34 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   What serving adds is the cap and the record: every command counts against `max_actions`
   and is in `calls/1`. Elsewhere the shell stays the CLI's `Bash`, inside the OS sandbox,
   which `Factory.Tools.Command` does not have.
+
+  ## The client's limit is above the machine's (FAB-305.4)
+
+  The CLI gives every POST to an MCP HTTP server its own timer: the `timeout` of the server
+  entry when it is at least 1000 ms, else `MCP_TOOL_TIMEOUT`, else 60 s. When it fires the CLI
+  closes the connection and the model reads "The operation timed out.", while the call goes on
+  here with nobody to answer. So `mcp_config/1` writes `call_timeout_ms/0`, which is above the
+  longest limit the machine gives a command: a slow command is killed by `Factory.Tools.Command`
+  (the whole process tree, with "killed after N s"), never cut by the client.
+
+  Two more guarantees around a call:
+
+    * **one `run` at a time per root.** A command runs under a lock on the normalised root, held
+      by the connection process (released when it dies). Two `run` calls at once (parallel tool
+      use, or a client that gave up on one and sent another) run one after the other, never side
+      by side in the same tree. The other tools do not wait.
+    * **an answer the client did not receive is recorded.** When the connection was already
+      closed by the client at answer time, the call's entry in `calls/1` gets `abandoned: true`,
+      a `Logger.error` names the tool, the seconds and the client's limit, and the event
+      `[:factory, :tool_server, :abandoned]` goes out (`%{duration_ms: ...}`,
+      `%{tool: ..., root: ...}`). `Factory.Provider.ClaudeCLI.chat/2` turns it into
+      `{:tool_transport, text}`.
   """
 
+  require Logger
+
+  alias Factory.Ecosystems
+  alias Factory.Tools.Command
   alias Factory.Tools.Refusal
 
   @server_name "factory"
@@ -47,6 +73,10 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   @default_max_actions 60
   # How long a closing listener lets an open connection finish before dropping it.
   @shutdown_drain_ms 1_000
+  # Above the longest limit the machine gives a command, so the machine kills it first.
+  @client_slack_ms 30_000
+  # How often a `run` waiting for the lock of its root looks again.
+  @run_lock_poll_ms 25
 
   # FAB-305.7: the turn a builder spends after `report_result` (a summary, in 113 of 115 real
   # sessions, 8.7% of the role's cost) is read by nobody: `judge(:builder, ...)` ignores the final
@@ -130,7 +160,8 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
           arguments: map(),
           error: boolean(),
           content: String.t(),
-          cap: boolean()
+          cap: boolean(),
+          abandoned: boolean()
         }
 
   @typedoc "An open session."
@@ -244,15 +275,33 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
 
   defp prefix_of?(prefix, command), do: prefix != [] and List.starts_with?(command, prefix)
 
-  @doc "The `--mcp-config` JSON for this session."
+  @doc """
+  The limit, in milliseconds, of ONE call as the client sees it: the longest limit the machine
+  gives a command (`Factory.Tools.Command.default_timeout/0`, an installer's
+  `Factory.Ecosystems.installer_timeout/0`) plus a margin. The single source of the `timeout`
+  in `mcp_config/1`.
+  """
+  @spec call_timeout_ms() :: pos_integer()
+  def call_timeout_ms,
+    do: max(Command.default_timeout(), Ecosystems.installer_timeout()) + @client_slack_ms
+
+  @doc "The `--mcp-config` JSON for this session; `timeout` is `call_timeout_ms/0`."
   @spec mcp_config(session()) :: String.t()
   def mcp_config(%{url: url}) do
-    Jason.encode!(%{"mcpServers" => %{@server_name => %{"type" => "http", "url" => url}}})
+    entry = %{"type" => "http", "url" => url, "timeout" => call_timeout_ms()}
+    Jason.encode!(%{"mcpServers" => %{@server_name => entry}})
   end
 
   @doc "Every call served so far, in order."
   @spec calls(session()) :: [call()]
-  def calls(%{agent: agent}), do: Agent.get(agent, &Enum.reverse(&1.calls))
+  def calls(%{agent: agent}),
+    do: Agent.get(agent, fn state -> state.calls |> Enum.reverse() |> Enum.map(&public/1) end)
+
+  defp public(entry), do: Map.drop(entry, [:ref, :started_ms])
+
+  @doc "The approved command prefixes of the session (`[]` when none were given)."
+  @spec run_prefixes(session()) :: [String.t()]
+  def run_prefixes(%{agent: agent}), do: Agent.get(agent, & &1.run_prefixes)
 
   # The watcher and an explicit `close/1` may race; the loser finds the process already gone.
   defp stop_quietly(stop, pid) do
@@ -288,14 +337,71 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   @doc false
   # The JSON-RPC answer for one decoded message; `nil` for notifications (no reply).
   @spec handle(pid(), map()) :: map() | nil
-  def handle(agent, %{"method" => method} = message) do
+  def handle(agent, message), do: agent |> serve_message(message) |> elem(0)
+
+  @doc false
+  # `handle/2` plus the reference of the recorded call (`nil` when nothing was recorded), which
+  # the HTTP side gives to `abandon/2` when the answer could not be delivered.
+  @spec serve_message(pid(), map()) :: {map() | nil, reference() | nil}
+  def serve_message(agent, %{"method" => method} = message) do
     id = message["id"]
 
-    if is_nil(id), do: nil, else: reply(id, dispatch(agent, method, message["params"] || %{}))
+    if is_nil(id) do
+      {nil, nil}
+    else
+      {result, ref} = traced(agent, method, message["params"] || %{})
+      {reply(id, result), ref}
+    end
   end
 
-  def handle(_agent, %{"id" => id}), do: reply(id, {:error, -32_600, "invalid request"})
-  def handle(_agent, _other), do: nil
+  def serve_message(_agent, %{"id" => id}),
+    do: {reply(id, {:error, -32_600, "invalid request"}), nil}
+
+  def serve_message(_agent, _other), do: {nil, nil}
+
+  defp traced(agent, "tools/call", %{"name" => _} = params), do: tools_call(agent, params)
+  defp traced(agent, method, params), do: {dispatch(agent, method, params), nil}
+
+  @doc false
+  # The answers of the recorded calls `refs` never reached the client (it had closed the
+  # connection): the entries get `abandoned: true`, an error is logged and the event emitted.
+  @spec abandon(pid(), [reference()]) :: :ok
+  def abandon(_agent, []), do: :ok
+
+  def abandon(agent, refs) do
+    now = System.monotonic_time(:millisecond)
+
+    {root, abandoned} = Agent.get_and_update(agent, &mark_abandoned(&1, refs))
+    Enum.each(abandoned, &report_abandoned(&1, root, now - &1.started_ms))
+  catch
+    # The session was closed while the answer was being sent: nobody left to record it in.
+    :exit, _ -> :ok
+  end
+
+  defp mark_abandoned(state, refs) do
+    {calls, marked} = Enum.map_reduce(state.calls, [], &mark_entry(&1, &2, refs))
+    {{state.root, marked}, %{state | calls: calls}}
+  end
+
+  defp mark_entry(entry, marked, refs) do
+    if entry[:ref] in refs,
+      do: {%{entry | abandoned: true}, [entry | marked]},
+      else: {entry, marked}
+  end
+
+  defp report_abandoned(entry, root, duration_ms) do
+    Logger.error(
+      "tool server: the answer of `#{entry.name}` was not delivered: the client closed the " <>
+        "connection after #{div(duration_ms, 1000)} s (client limit " <>
+        "#{div(call_timeout_ms(), 1000)} s)"
+    )
+
+    Factory.Events.emit(
+      [:factory, :tool_server, :abandoned],
+      %{duration_ms: duration_ms},
+      %{tool: entry.name, root: root}
+    )
+  end
 
   defp reply(id, {:ok, result}), do: %{"jsonrpc" => "2.0", "id" => id, "result" => result}
 
@@ -321,8 +427,14 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
     {:ok, %{"tools" => Enum.map(names, &definition/1)}}
   end
 
-  defp dispatch(agent, "tools/call", %{"name" => name} = params) do
+  defp dispatch(agent, "tools/call", %{"name" => _} = params),
+    do: agent |> tools_call(params) |> elem(0)
+
+  defp dispatch(_agent, method, _params), do: {:error, -32_601, "method not found: #{method}"}
+
+  defp tools_call(agent, %{"name" => name} = params) do
     arguments = params["arguments"] || %{}
+    started_ms = System.monotonic_time(:millisecond)
 
     {error, content, cap} =
       case call(agent, name, arguments) do
@@ -331,14 +443,24 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
       end
 
     # `cap` is set where the refusal is built: the text of a failing command that happens to
-    # mention the cap must not look like one.
-    entry = %{name: name, arguments: arguments, error: error, content: content, cap: cap}
+    # mention the cap must not look like one. `ref` and `started_ms` stay internal (`calls/1`).
+    ref = make_ref()
+
+    entry = %{
+      name: name,
+      arguments: arguments,
+      error: error,
+      content: content,
+      cap: cap,
+      abandoned: false,
+      ref: ref,
+      started_ms: started_ms
+    }
+
     Agent.update(agent, &%{&1 | calls: [entry | &1.calls]})
 
-    {:ok, %{"content" => [%{"type" => "text", "text" => content}], "isError" => error}}
+    {{:ok, %{"content" => [%{"type" => "text", "text" => content}], "isError" => error}}, ref}
   end
-
-  defp dispatch(_agent, method, _params), do: {:error, -32_601, "method not found: #{method}"}
 
   defp definition(name) do
     %{description: description, schema: schema, required: required} = Map.fetch!(@tools, name)
@@ -394,13 +516,42 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   defp run_command(arguments, state) do
     case approved_command(state.run_prefixes, arguments) do
       {:ok, [program | args]} ->
-        run("run", %{"program" => program, "args" => args}, state)
+        with_run_lock(state.root, fn ->
+          run("run", %{"program" => program, "args" => args}, state)
+        end)
 
       :error ->
         {true,
          "refused: command not approved. Approved prefixes: " <>
            Enum.join(state.run_prefixes, ", ")}
     end
+  end
+
+  # One command at a time per root, whatever the session: the lock id carries the calling
+  # (connection) process, and `:global` drops a lock whose holder died.
+  defp with_run_lock(root, fun) do
+    lock = {{__MODULE__, :run, lock_root(root)}, self()}
+    acquire(lock)
+
+    try do
+      fun.()
+    after
+      :global.del_lock(lock, [node()])
+    end
+  end
+
+  defp acquire(lock) do
+    if :global.set_lock(lock, [node()], 0) do
+      :ok
+    else
+      Process.sleep(@run_lock_poll_ms)
+      acquire(lock)
+    end
+  end
+
+  defp lock_root(root) do
+    expanded = root |> Path.expand() |> String.trim_trailing("/")
+    if match?({:win32, _}, :os.type()), do: String.downcase(expanded), else: expanded
   end
 
   defp run(name, arguments, state) do
@@ -463,13 +614,12 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
 
       case Jason.decode(body) do
         {:ok, messages} when is_list(messages) ->
-          answer(
-            conn,
-            messages |> Enum.map(&ToolServer.handle(agent, &1)) |> Enum.reject(&is_nil/1)
-          )
+          {replies, refs} = messages |> Enum.map(&ToolServer.serve_message(agent, &1)) |> unzip()
+          deliver(conn, agent, replies, refs)
 
         {:ok, message} ->
-          answer(conn, ToolServer.handle(agent, message))
+          {reply, ref} = ToolServer.serve_message(agent, message)
+          deliver(conn, agent, reply, List.wrap(ref))
 
         {:error, _} ->
           answer(conn, %{
@@ -493,6 +643,50 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
       |> put_resp_content_type("application/json")
       |> send_resp(200, encode(reply))
     end
+
+    defp unzip(pairs) do
+      {replies, refs} = Enum.unzip(pairs)
+      {Enum.reject(replies, &is_nil/1), Enum.reject(refs, &is_nil/1)}
+    end
+
+    # The answer of a call goes to a client that may have given up on it (its own timer): a
+    # closed connection is found BEFORE sending (a write to a half-closed socket can still
+    # succeed) and, failing that, by the send itself. Either way the calls are recorded as
+    # abandoned instead of vanishing. The answer is still sent: Bandit expects a sent response,
+    # and a failed send is its own client-closure error, which it handles quietly.
+    defp deliver(conn, _agent, reply, []), do: answer(conn, reply)
+
+    defp deliver(conn, agent, reply, refs) do
+      {state, conn} = peer(conn)
+      if state == :closed, do: ToolServer.abandon(agent, refs)
+
+      try do
+        answer(conn, reply)
+      rescue
+        exception in Bandit.TransportError ->
+          if state == :open, do: ToolServer.abandon(agent, refs)
+          reraise exception, __STACKTRACE__
+      end
+    end
+
+    # A non-blocking read on the connection, as Bandit does to tell a disconnect from a timeout.
+    # The request body was already read, so a byte here is the client's next request: it goes
+    # back into Bandit's buffer. An adapter of another shape is taken as open.
+    defp peer(%{adapter: {adapter, %{transport: %{socket: socket} = transport} = state}} = conn) do
+      case ThousandIsland.Socket.recv(socket, 0, 0) do
+        {:error, :timeout} ->
+          {:open, conn}
+
+        {:error, _closed} ->
+          {:closed, conn}
+
+        {:ok, data} ->
+          transport = %{transport | buffer: transport.buffer <> data}
+          {:open, %{conn | adapter: {adapter, %{state | transport: transport}}}}
+      end
+    end
+
+    defp peer(conn), do: {:open, conn}
 
     defp encode(reply) do
       case Jason.encode(reply) do

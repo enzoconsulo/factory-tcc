@@ -105,6 +105,7 @@ defmodule Factory.Provider.ClaudeCLI do
   require Logger
 
   alias Factory.CI
+  alias Factory.Ecosystems
   alias Factory.Provider.ClaudeCLI.ToolServer
   alias Factory.Provider.Request
   alias Factory.Provider.Response
@@ -276,14 +277,44 @@ defmodule Factory.Provider.ClaudeCLI do
     end
   end
 
+  @doc "The wall-clock limit of one session when the caller passes no `:timeout`."
+  @spec default_timeout() :: pos_integer()
+  def default_timeout, do: @default_timeout
+
+  @doc """
+  The wall-clock limit of the session `chat/2` launches (FAB-305.4). An explicit `:timeout` is
+  kept as it is. Otherwise a session that serves `run` with at least one installer among its
+  prefixes (`Factory.Ecosystems.installer?/1`) gets `default_timeout/0` plus
+  `Factory.Ecosystems.installer_timeout/0`: an installer allowed its ten minutes inside a
+  session of ten minutes would kill the session; any other session keeps `default_timeout/0`.
+  """
+  @spec session_timeout(keyword(), %{session: ToolServer.session()} | nil) :: pos_integer()
+  def session_timeout(opts, served) do
+    case Keyword.fetch(opts, :timeout) do
+      {:ok, timeout} ->
+        timeout
+
+      :error ->
+        if installs?(served), do: @default_timeout + installer_timeout(), else: @default_timeout
+    end
+  end
+
+  defp installs?(nil), do: false
+
+  defp installs?(%{session: session}) do
+    ToolServer.serves?(session, "run") and
+      session |> ToolServer.run_prefixes() |> Enum.any?(&Ecosystems.installer?(String.split(&1)))
+  end
+
+  defp installer_timeout, do: Ecosystems.installer_timeout()
+
   @impl Factory.Provider
   def chat(%Request{} = request, opts) do
-    timeout = Keyword.get(opts, :timeout, @default_timeout)
-
     # The model is checked first: an untranslated one fails before any process or temp file.
     with {:ok, _model} <- cli_model(request.model),
          {:ok, root} <- long_root(Keyword.get(opts, :root, ".")),
          {:ok, served} <- open_tool_server(request, root, :os.type(), opts) do
+      timeout = session_timeout(opts, served)
       system_file = system_file_for(request, served)
 
       {:ok, line} =
@@ -311,12 +342,45 @@ defmodule Factory.Provider.ClaudeCLI do
       case result do
         {:ok, output} ->
           record_quota_windows(output, opts)
-          output |> build_response(root) |> with_action_cap(calls, served)
+
+          output
+          |> build_response(root)
+          |> with_action_cap(calls, served)
+          |> with_tool_transport(calls)
 
         {:error, reason} ->
           {:error, reason}
       end
     end
+  end
+
+  # A served call whose answer the CLI never received (`abandoned`, FAB-305.4): what the model
+  # concluded was built on "The operation timed out.", not on the tool's answer, so the
+  # session's answer is replaced by `{:tool_transport, text}`, a transport error and not the
+  # work's. The measured usage is kept (`{:with_usage, ...}`); a quota wall stays a quota wall.
+  defp with_tool_transport(verdict, calls) do
+    case Enum.filter(calls, & &1.abandoned) do
+      [] -> verdict
+      abandoned -> transport_error(verdict, {:tool_transport, transport_text(abandoned)})
+    end
+  end
+
+  defp transport_error({:error, {:quota, _}} = wall, _reason), do: wall
+  defp transport_error({:error, {:with_usage, {:quota, _}, _}} = wall, _reason), do: wall
+
+  defp transport_error({:ok, %Response{usage: usage}}, reason),
+    do: if(paid?(usage), do: {:error, {:with_usage, reason, usage}}, else: {:error, reason})
+
+  defp transport_error({:error, {:with_usage, _other, usage}}, reason),
+    do: {:error, {:with_usage, reason, usage}}
+
+  defp transport_error({:error, _other}, reason), do: {:error, reason}
+
+  defp transport_text(abandoned) do
+    tools = abandoned |> Enum.map(& &1.name) |> Enum.uniq() |> Enum.join(", ")
+
+    "the CLI closed the connection before #{length(abandoned)} tool answer(s) arrived " <>
+      "(#{tools}); its limit per call was #{div(ToolServer.call_timeout_ms(), 1000)} s"
   end
 
   # The utilisation the session reported goes to `Factory.Quota` (`opts[:quota]`, default the
@@ -725,7 +789,7 @@ defmodule Factory.Provider.ClaudeCLI do
   # over a guess). The list itself lives in `Factory.Ecosystems`, which `Factory.Agents.Tools`
   # reads for the time limit: dependencies, and for Node the browser of the test runner.
   defp installers(ecosystem) when is_binary(ecosystem),
-    do: Factory.Ecosystems.installers(ecosystem)
+    do: Ecosystems.installers(ecosystem)
 
   defp installers(_none), do: []
 
