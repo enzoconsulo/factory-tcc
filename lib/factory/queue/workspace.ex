@@ -46,6 +46,9 @@ defmodule Factory.Queue.Workspace do
   stage is not part of the verification battery. Options: `:setup_runner` (a double of the
   installer) and `:share_deps` (overrides `config :factory, :worktree_share_deps`).
 
+  `refresh_main/2` gives the MAIN tree the same dependencies, for what runs a command there (the
+  phase milestone): in `:worktree` nothing ever installs in it.
+
   `sweep/2` is the other end of the life of a worktree: it removes the ones whose task stopped.
   """
 
@@ -141,6 +144,26 @@ defmodule Factory.Queue.Workspace do
       share: Keyword.get(opts, :share_deps)
     ]
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+  end
+
+  @doc """
+  The dependencies of the project's MAIN tree, for a command that runs there (the phase
+  milestone, `Factory.Conception.Phases`): in `:worktree` nothing ever installs in it, so it is
+  set up like a task's tree that touches no manifest (`Setup.refresh/4` with `touched: []`), from
+  the store of its lockfiles among the project's worktrees (the store the sweep keeps). In
+  `:shared` it is `:none` and nothing is touched. A failed install only warns; never raises.
+  """
+  @spec refresh_main(map(), keyword()) :: Setup.outcome()
+  def refresh_main(project, opts \\ []) do
+    case isolation(opts) do
+      :shared ->
+        :none
+
+      :worktree ->
+        stores = project.id |> trees_dir(worktree_opts(opts)) |> Setup.stores_dir()
+        setup_opts = [stores: stores] ++ setup_opts(opts, [])
+        Setup.refresh(project.path, project.path, "main", setup_opts)
+    end
   end
 
   # The task's areas; not loaded counts as touching the manifest (installs, never shares).

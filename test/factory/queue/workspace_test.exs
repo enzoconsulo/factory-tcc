@@ -632,6 +632,33 @@ defmodule Factory.Queue.WorkspaceTest do
       refute File.exists?(Path.join([wt, to_string(task.project.id), "_deps"]))
     end
 
+    test "refresh_main/2: a second closing with the same lockfile does not install again", ctx do
+      %{task: task, root: root, opts: opts} = ctx
+      node_project!(root)
+      {runner, runs} = npm_double()
+      opts = [setup_runner: runner] ++ opts
+
+      assert Workspace.refresh_main(task.project, opts) == :installed
+      assert [{dir, "npm", @npm_ci}] = runs.()
+      assert String.contains?(dir, "/_deps/")
+      assert read(root, "node_modules/pkg-a/index.js") == "module.exports = 1"
+
+      assert Workspace.refresh_main(task.project, opts) == :fresh
+      assert length(runs.()) == 1
+    end
+
+    test "refresh_main/2 in :shared touches nothing", ctx do
+      %{task: task, root: root, wt: wt, opts: opts} = ctx
+      node_project!(root)
+      {runner, runs} = npm_double()
+      opts = [setup_runner: runner] ++ Keyword.put(opts, :isolation, :shared)
+
+      assert Workspace.refresh_main(task.project, opts) == :none
+      assert runs.() == []
+      refute File.exists?(Path.join(root, "node_modules"))
+      refute File.exists?(Path.join([wt, to_string(task.project.id), "_deps"]))
+    end
+
     test "Elixir: deps and _build of the main are copied, never shared", ctx do
       %{task: task, root: root, opts: opts} = ctx
       write(root, ".gitignore", "deps/\n_build/\n")

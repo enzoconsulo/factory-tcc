@@ -88,6 +88,7 @@ defmodule Factory.Conception.Phases do
   alias Factory.Provider
   alias Factory.Provider.Block
   alias Factory.Provider.Request
+  alias Factory.Queue.Workspace
   alias Factory.RawFile
   alias Factory.Repo
   alias Factory.Security.Audit
@@ -578,6 +579,9 @@ defmodule Factory.Conception.Phases do
   `{:ok, :waiting}` (closed again, the next phase is already planned), `{:ok, :already_closed}`
   or `{:error, reason}`. Option `:milestone` (a function `(project, entry) -> :passed | :failed`)
   replaces the roadmap command's run, for tests; the server and the quality gates still run.
+  Before a milestone runs, the main tree takes the dependencies of its lockfiles
+  (`Factory.Queue.Workspace.refresh_main/2`, `:worktree` only), with the options `:isolation`,
+  `:worktree_base`, `:setup_runner` and `:share_deps` (by default the config, as for a task).
   """
   @spec close_phase(Project.t(), Phase.t(), keyword()) ::
           {:ok, atom()} | {:ok, atom(), map()} | {:error, term()}
@@ -593,7 +597,12 @@ defmodule Factory.Conception.Phases do
     end
   end
 
+  # In `:worktree` the main tree, where the milestone runs, never had an install: it takes the
+  # dependencies of its lockfiles first. What that returns never changes the verdict (an install
+  # that failed leaves the command to say what is missing).
   defp judge(project, roadmap, entry, opts) do
+    _ = Workspace.refresh_main(project, opts)
+
     case verdict(project, roadmap, entry, opts) do
       :passed ->
         update_phase(project, entry["id"], &Map.put(&1, "status", "done"))

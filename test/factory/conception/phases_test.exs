@@ -434,6 +434,89 @@ exit 1
     end
   end
 
+  describe "FAB-503.5 · the milestone in worktree isolation runs with the main's dependencies" do
+    # A Node project whose main tree never had an install (in `:worktree` only the system writes
+    # there, by fast-forward), and a milestone tool that passes only when the installer's product
+    # is in the main tree.
+    setup %{project: project, dir: dir} do
+      root = project.path
+      git = &System.cmd("git", &1, cd: root, stderr_to_stdout: true)
+      {_, 0} = git.(["init", "-b", "main"])
+      {_, 0} = git.(["config", "user.email", "factory@test.local"])
+      {_, 0} = git.(["config", "user.name", "Factory Test"])
+      File.write!(Path.join(root, ".gitignore"), "node_modules/\n.venv/\n_build/\n")
+      File.write!(Path.join(root, "package.json"), ~s({"name": "x"}\n))
+      File.write!(Path.join(root, "package-lock.json"), ~s({"lockfileVersion": 3}\n))
+      {_, 0} = git.(["add", ".gitignore", "package.json", "package-lock.json"])
+      {_, 0} = git.(["commit", "-m", "node project"])
+
+      win? = match?({:win32, _}, :os.type())
+      bin = Path.join(root, if(win?, do: ".venv/Scripts", else: ".venv/bin"))
+      File.mkdir_p!(bin)
+
+      if win? do
+        File.write!(
+          Path.join(bin, "pytest.cmd"),
+          "@echo off\r\nif exist node_modules\\pkg-a\\index.js (echo deps-ok\r\nexit /b 0)\r\n" <>
+            "echo no pkg-a\r\nexit /b 1\r\n"
+        )
+      else
+        exe = Path.join(bin, "pytest")
+
+        File.write!(
+          exe,
+          "#!/bin/sh\nif [ -f node_modules/pkg-a/index.js ]; then echo deps-ok; exit 0; fi\n" <>
+            "echo no pkg-a\nexit 1\n"
+        )
+
+        File.chmod!(exe, 0o755)
+      end
+
+      roadmap =
+        update_in(roadmap(["P1", "P2"]), ["phases", Access.at(0), "milestone", "command"], fn _ ->
+          "pytest deps"
+        end)
+
+      File.write!(Path.join(dir, "roadmap.json"), Jason.encode!(roadmap))
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+
+      wt = Path.join(System.tmp_dir!(), "phases-wt-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm_rf(wt) end)
+      %{approved: approved, phase: finish!(approved, "P1"), wt: wt}
+    end
+
+    # Like `npm ci`: builds `node_modules` where it is called, and counts its calls.
+    defp npm_double do
+      {:ok, log} = Agent.start_link(fn -> [] end)
+
+      runner = fn dir, program, args ->
+        Agent.update(log, &(&1 ++ [{dir, program, args}]))
+        file = Path.join(dir, "node_modules/pkg-a/index.js")
+        File.mkdir_p!(Path.dirname(file))
+        File.write!(file, "module.exports = 1\n")
+        {:ok, %{code: 0, stdout: ""}}
+      end
+
+      {runner, fn -> Agent.get(log, & &1) end}
+    end
+
+    test "1. the milestone sees the dependencies, installed once", ctx do
+      {runner, runs} = npm_double()
+
+      assert {:ok, :planned, _} =
+               Phases.close_phase(ctx.approved, ctx.phase,
+                 needle: script([plan_answer("P2")]),
+                 isolation: :worktree,
+                 worktree_base: ctx.wt,
+                 setup_runner: runner
+               )
+
+      assert length(runs.()) == 1
+      assert File.exists?(Path.join(ctx.approved.path, "node_modules/pkg-a/index.js"))
+    end
+  end
+
   describe "the end of the roadmap" do
     test "the last phase closed plans nothing and marks the project ready", %{project: project} do
       approved = approve!(project)
