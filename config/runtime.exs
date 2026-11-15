@@ -64,7 +64,8 @@ with value when is_binary(value) <- System.get_env("FACTORY_ISOLATION") do
   end
 end
 
-if config_env() == :dev do
+# `FACTORY_NO_RELOAD=1` (see `dev.exs`): no live reload either.
+if config_env() == :dev and System.get_env("FACTORY_NO_RELOAD") != "1" do
   # Reload browser tabs when matching files change.
   config :factory, FactoryWeb.Endpoint,
     live_reload: [

@@ -106,4 +106,48 @@ defmodule Factory.RuntimeConfigTest do
     assert warning =~ "shared"
     assert warning =~ "worktree"
   end
+
+  # R-F8 / FAB-704.7: `FACTORY_NO_RELOAD=1` brings the dev app up without the code reloader, the
+  # asset watchers and the live reload (a real run measured 30-55 s per request with them on).
+  # The endpoint reads `code_reloader` at COMPILE time, so it has to come from the config file.
+  @dev Path.expand("../../config/dev.exs", __DIR__)
+
+  defp endpoint_with_no_reload(value) do
+    previous = System.get_env("FACTORY_NO_RELOAD")
+
+    if value,
+      do: System.put_env("FACTORY_NO_RELOAD", value),
+      else: System.delete_env("FACTORY_NO_RELOAD")
+
+    try do
+      dev = Config.Reader.read!(@dev, env: :dev, target: :host)
+      runtime = Config.Reader.read!(@runtime, env: :dev, target: :host)
+      endpoint = get_in(dev, [:factory, FactoryWeb.Endpoint])
+      live_reload = get_in(runtime, [:factory, FactoryWeb.Endpoint, :live_reload])
+      {endpoint[:code_reloader], endpoint[:watchers], live_reload}
+    after
+      if previous,
+        do: System.put_env("FACTORY_NO_RELOAD", previous),
+        else: System.delete_env("FACTORY_NO_RELOAD")
+    end
+  end
+
+  test "config/dev.exs reads FACTORY_NO_RELOAD" do
+    assert File.read!(@dev) =~ ~s{System.get_env("FACTORY_NO_RELOAD")}
+  end
+
+  test "without FACTORY_NO_RELOAD the dev endpoint reloads as before" do
+    assert {true, watchers, live_reload} = endpoint_with_no_reload(nil)
+    assert Keyword.has_key?(watchers, :esbuild)
+    assert Keyword.has_key?(watchers, :tailwind)
+    assert live_reload[:patterns] != []
+  end
+
+  test "FACTORY_NO_RELOAD=1: no code reloader, no watchers, no live reload" do
+    assert {false, [], nil} = endpoint_with_no_reload("1")
+  end
+
+  test "FACTORY_NO_RELOAD with any other value changes nothing" do
+    assert {true, [_ | _], [_ | _]} = endpoint_with_no_reload("0")
+  end
 end
