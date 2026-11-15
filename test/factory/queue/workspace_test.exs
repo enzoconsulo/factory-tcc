@@ -328,6 +328,41 @@ defmodule Factory.Queue.WorkspaceTest do
       assert note =~ "starts from the main"
     end
 
+    test "the original's `_management/` files within its areas come along, the rest do not " <>
+           "(FAB-407.17)",
+         ctx do
+      %{task: task, root: root, opts: opts} = ctx
+      write(root, "_management/ci.json", "{\"main\": true}\n")
+      write(root, "_management/conception/x.md", "the main's conception\n")
+      git!(root, ["add", "-A"])
+      git!(root, ["commit", "-m", "management on the main"])
+
+      {:ok, %{root: tree}} = Workspace.for_task(task, :builder, opts)
+      write(tree, "lib/page.ex", "the original page\n")
+      write(tree, "_management/ci.json", "{\"original\": true}\n")
+      write(tree, "_management/conception/x.md", "the original's conception\n")
+      git!(tree, ["add", "-A"])
+      git!(tree, ["commit", "-m", "T-001: the page and the ci"])
+      :ok = Worktree.remove(root, task.project.id, "T-001", Workspace.worktree_opts(opts))
+
+      substitute = %{
+        code: "T-001a",
+        project: task.project,
+        replanned_from: %{code: "T-001", areas: [%{path: "lib/"}, %{path: "_management/ci.json"}]}
+      }
+
+      assert {:ok, %{root: tree, inheritance: note}} =
+               Workspace.for_task(substitute, :builder, opts)
+
+      assert read(tree, "lib/page.ex") == "the original page"
+      assert read(tree, "_management/ci.json") == "{\"original\": true}"
+      assert read(tree, "_management/conception/x.md") == "the main's conception"
+      assert note =~ "_management/ci.json"
+      refute note =~ "conception"
+      assert git!(tree, ["log", "-1", "--pretty=%s"]) =~ ~r/^T-001a: /
+      assert git!(tree, ["rev-list", "--count", "main..HEAD"]) == "1"
+    end
+
     test "only the builder inherits; a task that was not replanned gets no note", ctx do
       %{task: task, opts: opts} = ctx
       cancelled_original(ctx)

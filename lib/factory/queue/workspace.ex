@@ -191,27 +191,47 @@ defmodule Factory.Queue.Workspace do
   # The builder of a replanned task starts from the work its original left on `task/<origin>`
   # (`Factory.Queue.Inheritance`, R-W3); the note says where the tree starts, adopted or not.
   defp inherit(:builder, task, root, tree) do
-    case origin_code(task) do
+    case origin(task) do
       nil ->
         {:ok, %{}}
 
-      origin ->
+      %{code: code} = origin ->
         case Inheritance.adopt(root, tree, task.code, origin) do
           {:error, _} = error -> error
-          result -> {:ok, %{inheritance: Inheritance.note(origin, task.code, result)}}
+          result -> {:ok, %{inheritance: Inheritance.note(code, task.code, result)}}
         end
     end
   end
 
   defp inherit(_role, _task, _root, _tree), do: {:ok, %{}}
 
-  # The original's code: preloaded (`replanned_from`), else read by `replanned_from_id`.
-  defp origin_code(%{replanned_from: %{code: code}}) when is_binary(code), do: code
+  # The original, code and area paths (its areas say which `_management/` files are its work,
+  # FAB-407.17): preloaded (`replanned_from`, `replanned_from: :areas`), else read by
+  # `replanned_from_id`.
+  defp origin(%{replanned_from: %Task{} = original}),
+    do: original |> Repo.preload(:areas) |> origin_of()
 
-  defp origin_code(%{replanned_from_id: id}) when is_integer(id),
-    do: Repo.one(from(t in Task, where: t.id == ^id, select: t.code))
+  defp origin(%{replanned_from: %{code: code} = original}) when is_binary(code),
+    do: origin_of(original)
 
-  defp origin_code(_task), do: nil
+  defp origin(%{replanned_from_id: id}) when is_integer(id) do
+    case Repo.one(from(t in Task, where: t.id == ^id, preload: :areas)) do
+      nil -> nil
+      original -> origin_of(original)
+    end
+  end
+
+  defp origin(_task), do: nil
+
+  defp origin_of(%{code: code} = original) do
+    areas =
+      case Map.get(original, :areas) do
+        areas when is_list(areas) -> Enum.map(areas, & &1.path)
+        _none -> []
+      end
+
+    %{code: code, areas: areas}
+  end
 
   defp wait_for({:low_disk, free}, task) do
     Logger.warning("workspace: task #{task.code} waits, #{free} MB free on the worktrees disk")

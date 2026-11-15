@@ -7,9 +7,13 @@ defmodule Factory.Queue.Inheritance do
   top of what the original already did. A substitute born from the main alone would not find it
   (in `:shared` it leaked through the single tree and hid the defect). So the first builder of a
   substitute (`adopt/4`, under the project gate, on a tree with no work of its own yet) takes the
-  original's work outside `_management/` as ONE commit `<code>: ...` on top of the main, built as a
-  3-way replay: the original's files at the point it forked from the main, replayed onto the main.
-  `_management/` stays the main's: the system wrote there since, and that is not the original's work.
+  original's work as ONE commit `<code>: ...` on top of the main, built as a 3-way replay: the
+  original's files at the point it forked from the main, replayed onto the main. The work is what
+  the original changed outside `_management/`, plus what it changed inside `_management/` within
+  ITS areas (`Factory.Tasks.AreaPath`, the rule of the commit): a `_management/ci.json` the
+  original was given to write is its work (FAB-407.17). The rest of `_management/` stays the
+  main's: the system wrote there since (`conception/`, the roadmap's state), and that is not the
+  original's work.
 
   It is adopted once: `refs/factory/inherited/<code>` keeps the original's tip it came from. A replay
   that conflicts with the main leaves the tree on the main, as it was, and `note/3` tells the builder
@@ -19,6 +23,7 @@ defmodule Factory.Queue.Inheritance do
   and `adopted?/2` are how `Factory.Queue.Integration.undo/3` tells that commit from the task's own.
   """
 
+  alias Factory.Tasks.AreaPath
   alias Factory.Tools.Command
 
   @type result ::
@@ -27,7 +32,10 @@ defmodule Factory.Queue.Inheritance do
           | :nothing
           | {:error, term()}
 
-  @outside_management ["--", ".", ":(exclude)_management"]
+  @typedoc "The original: its code, or its code and its areas (paths)."
+  @type origin :: String.t() | %{required(:code) => String.t(), optional(:areas) => [String.t()]}
+
+  @management "_management/"
   @inherited "refs/factory/inherited/"
   @left_on " left on task/"
   @replanned " (replanned)"
@@ -52,28 +60,35 @@ defmodule Factory.Queue.Inheritance do
 
   @doc """
   Brings the work `origin` left on `task/<origin>` into `tree` (the worktree of `code`, on
-  `task/<code>`, already rebased onto the main of `root`). Results:
+  `task/<code>`, already rebased onto the main of `root`). `origin` is the original's code, or
+  `%{code: code, areas: paths}`: its areas say which `_management/` files are its work (a bare
+  code has none). Results:
 
     * `{:adopted, files}` — the tree has it (now, or since an earlier dispatch);
     * `{:apart, files, conflicted}` — the original left `files` but they are not in the tree: the
       replay conflicted on `conflicted` (the tree is back on the main), or (`conflicted == []`) the
       tree already holds this task's own work, committed or loose, and is left alone;
-    * `:nothing` — no branch, or nothing outside `_management/` the main does not have already;
+    * `:nothing` — no branch, or no work of the original the main does not have already;
     * `{:error, reason}` — git failed (the tree is put back where it was).
   """
-  @spec adopt(Path.t(), Path.t(), String.t(), String.t()) :: result()
-  def adopt(root, tree, code, origin) do
+  @spec adopt(Path.t(), Path.t(), String.t(), origin()) :: result()
+  def adopt(root, tree, code, origin) when is_binary(origin),
+    do: adopt(root, tree, code, %{code: origin, areas: []})
+
+  def adopt(root, tree, code, %{code: origin} = from) do
+    areas = Map.get(from, :areas, [])
+
     case rev(root, @inherited <> code) do
-      {:ok, adopted} -> {:adopted, left_files(tree, adopted)}
-      :none -> from_branch(root, tree, code, origin)
+      {:ok, adopted} -> {:adopted, left_files(tree, adopted, areas)}
+      :none -> from_branch(root, tree, code, origin, areas)
     end
   end
 
-  defp from_branch(root, tree, code, origin) do
+  defp from_branch(root, tree, code, origin, areas) do
     with {:ok, tip} <- rev(root, "refs/heads/task/" <> origin),
          {:ok, head} <- git(tree, ["rev-parse", "HEAD"]),
          {:ok, base} <- git(tree, ["merge-base", "HEAD", tip]),
-         {:ok, files} <- changed(tree, base, tip) do
+         {:ok, files} <- changed(tree, base, tip, areas) do
       cond do
         files == [] ->
           :nothing
@@ -90,19 +105,13 @@ defmodule Factory.Queue.Inheritance do
     end
   end
 
-  # The original's files outside `_management/`, as one commit on the fork point, replayed onto the
-  # main's head (`head`): the 3-way merge of a cherry-pick of the whole work.
+  # The original's work (`files`, from `changed/4`), as one commit on the fork point, replayed onto
+  # the main's head (`head`): the 3-way merge of a cherry-pick of the whole work.
   defp replay(at, tip, head, base, files) do
     message = subject(at.code, at.origin)
 
     with {:ok, _} <- git(at.tree, ["reset", "-q", "--hard", base]),
-         {:ok, _} <-
-           git(at.tree, [
-             "restore",
-             "--source=" <> tip,
-             "--staged",
-             "--worktree" | @outside_management
-           ]),
+         {:ok, _} <- restore(at.tree, tip, files),
          {:ok, _} <- git(at.tree, ["commit", "-q", "-m", message]) do
       at.tree
       |> git(["rebase", "--onto", head, base])
@@ -155,15 +164,44 @@ defmodule Factory.Queue.Inheritance do
     end
   end
 
-  # What the original changed since it forked from the main, outside `_management/`.
-  defp changed(tree, base, tip) do
-    with {:ok, out} <- git(tree, ["diff", "--name-only", base, tip | @outside_management]),
-         do: {:ok, lines(out)}
+  # `files` as `tip` has them, in the index and the tree (one `tip` does not have is removed). The
+  # list goes in a file, as it may not fit a command line, and each path is literal (no glob).
+  defp restore(tree, tip, files) do
+    list = Path.join(System.tmp_dir!(), "inherit-#{System.unique_integer([:positive])}.txt")
+    File.write!(list, Enum.join(files, <<0>>))
+
+    try do
+      git(tree, [
+        "--literal-pathspecs",
+        "restore",
+        "--source=" <> tip,
+        "--staged",
+        "--worktree",
+        "--pathspec-from-file=" <> list,
+        "--pathspec-file-nul"
+      ])
+    after
+      File.rm(list)
+    end
   end
 
-  defp left_files(tree, tip) do
+  # What the original changed since it forked from the main: outside `_management/`, and inside it
+  # within the original's `areas`. No rename detection: a renamed file is its old path (removed) and
+  # its new one.
+  defp changed(tree, base, tip, areas) do
+    args = ["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", base, tip]
+
+    with {:ok, out} <- git(tree, args),
+         do: {:ok, out |> lines() |> Enum.filter(&original_work?(&1, areas))}
+  end
+
+  defp original_work?(path, areas),
+    do:
+      not String.starts_with?(path, @management) or Enum.any?(areas, &AreaPath.covers?(&1, path))
+
+  defp left_files(tree, tip, areas) do
     with {:ok, base} <- git(tree, ["merge-base", "HEAD", tip]),
-         {:ok, files} <- changed(tree, base, tip) do
+         {:ok, files} <- changed(tree, base, tip, areas) do
       files
     else
       _ -> []
@@ -207,8 +245,8 @@ defmodule Factory.Queue.Inheritance do
 
   def note(origin, code, _nothing) do
     "## Where your tree starts\n" <>
-      "#{code} replans #{origin}, which was cancelled and left no work (outside `_management/`) " <>
-      "that the main does not have: your tree starts from the main."
+      "#{code} replans #{origin}, which was cancelled and left no work that the main does not " <>
+      "have: your tree starts from the main."
   end
 
   defp files_line([]), do: ""
