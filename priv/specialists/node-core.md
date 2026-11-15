@@ -28,6 +28,8 @@ labels: node, node-test
   port between cases and hangs the next suite.
 - A network call in a test (or in production) takes `AbortSignal.timeout(ms)`; without a
   limit, a slow network hangs the whole suite until the runner times out.
+- `_management/` (the factory's) goes in `.prettierignore` and in the `ignores` of
+  `eslint.config.js`, or a project-wide format check fails on files no task may touch.
 
 ## CLI and process
 

@@ -133,8 +133,9 @@ defmodule Factory.ConceptionTest do
       assert File.read!(Path.join(dir, "CONCEPCAO.md")) =~ "revised someone"
       refute File.read!(Path.join(dir, "CONCEPCAO.md")) =~ "too big"
 
-      assert {:ok, %{"phases" => [_, _]}} =
-               dir |> Path.join("roadmap.json") |> File.read!() |> Jason.decode()
+      text = dir |> Path.join("roadmap.json") |> File.read!()
+      assert String.ends_with?(text, "}\n"), "roadmap.json must end in a newline (FAB-404.9)"
+      assert {:ok, %{"phases" => [_, _]}} = Jason.decode(text)
     end
 
     test "step F writes SUMMARY.md, the tiles and a done row", %{root: root, name: name} do

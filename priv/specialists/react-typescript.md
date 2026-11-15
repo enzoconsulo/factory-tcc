@@ -59,3 +59,5 @@ labels: react, typescript
 
 - Testing Library by what the user sees (`getByRole`, `getByLabelText`), not by CSS class. A
   network-call test mocks `fetch`, with no server running.
+- `_management/` (the factory's) goes in `.prettierignore` and in the `ignores` of
+  `eslint.config.js`, or a project-wide format check fails on files no task may touch.

@@ -144,6 +144,41 @@ defmodule Factory.PlanTaskTest do
       assert git!(root, ["status", "--porcelain", "--untracked-files=all"]) == ""
     end
 
+    test "a new project checks text out in LF even under core.autocrlf=true (FAB-404.9)", %{
+      root: root,
+      name: name
+    } do
+      needle = script!(valid_plan(8))
+      assert {:ok, _report} = Plan.plan("build something new", name, needle: needle, path: root)
+
+      first = root |> git!(["rev-list", "--max-parents=0", "HEAD"]) |> String.trim()
+      assert git!(root, ["show", "--name-only", "--format=", first]) =~ ".gitattributes"
+      assert File.read!(Path.join(root, ".gitattributes")) =~ "* text=auto eol=lf"
+
+      git!(root, ["config", "core.autocrlf", "true"])
+      File.write!(Path.join(root, "note.txt"), "one\ntwo\n")
+      git!(root, ["add", "--", "note.txt"])
+      git!(root, ["commit", "--quiet", "-m", "note"])
+
+      tree = root <> "-lf"
+      on_exit(fn -> File.rm_rf(tree) end)
+      git!(root, ["worktree", "add", "--quiet", "--detach", tree])
+
+      assert File.read!(Path.join(tree, "note.txt")) == "one\ntwo\n"
+    end
+
+    test "a .gitattributes already in the directory is kept as it is (FAB-404.9)", %{
+      root: root,
+      name: name
+    } do
+      File.mkdir_p!(root)
+      File.write!(Path.join(root, ".gitattributes"), "*.bin binary\n")
+      needle = script!(valid_plan(8))
+      assert {:ok, _report} = Plan.plan("build something new", name, needle: needle, path: root)
+
+      assert File.read!(Path.join(root, ".gitattributes")) == "*.bin binary\n"
+    end
+
     test "a new project gets its own .git and one commit", %{root: root, name: name} do
       needle = script!(valid_plan(8))
 

@@ -78,6 +78,11 @@ defmodule Mix.Tasks.Factory.Plan do
   target/
   """
 
+  # A checkout in LF on any machine, whatever its `core.autocrlf` (FAB-404.9): with
+  # `core.autocrlf=true` every worktree of a task materialised CRLF, and a project-wide format
+  # check failed on files no task could touch.
+  @default_gitattributes "* text=auto eol=lf\n"
+
   @doc "The `.gitignore` every new project starts with (also used by the new-project page)."
   @spec default_gitignore() :: String.t()
   def default_gitignore, do: @default_gitignore
@@ -239,7 +244,9 @@ defmodule Mix.Tasks.Factory.Plan do
       result =
         with {:ok, %{code: 0}} <- Command.run(path, "git", ["init"]),
              :ok <- File.write(Path.join(path, ".gitignore"), @default_gitignore),
-             {:ok, %{code: 0}} <- Command.run(path, "git", ["add", "--", ".gitignore"]),
+             :ok <- write_gitattributes(path),
+             {:ok, %{code: 0}} <-
+               Command.run(path, "git", ["add", "--", ".gitignore", ".gitattributes"]),
              {:ok, %{code: 0}} <-
                Command.run(path, "git", ["commit", "-m", "chore: project #{name} created"]) do
           :ok
@@ -251,6 +258,12 @@ defmodule Mix.Tasks.Factory.Plan do
 
       :ok
     end
+  end
+
+  # A `.gitattributes` the directory already has is the project's own: it is kept as it is.
+  defp write_gitattributes(path) do
+    file = Path.join(path, ".gitattributes")
+    if File.exists?(file), do: :ok, else: File.write(file, @default_gitattributes)
   end
 
   # The planner returns tasks with `:areas`, `:criteria` and `:dependencies` preloaded, and

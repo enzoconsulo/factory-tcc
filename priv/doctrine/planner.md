@@ -61,6 +61,16 @@ Minimal example, for a Node project:
 }
 ```
 
+A project-wide check (format, lint, types, build) is never a criterion of a task with narrow
+`areas`: it fails on files that task cannot touch. It goes inside the command of the `tests`
+stage (a `check` script the suite runs, e.g. `npm run check`), or it is a criterion only of the
+foundation task that creates its configuration.
+
+The foundation makes every formatter and linter ignore `_management/`, in the ignore file of each
+tool (`.prettierignore`, the `ignores` of `eslint.config`, Ruff's `extend-exclude`...), and has a
+criterion that checks it: `_management/` belongs to the factory and does not follow the
+project's style.
+
 ### With a visual direction, the foundation also lays the design system and the quality gates
 
 When the request carries `<approval>` with a visual direction (the chosen style tile), the
@@ -146,6 +156,8 @@ The code that reads this JSON **checks these rules and refuses violations**:
   `areas` cannot declare its own confinement and is refused.
 - Each criterion needs `text`; `command` is optional, and when present the criterion becomes
   level `executed` automatically — do not write `level` yourself in that case.
+- A criterion checks what its task can change: a whole-project format or lint check belongs to
+  the `tests` stage or to the foundation (see the foundation section).
 - A file a criterion runs (`node --test test/pages.test.js`) that does not exist yet must be in
   the `areas` of that task or of a task it depends on: a builder writes only its own `areas`, so
   a criterion that runs a file a LATER task creates is refused with the task and the file.

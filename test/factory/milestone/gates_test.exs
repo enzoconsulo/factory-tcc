@@ -86,7 +86,9 @@ defmodule Factory.Milestone.GatesTest do
     path = Gates.write_contract(roadmap(), "http://127.0.0.1:4173", root)
 
     assert path == Path.join(root, "_management/conception/quality-gates.json")
-    contract = path |> File.read!() |> Jason.decode!()
+    text = File.read!(path)
+    assert String.ends_with?(text, "}\n"), "quality-gates.json must end in a newline (FAB-404.9)"
+    contract = Jason.decode!(text)
     assert contract["url"] == "http://127.0.0.1:4173"
     assert contract["widths"] == [375, 768, 1280]
     assert contract["pages"] == ["/"]

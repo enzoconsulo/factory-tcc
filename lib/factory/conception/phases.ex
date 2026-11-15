@@ -78,6 +78,7 @@ defmodule Factory.Conception.Phases do
   alias Factory.Delivery
   alias Factory.Events
   alias Factory.JsonAnswer
+  alias Factory.Management.Json
   alias Factory.Milestone.Gates
   alias Factory.Milestone.Review
   alias Factory.Milestone.Server
@@ -152,7 +153,7 @@ defmodule Factory.Conception.Phases do
   # each time on `file_server_2`.
   defp save_state(project, state) do
     RawFile.mkdir_p!(Conception.directory(project))
-    File.write!(file(project, @state_file), Jason.encode!(state, pretty: true), [:raw])
+    File.write!(file(project, @state_file), Json.encode!(state), [:raw])
     _ = Conception.commit_artifacts(project, "roadmap state")
     state
   end
@@ -1315,7 +1316,7 @@ defmodule Factory.Conception.Phases do
          {:ok, %{"phases" => new} = answer} <- decode(raw),
          {:ok, merged} <- Roadmap.validate(keep_quality(%{"phases" => frozen ++ new}, project)),
          :ok <- keeps_frozen(frozen, merged["phases"]) do
-      File.write!(file(project, "roadmap.json"), Jason.encode!(merged, pretty: true))
+      File.write!(file(project, "roadmap.json"), Json.encode!(merged))
       _ = Conception.commit_artifacts(project, "roadmap reassessed")
       mark_reassessed(project, phase_id)
       changed = answer["scope_changed"] == true

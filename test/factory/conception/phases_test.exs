@@ -1587,6 +1587,30 @@ exit 1
     end
   end
 
+  describe "FAB-404.9 · the JSON the factory writes ends in a newline" do
+    test "roadmap-state.json and the reassessed roadmap.json end in a newline, same content", %{
+      project: project,
+      dir: dir
+    } do
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+
+      state_text = File.read!(Path.join(dir, "roadmap-state.json"))
+      assert String.ends_with?(state_text, "}\n")
+      assert Jason.decode!(state_text) == Phases.state(approved)
+
+      body = Jason.encode!(%{"phases" => [entry("P2", ["P1"])], "scope_changed" => false})
+      needle = script([Fake.response(blocks: [%{type: :text, text: "```json\n#{body}\n```"}])])
+      assert {:ok, _} = Phases.reassess(approved, "P1", "test", needle: needle)
+
+      road_text = File.read!(Path.join(dir, "roadmap.json"))
+      assert String.ends_with?(road_text, "}\n")
+      assert {:ok, road} = Phases.roadmap(approved)
+      assert Jason.decode!(road_text) == road
+      assert Enum.map(road["phases"], & &1["id"]) == ["P1", "P2"]
+    end
+  end
+
   describe "FAB-705.3 · the doctrine asks for the limits and the gates" do
     test "planner.md asks the foundation for design tokens and the gate stages" do
       planner = File.read!(Application.app_dir(:factory, "priv/doctrine/planner.md"))

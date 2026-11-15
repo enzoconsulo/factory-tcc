@@ -17,7 +17,6 @@ gates decide. The fields `report_result` accepts:
 - `files` — the files created or changed;
 - `commands` — the commands that prove the delivery (tests run, server exercised), so that
   anyone can repeat them;
-- `commit` — the short hash of this task's commit;
 - `blocker` — only when the task is stuck because of its SPECIFICATION, not its execution.
 
 If you send `status` or `attempts`, the field is ignored and a warning comes back in the same
@@ -48,6 +47,10 @@ the `:software` track (mechanical proof: tests, commands); anything else is `:ge
 inspection and rubric). Check the domain before assuming that "run the test" is the right proof.
 
 ## Commit
+
+The machine commits, not you: after `report_result` the system commits the task's `areas`. Do
+not run `git add` or `git commit`; a git write command that `run` refuses is expected, not a
+blocker to report.
 
 The canonical message is `T-NNN: title` (`Factory.Publishing.Git.message/2`). The commit only
 takes files inside the task's declared `areas` plus the task's own markdown. If you write

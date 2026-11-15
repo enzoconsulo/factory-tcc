@@ -25,6 +25,7 @@ defmodule Factory.Milestone.Gates do
   """
 
   alias Factory.Criteria.Suite
+  alias Factory.Management.Json
 
   @gates ~w(contrast axe perf overflow e2e visual)
   @contract "_management/conception/quality-gates.json"
@@ -76,7 +77,7 @@ defmodule Factory.Milestone.Gates do
     }
 
     File.mkdir_p!(Path.dirname(path))
-    File.write!(path, Jason.encode!(contract, pretty: true))
+    File.write!(path, Json.encode!(contract))
     path
   end
 

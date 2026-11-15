@@ -60,6 +60,7 @@ defmodule Factory.Conception do
   alias Factory.Conception.Step
   alias Factory.Cost.Pricing
   alias Factory.Dispatch, as: PromptDispatch
+  alias Factory.Management.Json
   alias Factory.Projects.Project
   alias Factory.Provider
   alias Factory.Provider.Block
@@ -567,7 +568,7 @@ defmodule Factory.Conception do
     with {:ok, map, prose} <- ctx |> read!("D-critique.md") |> Roadmap.extract(),
          {:ok, roadmap} <- Roadmap.validate(map) do
       _path = write!(ctx, "CONCEPCAO.md", revised_conception(prose))
-      path = write!(ctx, "roadmap.json", Jason.encode!(roadmap, pretty: true))
+      path = write!(ctx, "roadmap.json", Json.encode!(roadmap))
       {:ok, %{output_path: path, model: "code", effort: nil}}
     end
   end
