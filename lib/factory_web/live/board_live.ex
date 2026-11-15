@@ -39,6 +39,12 @@ defmodule FactoryWeb.BoardLive do
   `Factory.Team.Lessons.pending/1`, each with "Promote" (calls `Lessons.promote/1`, without
   waiting for a second task to repeat the finding) and "Reject" (`Lessons.reject/1`, never
   creates a version). The screen decides nothing - it only calls.
+
+  ## Blocked tasks (FAB-405.5)
+
+  The card of a `blocked` task shows the motive of its last block and mounts
+  `Components.Blocked`: "Reopen" (`Factory.Tasks.Reopen.clone/1`) and "Replan with a note"
+  (`Factory.Tasks.Reopen.replan/3`). The component sends `:board_changed` after acting.
   """
 
   use FactoryWeb, :live_view
@@ -48,6 +54,7 @@ defmodule FactoryWeb.BoardLive do
   alias Factory.Events
   alias Factory.Projects.Project
   alias Factory.Repo
+  alias Factory.Tasks.Reopen
   alias Factory.Tasks.Task
   alias Factory.Team.Lessons
   alias Factory.Team.Performance
@@ -158,6 +165,9 @@ defmodule FactoryWeb.BoardLive do
   end
 
   def handle_info({:factory, _name, _measurements, _metadata}, socket), do: {:noreply, socket}
+
+  # A card component acted on its task (`Components.Blocked`): the board reloads at once.
+  def handle_info(:board_changed, socket), do: {:noreply, reload(socket)}
 
   def handle_info({:conception_approved, project}, socket) do
     {:noreply,
@@ -321,10 +331,13 @@ defmodule FactoryWeb.BoardLive do
   defp build_board(project_id) do
     costs = costs_per_task(project_id)
 
+    tasks = project_tasks(project_id)
+    details = tasks |> Enum.filter(&(&1.status == :blocked)) |> Enum.map(& &1.id)
+    details = Reopen.blocked_details(details)
+
     by_state =
-      project_id
-      |> project_tasks()
-      |> Enum.map(&card(&1, costs))
+      tasks
+      |> Enum.map(&card(&1, costs, details))
       |> Enum.group_by(& &1.status)
 
     Enum.map(@columns, fn state -> {state, Map.get(by_state, state, [])} end)
@@ -388,7 +401,9 @@ defmodule FactoryWeb.BoardLive do
     |> Map.new()
   end
 
-  defp card(task, costs) do
+  defp card(task, costs, details) do
+    blocked = Map.get(details, task.id, %{motive: nil, human: nil})
+
     %{
       id: task.id,
       code: task.code,
@@ -397,7 +412,9 @@ defmodule FactoryWeb.BoardLive do
       attempts: task.attempts,
       specialist: task.specialist && task.specialist.name,
       cost_usd: Map.get(costs, task.id, Decimal.new(0)),
-      controls?: task.status in @states_with_controls
+      controls?: task.status in @states_with_controls,
+      motive: blocked.motive,
+      human: blocked.human
     }
   end
 
@@ -707,6 +724,15 @@ defmodule FactoryWeb.BoardLive do
                       module={Components.Controls}
                       id={"controls-#{task.id}"}
                       task_id={task.id}
+                    />
+                  </div>
+                  <div :if={task.status == :blocked} class="mt-2">
+                    <.live_component
+                      module={Components.Blocked}
+                      id={"blocked-card-#{task.id}"}
+                      task_id={task.id}
+                      motive={task.motive}
+                      human={task.human}
                     />
                   </div>
                 </div>

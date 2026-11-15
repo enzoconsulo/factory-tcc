@@ -5,7 +5,8 @@ defmodule Factory.Queue.Worker.Settle do
   decision for a task that cannot go on (replanning or blocking).
 
   Part of `Factory.Queue.Worker`, which holds the job and the orchestration; the functions here
-  are called by it and by its other parts, never from outside the queue.
+  are called by it and by its other parts, never from outside the queue — except `replan_now/3`,
+  the human's replan (`Factory.Tasks.Reopen`), which takes the same road as the machine's.
   """
 
   import Ecto.Query, only: [from: 2]
@@ -368,32 +369,47 @@ defmodule Factory.Queue.Worker.Settle do
 
   defp do_exhausted(task, reason, opts) do
     if task.replanned_from_id in [nil, ""] do
-      announce_replan(task, :requested)
-      _ = preserve_partial_work(task, Keyword.get(opts, :preserve_root), opts)
-      before = History.task_spent(task.id)
-      result = replan(task, reason, Keyword.get(opts, :planner, []))
-      # The substitutes with nothing to wait for are `ready` BEFORE the autopilot is told the
-      # planner is done: that event lifts its brake, and it must find them dispatchable.
-      promote_substitutes(result, task)
-      announce_replan(task, :done)
-      # The planner run is a dispatch like any other: its spend reaches the autopilot cap.
-      Events.dispatch_stop(%{
-        task_id: task.id,
-        outcome: :replanned,
-        turns: 1,
-        spent_usd: max(History.task_spent(task.id) - before, 0.0)
-      })
-
-      case result do
-        {:ok, %{tasks: substitutes}} ->
-          Logger.warning("queue: task #{task.code} replanned into #{length(substitutes)} tasks")
-          {:replanned, substitutes}
-
-        {:error, error} ->
-          block(task, "#{reason}; replanning refused: #{inspect(error)}")
+      case replan_now(task, reason, opts) do
+        {:ok, substitutes} -> {:replanned, substitutes}
+        {:error, error} -> block(task, "#{reason}; replanning refused: #{inspect(error)}")
       end
     else
       block(task, "#{reason}; it is already the result of a replan: once per lineage")
+    end
+  end
+
+  @doc """
+  The replan itself, with no question about the lineage: the partial work kept, the planner
+  run (`Factory.Planner.replan/3`), the substitutes promoted, the autopilot told and the
+  planner's spend sent out. `exhausted/3` calls it for the first of a lineage; a HUMAN asking
+  for a replan from the screen (`Factory.Tasks.Reopen.replan/3`) calls it for any blocked task.
+  Returns `{:ok, substitutes}` or `{:error, reason}` having written no task; never raises.
+  """
+  @spec replan_now(Task.t(), String.t(), keyword()) :: {:ok, [Task.t()]} | {:error, term()}
+  def replan_now(%Task{} = task, reason, opts \\ []) do
+    announce_replan(task, :requested)
+    _ = preserve_partial_work(task, Keyword.get(opts, :preserve_root), opts)
+    before = History.task_spent(task.id)
+    result = replan(task, reason, Keyword.get(opts, :planner, []))
+    # The substitutes with nothing to wait for are `ready` BEFORE the autopilot is told the
+    # planner is done: that event lifts its brake, and it must find them dispatchable.
+    promote_substitutes(result, task)
+    announce_replan(task, :done)
+    # The planner run is a dispatch like any other: its spend reaches the autopilot cap.
+    Events.dispatch_stop(%{
+      task_id: task.id,
+      outcome: :replanned,
+      turns: 1,
+      spent_usd: max(History.task_spent(task.id) - before, 0.0)
+    })
+
+    case result do
+      {:ok, %{tasks: substitutes}} ->
+        Logger.warning("queue: task #{task.code} replanned into #{length(substitutes)} tasks")
+        {:ok, substitutes}
+
+      {:error, error} ->
+        {:error, error}
     end
   end
 

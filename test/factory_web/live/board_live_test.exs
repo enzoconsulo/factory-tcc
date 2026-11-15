@@ -1,6 +1,7 @@
 defmodule FactoryWeb.BoardLiveTest do
   use FactoryWeb.ConnCase
 
+  import Ecto.Query, only: [from: 2]
   import Phoenix.LiveViewTest
 
   alias Factory.Agents.Supervisor, as: AgentSupervisor
@@ -520,6 +521,78 @@ defmodule FactoryWeb.BoardLiveTest do
       refute has_element?(view, "#lesson-#{lesson.id}")
       refute has_element?(view, "#team-builder-v2")
       assert Repo.get!(Lesson, lesson.id).state == :rejected
+    end
+  end
+
+  describe "a blocked task (FAB-405.5): the motive and the human's two doors" do
+    defp blocked_fixture(project) do
+      task = task_fixture(project, %{status: :blocked, attempts: 3})
+
+      Repo.insert!(
+        Cycle.changeset(%Cycle{}, %{
+          task_id: task.id,
+          number: 3,
+          role: "ladder",
+          outcome: "blocked",
+          report: "environment: npm install times out (EBUSY)"
+        })
+      )
+
+      task
+    end
+
+    test "the card shows the motive of the block and both actions, each asking for confirmation",
+         %{conn: conn} do
+      project = project_fixture()
+      task = blocked_fixture(project)
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      _ = render_async(view)
+
+      assert view |> element("#blocked-motive-#{task.id}") |> render() =~
+               "environment: npm install times out (EBUSY)"
+
+      assert has_element?(view, "#blocked-reopen-#{task.id}[data-confirm]")
+      assert has_element?(view, "#blocked-replan-form-#{task.id} textarea[name=note]")
+      assert has_element?(view, "#blocked-replan-#{task.id}[data-confirm]")
+    end
+
+    test "Reopen creates the substitute and the board shows it", %{conn: conn} do
+      project = project_fixture()
+      task = blocked_fixture(project)
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      _ = render_async(view)
+
+      view |> element("#blocked-reopen-#{task.id}") |> render_click()
+
+      clone = Repo.get_by!(TaskSchema, replanned_from_id: task.id)
+      assert clone.attempts == 0
+      assert Repo.get!(TaskSchema, task.id).status == :cancelled
+
+      html = render(view)
+      assert html =~ clone.code
+      assert has_element?(view, "#column-ready #task-#{clone.id}")
+      refute has_element?(view, "#column-blocked #task-#{task.id}")
+    end
+
+    test "Replan with a note does not send without a note", %{conn: conn} do
+      project = project_fixture()
+      task = blocked_fixture(project)
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      _ = render_async(view)
+
+      html =
+        view
+        |> form("#blocked-replan-form-#{task.id}", %{note: "   "})
+        |> render_submit()
+
+      assert html =~ "Write a note"
+      assert Repo.get!(TaskSchema, task.id).status == :blocked
+
+      assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id and c.role == "human")) ==
+               []
     end
   end
 end
