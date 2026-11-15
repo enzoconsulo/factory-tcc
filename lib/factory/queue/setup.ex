@@ -27,8 +27,8 @@ defmodule Factory.Queue.Setup do
       leaves no store and the tree installs its own; a store with no mark, left by a dead install,
       is installed again); a tree
       asking for the same digest meanwhile waits for it (a lock per digest, outside the project
-      gate). A store is never written after that. `node_modules` of the worktree is then a real
-      directory with one directory link (`mklink /J` on Windows, a symlink elsewhere) per entry
+      gate). A store is never written after that, but for its provision mark (below).
+      `node_modules` of the worktree is then a real directory with one directory link (`mklink /J` on Windows, a symlink elsewhere) per entry
       of the store's, except:
         - the PRIVATE entries, `.cache`, `.vite`, `.tmp`, `.prisma` and the `"private_deps"` of
           `_management/ci.json` (paths from the root of the tree, e.g.
@@ -50,6 +50,23 @@ defmodule Factory.Queue.Setup do
   The work that owns a manifest or a lockfile installs its own. Before installing in a tree
   whose `node_modules` was shared, it is removed, so an installer that empties `node_modules`
   never reaches the store's.
+
+  **What the dependencies ask from the machine** (`provision/4`, called by `refresh/4` after the
+  dependencies, whenever they did not fail): what an installed dependency still needs OUTSIDE the
+  project directory, the browsers of a test runner. The commands are the `"provision"` list of
+  `_management/ci.json` of the tree (of the root when the tree has none), when it is a list of
+  non-empty strings (an empty one provides nothing); otherwise the catalog,
+  `Factory.Ecosystems.provision/1` (`npx playwright install` when `node_modules/@playwright/test`
+  or `node_modules/playwright` is installed). They run where the dependencies live: the store of
+  the tree's lockfiles when its `node_modules` is the one linked to it, otherwise the tree itself;
+  so it is once per lockfile for every tree of the store, and the browser cache keeps a link to
+  the store, which outlives the tree of a task. The key is the hash of the lock digest and of the
+  commands, kept in `.factory-provisioned` at the root of the store or in `factory-provision` on
+  git's side of the tree: the same key runs nothing; another one runs the commands, split on
+  spaces and with no shell, through the installer's runner, under a lock per key, stopping at the
+  first that fails. A failure only warns and keeps no key; after two failures of the same key in
+  the same place, this VM stops trying until the key changes. It never changes what `refresh/4`
+  returns.
 
   Options: `:touched` (paths, or `:unknown`, which counts as owning the manifest), `:share`,
   `:stores` (the directory of the stores; by default `_deps` beside `tree`), `:runner` (a `(tree, program, args -> Command.run/4 result)` double; the default runs the
@@ -74,6 +91,12 @@ defmodule Factory.Queue.Setup do
   @shared_marker ".factory-shared"
   # What a store install needs besides the manifests and lockfiles of `Factory.Ecosystems`.
   @install_settings [".npmrc", ".yarnrc.yml", "pnpm-workspace.yaml"]
+  @ci_file "_management/ci.json"
+  # The key of the last provision that succeeded: at the root of a store, or on git's side.
+  @provisioned ".factory-provisioned"
+  @provision_file "factory-provision"
+  # Failures of the same key in the same place after which this VM stops trying.
+  @provision_tries 2
 
   @type outcome ::
           :none
@@ -83,6 +106,8 @@ defmodule Factory.Queue.Setup do
           | :failed
           | {:installed, {:nested_node_modules, [Path.t()]}}
 
+  @type provision_outcome :: :none | :fresh | :provisioned | :failed
+
   @doc """
   Brings the dependencies of `tree` up to date with its lockfiles (see the moduledoc). `root` is
   the project's main tree (where `ci.json` is read, and the `deps`/`_build` an Elixir tree copies
@@ -90,17 +115,27 @@ defmodule Factory.Queue.Setup do
   """
   @spec refresh(Path.t(), Path.t(), String.t(), keyword()) :: outcome()
   def refresh(root, tree, code, opts \\ []) do
-    case steps(root, tree) do
-      {_kind, []} ->
-        :none
+    digest = lock_digest(tree)
 
-      {kind, steps} ->
-        fingerprint = fingerprint(tree, steps)
+    {result, file} =
+      case steps(root, tree) do
+        {_kind, []} ->
+          {:none, nil}
 
-        if stored(tree) == fingerprint,
-          do: :fresh,
-          else: renew(kind, steps, fingerprint, root, tree, code, opts)
-    end
+        {kind, steps} ->
+          state = %{
+            fingerprint: fingerprint(digest, steps),
+            file: state_file(tree),
+            digest: digest
+          }
+
+          if stored(state.file) == state.fingerprint,
+            do: {:fresh, state.file},
+            else: {renew(kind, steps, state, root, tree, code, opts), state.file}
+      end
+
+    _ = if result != :failed, do: provide(root, tree, code, opts, digest, file)
+    result
   end
 
   # The declared stage, or the defaults of the ecosystems present in the tree.
@@ -112,7 +147,7 @@ defmodule Factory.Queue.Setup do
   end
 
   defp declared(root) do
-    with {:ok, text} <- File.read(Path.join(root, "_management/ci.json")),
+    with {:ok, text} <- File.read(Path.join(root, @ci_file)),
          {:ok, %{"stages" => stages}} when is_list(stages) <- Jason.decode(text),
          %{"command" => command} when is_binary(command) <-
            Enum.find(stages, &match?(%{"name" => "setup"}, &1)),
@@ -123,7 +158,7 @@ defmodule Factory.Queue.Setup do
     end
   end
 
-  defp renew(kind, steps, fingerprint, root, tree, code, opts) do
+  defp renew(kind, steps, state, root, tree, code, opts) do
     shareable? =
       kind == :default and share?(opts) and not owner?(Keyword.get(opts, :touched, :unknown))
 
@@ -131,7 +166,8 @@ defmodule Factory.Queue.Setup do
       root: root,
       tree: tree,
       code: code,
-      runner: Keyword.get(opts, :runner) || (&default_runner/3),
+      digest: state.digest,
+      runner: runner(opts),
       stores: Keyword.get(opts, :stores) || stores_dir(Path.dirname(tree))
     }
 
@@ -140,7 +176,7 @@ defmodule Factory.Queue.Setup do
     if :failed in results do
       :failed
     else
-      store(tree, fingerprint)
+      store(state.file, tree, state.fingerprint)
       summary(results)
     end
   end
@@ -174,7 +210,7 @@ defmodule Factory.Queue.Setup do
   defp step(%{share: {:link, dirs}} = step, true, ctx), do: from_store(step, dirs, ctx)
 
   defp step(%{share: {:copy, [first | _] = dirs}} = step, true, %{root: root, tree: tree} = ctx) do
-    with true <- lock_digest(root) == lock_digest(tree) and File.dir?(Path.join(root, first)),
+    with true <- lock_digest(root) == ctx.digest and File.dir?(Path.join(root, first)),
          :ok <- share(:copy, dirs, root, tree) do
       Logger.info("setup: #{ctx.code} takes #{Enum.join(dirs, ", ")} from the main (copy)")
       :shared
@@ -192,7 +228,7 @@ defmodule Factory.Queue.Setup do
 
   # The store of the tree's lockfiles: found, or installed now (once per digest).
   defp from_store(step, [first | _] = dirs, ctx) do
-    store = Path.join(ctx.stores, lock_digest(ctx.tree))
+    store = Path.join(ctx.stores, ctx.digest)
 
     with {:ok, how} <- ensure_store(step, store, ctx),
          true <- File.dir?(Path.join(store, first)) || {:error, {:empty_store, first}},
@@ -317,6 +353,8 @@ defmodule Factory.Queue.Setup do
     end
   end
 
+  defp runner(opts), do: Keyword.get(opts, :runner) || (&default_runner/3)
+
   defp default_runner(tree, program, args),
     do: Command.run(tree, program, args, timeout: @timeout_ms)
 
@@ -375,7 +413,7 @@ defmodule Factory.Queue.Setup do
 
   # `"private_deps"` of `_management/ci.json`: paths from the root of the tree, split.
   defp deep_privates(root) do
-    with {:ok, text} <- File.read(Path.join(root, "_management/ci.json")),
+    with {:ok, text} <- File.read(Path.join(root, @ci_file)),
          {:ok, %{"private_deps" => paths}} when is_list(paths) <- Jason.decode(text) do
       for path when is_binary(path) <- paths,
           parts = path |> String.replace("\\", "/") |> String.trim("/") |> Path.split(),
@@ -561,13 +599,14 @@ defmodule Factory.Queue.Setup do
     |> sha256()
   end
 
-  defp fingerprint(tree, steps),
-    do: sha256([Enum.map_join(steps, "\n", & &1.command), 0, lock_digest(tree)])
+  defp fingerprint(digest, steps),
+    do: sha256([Enum.map_join(steps, "\n", & &1.command), 0, digest])
 
   defp sha256(iodata), do: :sha256 |> :crypto.hash(iodata) |> Base.encode16(case: :lower)
 
-  defp stored(tree) do
-    with {:ok, file} <- state_file(tree),
+  # `state_file` is `{:ok, path}` or an error (kept as nothing kept).
+  defp stored(state_file) do
+    with {:ok, file} <- state_file,
          {:ok, content} <- File.read(file) do
       String.trim(content)
     else
@@ -575,8 +614,8 @@ defmodule Factory.Queue.Setup do
     end
   end
 
-  defp store(tree, fingerprint) do
-    with {:ok, file} <- state_file(tree),
+  defp store(state_file, tree, fingerprint) do
+    with {:ok, file} <- state_file,
          :ok <- File.write(file, fingerprint) do
       :ok
     else
@@ -591,4 +630,135 @@ defmodule Factory.Queue.Setup do
       other -> {:error, other}
     end
   end
+
+  @doc """
+  Provides what the dependencies installed for `tree` still ask from the machine (see the
+  moduledoc), with the arguments of `refresh/4`. Returns `:none` (no command), `:fresh` (the same
+  key already provided), `:provisioned` or `:failed`; never raises.
+  """
+  @spec provision(Path.t(), Path.t(), String.t(), keyword()) :: provision_outcome()
+  def provision(root, tree, code, opts \\ []),
+    do: provide(root, tree, code, opts, lock_digest(tree), nil)
+
+  # `state_file` is the one `refresh/4` already asked git for (or `nil`).
+  defp provide(root, tree, code, opts, digest, state_file) do
+    store = Path.join(Keyword.get(opts, :stores) || stores_dir(Path.dirname(tree)), digest)
+    in_store? = ready?(store) and shared?(Path.join(tree, "node_modules"))
+    place = if in_store?, do: store, else: tree
+
+    case provision_commands(root, tree, place) do
+      [] ->
+        :none
+
+      commands ->
+        key = sha256([digest, 0, Enum.join(commands, "\n")])
+
+        mark =
+          if in_store?,
+            do: {:ok, Path.join(store, @provisioned)},
+            else: provision_mark(state_file || state_file(tree))
+
+        if stored(mark) == key,
+          do: :fresh,
+          else: provide_locked(%{place: place, mark: mark, key: key, code: code}, commands, opts)
+    end
+  end
+
+  # Beside the fingerprint, on git's side of the tree.
+  defp provision_mark({:ok, file}), do: {:ok, Path.join(Path.dirname(file), @provision_file)}
+  defp provision_mark(error), do: error
+
+  # The declared list (the tree's `ci.json`, or the root's when the tree has none), or the
+  # catalog evaluated where the dependencies live.
+  defp provision_commands(root, tree, place) do
+    case declared_provision(root, tree) do
+      {:ok, commands} -> commands
+      :none -> Ecosystems.provision(place)
+    end
+  end
+
+  defp declared_provision(root, tree) do
+    text =
+      with {:error, _} <- File.read(Path.join(tree, @ci_file)),
+           do: File.read(Path.join(root, @ci_file))
+
+    with {:ok, text} <- text,
+         {:ok, %{"provision" => commands}} when is_list(commands) <- Jason.decode(text),
+         true <- Enum.all?(commands, &(is_binary(&1) and String.trim(&1) != "")) do
+      {:ok, commands}
+    else
+      _absent_or_malformed -> :none
+    end
+  end
+
+  # One provision per key at a time: whoever comes second finds the key already kept.
+  defp provide_locked(%{key: key, mark: mark, place: place} = job, commands, opts) do
+    memo = {__MODULE__, :provision_failures, normalize(place), key}
+
+    :global.trans(
+      {{:factory_provision, key}, self()},
+      fn ->
+        cond do
+          stored(mark) == key -> :fresh
+          :persistent_term.get(memo, 0) >= @provision_tries -> :failed
+          true -> run_provision(job, commands, memo, runner(opts))
+        end
+      end,
+      [node()],
+      :infinity
+    )
+  end
+
+  defp run_provision(job, commands, memo, runner) do
+    started = System.monotonic_time(:millisecond)
+
+    case run_commands(commands, job.place, runner) do
+      :ok ->
+        _ = :persistent_term.erase(memo)
+        keep_provision(job)
+        ms = System.monotonic_time(:millisecond) - started
+
+        Logger.info(
+          "setup: #{job.code} provisioned (#{Enum.join(commands, "; ")}) in #{ms} ms at #{job.place}"
+        )
+
+        :provisioned
+
+      {:error, command, other} ->
+        # Written only on a failure: rare, so the cost of a persistent term update is paid rarely.
+        :persistent_term.put(memo, :persistent_term.get(memo, 0) + 1)
+        Logger.warning("setup: provision of #{job.code} failed (#{command}): #{tail(other)}")
+        :failed
+    end
+  end
+
+  defp run_commands(commands, dir, runner) do
+    Enum.reduce_while(commands, :ok, fn command, :ok ->
+      with [program | args] <- String.split(command, " ", trim: true),
+           {:ok, %{code: 0}} <- runner.(dir, program, args) do
+        {:cont, :ok}
+      else
+        other -> {:halt, {:error, command, other}}
+      end
+    end)
+  end
+
+  defp keep_provision(%{mark: mark, key: key, place: place}) do
+    with {:ok, file} <- mark,
+         :ok <- File.write(file, key) do
+      :ok
+    else
+      other ->
+        Logger.warning("setup: could not keep the provision of #{place}: #{inspect(other)}")
+    end
+  end
+
+  # The end of what the command printed: where a failed installer says why.
+  defp tail({:ok, %{code: code} = result}) do
+    out = result |> Map.get(:stdout, "") |> to_string() |> String.trim()
+    size = String.length(out)
+    "exit #{code}: " <> if(size > 800, do: String.slice(out, size - 800, 800), else: out)
+  end
+
+  defp tail(other), do: inspect(other)
 end

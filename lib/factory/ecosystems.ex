@@ -31,6 +31,12 @@ defmodule Factory.Ecosystems do
   may run by hand: the dependencies of the manifest and, for Node, the browser a test runner
   asks for (`npx playwright install chromium`). They are matched token by token, so
   `npx playwright install` never approves `npx playwright test` (FAB-305.4).
+
+  `provision` is what an INSTALLED dependency still asks from the machine, outside the project
+  directory (the browsers of a test runner): `{path, command}` pairs, the path relative to the
+  place the dependencies live (`node_modules/@playwright/test`). `Factory.Queue.Setup` runs the
+  commands once per lockfile, before any agent, when `_management/ci.json` declares no
+  `"provision"` list (FAB-503.5).
   """
   @type t :: %{
           id: atom(),
@@ -40,6 +46,7 @@ defmodule Factory.Ecosystems do
           lockfiles: [String.t()],
           setup: [{String.t(), String.t()}],
           installers: [String.t()],
+          provision: [{String.t(), String.t()}],
           share: {:link | :copy, [String.t()]} | :none
         }
 
@@ -52,6 +59,7 @@ defmodule Factory.Ecosystems do
       lockfiles: ["mix.lock"],
       setup: [{"mix.lock", "mix deps.get"}],
       installers: ["mix deps.get"],
+      provision: [],
       share: {:copy, ["deps", "_build"]}
     },
     %{
@@ -65,6 +73,10 @@ defmodule Factory.Ecosystems do
         {"pnpm-lock.yaml", "pnpm install --frozen-lockfile"}
       ],
       installers: ["npm install", "npm ci", "npx playwright install"],
+      provision: [
+        {"node_modules/@playwright/test", "npx playwright install"},
+        {"node_modules/playwright", "npx playwright install"}
+      ],
       share: {:link, ["node_modules"]}
     },
     %{
@@ -75,6 +87,7 @@ defmodule Factory.Ecosystems do
       lockfiles: ["uv.lock", "poetry.lock"],
       setup: [{"uv.lock", "uv sync"}],
       installers: [],
+      provision: [],
       share: :none
     },
     %{
@@ -85,6 +98,7 @@ defmodule Factory.Ecosystems do
       lockfiles: ["Cargo.lock"],
       setup: [],
       installers: [],
+      provision: [],
       share: :none
     },
     %{
@@ -95,6 +109,7 @@ defmodule Factory.Ecosystems do
       lockfiles: ["go.sum"],
       setup: [],
       installers: [],
+      provision: [],
       share: :none
     },
     %{
@@ -105,6 +120,7 @@ defmodule Factory.Ecosystems do
       lockfiles: ["packages.lock.json"],
       setup: [],
       installers: [],
+      provision: [],
       share: :none
     }
   ]
@@ -176,6 +192,21 @@ defmodule Factory.Ecosystems do
           []
       end
     end)
+  end
+
+  @doc """
+  The provision commands for the dependencies installed under `dir`, without repeats: for each
+  ecosystem, in catalog order, the command of every `provision` pair whose path exists under
+  `dir`. The condition is the installed dependency, not the manifest: no JSON is read, a hoisted
+  workspace counts, and the command finds the project's own copy of the tool.
+  """
+  @spec provision(Path.t()) :: [String.t()]
+  def provision(dir) do
+    @catalog
+    |> Enum.flat_map(& &1.provision)
+    |> Enum.filter(fn {path, _command} -> File.exists?(Path.join(dir, path)) end)
+    |> Enum.map(fn {_path, command} -> command end)
+    |> Enum.uniq()
   end
 
   @doc """

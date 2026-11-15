@@ -75,6 +75,44 @@ defmodule Factory.EcosystemsTest do
     refute ".csproj" in Ecosystems.manifests()
   end
 
+  describe "what the installed dependencies ask from the machine (provision/1)" do
+    test "the Playwright test runner asks for its browsers", %{dir: dir} do
+      File.mkdir_p!(Path.join(dir, "node_modules/@playwright/test"))
+      assert Ecosystems.provision(dir) == ["npx playwright install"]
+    end
+
+    test "both Playwright packages: one command", %{dir: dir} do
+      File.mkdir_p!(Path.join(dir, "node_modules/@playwright/test"))
+      File.mkdir_p!(Path.join(dir, "node_modules/playwright"))
+      assert Ecosystems.provision(dir) == ["npx playwright install"]
+    end
+
+    test "without them, nothing; an Elixir project neither", %{dir: dir} do
+      assert Ecosystems.provision(dir) == []
+
+      File.mkdir_p!(Path.join(dir, "node_modules/vitest"))
+      assert Ecosystems.provision(dir) == []
+
+      elixir = Path.join(dir, "elixir")
+      File.mkdir_p!(Path.join(elixir, "deps/phoenix"))
+      touch(elixir, ["mix.exs", "mix.lock"])
+      assert Ecosystems.provision(elixir) == []
+    end
+
+    test "every entry declares its provision pairs; only Node has one today" do
+      for ecosystem <- Ecosystems.catalog() do
+        assert is_list(ecosystem.provision)
+
+        assert Enum.all?(
+                 ecosystem.provision,
+                 &match?({path, cmd} when is_binary(path) and is_binary(cmd), &1)
+               )
+      end
+
+      assert Ecosystems.by_id(:python).provision == []
+    end
+  end
+
   describe "installers an agent may run by hand (FAB-305.4)" do
     test "installers/1 answers by the atom or by the string a ci.json declares" do
       assert Ecosystems.installers(:elixir) == ["mix deps.get"]

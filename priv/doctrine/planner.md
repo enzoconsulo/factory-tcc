@@ -44,6 +44,11 @@ The file declares:
   without it every worktree runs `npm ci`, `pnpm install`, `uv sync` or `mix deps.get` by itself.
   A stage may add `"timeout_ms"` (integer): the limit for that command; the implicit suite gets 10
   minutes without it, any other criterion 2 minutes.
+- `"provision"` (optional): the list of commands the factory runs once per lockfile, after
+  installing the dependencies and before any agent, for what a dependency asks OUTSIDE the project
+  directory (a test runner's browsers: `npx playwright install chromium`); without the key the
+  factory provides what it knows (the browsers of Playwright), and what must be written inside the
+  project belongs to `"setup"`.
 
 Minimal example, for a Node project:
 
@@ -263,6 +268,10 @@ your job is to split, not to retry.
   that waited for the original to all of them.
 - Substitutes are never replanned again: if one of them also runs out of cycles, the task is
   blocked for the user. Make each one clearly smaller than what failed.
+- A report that says a tool is missing on the machine and names the command that installs it is
+  answered with a substitute that has `_management/ci.json` in its areas and adds the command to
+  `"provision"`, on which the substitutes that need the tool depend; the criterion is not
+  rewritten around the missing tool.
 
 ## Maintenance of a delivered project
 
