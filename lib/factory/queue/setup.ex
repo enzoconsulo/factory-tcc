@@ -28,7 +28,15 @@ defmodule Factory.Queue.Setup do
       leaves no store and the tree installs its own; a store with no mark, left by a dead install,
       is installed again); a tree
       asking for the same digest meanwhile waits for it (a lock per digest, outside the project
-      gate). A store is never written after that, but for its provision mark (below).
+      gate). A store is never written after that, but for its provision mark (below). Its ready
+      mark holds its SEAL: a hash of the top entries of `node_modules` (each child of an
+      `@scope`), whether each has a `package.json`, and the names in `.bin` (the private entries
+      and the factory's marks left out). The seal is checked under the digest's lock whenever a
+      tree links to the store, and on a fresh tree that is linked to it before every dispatch; a
+      different one (an installer that wrote through a junction) is logged as an error, emits
+      `[:factory, :deps_store, :corrupt]`, and the store is installed again IN PLACE, so the live
+      links of the other trees point at a sound store again; if that install fails, the tree
+      installs its own. An empty mark (a store made before the seal) is sealed as it is.
       `node_modules` of the worktree is then a real directory with one directory link (`mklink /J` on Windows, a symlink elsewhere) per entry
       of the store's, except:
         - the PRIVATE entries, `.cache`, `.vite`, `.tmp`, `.prisma` and the `"private_deps"` of
@@ -79,6 +87,7 @@ defmodule Factory.Queue.Setup do
   require Logger
 
   alias Factory.Ecosystems
+  alias Factory.Events
   alias Factory.Publishing.Git
   alias Factory.Tasks.AreaPath
   alias Factory.Tools.Command
@@ -87,7 +96,8 @@ defmodule Factory.Queue.Setup do
   # Written by the battery, the rehearsals, `prisma generate` and `tsc -b`: copied, never linked.
   @private_dirs [".cache", ".vite", ".tmp", ".prisma"]
   @stores "_deps"
-  # Written last in a store: without it the directory is a store half made.
+  # Written last in a store: without it the directory is a store half made. It holds the seal of
+  # the store (`seal/2`), checked whenever a tree links to it or runs linked to it.
   @ready ".factory-ready"
   # In a shared `node_modules`: what says it holds links (removed before an install).
   @shared_marker ".factory-shared"
@@ -132,7 +142,7 @@ defmodule Factory.Queue.Setup do
           }
 
           if stored(state.file) == state.fingerprint,
-            do: {:fresh, state.file},
+            do: {fresh(kind, steps, ctx(root, tree, code, digest, opts)), state.file},
             else: {renew(kind, steps, state, root, tree, code, opts), state.file}
       end
 
@@ -164,14 +174,7 @@ defmodule Factory.Queue.Setup do
     shareable? =
       kind == :default and share?(opts) and not owner?(Keyword.get(opts, :touched, :unknown))
 
-    ctx = %{
-      root: root,
-      tree: tree,
-      code: code,
-      digest: state.digest,
-      runner: runner(opts),
-      stores: Keyword.get(opts, :stores) || stores_dir(Path.dirname(tree))
-    }
+    ctx = ctx(root, tree, code, state.digest, opts)
 
     results = Enum.map(steps, &step(&1, shareable?, ctx))
 
@@ -180,6 +183,45 @@ defmodule Factory.Queue.Setup do
     else
       store(state.file, tree, state.fingerprint)
       summary(results)
+    end
+  end
+
+  defp ctx(root, tree, code, digest, opts) do
+    %{
+      root: root,
+      tree: tree,
+      code: code,
+      digest: digest,
+      runner: runner(opts),
+      stores: Keyword.get(opts, :stores) || stores_dir(Path.dirname(tree))
+    }
+  end
+
+  # The fingerprint is the same; a tree whose dependencies are linked to the store still has the
+  # store's seal checked (a listing), so a store written through a junction is installed again
+  # before the dispatch. A store that cannot be installed again: the tree installs its own.
+  defp fresh(:default, steps, ctx) do
+    results = for %{share: {:link, dirs}} = step <- steps, do: fresh_link(step, dirs, ctx)
+
+    cond do
+      :failed in results -> :failed
+      :installed in results -> :installed
+      true -> :fresh
+    end
+  end
+
+  defp fresh(_declared, _steps, _ctx), do: :fresh
+
+  defp fresh_link(step, [first | _], ctx) do
+    store = Path.join(ctx.stores, ctx.digest)
+
+    with true <- shared?(Path.join(ctx.tree, first)),
+         {:corrupt, _kept, _now} <- check(store, ctx.root),
+         {:error, reason} <- ensure_store(step, store, ctx) do
+      Logger.warning("setup: #{ctx.code} installs its own: #{inspect(reason)}")
+      install(step, ctx.tree, ctx)
+    else
+      _sound_or_not_linked -> :fresh
     end
   end
 
@@ -257,19 +299,153 @@ defmodule Factory.Queue.Setup do
     end
   end
 
-  # One install per digest: whoever finds no store installs it, the others wait for the lock.
+  # One install per digest: whoever finds no store installs it, the others wait for the lock. A
+  # store whose seal no longer matches is reported and installed again in the same place.
   defp ensure_store(step, store, ctx) do
     lock = {{:factory_deps_store, normalize(store)}, self()}
 
     :global.trans(
       lock,
-      fn -> if ready?(store), do: {:ok, :found}, else: install_store(step, store, ctx) end,
+      fn ->
+        case check(store, ctx.root) do
+          :ready ->
+            {:ok, :found}
+
+          :absent ->
+            install_store(step, store, ctx)
+
+          {:corrupt, kept, now} ->
+            corrupt(store, ctx, kept, now)
+            install_store(step, store, ctx)
+        end
+      end,
       [node()],
       :infinity
     )
   end
 
-  defp ready?(store), do: File.regular?(Path.join(store, @ready))
+  # The mark alone: a store finished once (what the provision asks).
+  defp marked?(store), do: File.regular?(Path.join(store, @ready))
+
+  # A store is ready when its mark holds the seal of what it holds now. An empty mark (a store
+  # made before the seal) is sealed as it is.
+  defp check(store, root) do
+    mark = Path.join(store, @ready)
+
+    with {:ok, text} <- File.read(mark),
+         now = seal_items(store, root),
+         ["seal " <> hash | kept] <- String.split(text, "\n", trim: true) do
+      if hash == seal_hash(now), do: :ready, else: {:corrupt, kept, now}
+    else
+      {:error, _absent} ->
+        :absent
+
+      [] ->
+        _ = File.write(mark, seal(store, root))
+        :ready
+
+      _unreadable ->
+        {:corrupt, [], seal_items(store, root)}
+    end
+  end
+
+  # What a write through a junction changes, one line per thing: each top entry of a shared
+  # directory (each child of an `@scope`), with whether it has a `package.json`, and each name in
+  # `.bin`. The private entries (copied to every tree) and the marks of the factory are left out.
+  defp seal_items(store, root) do
+    skip =
+      MapSet.new(
+        @private_dirs ++
+          [@shared_marker, @ready, @provisioned] ++
+          for([_dir, name] <- deep_privates(root), do: name)
+      )
+
+    dirs = for %{share: {:link, dirs}} <- Ecosystems.catalog(), dir <- dirs, uniq: true, do: dir
+
+    dirs
+    |> Enum.flat_map(&top_items(Path.join(store, &1), &1, skip))
+    |> Enum.sort()
+  end
+
+  defp top_items(dir, rel, skip) do
+    for name <- ls(dir),
+        not MapSet.member?(skip, name),
+        item <- top_item(dir, rel, name),
+        do: item
+  end
+
+  defp top_item(dir, rel, ".bin"),
+    do: for(name <- ls(Path.join(dir, ".bin")), do: "#{rel}/.bin/#{name}")
+
+  defp top_item(dir, rel, "@" <> _ = scope) do
+    path = Path.join(dir, scope)
+
+    if real_dir?(path),
+      do: for(name <- ls(path), do: package_item(path, "#{rel}/#{scope}", name)),
+      else: [package_item(dir, rel, scope)]
+  end
+
+  defp top_item(dir, rel, name), do: [package_item(dir, rel, name)]
+
+  defp package_item(dir, rel, name) do
+    path = Path.join(dir, name)
+
+    cond do
+      not File.dir?(path) -> "#{rel}/#{name}"
+      File.regular?(Path.join(path, "package.json")) -> "#{rel}/#{name}"
+      true -> "#{rel}/#{name} (no package.json)"
+    end
+  end
+
+  defp ls(dir) do
+    case File.ls(dir) do
+      {:ok, names} -> names
+      {:error, _} -> []
+    end
+  end
+
+  defp seal(store, root) do
+    items = seal_items(store, root)
+    Enum.join(["seal " <> seal_hash(items) | items], "\n") <> "\n"
+  end
+
+  defp seal_hash(items), do: sha256(Enum.join(items, "\n"))
+
+  # The seal no longer matches: said loudly, with what changed, before the store is installed
+  # again.
+  defp corrupt(store, ctx, kept, now) do
+    {added, removed} = {sorted_diff(now, kept), sorted_diff(kept, now)}
+    {bin_added, entries_added} = Enum.split_with(added, &bin?/1)
+    {bin_removed, entries_removed} = Enum.split_with(removed, &bin?/1)
+
+    Logger.error(
+      "setup: the dependency store #{ctx.digest} changed after it was sealed (#{store}, " <>
+        "seen by #{ctx.code}): entries more #{sample(entries_added)}, less " <>
+        "#{sample(entries_removed)}; .bin more #{sample(bin_added)}, less " <>
+        "#{sample(bin_removed)}; installing it again in place"
+    )
+
+    Events.emit(
+      [:factory, :deps_store, :corrupt],
+      %{added: length(added), removed: length(removed)},
+      %{digest: ctx.digest, store: store, tree: ctx.tree, added: added, removed: removed}
+    )
+  end
+
+  defp sorted_diff(a, b) do
+    b = MapSet.new(b)
+    Enum.reject(a, &MapSet.member?(b, &1))
+  end
+
+  defp bin?(item), do: String.contains?(item, "/.bin/")
+
+  defp sample([]), do: "0"
+
+  defp sample(items) do
+    shown = items |> Enum.take(5) |> Enum.join(", ")
+    more = if length(items) > 5, do: ", ...", else: ""
+    "#{length(items)} (#{shown}#{more})"
+  end
 
   # Installed IN PLACE and marked ready at the end; a failure removes it: never a store half made
   # that a tree links to. Not installed beside and renamed: the installer's links are absolute (the
@@ -280,7 +456,7 @@ defmodule Factory.Queue.Setup do
     result =
       with :ok <- copy_install_inputs(ctx.tree, store),
            :installed <- install(step, store, ctx),
-           :ok <- File.write(Path.join(store, @ready), "") do
+           :ok <- File.write(Path.join(store, @ready), seal(store, ctx.root)) do
         {:ok, :installed}
       else
         other -> {:error, {:store_install, other}}
@@ -673,7 +849,7 @@ defmodule Factory.Queue.Setup do
   # `state_file` is the one `refresh/4` already asked git for (or `nil`).
   defp provide(root, tree, code, opts, digest, state_file) do
     store = Path.join(Keyword.get(opts, :stores) || stores_dir(Path.dirname(tree)), digest)
-    in_store? = ready?(store) and shared?(Path.join(tree, "node_modules"))
+    in_store? = marked?(store) and shared?(Path.join(tree, "node_modules"))
     place = if in_store?, do: store, else: tree
 
     case provision_commands(root, tree, place) do
