@@ -6,8 +6,9 @@ defmodule FactoryWeb.Components.Autopilot do
   It is only a view over `Factory.Autopilot.Server`; no decision lives here. `update/2` starts
   the project's process under `Factory.Autopilot.Supervisor` or finds the one already running
   by its stable `:global` name (`Server.name/1`). Because the process is supervised, closing the
-  page does not stop the autopilot. Enable/Disable call `Server.enable/3` and
-  `Server.disable/1`.
+  page does not stop the autopilot. Enable/Disable call `Server.enable/4` and
+  `Server.disable/1`. The "foundation only" box beside the spend cap passes
+  `foundation_only: true` (FAB-704.7): the short real run of the foundation layer of a new stack.
 
   Expects `:id` and `:project_id` in the `<.live_component>` assigns.
   """
@@ -32,14 +33,20 @@ defmodule FactoryWeb.Components.Autopilot do
     assign(socket, autopilot: Server.state(socket.assigns.pid))
   end
 
-  defp empty_form, do: to_form(%{"spend_cap" => "", "max_rounds" => ""}, as: :autopilot)
+  defp empty_form,
+    do:
+      to_form(%{"spend_cap" => "", "max_rounds" => "", "foundation_only" => "false"},
+        as: :autopilot
+      )
 
   @impl true
   def handle_event("enable", %{"autopilot" => params}, socket) do
     cap = parse_number(params["spend_cap"])
     max = parse_integer(params["max_rounds"])
 
-    case Server.enable(socket.assigns.pid, cap, max) do
+    opts = [foundation_only: params["foundation_only"] == "true"]
+
+    case Server.enable(socket.assigns.pid, cap, max, opts) do
       {:ok, _public} ->
         {:noreply, socket |> assign(error: nil, form: empty_form()) |> refresh_state()}
 
@@ -75,9 +82,13 @@ defmodule FactoryWeb.Components.Autopilot do
 
   defp status_text(%{enabled?: false, stop_reason: nil}), do: "Disabled"
 
-  defp status_text(%{enabled?: false, stop_reason: :budget, stop_detail: detail})
-       when is_binary(detail),
+  defp status_text(%{enabled?: false, stop_reason: reason, stop_detail: detail})
+       when reason in [:budget, :foundation_done] and is_binary(detail),
        do: "Stopped: #{detail}"
+
+  defp status_text(%{enabled?: false, stop_reason: :replanning, stop_detail: detail})
+       when is_binary(detail),
+       do: "Stopped: replanning #{detail}"
 
   defp status_text(%{enabled?: false, stop_reason: reason}),
     do: "Stopped: #{reason_text(reason)}"
@@ -93,6 +104,7 @@ defmodule FactoryWeb.Components.Autopilot do
   defp reason_text(:spend_cap), do: "spend cap reached"
   defp reason_text(:budget), do: "the next task does not fit in the spend cap"
   defp reason_text(:max_rounds), do: "maximum rounds reached"
+  defp reason_text(:foundation_done), do: "the foundation layer is finished"
   defp reason_text(reason), do: reason |> to_string() |> String.replace("_", " ")
 
   defp status_class(%{enabled?: false, stop_reason: nil}), do: "badge-neutral"
@@ -141,6 +153,11 @@ defmodule FactoryWeb.Components.Autopilot do
             step="0.01"
             label="Spend cap (US$)"
           />
+          <.input
+            field={@form[:foundation_only]}
+            type="checkbox"
+            label="Foundation only (stop after the foundation layer)"
+          />
           <.input field={@form[:max_rounds]} type="number" label="Maximum rounds" />
           <button
             type="submit"
@@ -161,6 +178,13 @@ defmodule FactoryWeb.Components.Autopilot do
         </p>
         <p id={"autopilot-rounds-#{@project_id}"}>
           Rounds: {@autopilot.rounds_done} / {format(@autopilot.max_rounds)}
+        </p>
+        <p
+          :if={@autopilot.foundation_only?}
+          id={"autopilot-foundation-#{@project_id}"}
+          class="text-base-content/70"
+        >
+          Foundation only: stops when the foundation layer is finished
         </p>
         <p
           :if={@autopilot.sleeping_until}

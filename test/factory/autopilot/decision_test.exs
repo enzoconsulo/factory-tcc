@@ -263,4 +263,93 @@ defmodule Factory.Autopilot.DecisionTest do
       assert Decision.decide(situation) == {:stop, :budget}
     end
   end
+
+  # R-F8 / FAB-704.7: "foundation only" — the autopilot launches only the foundation layer (the
+  # tasks with no dependency and the substitutes that descend from them) and stops once every one
+  # of them is terminal.
+  describe "foundation_only — the brake that stops after the foundation layer" do
+    defp plan_task(id, status, opts \\ []) do
+      %{
+        id: id,
+        status: status,
+        dependencies: Keyword.get(opts, :on, []),
+        replanned_from_id: Keyword.get(opts, :from)
+      }
+    end
+
+    defp with_foundation(tasks, only?) do
+      base(%{foundation_only?: only?, foundation: Decision.foundation(tasks)})
+    end
+
+    test "1: T-001 ready, T-002 depends on it: only T-001 is launchable" do
+      tasks = [plan_task(1, :ready), plan_task(2, :ready, on: [1])]
+      situation = with_foundation(tasks, true)
+
+      assert Decision.decide(situation) == :continue
+      assert Decision.launchable(situation, tasks) == [1]
+      # Without the option the whole ready set is launchable.
+      assert Decision.launchable(with_foundation(tasks, false), tasks) == [1, 2]
+    end
+
+    test "1: T-001 done and T-002 ready: stops with :foundation_done (without the option: continues)" do
+      tasks = [plan_task(1, :done), plan_task(2, :ready, on: [1])]
+
+      assert Decision.decide(with_foundation(tasks, true)) == {:stop, :foundation_done}
+      assert Decision.decide(with_foundation(tasks, false)) == :continue
+      assert Decision.launchable(with_foundation(tasks, false), tasks) == [2]
+    end
+
+    test "2: the substitutes of a foundation task are in the layer" do
+      tasks = [
+        plan_task(1, :cancelled),
+        plan_task(11, :ready, from: 1),
+        plan_task(12, :backlog, from: 1, on: [11]),
+        plan_task(2, :backlog, on: [12])
+      ]
+
+      situation = with_foundation(tasks, true)
+      assert Decision.decide(situation) == :continue
+      assert Decision.launchable(situation, tasks) == [11]
+      assert Enum.sort(situation.foundation.ids) == [1, 11, 12]
+
+      # The first substitute done, the second (which depends on it) still to run: not finished.
+      half = [plan_task(1, :cancelled), plan_task(11, :done, from: 1)] ++ Enum.drop(tasks, 2)
+      assert Decision.decide(with_foundation(half, true)) == :continue
+
+      all_terminal = [
+        plan_task(1, :cancelled),
+        plan_task(11, :done, from: 1),
+        plan_task(12, :blocked, from: 1, on: [11]),
+        plan_task(2, :ready, on: [12])
+      ]
+
+      assert Decision.decide(with_foundation(all_terminal, true)) == {:stop, :foundation_done}
+
+      assert Decision.foundation_message(with_foundation(all_terminal, true)) ==
+               "foundation layer finished: 1 done, 1 blocked"
+    end
+
+    test "a substitute of a task that depends on the foundation is not in the layer" do
+      tasks = [
+        plan_task(1, :done),
+        plan_task(2, :cancelled, on: [1]),
+        plan_task(21, :ready, from: 2, on: [1])
+      ]
+
+      situation = with_foundation(tasks, true)
+      assert situation.foundation.ids == [1]
+      assert Decision.decide(situation) == {:stop, :foundation_done}
+    end
+
+    test "replanning comes first: a foundation task blocked while the planner splits it" do
+      tasks = [plan_task(1, :blocked), plan_task(2, :backlog, on: [1])]
+      situation = %{with_foundation(tasks, true) | replan_requested?: true}
+
+      assert Decision.decide(situation) == {:stop, :replanning}
+    end
+
+    test "a situation without the foundation keys decides as before" do
+      assert Decision.decide(base()) == :continue
+    end
+  end
 end

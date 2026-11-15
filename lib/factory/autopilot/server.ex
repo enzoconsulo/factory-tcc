@@ -123,6 +123,16 @@ defmodule Factory.Autopilot.Server do
   sleep) the slots fall to half the plan (`wall_slots`, at least 1) and grow by one per task
   that finishes, back to the plan, where the limit lifts. `wall_slots` is persisted.
 
+  ## Foundation only (FAB-704.7)
+
+  `enable/4` with `foundation_only: true` (the box beside the spend cap in the UI) launches only
+  the foundation layer and stops with `:foundation_done` once all of it is terminal, with how
+  many finished and how many blocked in `stop_detail` (`Factory.Autopilot.Decision.foundation/1`,
+  rule 3b). The layer comes from the same snapshot as the decision and reaches `build_round/2`
+  as `:only`, so the dependents promoted meanwhile stay `ready`, untouched. The option is
+  persisted with the rest (it survives the resume after a quota wall and a restart) and is reset
+  by every `enable`. The `:replanning` stop names the tasks being split in `stop_detail`.
+
   ## Naming and persistence
 
   One autopilot per project, registered with `{:global, ...}` (`name/1`) so it can be found
@@ -182,7 +192,8 @@ defmodule Factory.Autopilot.Server do
           rounds_without_progress: non_neg_integer(),
           sleeping_until: DateTime.t() | nil,
           stop_reason: atom() | nil,
-          stop_detail: String.t() | nil
+          stop_detail: String.t() | nil,
+          foundation_only?: boolean()
         }
 
   defstruct project_id: nil,
@@ -197,6 +208,7 @@ defmodule Factory.Autopilot.Server do
             sleeping_until: nil,
             stop_reason: nil,
             stop_detail: nil,
+            foundation_only?: false,
             task_spend: %{},
             in_flight: MapSet.new(),
             replanning: [],
@@ -242,11 +254,13 @@ defmodule Factory.Autopilot.Server do
   @doc """
   Enables the autopilot with both mandatory brakes (`Factory.Autopilot.Decision.enable/2`).
   On success it evaluates the decision right away, starting the first round if there is work.
+  `opts`: `foundation_only: true` launches only the foundation layer and stops when it is done
+  (see "Foundation only"); absent, it is off.
   """
-  @spec enable(GenServer.server(), number() | nil, pos_integer() | nil) ::
+  @spec enable(GenServer.server(), number() | nil, pos_integer() | nil, keyword()) ::
           {:ok, public_state()} | {:error, [atom(), ...]}
-  def enable(server, spend_cap, max_rounds) do
-    GenServer.call(server, {:enable, spend_cap, max_rounds})
+  def enable(server, spend_cap, max_rounds, opts \\ []) do
+    GenServer.call(server, {:enable, spend_cap, max_rounds, opts})
   end
 
   @doc "Disables the autopilot. Does NOT cut the round in flight; its end finds `enabled?: false`."
@@ -271,6 +285,8 @@ defmodule Factory.Autopilot.Server do
   @doc """
   Builds one round — see `@moduledoc`: dispatches every ready builder step of the parallel
   batch, in the scheduler's order, at most `opts[:limit]` of them (an integer >= 1; default all).
+  `opts[:only]` (a list of task ids) leaves out every other `ready` task (the foundation layer,
+  FAB-704.7); the tasks already running still count.
   Tasks already `in_progress` still count toward the builder cap and the areas, so only the free
   slots are filled. `:no_work` means nothing is dispatchable NOW: either no ready task, or the
   `areas`/quiet-verifier lock is holding the next builder for now. If a dispatch fails after
@@ -281,7 +297,7 @@ defmodule Factory.Autopilot.Server do
     with :ok <- Factory.Conception.ensure_plannable(project_id),
          :ok <- sweep_worktrees(project_id, opts),
          :ok <- restore_jobs(project_id),
-         [_ | _] = steps <- next_dispatches(project_id, Keyword.get(opts, :limit)) do
+         [_ | _] = steps <- next_dispatches(project_id, opts) do
       dispatch_all(steps, [])
     else
       _no_work -> :no_work
@@ -365,14 +381,25 @@ defmodule Factory.Autopilot.Server do
       :ok
   end
 
-  defp next_dispatches(project_id, limit) do
+  defp next_dispatches(project_id, opts) do
+    limit = Keyword.get(opts, :limit)
+
     steps =
       project_id
       |> load_tasks()
+      |> in_scope(Keyword.get(opts, :only))
       |> Exclusion.batch()
       |> Enum.filter(&(&1.role == :builder and &1.task.status == :ready))
 
     if limit, do: Enum.take(steps, limit), else: steps
+  end
+
+  # Out of scope only means "not launched now": a running task keeps counting toward the cap and
+  # the areas.
+  defp in_scope(tasks, nil), do: tasks
+
+  defp in_scope(tasks, ids) do
+    Enum.reject(tasks, &(&1.status == :ready and &1.id not in ids))
   end
 
   defp dispatch_all([], done), do: {:ok, Enum.reverse(done)}
@@ -515,7 +542,7 @@ defmodule Factory.Autopilot.Server do
   end
 
   @impl GenServer
-  def handle_call({:enable, spend_cap, max_rounds}, _from, state) do
+  def handle_call({:enable, spend_cap, max_rounds, opts}, _from, state) do
     case Decision.enable(spend_cap, max_rounds) do
       {:ok, config} ->
         :ok = forget_round_sweep(state.project_id)
@@ -528,6 +555,7 @@ defmodule Factory.Autopilot.Server do
               max_rounds: config.max_rounds,
               stop_reason: nil,
               stop_detail: nil,
+              foundation_only?: Keyword.get(opts, :foundation_only, false) == true,
               task_spend: %{},
               sleeping_until: nil,
               total_spent: with_planning(state),
@@ -802,17 +830,36 @@ defmodule Factory.Autopilot.Server do
   defp drop_in_flight(in_flight, task_id), do: MapSet.delete(in_flight, task_id)
 
   defp evaluate_and_act(state, result \\ %{}) do
-    {state, pending?} = prepare(state)
-    situation = build_situation(state, result, pending?)
+    {state, pending?, tasks} = prepare(state)
+    situation = build_situation(state, result, pending?, tasks)
 
     case Decision.decide(situation) do
-      :continue -> start_round(state, Decision.batch_size(situation))
+      :continue -> start_round(state, Decision.batch_size(situation), situation)
       :hold -> persist(state)
       {:wait, ms} -> wait(state, ms)
       {:sleep, time} -> sleep(state, time)
-      {:stop, :budget} -> stop(state, :budget, Decision.budget_message(situation))
-      {:stop, :no_ready_task} -> stop(state, :no_ready_task, conveyor_detail(state))
-      {:stop, reason} -> stop(state, reason)
+      {:stop, reason} -> stop(state, reason, stop_detail(reason, state, situation, tasks))
+    end
+  end
+
+  # What `stop_detail` says for each reason; nil when the reason says it all.
+  defp stop_detail(:budget, _state, situation, _tasks), do: Decision.budget_message(situation)
+  defp stop_detail(:no_ready_task, state, _situation, _tasks), do: conveyor_detail(state)
+
+  defp stop_detail(:foundation_done, _state, situation, _tasks),
+    do: Decision.foundation_message(situation)
+
+  defp stop_detail(:replanning, state, _situation, tasks), do: replanning_detail(state, tasks)
+  defp stop_detail(_reason, _state, _situation, _tasks), do: nil
+
+  # The codes of the tasks being split, from the snapshot of this evaluation (nil when the
+  # request came only from a direct `round_finished/2`, with no task named).
+  defp replanning_detail(state, tasks) do
+    codes = for %Task{id: id, code: code} <- tasks, id in state.replanning, do: code
+
+    case codes do
+      [] -> nil
+      codes -> codes |> Enum.sort() |> Enum.join(", ")
     end
   end
 
@@ -828,7 +875,7 @@ defmodule Factory.Autopilot.Server do
     promoted = promote_promotable(state, tasks)
     _ = reconcile_closing(state)
     pending? = promoted > 0 or Enum.any?(tasks, &(&1.status in @waiting_states))
-    {absorb_planning(state), pending? or Phases.in_motion?(state.project_id)}
+    {absorb_planning(state), pending? or Phases.in_motion?(state.project_id), tasks}
   end
 
   # Out of work at a phase boundary: when the phase conveyor ended on a refused or dead job, say
@@ -893,7 +940,7 @@ defmodule Factory.Autopilot.Server do
     0
   end
 
-  defp build_situation(state, result, pending?) do
+  defp build_situation(state, result, pending?, tasks) do
     quota = quota_now(state)
 
     %{
@@ -910,7 +957,9 @@ defmodule Factory.Autopilot.Server do
       round_costs: History.done_costs_of(Map.to_list(state.task_spend)),
       history_costs: History.done_task_costs(state.project_id),
       in_flight: MapSet.size(state.in_flight),
-      capacity: capacity_now(state, quota)
+      capacity: capacity_now(state, quota),
+      foundation_only?: state.foundation_only?,
+      foundation: if(state.foundation_only?, do: Decision.foundation(tasks))
     }
   end
 
@@ -951,8 +1000,14 @@ defmodule Factory.Autopilot.Server do
     end
   end
 
-  defp start_round(state, size) do
-    case state.build_fun.(state.project_id, limit: size) do
+  defp start_round(state, size, situation) do
+    opts =
+      case Decision.launch_scope(situation) do
+        :all -> [limit: size]
+        {:only, ids} -> [limit: size, only: ids]
+      end
+
+    case state.build_fun.(state.project_id, opts) do
       {:ok, tasks} ->
         ids = Enum.map(tasks, & &1.id)
 
@@ -1019,8 +1074,6 @@ defmodule Factory.Autopilot.Server do
   # The first reason is the true one: a re-evaluation of a server that already stopped (a
   # late `:retry`, `:wake_up` or event) finds `enabled?: false` and would overwrite it with
   # `:disabled`.
-  defp stop(state, reason, detail \\ nil)
-
   defp stop(%{enabled?: false, stop_reason: first} = state, _reason, _detail)
        when not is_nil(first),
        do: state
@@ -1065,7 +1118,8 @@ defmodule Factory.Autopilot.Server do
       rounds_without_progress: state.rounds_without_progress,
       sleeping_until: state.sleeping_until,
       stop_reason: state.stop_reason,
-      stop_detail: state.stop_detail
+      stop_detail: state.stop_detail,
+      foundation_only?: state.foundation_only?
     }
   end
 
@@ -1090,6 +1144,7 @@ defmodule Factory.Autopilot.Server do
       sleeping_until: state.sleeping_until && DateTime.to_iso8601(state.sleeping_until),
       stop_reason: state.stop_reason,
       stop_detail: state.stop_detail,
+      foundation_only?: state.foundation_only?,
       in_flight: state.in_flight |> MapSet.to_list() |> Enum.sort(),
       replanning: state.replanning,
       # Integer keys become strings in the JSON; `persisted_task_spend/1` converts them back.
@@ -1121,6 +1176,7 @@ defmodule Factory.Autopilot.Server do
         sleeping_until: data |> Map.get("sleeping_until") |> parse_datetime(),
         stop_reason: data |> Map.get("stop_reason") |> parse_reason(),
         stop_detail: Map.get(data, "stop_detail"),
+        foundation_only?: Map.get(data, "foundation_only?") == true,
         in_flight: persisted_in_flight(data),
         replanning: persisted_replanning(data),
         task_spend: persisted_task_spend(Map.get(data, "task_spend")),
@@ -1190,7 +1246,8 @@ defmodule Factory.Autopilot.Server do
     "failure" => :failure,
     "spend_cap" => :spend_cap,
     "budget" => :budget,
-    "max_rounds" => :max_rounds
+    "max_rounds" => :max_rounds,
+    "foundation_done" => :foundation_done
   }
 
   defp parse_reason(nil), do: nil

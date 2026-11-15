@@ -17,6 +17,10 @@ defmodule Factory.Autopilot.Decision do
   3. **replanning requested** — the planner, not the autopilot, decides the new size. It
      comes BEFORE "no ready task": the task being split is already out of the queue, and
      "nothing left to do" would hide that substitutes are about to exist.
+  3b. **foundation done** (only with `foundation_only?`, FAB-704.7) — every task of the
+      FOUNDATION LAYER (`foundation/1`) is terminal: the short real run of a new stack is over.
+      After replanning, because the task being split is `blocked` (terminal) until its
+      substitutes are written.
   4. **no ready task** — nothing left to do; end of work, not a failure.
   5. **two consecutive rounds without finishing anything** — spinning without output.
   6. **failure** — an error the round cannot absorb.
@@ -32,6 +36,14 @@ defmodule Factory.Autopilot.Decision do
       passed the hold) and `wall_room` (slots left after a quota wall). Any room at 0: something in
       flight -> `:hold`; nothing in flight -> `{:wait, capacity_wait_ms()}`, look again — it
       is NOT a stop reason.
+
+  ## Foundation only (FAB-704.7)
+
+  Once per new stack, a short real run of the foundation alone comes before any long run.
+  With `foundation_only?: true` the autopilot launches only the foundation layer — the tasks with
+  no dependency and the substitutes that descend from them by `replanned_from` — (`launchable/2`)
+  and stops with `:foundation_done` when all of them are `done`, `cancelled` or `blocked` (rule
+  3b). The caps on spend and rounds stay mandatory.
 
   `:hold` means "launch nothing, wait": the tasks in flight are not cut, and the end of any of
   them asks again, so a slot that opens is refilled without waiting for the whole batch.
@@ -49,6 +61,7 @@ defmodule Factory.Autopilot.Decision do
           | :spend_cap
           | :budget
           | :max_rounds
+          | :foundation_done
 
   @typedoc "Continue, hold (wait for what is in flight), sleep until a time, or stop."
   @type decision ::
@@ -68,6 +81,28 @@ defmodule Factory.Autopilot.Decision do
   @typedoc "What is known about the quota — same shape as `Factory.Quota.state/1`."
   @type quota :: %{hit?: boolean(), reopens_at: DateTime.t() | nil}
 
+  @typedoc """
+  A task as `foundation/1` and `launchable/2` see it: `dependencies` is the list of what it
+  depends on (any shape; only its emptiness matters), `replanned_from_id` the original it
+  substitutes.
+  """
+  @type plan_task :: %{
+          required(:id) => term(),
+          required(:status) => atom(),
+          required(:dependencies) => list(),
+          optional(:replanned_from_id) => term() | nil,
+          optional(atom()) => term()
+        }
+
+  @typedoc "The foundation layer of a plan (`foundation/1`)."
+  @type foundation :: %{
+          ids: [term()],
+          finished?: boolean(),
+          done: non_neg_integer(),
+          blocked: non_neg_integer(),
+          cancelled: non_neg_integer()
+        }
+
   @typedoc "What is known when one round has ended and the next has not started."
   @type situation :: %{
           enabled?: boolean(),
@@ -83,10 +118,14 @@ defmodule Factory.Autopilot.Decision do
           round_costs: [number()],
           history_costs: [number()],
           in_flight: non_neg_integer(),
-          capacity: capacity()
+          capacity: capacity(),
+          # Both may be absent (the option off): `foundation/1` of the plan, or nil.
+          foundation_only?: boolean(),
+          foundation: foundation() | nil
         }
 
   @stall_threshold 2
+  @terminal_states [:done, :cancelled, :blocked]
   @capacity_wait_ms :timer.seconds(30)
 
   @doc "How long to wait before looking again when there is no capacity and nothing in flight."
@@ -158,6 +197,9 @@ defmodule Factory.Autopilot.Decision do
       situation.replan_requested? ->
         {:stop, :replanning}
 
+      foundation_finished?(situation) ->
+        {:stop, :foundation_done}
+
       not situation.ready_task? ->
         {:stop, :no_ready_task}
 
@@ -170,6 +212,83 @@ defmodule Factory.Autopilot.Decision do
       true ->
         check_brakes(situation)
     end
+  end
+
+  defp foundation_finished?(situation) do
+    case situation do
+      %{foundation_only?: true, foundation: %{finished?: true}} -> true
+      _other -> false
+    end
+  end
+
+  @doc """
+  The foundation layer of a plan: the tasks with no dependency and the substitutes that descend
+  from them (following `replanned_from_id` up to the original, which must have no dependency).
+  A substitute of a task that depends on something is not in the layer, even when it inherited
+  no dependency of its own. `finished?` is true when the layer is not empty and every task of it
+  is `done`, `cancelled` or `blocked`; `cancelled` counts only the ones no substitute replaced.
+  """
+  @spec foundation([plan_task()]) :: foundation()
+  def foundation(tasks) do
+    by_id = Map.new(tasks, &{&1.id, &1})
+    layer = Enum.filter(tasks, &(origin(&1, by_id, MapSet.new()).dependencies == []))
+    replaced = MapSet.new(layer, &Map.get(&1, :replanned_from_id))
+
+    %{
+      ids: Enum.map(layer, & &1.id),
+      finished?: layer != [] and Enum.all?(layer, &(&1.status in @terminal_states)),
+      done: Enum.count(layer, &(&1.status == :done)),
+      blocked: Enum.count(layer, &(&1.status == :blocked)),
+      cancelled:
+        Enum.count(layer, &(&1.status == :cancelled and not MapSet.member?(replaced, &1.id)))
+    }
+  end
+
+  # The first original of a chain of substitutes; `seen` guards against a cycle in the data.
+  defp origin(task, by_id, seen) do
+    with from when not is_nil(from) <- Map.get(task, :replanned_from_id),
+         false <- MapSet.member?(seen, from),
+         %{} = original <- Map.get(by_id, from) do
+      origin(original, by_id, MapSet.put(seen, task.id))
+    else
+      _root -> task
+    end
+  end
+
+  @doc """
+  The ids of the `ready` tasks the next launch may take, in the order given: all of them, or
+  only the foundation layer's with `foundation_only?: true` (the layer from `foundation`, else
+  computed from `tasks`).
+  """
+  @spec launchable(map(), [plan_task()]) :: [term()]
+  def launchable(situation, tasks) do
+    ready = for %{status: :ready, id: id} <- tasks, do: id
+
+    case launch_scope(situation, tasks) do
+      :all -> ready
+      {:only, ids} -> Enum.filter(ready, &(&1 in ids))
+    end
+  end
+
+  @doc """
+  `:all`, or `{:only, ids}` — the tasks a launch may take — with `foundation_only?: true`.
+  """
+  @spec launch_scope(map(), [plan_task()]) :: :all | {:only, [term()]}
+  def launch_scope(situation, tasks \\ []) do
+    case situation do
+      %{foundation_only?: true, foundation: %{ids: ids}} -> {:only, ids}
+      %{foundation_only?: true} -> {:only, foundation(tasks).ids}
+      _other -> :all
+    end
+  end
+
+  @doc "The readable detail of `{:stop, :foundation_done}`: how many finished and how many blocked."
+  @spec foundation_message(map()) :: String.t()
+  def foundation_message(%{foundation: foundation}) do
+    cancelled = if foundation.cancelled > 0, do: ", #{foundation.cancelled} cancelled", else: ""
+
+    "foundation layer finished: #{foundation.done} done, #{foundation.blocked} blocked" <>
+      cancelled
   end
 
   # Rules 7 to 9: the brakes. The `>=` stays as the safety net; the budget check is the one

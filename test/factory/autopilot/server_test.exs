@@ -2317,4 +2317,135 @@ defmodule Factory.Autopilot.ServerTest do
       assert_swept()
     end
   end
+
+  # R-F8 / FAB-704.7: a short real foundation run before any long run.
+  describe "foundation_only: the autopilot stops after the foundation layer" do
+    alias Factory.Tasks.Dependency
+
+    defp chain!(project) do
+      first = ready!(project, 90, %{code: "T-001"})
+      second = task!(project, %{status: :backlog, code: "T-002"})
+      area!(second, "lib/second.ex")
+      Repo.insert!(%Dependency{task_id: second.id, depends_on_id: first.id})
+      {first, second}
+    end
+
+    defp persisted(directory, project) do
+      directory |> Path.join("#{project.id}.json") |> File.read!() |> Jason.decode!()
+    end
+
+    defp quiet_autopilot!(project, directory),
+      do: autopilot!(project, directory, retry_ms: 60_000, reconcile_ms: 60_000)
+
+    defp end_round!(task) do
+      finish!(task)
+
+      Factory.Events.dispatch_stop(%{
+        task_id: task.id,
+        outcome: :end_turn,
+        turns: 1,
+        spent_usd: 0.4
+      })
+    end
+
+    test "3: launches the foundation, stops with :foundation_done and leaves T-002 ready", %{
+      project: project,
+      directory: directory
+    } do
+      {first, second} = chain!(project)
+      pid = quiet_autopilot!(project, directory)
+
+      {:ok, public} = Server.enable(pid, 2.0, 10, foundation_only: true)
+      assert public.enabled?
+      assert public.foundation_only?
+      assert :sys.get_state(pid).in_flight == MapSet.new([first.id])
+
+      end_round!(first)
+
+      stopped = Server.state(pid)
+      refute stopped.enabled?
+      assert stopped.stop_reason == :foundation_done
+      assert stopped.stop_detail == "foundation layer finished: 1 done, 0 blocked"
+      assert Repo.get!(Task, second.id).status == :ready
+      refute_enqueued(worker: Factory.Queue.Worker, args: %{task_id: second.id})
+    end
+
+    test "3: without the option, the same chain goes on to T-002", %{
+      project: project,
+      directory: directory
+    } do
+      {first, second} = chain!(project)
+      pid = quiet_autopilot!(project, directory)
+      {:ok, public} = Server.enable(pid, 2.0, 10)
+      refute public.foundation_only?
+
+      end_round!(first)
+
+      assert Server.state(pid).enabled?
+      assert Repo.get!(Task, second.id).status == :in_progress
+    end
+
+    test "4: the option is in the persisted JSON and comes back the same after a restart", %{
+      project: project,
+      directory: directory
+    } do
+      _ = chain!(project)
+      pid = quiet_autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 2.0, 10, foundation_only: true)
+
+      assert persisted(directory, project)["foundation_only?"] == true
+      GenServer.stop(pid)
+
+      again = quiet_autopilot!(project, directory)
+      assert Server.state(again).foundation_only?
+
+      # Enabling again without the option turns it off, and that is persisted too.
+      :ok = Server.disable(again)
+      {:ok, plain} = Server.enable(again, 2.0, 10)
+      refute plain.foundation_only?
+      assert persisted(directory, project)["foundation_only?"] == false
+    end
+
+    test "4: a persisted :foundation_done loads as the atom", %{
+      project: project,
+      directory: directory
+    } do
+      File.mkdir_p!(directory)
+
+      File.write!(
+        Path.join(directory, "#{project.id}.json"),
+        Jason.encode!(%{
+          "enabled?" => false,
+          "stop_reason" => "foundation_done",
+          "foundation_only?" => true
+        })
+      )
+
+      state = project |> autopilot!(directory) |> Server.state()
+      assert state.stop_reason == :foundation_done
+      assert state.foundation_only?
+    end
+
+    test "5: the :replanning stop names the tasks being split in stop_detail", %{
+      project: project,
+      directory: directory
+    } do
+      stuck = task!(project, %{status: :in_progress, code: "T-640"})
+      pid = quiet_autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+
+      Factory.Events.task_replan(%{task_id: stuck.id, project_id: project.id, phase: :requested})
+
+      wait_until(fn -> Server.state(pid).stop_reason == :replanning end)
+      assert Server.state(pid).stop_detail == "T-640"
+    end
+  end
+
+  defp wait_until(fun, tries \\ 40) do
+    cond do
+      fun.() -> :ok
+      tries == 0 -> flunk("condition never held")
+      true -> Process.sleep(25) && wait_until(fun, tries - 1)
+    end
+  end
 end

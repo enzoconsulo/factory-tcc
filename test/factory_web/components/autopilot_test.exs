@@ -207,4 +207,62 @@ defmodule FactoryWeb.Components.AutopilotTest do
       assert Process.alive?(pid)
     end
   end
+
+  # R-F8 / FAB-704.7: the "foundation only" box beside the spend cap.
+  describe "foundation only" do
+    test "the box reaches the Server, the enabled view says it, the stop reads", %{conn: conn} do
+      project = project_fixture()
+      ready_task_fixture(project)
+      {:ok, view, _html} = mount_host(conn, project)
+
+      pid = GenServer.whereis(Server.name(project.id))
+      allow_database(pid)
+
+      assert has_element?(
+               view,
+               "#autopilot-form-#{project.id} input[name='autopilot[foundation_only]']"
+             )
+
+      view
+      |> form("#autopilot-form-#{project.id}",
+        autopilot: %{"spend_cap" => "1.5", "max_rounds" => "5", "foundation_only" => "true"}
+      )
+      |> render_submit()
+
+      assert Server.state(pid).foundation_only?
+      assert has_element?(view, "#autopilot-foundation-#{project.id}")
+
+      :sys.replace_state(pid, fn state ->
+        %{
+          state
+          | enabled?: false,
+            stop_reason: :foundation_done,
+            stop_detail: "foundation layer finished: 1 done, 0 blocked"
+        }
+      end)
+
+      Phoenix.LiveView.send_update(view.pid, Autopilot, id: "autopilot", project_id: project.id)
+
+      assert view |> element("#autopilot-status-#{project.id}") |> render() =~
+               "foundation layer finished: 1 done, 0 blocked"
+    end
+
+    test "unchecked, the autopilot runs the whole plan", %{conn: conn} do
+      project = project_fixture()
+      ready_task_fixture(project)
+      {:ok, view, _html} = mount_host(conn, project)
+
+      pid = GenServer.whereis(Server.name(project.id))
+      allow_database(pid)
+
+      view
+      |> form("#autopilot-form-#{project.id}",
+        autopilot: %{"spend_cap" => "1.5", "max_rounds" => "5", "foundation_only" => "false"}
+      )
+      |> render_submit()
+
+      assert Server.state(pid).enabled?
+      refute Server.state(pid).foundation_only?
+    end
+  end
 end
