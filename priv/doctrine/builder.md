@@ -58,4 +58,7 @@ When the task creates or changes a dependency manifest, run the installer before
 criteria and deliver the lockfile it writes: it travels with the manifest in your areas. When
 the tool of a criterion says a browser or a binary is missing and names its installer (for
 example `npx playwright install chromium`), run that installer: it is approved like the one of
-the dependencies.
+the dependencies. The installer you ask through the tool is executed by the factory, with its
+own time (minutes), on a copy of the dependencies that belongs to your tree: do not delete
+`node_modules` nor repeat the request in parallel; if it fails, the error that comes back is
+the installer's.

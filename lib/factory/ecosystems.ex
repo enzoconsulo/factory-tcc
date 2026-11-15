@@ -32,6 +32,15 @@ defmodule Factory.Ecosystems do
   asks for (`npx playwright install chromium`). They are matched token by token, so
   `npx playwright install` never approves `npx playwright test` (FAB-305.4).
 
+  `mutators` are the command prefixes that CHANGE the installed dependencies, approved to an
+  agent or not (`npm install`, `npm uninstall`, `mix deps.clean`, `uv add`), matched token by
+  token like `installers`: `dependency_command?/1` is the ROUTE of an agent's command (through
+  `Factory.Queue.ManagedInstall`), `installer?/1` stays its APPROVAL and its limit. An installer
+  that leaves the dependencies alone (`npx playwright install`) is not a mutator. `deps` says how
+  the dependencies live: `:managed` (an installer writes them in the tree: `installers`, `setup`
+  and `mutators` are never empty) or `:toolchain` (the build or the test downloads them: Rust,
+  Go, .NET) (FAB-503.5).
+
   `provision` is what an INSTALLED dependency still asks from the machine, outside the project
   directory (the browsers of a test runner): `{path, command}` pairs, the path relative to the
   place the dependencies live (`node_modules/@playwright/test`). `Factory.Queue.Setup` runs the
@@ -47,7 +56,9 @@ defmodule Factory.Ecosystems do
           setup: [{String.t(), String.t()}],
           installers: [String.t()],
           provision: [{String.t(), String.t()}],
-          share: {:link | :copy, [String.t()]} | :none
+          share: {:link | :copy, [String.t()]} | :none,
+          mutators: [String.t()],
+          deps: :managed | :toolchain
         }
 
   @catalog [
@@ -60,7 +71,14 @@ defmodule Factory.Ecosystems do
       setup: [{"mix.lock", "mix deps.get"}],
       installers: ["mix deps.get"],
       provision: [],
-      share: {:copy, ["deps", "_build"]}
+      share: {:copy, ["deps", "_build"]},
+      mutators: [
+        "mix deps.get",
+        "mix deps.update",
+        "mix deps.clean",
+        "mix deps.unlock"
+      ],
+      deps: :managed
     },
     %{
       id: :node,
@@ -77,7 +95,48 @@ defmodule Factory.Ecosystems do
         {"node_modules/@playwright/test", "npx playwright install"},
         {"node_modules/playwright", "npx playwright install"}
       ],
-      share: {:link, ["node_modules"]}
+      share: {:link, ["node_modules"]},
+      mutators: [
+        "npm install",
+        "npm i",
+        "npm ci",
+        "npm add",
+        "npm remove",
+        "npm rm",
+        "npm uninstall",
+        "npm update",
+        "npm up",
+        "npm upgrade",
+        "npm dedupe",
+        "npm prune",
+        "npm rebuild",
+        "npm link",
+        "npm unlink",
+        "pnpm install",
+        "pnpm i",
+        "pnpm add",
+        "pnpm remove",
+        "pnpm rm",
+        "pnpm uninstall",
+        "pnpm update",
+        "pnpm up",
+        "pnpm upgrade",
+        "pnpm dedupe",
+        "pnpm prune",
+        "pnpm rebuild",
+        "pnpm link",
+        "pnpm unlink",
+        "yarn install",
+        "yarn add",
+        "yarn remove",
+        "yarn upgrade",
+        "yarn up",
+        "yarn dedupe",
+        "yarn rebuild",
+        "yarn link",
+        "yarn unlink"
+      ],
+      deps: :managed
     },
     %{
       id: :python,
@@ -86,9 +145,23 @@ defmodule Factory.Ecosystems do
       test_command: "pytest",
       lockfiles: ["uv.lock", "poetry.lock"],
       setup: [{"uv.lock", "uv sync"}],
-      installers: [],
+      installers: ["uv sync", "uv lock", "uv add"],
       provision: [],
-      share: :none
+      share: :none,
+      mutators: [
+        "uv sync",
+        "uv lock",
+        "uv add",
+        "uv remove",
+        "uv pip install",
+        "pip install",
+        "pip uninstall",
+        "poetry install",
+        "poetry add",
+        "poetry remove",
+        "poetry update"
+      ],
+      deps: :managed
     },
     %{
       id: :rust,
@@ -99,7 +172,14 @@ defmodule Factory.Ecosystems do
       setup: [],
       installers: [],
       provision: [],
-      share: :none
+      share: :none,
+      mutators: [
+        "cargo add",
+        "cargo remove",
+        "cargo update",
+        "cargo fetch"
+      ],
+      deps: :toolchain
     },
     %{
       id: :go,
@@ -110,7 +190,13 @@ defmodule Factory.Ecosystems do
       setup: [],
       installers: [],
       provision: [],
-      share: :none
+      share: :none,
+      mutators: [
+        "go get",
+        "go mod tidy",
+        "go mod download"
+      ],
+      deps: :toolchain
     },
     %{
       id: :dotnet,
@@ -121,7 +207,12 @@ defmodule Factory.Ecosystems do
       setup: [],
       installers: [],
       provision: [],
-      share: :none
+      share: :none,
+      mutators: [
+        "dotnet restore",
+        "dotnet add"
+      ],
+      deps: :toolchain
     }
   ]
 
@@ -137,12 +228,17 @@ defmodule Factory.Ecosystems do
   @spec lockfiles() :: [String.t()]
   def lockfiles, do: Enum.flat_map(@catalog, & &1.lockfiles)
 
-  # The same ten minutes `Factory.Queue.Setup` gives the installer of a worktree.
   @installer_timeout_ms 600_000
 
-  @doc "The time limit of an installer, in milliseconds (ten minutes)."
+  @doc """
+  The time limit of an installer, in milliseconds: `config :factory, :installer_timeout_ms`
+  (ten minutes by default). The one limit of the installer a worktree runs
+  (`Factory.Queue.Setup`) and of the one an agent asks for (`Factory.Queue.ManagedInstall`,
+  `Factory.Agents.Tools`); the operator raises it for a heavy stack (torch, Rust).
+  """
   @spec installer_timeout() :: pos_integer()
-  def installer_timeout, do: @installer_timeout_ms
+  def installer_timeout,
+    do: Application.get_env(:factory, :installer_timeout_ms, @installer_timeout_ms)
 
   @doc """
   The installer prefixes of the ecosystem with this id (the atom, or the string a `ci.json`
@@ -166,6 +262,23 @@ defmodule Factory.Ecosystems do
     @catalog
     |> Enum.flat_map(& &1.installers)
     |> Enum.any?(&List.starts_with?(tokens, String.split(&1)))
+  end
+
+  @doc """
+  Whether the command, as its list of tokens, changes the installed dependencies: it starts with
+  a `mutators` prefix of any ecosystem, token by token. `["npm", "i", "foo"]` and
+  `["mix", "deps.get"]` do; `["npm", "test"]`, `["npx", "playwright", "install"]` (an installer
+  that leaves `node_modules` alone) and `["npmx", "ci"]` do not.
+  """
+  @spec dependency_command?([String.t()]) :: boolean()
+  def dependency_command?(tokens), do: for_command(tokens) != nil
+
+  @doc "The ecosystem whose `mutators` the command starts with, or `nil`."
+  @spec for_command([String.t()]) :: t() | nil
+  def for_command(tokens) do
+    Enum.find(@catalog, fn ecosystem ->
+      Enum.any?(ecosystem.mutators, &List.starts_with?(tokens, String.split(&1)))
+    end)
   end
 
   @doc "Every manifest of the catalog named by its exact file name (the extensions are left out)."

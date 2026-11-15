@@ -1,0 +1,97 @@
+defmodule Factory.Queue.ManagedInstall do
+  @moduledoc """
+  The one way a dependency command asked by an agent runs (`Factory.Ecosystems.
+  dependency_command?/1`: `npm install`, `npm ci`, `mix deps.get`, `uv add`...), from the `run`
+  tool of `Factory.Agents.Tools` (FAB-503.5). The request stays the agent's, inside its session;
+  what this module adds is HOW it runs:
+
+    1. **One per tree.** A lock per tree (`:global.trans`, owned by the caller): two requests for
+       the same tree run one after the other, never side by side on the same `node_modules`.
+    2. **Unlinked from the store BEFORE.** `Factory.Queue.Setup.detach/1` removes a shared
+       dependency directory of the tree (its links, never what they point to): the installer
+       runs on a directory of the tree's own, from scratch. Otherwise `npm install` with a
+       manifest that has fewer packages than the store prunes the store's `.bin` through the
+       junction, and every tree of that digest loses its binaries.
+    3. **A dead install leaves nothing that blocks the next one.** The mark `factory-installing`
+       is written on git's side of the tree (`git rev-parse --git-path`, like `factory-setup`)
+       before the command and removed after a success. Found at the entry (the previous one was
+       killed, cut or failed half way): the dependency directories of the command's ecosystem
+       (its `share` directories) are removed before running. The agent never needs a cleaning
+       command.
+    4. **The machine's limit**, `Factory.Ecosystems.installer_timeout/0`: on expiry
+       `Factory.Tools.Command` kills the process tree and the result says `:timeout`.
+    5. The fingerprint of `Factory.Queue.Setup` is NOT written: the verifier installs again,
+       frozen, from the committed lockfile, which is what proves that lockfile is enough.
+
+  In a tree that is not shared, steps 2 and 3 find nothing and the command runs as before, only
+  with the lock and the limit. Returns exactly what `Command.run/4` returns. Option `:runner`, a
+  `(tree, program, args, opts -> Command.run/4 result)` double for tests.
+  """
+
+  alias Factory.Ecosystems
+  alias Factory.Queue.Setup
+  alias Factory.Tools.Command
+
+  @mark "factory-installing"
+
+  @doc "Runs the dependency command `program args` in `tree` (see the moduledoc)."
+  @spec run(Path.t(), String.t(), [String.t()], keyword()) ::
+          {:ok, Command.result()} | {:error, term()}
+  def run(tree, program, args, opts \\ []) do
+    runner = Keyword.get(opts, :runner) || (&Command.run/4)
+
+    :global.trans(
+      {{:factory_managed_install, key(tree)}, self()},
+      fn -> locked(tree, program, args, runner) end,
+      [node()],
+      :infinity
+    )
+  end
+
+  defp locked(tree, program, args, runner) do
+    :ok = Setup.detach(tree)
+    mark = mark(tree)
+    _ = if mark && File.exists?(mark), do: clean(tree, program, args)
+    _ = if mark, do: File.write(mark, "")
+
+    result = runner.(tree, program, args, timeout: Ecosystems.installer_timeout())
+
+    _ = if mark && success?(result), do: File.rm(mark)
+    result
+  end
+
+  # The dependency directories of the command's ecosystem, left by an install that died.
+  defp clean(tree, program, args) do
+    tokens = split(program) ++ split(args)
+
+    case Ecosystems.for_command(tokens) do
+      %{share: {_how, dirs}} -> Enum.each(dirs, &File.rm_rf(Path.join(tree, &1)))
+      _none -> :ok
+    end
+  end
+
+  defp success?({:ok, %{code: 0} = result}), do: Map.get(result, :reason, :normal) == :normal
+  defp success?(_other), do: false
+
+  # On git's side of the tree; `nil` outside a repository (nothing to keep, nothing to clean).
+  defp mark(tree) do
+    case Command.run(tree, "git", ["rev-parse", "--git-path", @mark]) do
+      {:ok, %{code: 0, stdout: out}} -> Path.expand(String.trim(out), tree)
+      _other -> nil
+    end
+  end
+
+  defp split(nil), do: []
+  defp split(text) when is_binary(text), do: OptionParser.split(text)
+  defp split(list) when is_list(list), do: Enum.map(list, &to_string/1)
+
+  # The same tree under any spelling (separators, and case on Windows).
+  defp key(tree) do
+    path = tree |> Path.expand() |> String.replace("\\", "/") |> String.trim_trailing("/")
+
+    case :os.type() do
+      {:win32, _} -> String.downcase(path, :ascii)
+      _ -> path
+    end
+  end
+end

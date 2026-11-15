@@ -133,4 +133,34 @@ defmodule Factory.EcosystemsTest do
       assert Ecosystems.installer_timeout() == 600_000
     end
   end
+
+  describe "dependency commands: the route of an agent's installer (FAB-503.5)" do
+    test "dependency_command?/1 is what changes the installed dependencies, token by token" do
+      for line <- ["npm install", "npm ci", "npm i foo", "pnpm add x", "mix deps.get", "uv sync"] do
+        assert Ecosystems.dependency_command?(String.split(line)), line
+      end
+
+      for line <- ["npm test", "npm run build", "npx playwright install", "npmx ci", "mix test"] do
+        refute Ecosystems.dependency_command?(String.split(line)), line
+      end
+
+      refute Ecosystems.dependency_command?([])
+    end
+
+    test "every entry declares how its dependencies live; a managed one has the three lists" do
+      for ecosystem <- Ecosystems.catalog() do
+        assert ecosystem.deps in [:managed, :toolchain], inspect(ecosystem.id)
+        assert is_list(ecosystem.mutators)
+
+        if ecosystem.deps == :managed do
+          assert ecosystem.installers != [], inspect(ecosystem.id)
+          assert ecosystem.setup != [], inspect(ecosystem.id)
+          assert ecosystem.mutators != [], inspect(ecosystem.id)
+        end
+      end
+
+      assert Ecosystems.installers(:python) == ["uv sync", "uv lock", "uv add"]
+      assert Ecosystems.by_id(:rust).deps == :toolchain
+    end
+  end
 end

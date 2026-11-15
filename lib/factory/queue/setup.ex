@@ -6,7 +6,8 @@ defmodule Factory.Queue.Setup do
   **What installs.** The `setup` stage of `_management/ci.json` when the project declares one;
   otherwise the default installer of each ecosystem whose lockfile is at the root of the tree
   (`Factory.Ecosystems.setup/1`: `npm ci`, `pnpm install --frozen-lockfile`, `uv sync`,
-  `mix deps.get`). Each command has a 10 minute limit; a failure only warns (the builder can
+  `mix deps.get`). Each command has the installer's limit (`Factory.Ecosystems.installer_timeout/0`,
+  ten minutes unless configured); a failure only warns (the builder can
   run the installer itself), and the next dispatch tries again.
 
   **When.** `refresh/4` computes a fingerprint of the commands and of the lockfiles of the tree
@@ -69,8 +70,10 @@ defmodule Factory.Queue.Setup do
   returns.
 
   Options: `:touched` (paths, or `:unknown`, which counts as owning the manifest), `:share`,
-  `:stores` (the directory of the stores; by default `_deps` beside `tree`), `:runner` (a `(tree, program, args -> Command.run/4 result)` double; the default runs the
-  command through `Factory.Tools.Command`).
+  `:stores` (the directory of the stores; by default `_deps` beside `tree`), `:runner` (a
+  `(tree, program, args -> Command.run/4 result)` double, or one of four arguments that also
+  receives `[timeout: installer_timeout]`; the default runs the command through
+  `Factory.Tools.Command`).
   """
 
   require Logger
@@ -80,7 +83,6 @@ defmodule Factory.Queue.Setup do
   alias Factory.Tasks.AreaPath
   alias Factory.Tools.Command
 
-  @timeout_ms 600_000
   @state_file "factory-setup"
   # Written by the battery, the rehearsals, `prisma generate` and `tsc -b`: copied, never linked.
   @private_dirs [".cache", ".vite", ".tmp", ".prisma"]
@@ -357,18 +359,40 @@ defmodule Factory.Queue.Setup do
     end
   end
 
-  defp runner(opts), do: Keyword.get(opts, :runner) || (&default_runner/3)
+  # A double of three arguments, or one of four that also sees the limit (the default is
+  # `Command.run/4`): both always called as `(tree, program, args)`.
+  defp runner(opts) do
+    case Keyword.get(opts, :runner) || (&Command.run/4) do
+      run when is_function(run, 4) ->
+        fn tree, program, args ->
+          run.(tree, program, args, timeout: Ecosystems.installer_timeout())
+        end
 
-  defp default_runner(tree, program, args),
-    do: Command.run(tree, program, args, timeout: @timeout_ms)
+      run ->
+        run
+    end
+  end
 
   # An installer that empties `node_modules` must not walk into the store's through a link.
-  defp unlink(%{share: {:link, dirs}}, tree) do
+  defp unlink(%{share: {:link, dirs}}, tree), do: unlink_dirs(tree, dirs)
+  defp unlink(_step, _tree), do: :ok
+
+  @doc """
+  Unlinks `tree` from the dependency stores: each `{:link, dirs}` directory of the catalog
+  (`node_modules`) that is shared (it holds the `.factory-shared` mark or entries that are links)
+  is removed. Removing it removes the links, never what they point to; a directory of the tree's
+  own is left alone. What `Factory.Queue.ManagedInstall` does before an agent's installer.
+  """
+  @spec detach(Path.t()) :: :ok
+  def detach(tree) do
+    dirs = for %{share: {:link, dirs}} <- Ecosystems.catalog(), dir <- dirs, uniq: true, do: dir
+    unlink_dirs(tree, dirs)
+  end
+
+  defp unlink_dirs(tree, dirs) do
     for dir <- dirs, target = Path.join(tree, dir), shared?(target), do: _ = File.rm_rf(target)
     :ok
   end
-
-  defp unlink(_step, _tree), do: :ok
 
   defp shared?(dir), do: File.exists?(Path.join(dir, @shared_marker)) or links?(dir)
 
@@ -557,7 +581,7 @@ defmodule Factory.Queue.Setup do
     )
 
     try do
-      case Command.run(tree, script, [], timeout: @timeout_ms) do
+      case Command.run(tree, script, [], timeout: Ecosystems.installer_timeout()) do
         {:ok, %{code: 0}} -> :ok
         other -> {:error, {:mklink, other}}
       end

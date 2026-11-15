@@ -20,14 +20,18 @@ defmodule Factory.Agents.Tools do
   wrapper around it) unless it is read-only (`status`, `diff`, `log`, `show`): a builder
   cannot bypass `Factory.Publishing.Git.commit/3` and its area confinement. The system's own
   commit runs `git` through `Command`, not through this tool, so it is unaffected. This is
-  not a full command allowlist: other programs can still be launched. A command that starts
-  with an installer of `Factory.Ecosystems` (`npm ci`, `mix deps.get`, `npx playwright install`)
-  runs with the installer's ten minutes; every other one keeps `Command`'s default limit.
+  not a full command allowlist: other programs can still be launched. A command that changes the
+  installed dependencies (`Factory.Ecosystems.dependency_command?/1`: `npm install`, `npm ci`,
+  `mix deps.get`) runs through `Factory.Queue.ManagedInstall` (one per tree, unlinked from the
+  dependency store first, with the installer's limit); another installer of `Factory.Ecosystems`
+  (`npx playwright install`) runs with the installer's limit; every other one keeps `Command`'s
+  default limit (FAB-503.5).
   `opts[:runner]` is a `(root, program, argv, opts -> Command.run/4 result)` double for tests.
   """
 
   alias Factory.Catalog.Levers
   alias Factory.Ecosystems
+  alias Factory.Queue.ManagedInstall
   alias Factory.Tasks.Area
   alias Factory.Tools.Catalog
   alias Factory.Tools.CatalogEntry
@@ -188,11 +192,15 @@ defmodule Factory.Agents.Tools do
   defp split(text) when is_binary(text), do: OptionParser.split(text)
   defp split(list) when is_list(list), do: Enum.map(list, &to_string/1)
 
-  defp execute(runner, root, program, argv),
-    do: root |> runner.(program, argv, limit(program, argv)) |> for_model()
+  defp execute(runner, root, program, argv) do
+    if Ecosystems.dependency_command?(split(program) ++ split(argv)),
+      do: root |> ManagedInstall.run(program, argv, runner: runner) |> for_model(),
+      else: root |> runner.(program, argv, limit(program, argv)) |> for_model()
+  end
 
   # An installer downloads: the two minutes of a rehearsal would kill it on a slow network and
-  # hand the agent the same blocker the approval was meant to remove (FAB-305.4).
+  # hand the agent the same blocker the approval was meant to remove (FAB-305.4). What is left
+  # here is the installer that does not change the dependencies (`npx playwright install`).
   defp limit(program, argv) do
     if Ecosystems.installer?(split(program) ++ split(argv)),
       do: [timeout: Ecosystems.installer_timeout()],
