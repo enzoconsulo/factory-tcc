@@ -12,6 +12,7 @@ defmodule Factory.Queue.Worker.Plan do
 
   alias Factory.Autopilot.History
   alias Factory.Criteria
+  alias Factory.Criteria.FailureClass
   alias Factory.Dispatch
   alias Factory.Gates.Reviewer
   alias Factory.Queue.Worker.Judge
@@ -284,7 +285,7 @@ defmodule Factory.Queue.Worker.Plan do
       findings: Reviewer.parse_findings(report),
       conformance: Reviewer.parse_conformance(report),
       failed_criteria: failed_criteria(cycle, report),
-      blocker: declared_blocker(task),
+      blocker: blocker_text(declared_blocker(task)),
       goal: task.goal || task.title
     }
   end
@@ -298,9 +299,16 @@ defmodule Factory.Queue.Worker.Plan do
   # `## blocker` is the section `ReportResult` writes into the builder's cycle report.
   @blocker_section ~r/^## blocker\n(.*?)(?:\n\n## |\n\n---|\z)/ms
 
-  # Read here for the next builder's diagnosis and by `Judge.if_approved/3`, which sends a refused
-  # cycle with a blocker to the planner instead of back to the builder (FAB-405.5).
+  # The first line of the blocker may say its kind (`kind: environment` / `kind: scope`).
+  @kind_line ~r/\A\s*kind:\s*`?(environment|scope)`?\s*(?:\n|\z)/i
+
+  # Read here for the next builder's diagnosis and by `Judge.if_approved/3`, which stops a refused
+  # cycle with a blocker instead of sending it back to the builder (FAB-405.5). Returns
+  # `{kind, text}` (`text` without the `kind:` line) or `nil`. A blocker of the `:environment` is
+  # the machine's (it blocks, straight); one of `:scope` goes to the planner. Without the line, the
+  # text decides: what `Criteria.FailureClass` reads as the environment is; the rest is scope.
   @doc false
+  @spec declared_blocker(Task.t()) :: {:environment | :scope, String.t()} | nil
   def declared_blocker(task) do
     report =
       Repo.one(
@@ -314,9 +322,40 @@ defmodule Factory.Queue.Worker.Plan do
     with true <- is_binary(report),
          [_whole, text] <- Regex.run(@blocker_section, report),
          trimmed when trimmed != "" <- String.trim(text) do
-      trimmed
+      typed_blocker(trimmed, project_root(task))
     else
       _no_blocker -> nil
     end
   end
+
+  @doc false
+  @spec blocker_text({atom(), String.t()} | nil) :: String.t() | nil
+  def blocker_text({_kind, text}), do: text
+  def blocker_text(nil), do: nil
+
+  defp typed_blocker(text, root) do
+    case Regex.run(@kind_line, text) do
+      [line, kind] ->
+        rest = text |> String.replace_prefix(line, "") |> String.trim()
+        {String.to_existing_atom(String.downcase(kind)), if(rest == "", do: text, else: rest)}
+
+      nil ->
+        {text_kind(text, root), text}
+    end
+  end
+
+  defp text_kind(text, root) do
+    context = %{
+      argv: [],
+      output: text,
+      code: 1,
+      timed_out: false,
+      declares_tool: &FailureClass.manifest_declares?(Criteria.tree_manifest(root), &1)
+    }
+
+    if FailureClass.classify(context) == :environment, do: :environment, else: :scope
+  end
+
+  defp project_root(%{project: %{path: path}}) when is_binary(path), do: path
+  defp project_root(_task), do: nil
 end

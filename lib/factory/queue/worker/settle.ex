@@ -176,15 +176,11 @@ defmodule Factory.Queue.Worker.Settle do
       # A criterion whose command cannot run is a defect of the PLAN, which only the planner can
       # fix: it goes through the single exit `exhausted/3` like any task that cannot go on, with
       # the gate's motive as the reason (first in its lineage: replanned, so the planner rewrites
-      # the criterion; already replanned: `blocked`).
+      # the criterion; already replanned: `blocked`). A blocker of the ENVIRONMENT the builder
+      # declared is the machine's (FAB-405.5): no planner, no ladder, no model step — it stays
+      # blocked with the motive, for a human to fix the machine and reopen it.
       {:ok, %Task{status: :blocked} = blocked} ->
-        _ =
-          exhausted(
-            blocked,
-            Judge.stop_reason(gate_reason, gate_report, plan_defect?, builder_blocker),
-            preserve_opts(task, opts)
-          )
-
+        _ = stop(blocked, {gate_reason, gate_report, plan_defect?}, builder_blocker, task, opts)
         Walls.emit_stop(task, summary.outcome, summary)
 
       {:ok, _} ->
@@ -207,11 +203,24 @@ defmodule Factory.Queue.Worker.Settle do
   end
 
   # The blocker the builder declared, when the task is stopping for anything but a secret: it is
-  # the reason `exhausted/3` gives the planner (FAB-405.5).
+  # the reason `exhausted/3` gives the planner, or, of the environment, the motive of the block
+  # (FAB-405.5).
   defp blocker_behind(:blocked, commit_status, task) when commit_status != :leaked,
     do: Plan.declared_blocker(task)
 
   defp blocker_behind(_to, _commit_status, _task), do: nil
+
+  defp stop(blocked, {_reason, _report, false}, {:environment, text}, _task, _opts),
+    do: block(blocked, environment_motive(text))
+
+  defp stop(blocked, {gate_reason, gate_report, plan_defect?}, blocker, task, opts) do
+    reason = Judge.stop_reason(gate_reason, gate_report, plan_defect?, Plan.blocker_text(blocker))
+    exhausted(blocked, reason, preserve_opts(task, opts))
+  end
+
+  @doc "The motive of a task the environment stopped: `environment: <what the machine did>`."
+  @spec environment_motive(String.t()) :: String.t()
+  def environment_motive(text), do: "environment: " <> text
 
   # What follows a verdict on the whole project (promotion, memory, audit, phases) reads the
   # project's real root, not the task's worktree.

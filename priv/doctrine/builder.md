@@ -36,6 +36,11 @@ who owns criteria and scope, finds out; nobody reads `summary` as a replanning r
 A blocker in a cycle the gates refuse sends the task back to the planner instead of to you:
 declare it only when no change inside your areas can meet the criteria.
 
+Start the blocker with one line, `kind: environment` or `kind: scope`: environment when the
+machine did not deliver what the task needs (an install that fails, a missing tool, a command
+not approved, disk, network) — the task stops for a human to fix the machine, without the
+planner; scope when the fix needs a file outside your areas or a different criterion.
+
 ## Two tracks
 
 `Factory.Tracks.for_domain/1` decides from the project's `domain`: missing or `"software"` is

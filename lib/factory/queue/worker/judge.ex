@@ -285,7 +285,9 @@ defmodule Factory.Queue.Worker.Judge do
   #
   # A refused cycle whose builder declared a `blocker` takes the same exit at once (FAB-405.5):
   # the builder said no change inside its areas meets the criteria, so another cycle would only
-  # repeat the warning. The planner, who owns criteria and scope, reads it through `exhausted/3`.
+  # repeat the warning. A blocker of `:scope` goes to the planner, who owns criteria and scope,
+  # through `exhausted/3`; one of the `:environment` is the machine's and blocks with its motive,
+  # without the planner, the ladder or a model step (`Settle`, `Plan.declared_blocker/1`).
   # The blocker that counts is the one of the last builder cycle ALREADY recorded.
   def if_approved(false, _target, task) do
     if task.attempts >= Ladder.max_attempts() or Plan.declared_blocker(task) != nil,

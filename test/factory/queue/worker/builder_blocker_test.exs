@@ -35,12 +35,12 @@ defmodule Factory.Queue.Worker.BuilderBlockerTest do
     :ok
   end
 
-  defp blocker_report(id \\ "1") do
+  defp blocker_report(id \\ "1", blocker \\ @blocker) do
     %{
       type: :tool_use,
       id: id,
       name: "report_result",
-      arguments: %{"summary" => "did what the areas allow", "blocker" => @blocker}
+      arguments: %{"summary" => "did what the areas allow", "blocker" => blocker}
     }
   end
 
@@ -170,6 +170,63 @@ defmodule Factory.Queue.Worker.BuilderBlockerTest do
       assert after_refusal.attempts == 2
       assert Fake.seen(needle) == []
       assert_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+  end
+
+  describe "a blocker of the ENVIRONMENT (FAB-405.5): the machine, not the plan" do
+    defp ladder_cycles(task),
+      do: Repo.all(from(c in Cycle, where: c.task_id == ^task.id and c.role == "ladder"))
+
+    defp refused_with_blocker!(blocker) do
+      {task, _root} = ready_task!([{"it runs", "node bad.js"}])
+      build!(task, [blocker_report("1", blocker)])
+
+      needle = script!([plan_response(2)])
+      assert :ok = Worker.execute(task.id, :verifier)
+      {task, needle}
+    end
+
+    defp assert_blocked_by_environment!(task, needle, text) do
+      blocked = Repo.get!(TaskSchema, task.id)
+      assert blocked.status == :blocked
+      assert blocked.attempts == 1, "only the entry in in_progress counted an attempt"
+
+      assert [ladder] = ladder_cycles(task)
+      assert String.starts_with?(ladder.report, "environment: ")
+      assert ladder.report =~ text
+      refute ladder.report =~ "kind:"
+
+      assert planner_cycles(task) == []
+      assert substitutes(task) == []
+      assert Fake.seen(needle) == [], "the planner was never asked"
+      refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    test "1. `kind: environment`: blocked at once, no planner, no substitute, no extra attempt" do
+      {task, needle} =
+        refused_with_blocker!("kind: environment\nnpm install times out on the shared disk")
+
+      assert_blocked_by_environment!(task, needle, "npm install times out on the shared disk")
+    end
+
+    test "2a. no `kind:` line and a text the machine wrote (EBUSY): the environment" do
+      {task, needle} = refused_with_blocker!("npm error code EBUSY")
+      assert_blocked_by_environment!(task, needle, "npm error code EBUSY")
+    end
+
+    test "2b. no `kind:` line and a file outside the areas: scope, the planner splits it" do
+      {task, needle} = refused_with_blocker!("the fix needs src/api.ts, outside my areas")
+
+      assert Repo.get!(TaskSchema, task.id).status == :cancelled
+      assert length(substitutes(task)) == 2
+      assert inspect(List.last(Fake.seen(needle)).messages) =~ "the fix needs src/api.ts"
+    end
+
+    test "2c. `kind: scope` with words the machine also writes: still the planner's" do
+      {task, _needle} = refused_with_blocker!("kind: scope\nEBUSY is in the spec of src/api.ts")
+
+      assert Repo.get!(TaskSchema, task.id).status == :cancelled
+      assert length(substitutes(task)) == 2
     end
   end
 

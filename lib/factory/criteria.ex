@@ -252,11 +252,27 @@ defmodule Factory.Criteria do
         code: output.code,
         timed_out: output.reason == :timeout,
         output_cap: output.reason == :output_cap,
-        exists_on_disk: fn path -> File.exists?(Path.expand(path, root)) end
+        exists_on_disk: fn path -> File.exists?(Path.expand(path, root)) end,
+        declares_tool: &FailureClass.manifest_declares?(tree_manifest(root), &1)
       })
 
     state = if class == :delivery, do: :failed, else: :inconclusive
     %{result(criterion, state, output) | class: class}
+  end
+
+  @doc """
+  The text of the tree's `package.json`, or `nil` without one: what `FailureClass` reads to tell
+  a tool the project declares (the environment did not install it) from one nobody declared
+  (the criterion is wrong).
+  """
+  @spec tree_manifest(String.t() | nil) :: String.t() | nil
+  def tree_manifest(nil), do: nil
+
+  def tree_manifest(root) do
+    case File.read(Path.join(root, "package.json")) do
+      {:ok, text} -> text
+      {:error, _reason} -> nil
+    end
   end
 
   defp result(criterion, state, output) do

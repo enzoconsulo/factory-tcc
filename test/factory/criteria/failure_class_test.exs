@@ -243,6 +243,54 @@ defmodule Factory.Criteria.FailureClassTest do
     end
   end
 
+  describe "a tool the project's manifest declares (FAB-405.5)" do
+    @declares_vitest ~s({"name": "shop", "devDependencies": {"vitest": "^2.0.0"}})
+    @declares_nothing ~s({"name": "shop", "dependencies": {"express": "^4.0.0"}})
+
+    defp missing_vitest(manifest) do
+      context(
+        argv: ["npm", "test"],
+        output:
+          "'vitest' não é reconhecido como um comando interno\nou externo, um programa operável ou um arquivo em lotes.",
+        declares_tool: &FailureClass.manifest_declares?(manifest, &1)
+      )
+    end
+
+    test "a binary the package.json declares, missing from the tree, is the environment" do
+      assert FailureClass.classify(missing_vitest(@declares_vitest)) == :environment
+    end
+
+    test "a binary the package.json does not declare is still a broken tool" do
+      assert FailureClass.classify(missing_vitest(@declares_nothing)) == :broken_tool
+      assert FailureClass.classify(missing_vitest(nil)) == :broken_tool
+    end
+
+    test "the program is read from the shell's message, in every shell" do
+      for output <- [
+            "sh: 1: vitest: not found",
+            "bash: vitest: command not found",
+            "'vitest' is not recognized as an internal or external command",
+            "Error: spawn vitest ENOENT"
+          ] do
+        context =
+          context(
+            argv: ["npm", "test"],
+            output: output,
+            declares_tool: &FailureClass.manifest_declares?(@declares_vitest, &1)
+          )
+
+        assert FailureClass.classify(context) == :environment, output
+      end
+    end
+
+    test "a scoped package answers for its own name and for its scope" do
+      manifest = ~s({"devDependencies": {"@playwright/test": "1.0.0"}})
+      assert FailureClass.manifest_declares?(manifest, "playwright")
+      refute FailureClass.manifest_declares?(manifest, "jest")
+      refute FailureClass.manifest_declares?("not json", "jest")
+    end
+  end
+
   describe "the consequences are opposite" do
     test "only :delivery spends a cycle" do
       assert FailureClass.counts_cycle?(:delivery)

@@ -23,6 +23,12 @@ defmodule Factory.Criteria.FailureClass do
 
   When in doubt, `:delivery`: erring towards failing costs at most one cycle; erring the other
   way lets defects through.
+
+  A binary the shell does not know is the criterion's problem, except when the project's own
+  manifest declares it (FAB-405.5): `'vitest' is not recognized` with `vitest` in the
+  `package.json` means the dependencies are not installed in the tree, which the machine
+  fixes. The caller says what the manifest declares (`:declares_tool`); only `package.json`
+  is read for now (`manifest_declares?/2`).
   """
 
   @typedoc "Why the command did not pass."
@@ -36,6 +42,7 @@ defmodule Factory.Criteria.FailureClass do
           optional(:signal) => String.t() | nil,
           optional(:output_cap) => boolean(),
           optional(:exists_on_disk) => (String.t() -> boolean()),
+          optional(:declares_tool) => (String.t() -> boolean()),
           argv: [String.t()],
           output: String.t(),
           code: integer() | String.t() | nil,
@@ -86,11 +93,15 @@ defmodule Factory.Criteria.FailureClass do
     ~r/\bcode: ['"]E(?:ADDRINUSE|CONNRESET|TIMEDOUT|AGAIN|BUSY|PERM)['"]/
   ]
 
-  # The binary does not exist. These are SHELL messages (English and Portuguese Windows).
+  # The binary does not exist. These are SHELL messages (English and Portuguese Windows, and
+  # `sh`/`dash`, which say `sh: 1: x: not found`). The accented letters are alternations, not
+  # classes: without the `u` flag a class holds BYTES, and `[aã]` never matched the `ã` of a real
+  # `não é reconhecido`.
   @missing_binary_signals [
     ~r/\bcommand not found\b/i,
     ~r/is not recognized as an internal or external command/i,
-    ~r/n[aã]o [eé] reconhecido como um comando/i,
+    ~r/n(?:a|ã)o (?:e|é) reconhecido como um comando/i,
+    ~r/^(?:\/bin\/)?sh: (?:\d+: )?[^\s:]+: not found$/m,
     ~r/\bspawn\b[^\n]*\bENOENT\b/i
   ]
 
@@ -143,7 +154,7 @@ defmodule Factory.Criteria.FailureClass do
     cond do
       delivery_by_force?(context) -> :delivery
       unambiguous_environment?(context) -> :environment
-      missing_binary?(context) -> :broken_tool
+      missing_binary?(context) -> missing_binary_class(context)
       misuse?(context) -> :broken_tool
       invalid_option?(context) -> :broken_tool
       target_exists_but_fails_to_load?(context) -> :broken_tool
@@ -177,6 +188,83 @@ defmodule Factory.Criteria.FailureClass do
     context.code == "ENOENT" or
       (nonzero?(context.code) and matches_any?(head(context.output), @missing_binary_signals))
   end
+
+  # The program the shell could not find, as its message names it: `'x' is not recognized`,
+  # `sh: 1: x: not found`, `bash: x: command not found`, `spawn x ENOENT`.
+  @missing_program_patterns [
+    ~r/'([^'\s]+)'\s+(?:is not recognized|n(?:a|ã)o (?:e|é) reconhecido)/i,
+    ~r/([^\s:]+): (?:command )?not found\b/i,
+    ~r/\bspawn\s+(\S+)\s+ENOENT\b/i
+  ]
+
+  # A missing binary the manifest declares is the environment (not installed in the tree);
+  # any other is the criterion's.
+  defp missing_binary_class(context) do
+    declares? = Map.get(context, :declares_tool, fn _program -> false end)
+
+    case missing_program(context) do
+      nil -> :broken_tool
+      program -> if declares?.(program), do: :environment, else: :broken_tool
+    end
+  end
+
+  defp missing_program(context) do
+    Enum.find_value(@missing_program_patterns, fn pattern ->
+      case Regex.run(pattern, head(context.output)) do
+        [_whole, program] -> program |> Path.basename() |> binary_of_name()
+        _no_match -> nil
+      end
+    end)
+  end
+
+  defp binary_of_name(program), do: binary_of([program])
+
+  @dependency_fields [
+    "dependencies",
+    "devDependencies",
+    "optionalDependencies",
+    "peerDependencies"
+  ]
+
+  @doc """
+  Does this `package.json` (its text, or `nil` when there is none) declare `program` as a
+  dependency? A package answers for its own name and, when scoped, for its scope
+  (`@playwright/test` declares `playwright`).
+
+  ## Examples
+
+      iex> Factory.Criteria.FailureClass.manifest_declares?(~s({"devDependencies": {"vitest": "2"}}), "vitest")
+      true
+
+      iex> Factory.Criteria.FailureClass.manifest_declares?(nil, "vitest")
+      false
+  """
+  @spec manifest_declares?(String.t() | nil, String.t()) :: boolean()
+  def manifest_declares?(manifest, program) when is_binary(manifest) do
+    case Jason.decode(manifest) do
+      {:ok, %{} = json} ->
+        @dependency_fields
+        |> Enum.flat_map(&dependency_names(json[&1]))
+        |> Enum.any?(&(program in package_names(&1)))
+
+      _not_json ->
+        false
+    end
+  end
+
+  def manifest_declares?(_manifest, _program), do: false
+
+  defp dependency_names(%{} = deps), do: Map.keys(deps)
+  defp dependency_names(_other), do: []
+
+  defp package_names("@" <> scoped) do
+    case String.split(scoped, "/", parts: 2) do
+      [scope, name] -> [scope, name, "@" <> scoped]
+      [scope] -> [scope]
+    end
+  end
+
+  defp package_names(name), do: [name]
 
   defp misuse?(%{code: code} = context) when is_integer(code) do
     binary = binary_of(context.argv)
