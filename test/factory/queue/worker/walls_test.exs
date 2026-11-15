@@ -80,10 +80,7 @@ defmodule Factory.Queue.Worker.WallsTest do
 
         refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
 
-        assert {:blocked, motive} =
-                 Worker.execute(task.id, @exception_role, verifier_agent: :always)
-
-        assert motive =~ "the #{@exception_role} raised"
+        assert :ok = Worker.execute(task.id, @exception_role, verifier_agent: :always)
 
         blocked = Repo.get!(TaskSchema, task.id)
         assert blocked.status == :blocked
@@ -91,6 +88,7 @@ defmodule Factory.Queue.Worker.WallsTest do
 
         assert [ladder] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
         assert ladder.role == "ladder"
+        assert ladder.report =~ "the #{@exception_role} raised"
         refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
       end
     end
@@ -166,18 +164,77 @@ defmodule Factory.Queue.Worker.WallsTest do
                        2_000
       end
 
-      assert {:blocked, motive} = Worker.execute(task.id, :verifier)
-      assert motive =~ "the verifier raised: "
-      assert motive =~ "the cycle row was refused"
+      assert :ok = Worker.execute(task.id, :verifier)
 
       blocked = Repo.get!(TaskSchema, task.id)
       assert blocked.status == :blocked
       assert blocked.attempts == 1
       assert [ladder] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
       assert ladder.role == "ladder"
+      assert ladder.report =~ "the verifier raised: "
+      assert ladder.report =~ "the cycle row was refused"
 
       assert_receive {:factory, [:factory, :dispatch, :stop], _m, %{outcome: :error}}, 2_000
       refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    # C6/B2 (FAB-405.5): the third exception blocked the task and `perform/1` had no clause for
+    # what came back, so Oban discarded the job with a `CaseClauseError`.
+    @tag :capture_log
+    test "perform/1: three exceptions of a verifier in a row block the task and the job completes" do
+      task = closing_task!()
+      refuse_verifier_cycles!()
+      args = %{task_id: task.id, role: "verifier"}
+
+      for _wall <- 1..2, do: assert({:snooze, 60} = perform_job(Worker, args))
+
+      assert :ok = perform_job(Worker, args)
+      assert Repo.get!(TaskSchema, task.id).status == :blocked
+    end
+
+    # 4b (FAB-405.5): a tool call whose answer the CLI never received is the transport's, not the
+    # work's: the dispatch runs again with no transition and no attempt, under the cap of the
+    # environment retries, and then blocks, straight, with the spend of each session still out.
+    @tag :capture_log
+    test "BUILDER whose tool call the CLI abandoned: an environment wall; the 3rd in a row blocks without the planner",
+         %{project: project} do
+      task = task!(project, %{status: :ready})
+      on_exit(fn -> :persistent_term.erase({Worker, :environment_walls, task.id, :builder}) end)
+
+      transport =
+        {:error,
+         {:with_usage, {:tool_transport, "read: The operation timed out."}, Fake.response().usage}}
+
+      needle = script!([transport, transport, transport, plan_response(2)])
+      :ok = Events.subscribe()
+
+      for _wall <- 1..2 do
+        assert {:wall, seconds} = Worker.execute(task.id, :builder)
+        assert seconds > 0
+
+        reloaded = Repo.get!(TaskSchema, task.id)
+        assert reloaded.status == :in_progress
+        assert reloaded.attempts == 1
+        assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
+
+        assert_receive {:factory, [:factory, :dispatch, :stop], _m,
+                        %{outcome: {:wall, :environment}, spent_usd: spent}},
+                       2_000
+
+        assert spent > 0, "the measured spend of the session still goes out"
+      end
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      blocked = Repo.get!(TaskSchema, task.id)
+      assert blocked.status == :blocked
+      assert blocked.attempts == 1
+      assert [ladder] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert ladder.role == "ladder"
+      assert String.starts_with?(ladder.report, "environment: ")
+      assert ladder.report =~ "The operation timed out."
+      assert length(Fake.seen(needle)) == 3, "the planner was never asked"
+      assert Repo.all(from(t in TaskSchema, where: t.replanned_from_id == ^task.id)) == []
     end
 
     @tag :capture_log

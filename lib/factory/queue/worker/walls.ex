@@ -82,10 +82,12 @@ defmodule Factory.Queue.Worker.Walls do
     else
       forget_exception_walls(task.id, role)
       motive = "the #{role} raised: " <> exception_motive(exception, stacktrace)
-      result = Settle.block(task, motive)
+      # The state is written; the job has nothing left to repeat (C6: `perform/1` had no clause
+      # for the `{:blocked, motive}` this used to hand back, and Oban discarded the job).
+      _ = Settle.block(task, motive)
       Settle.sweep_worktrees(task, [])
       emit_stop(task, :error, summary)
-      result
+      :ok
     end
   end
 
@@ -151,7 +153,8 @@ defmodule Factory.Queue.Worker.Walls do
   end
 
   # A wall only when the outcome IS `:error` and the reason is a quota hit, an unavailable
-  # sandbox or unreadable provider output: the turn stopped before producing any work.
+  # sandbox or unreadable provider output: the turn stopped before producing any work. A tool
+  # call the CLI abandoned is a wall of the environment (`{:retry_environment, motive}`).
   @doc false
   def classify_outcome(%{outcome: :error, error_reason: reason}, task_id, role),
     do: classify_wall(reason, task_id, role)
@@ -182,6 +185,14 @@ defmodule Factory.Queue.Worker.Walls do
     end
   end
 
+  # A tool call whose answer never reached the CLI (FAB-305.4): what the session concluded was
+  # built on a timeout, not on the tool's answer. The transport's, never the work's (FAB-405.5):
+  # the dispatch runs again under the cap of `retry_environment/4`, then blocks, straight.
+  defp classify_wall({:tool_transport, text}, task_id, role) do
+    forget_walls(task_id, role)
+    {:retry_environment, Settle.environment_motive(text)}
+  end
+
   # An error that IS the work's (`:timeout`, `:outside_confinement`, turn cap).
   defp classify_wall(_other, task_id, role) do
     forget_walls(task_id, role)
@@ -205,7 +216,8 @@ defmodule Factory.Queue.Worker.Walls do
   defp walls_key(task_id, role),
     do: {Factory.Queue.Worker, :unreadable_output_walls, task_id, role}
 
-  # The verifier's command came back inconclusive because of the MACHINE (FAB-405.5): the same
+  # The verifier's command came back inconclusive because of the MACHINE, or a tool call of any
+  # role was abandoned by the CLI (FAB-405.5): the same
   # job runs again — no transition, no cycle, no attempt — up to `@environment_retries` times in
   # a row for the same `{task_id, role}`; the next one blocks the task with a motive, straight,
   # without the planner (replanning does not fix an environment). Any other outcome resets the

@@ -233,6 +233,8 @@ defmodule Factory.Queue.Worker do
     case execute(task_id, String.to_existing_atom(role)) do
       :ok -> :ok
       {:wall, seconds} -> {:snooze, seconds}
+      # The task is already blocked, with its motive written: nothing to repeat (C6).
+      {:blocked, _motive} -> :ok
     end
   end
 
@@ -485,6 +487,9 @@ defmodule Factory.Queue.Worker do
         case Walls.classify_outcome(summary, task.id, role) do
           :wall ->
             Walls.hold(task, role, summary)
+
+          {:retry_environment, motive} ->
+            Walls.retry_environment(task, role, summary, motive)
 
           :judge ->
             Settle.finish(task, role, summary, Session.plan_for(plan, summary), started_at, opts)
