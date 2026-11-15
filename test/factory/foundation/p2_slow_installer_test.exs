@@ -24,6 +24,7 @@ defmodule Factory.Foundation.P2SlowInstallerTest do
   alias Factory.Provider.ClaudeCLI
   alias Factory.Provider.ClaudeCLI.ToolServer
   alias Factory.Tools.Command
+  alias Factory.Tools.Refusal
   alias Factory.Tools.ReportResult
 
   @moduletag :foundation
@@ -133,8 +134,12 @@ defmodule Factory.Foundation.P2SlowInstallerTest do
         Command.run(dir, "node", [script, Path.join(dir, sheet.deps_dir), pids_file], opts)
       end
 
-      assert {:ok, %{reason: :timeout, duration_ms: ran}} = run_tool(tree, over, sheet.installer)
+      assert {:ok, %{reason: :timeout, duration_ms: ran} = killed} =
+               run_tool(tree, over, sheet.installer)
+
       assert ran >= 1_500 and ran < 30_000, "the kill came at #{ran} ms, not at the limit"
+      sentence = Refusal.killed(killed)
+      assert sentence =~ "1.5 s" and sentence =~ "kind: environment", sentence
 
       pids = pids_file |> File.read!() |> String.split()
       assert length(pids) == 2
