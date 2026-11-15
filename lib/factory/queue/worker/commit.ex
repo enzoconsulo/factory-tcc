@@ -175,7 +175,7 @@ defmodule Factory.Queue.Worker.Commit do
   defp commit_text(task) do
     case Git.hash(task.project.path) do
       {:ok, hash} ->
-        "Commit: `#{hash}`"
+        "Commit: `#{hash}`" <> absent_line(task)
 
       {:error, reason} ->
         Logger.warning(
@@ -187,14 +187,35 @@ defmodule Factory.Queue.Worker.Commit do
     end
   end
 
+  # The commit carries the areas that changed (`Git.commit/4`); an area that holds no file is
+  # named for the reviewer, who judges whether the task needed it (R-N7, FAB-407.7). Only the
+  # areas: the task's markdown and the security reports are not the plan's. Git failing here
+  # only warns, and the report keeps the hash alone.
+  defp absent_line(task) do
+    case Git.absent(task.project.path, Enum.map(task.areas, & &1.path)) do
+      {:ok, []} ->
+        ""
+
+      {:ok, absent} ->
+        "\nAreas with no file in the commit: " <> Enum.join(absent, ", ") <> "."
+
+      {:error, reason} ->
+        Logger.warning(
+          "queue: task #{task.id} - the areas with no file could not be read: " <>
+            inspect(reason)
+        )
+
+        ""
+    end
+  end
+
   # "nothing to commit" is not an error: the agent already committed, or changed nothing inside
   # the areas. Anything else only warns while the areas hold nothing loose (a repository git
   # cannot even read is the infrastructure), and always in `:worktree`, where the verifier commits
   # again what is loose on the task's branch (`verify_committed/2`). In `:shared` nobody does: a
-  # commit git refused with the work still loose in the areas (an area matching no file makes
-  # `git add` refuse everything) did not deliver it, so the task goes back to the builder like
-  # any refused commit, never on to testing with the work loose in the tree its neighbours are
-  # judged in (R-N1, item 7).
+  # commit git refused with the work still loose in the areas (a hook, or another failure of git)
+  # did not deliver it, so the task goes back to the builder like any refused commit, never on to
+  # testing with the work loose in the tree its neighbours are judged in (R-N1, item 7).
   defp warn_commit_failure(task, output, opts) do
     cond do
       String.contains?(output, "nothing to commit") ->

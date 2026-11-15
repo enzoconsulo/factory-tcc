@@ -120,6 +120,12 @@ defmodule Factory.Publishing.Git do
   **Refuses** when anything changed outside `paths`, returning
   `{:error, {:changes_outside_areas, list}}` without adding or committing anything.
 
+  Only the paths that cover at least one changed path go to `git add` (R-N7, FAB-407.7): a
+  declared path with nothing changed below it (never written, or ignored) has nothing to add,
+  and handing it to git made `git add` refuse every path (`pathspec … did not match any files`),
+  so the work that existed was not committed. A removed tracked file is a change and still
+  goes. With no path left there is no `git add`, and `git commit` answers as it always did.
+
   `opts[:tolerate]` lists the areas of OTHER tasks of the project still in flight: a change
   inside one of them is the sibling builder's work in progress (same tree, no worktrees), so it
   neither refuses this commit nor enters it. Without it two parallel builders refused each
@@ -144,7 +150,42 @@ defmodule Factory.Publishing.Git do
          {:ok, changed} <- changed_paths(root),
          to_commit = paths ++ Enum.filter(companions(paths), &(&1 in changed)),
          :ok <- scan_secrets(root, to_commit) do
-      add_and_commit(root, to_commit, message)
+      add_and_commit(root, with_changes(to_commit, changed), message)
+    end
+  end
+
+  defp with_changes(paths, changed),
+    do: Enum.filter(paths, fn path -> Enum.any?(changed, &AreaPath.covers?(path, &1)) end)
+
+  @doc """
+  Of `paths`, those that hold no file in the latest commit (`HEAD`): neither the path itself
+  nor anything below it. Returned in the order and spelling given.
+
+  One `git ls-tree` process whose output grows with the number of paths, not of files: a tree
+  asked by name prints its own entry, and one asked with a file below it is descended into, so a
+  path is present when a line equals it or lies below it. Names are read as git stores them
+  (`-z`, no quoting of non-ASCII).
+  """
+  @spec absent(Path.t(), [path()]) :: {:ok, [path()]} | {:error, term()}
+  def absent(_root, []), do: {:ok, []}
+
+  def absent(root, paths) do
+    asked = Enum.map(paths, &normalize/1)
+
+    case Command.run(root, "git", ["ls-tree", "--name-only", "-z", "HEAD", "--" | asked]) do
+      {:ok, %{code: 0, stdout: output}} ->
+        present = String.split(output, <<0>>, trim: true)
+
+        {:ok,
+         Enum.reject(paths, fn path ->
+           Enum.any?(present, &AreaPath.covers?(normalize(path), &1))
+         end)}
+
+      {:ok, result} ->
+        {:error, {:git_failed, result}}
+
+      error ->
+        error
     end
   end
 
@@ -489,7 +530,7 @@ defmodule Factory.Publishing.Git do
   end
 
   defp add_and_commit(root, paths, message) do
-    with {:ok, %{code: 0}} <- Command.run(root, "git", ["add", "--"] ++ paths),
+    with {:ok, %{code: 0}} <- add(root, paths),
          {:ok, %{code: 0, stdout: output}} <-
            Command.run(root, "git", ["commit", "-m", message]) do
       {:ok, %{output: output}}
@@ -498,6 +539,10 @@ defmodule Factory.Publishing.Git do
       error -> error
     end
   end
+
+  # No path left to add: `git commit` alone gives git's own answer ("nothing to commit").
+  defp add(_root, []), do: {:ok, %{code: 0}}
+  defp add(root, paths), do: Command.run(root, "git", ["add", "--"] ++ paths)
 
   # The paths of a `status --porcelain=v1 -z` output: "XY path" records split by NUL. A rename or
   # copy (R/C in X or Y) is followed by one more record, its source. Both ends count as changed.

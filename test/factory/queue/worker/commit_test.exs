@@ -137,16 +137,43 @@ defmodule Factory.Queue.Worker.CommitTest do
       assert_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
     end
 
-    # R-N1, item 7: an area that matches no file (`package-lock.json` never written) makes
-    # `git add` refuse the whole commit, and the work stayed loose in the shared tree while the
-    # task went on to testing — where the neighbours were judged by it.
+    # R-N7 (FAB-407.7): an area that holds no file (`package-lock.json` never written) used to
+    # make `git add` refuse the whole commit. The commit now carries the areas that changed, and
+    # the cycle report names the area with no file, for the reviewer to judge.
+    test "an area never written: the commit carries the others and the report names it" do
+      root = git_root!()
+      write(root, "lib/a.ex", "declared")
+      write(root, "_management/tasks/T-210-lockfile-never-written.md", "# T-210\n")
+
+      project = project_at!(root)
+      task = task!(project, %{status: :ready, code: "T-210", title: "lockfile never written"})
+      area!(task, "lib/a.ex")
+      area!(task, "package-lock.json")
+
+      Application.put_env(:factory, :test_mode, :respond)
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+      assert last_commit_subject(root) == "T-210: lockfile never written"
+      assert tracked?(root, "HEAD", "lib/a.ex")
+
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      refute cycle.outcome == "commit_refused"
+      assert cycle.report =~ "Areas with no file in the commit: package-lock.json."
+      refute cycle.report =~ ~r/Areas with no file in the commit:[^\n]*_management/
+    end
+
+    # R-N1, item 7, by another cause: a commit git refuses (here a `pre-commit` hook) with the
+    # work still loose in the shared tree goes back to the builder, never on to testing.
     @tag :capture_log
     test "a commit git refuses leaves the work loose: the task goes BACK to the builder with git's output, not to testing" do
       root = git_root!()
       write(root, "lib/a.ex", "declared")
+      install_hook!(root, "echo 'lint: refused by the hook'\nexit 1\n")
 
       project = project_at!(root)
-      task = task!(project, %{status: :ready, code: "T-210", title: "lockfile never written"})
+      task = task!(project, %{status: :ready, code: "T-211", title: "hook refuses"})
       area!(task, "lib/a.ex")
       area!(task, "package-lock.json")
 
@@ -160,8 +187,16 @@ defmodule Factory.Queue.Worker.CommitTest do
       assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
       assert cycle.outcome == "commit_refused"
       assert cycle.report =~ "git did not commit"
-      assert cycle.report =~ "package-lock.json"
+      assert cycle.report =~ "lint: refused by the hook"
       assert_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    # A `pre-commit` hook in the repository's hooks directory (copied from
+    # `mechanical_pass_test.exs`).
+    defp install_hook!(root, body) do
+      hook = Path.join(root, ".git/hooks/pre-commit")
+      File.write!(hook, "#!/bin/sh\n" <> body)
+      hook
     end
 
     @tag :capture_log

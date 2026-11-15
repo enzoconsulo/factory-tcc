@@ -291,6 +291,43 @@ exit 1
       refute report =~ "Integrated into"
     end
 
+    # R-N7 (FAB-407.7), the T-012 of R-M4b: 14 areas, 4 written. The retried commit used to fall
+    # on `pathspec 'e2e/projects.spec.ts'` and be the only criterion, with none of the task's run.
+    test "areas with no file do not stop the verifier's retried commit; the task's criteria run",
+         %{root: root, project: project, opts: opts} do
+      specs =
+        ~w(auth projects tasks board filters search settings profile members invites labels
+           comments archive)
+
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-012", title: "e2e specs"},
+          "e2e/helpers.ts",
+          "ls e2e/helpers.ts e2e/auth.spec.ts"
+        )
+
+      Enum.each(specs, &area!(task, "e2e/#{&1}.spec.ts"))
+
+      {:ok, %{root: tree}} = Workspace.for_task(%{task | project: project}, :builder, opts)
+
+      for path <- ~w(e2e/helpers.ts e2e/auth.spec.ts e2e/projects.spec.ts e2e/tasks.spec.ts),
+          do: write(tree, path, "written")
+
+      quiet_verifier()
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+
+      assert %Cycle{report: report} =
+               Repo.one!(from(c in Cycle, where: c.task_id == ^task.id and c.role == "verifier"))
+
+      assert report =~ "Commit retried by the verifier"
+      assert report =~ "proof"
+      refute report =~ "the work is committed on the task's branch"
+      refute report =~ "pathspec"
+      assert Repo.get!(TaskSchema, task.id).status == :in_review
+      assert "T-012: e2e specs" in commit_subjects(root, "HEAD")
+    end
+
     test "a lock in the tree while the verifier retries the commit is a wall, not a rejection",
          %{project: project, opts: opts} do
       task =

@@ -76,12 +76,14 @@ defmodule Factory.Queue.Worker.Session do
   # verifier's `<mechanical-pass>`): what the machine knows for free is not hunted with turns.
   # No commit, or git failing: no block (a warning in the log), the dispatch goes on.
   defp diff_block(task) do
-    case Git.task_diff(task.project.path, task.code, Enum.map(task.areas, & &1.path)) do
+    areas = Enum.map(task.areas, & &1.path)
+
+    case Git.task_diff(task.project.path, task.code, areas) do
       {:ok, %{commits: []}} ->
         ""
 
       {:ok, diff} ->
-        render_diff(diff)
+        diff |> Map.put(:absent, absent_areas(task, areas)) |> render_diff()
 
       {:error, reason} ->
         Logger.warning(
@@ -89,6 +91,22 @@ defmodule Factory.Queue.Worker.Session do
         )
 
         ""
+    end
+  end
+
+  # The areas that hold no file: the commit carried the others (`Git.commit/4`, R-N7) and the
+  # reviewer judges, under conformance, whether the task needed them. Git failing: none said.
+  defp absent_areas(task, areas) do
+    case Git.absent(task.project.path, areas) do
+      {:ok, absent} ->
+        absent
+
+      {:error, reason} ->
+        Logger.warning(
+          "queue: task #{task.id} - the areas with no file could not be read: #{inspect(reason)}"
+        )
+
+        []
     end
   end
 
@@ -114,9 +132,21 @@ defmodule Factory.Queue.Worker.Session do
             "); the patch shows this task's commits one by one]\n\n"
       end
 
+    absent =
+      case diff.absent do
+        [] ->
+          ""
+
+        areas ->
+          "[areas of this task with no file in the repository: " <>
+            Enum.join(areas, ", ") <>
+            ". The commit carried the other areas and nothing was decided about these: " <>
+            "judge under conformance whether the request needs them]\n\n"
+      end
+
     "\n\n" <>
       ~s(<diff commits="#{commits}" truncated="#{diff.truncated?}">\n) <>
-      diff.stat <> "\n\n" <> foreign <> diff.patch <> note <> "\n</diff>"
+      diff.stat <> "\n\n" <> foreign <> absent <> diff.patch <> note <> "\n</diff>"
   end
 
   @doc false

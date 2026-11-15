@@ -436,6 +436,119 @@ defmodule Factory.Publishing.GitTest do
     end
   end
 
+  describe "commit/4 — an area that holds no file (R-N7, FAB-407.7)" do
+    defp head_files(root) do
+      {:ok, %{code: 0, stdout: names}} =
+        git(root, ["-c", "core.quotepath=off", "ls-tree", "-r", "--name-only", "HEAD"])
+
+      String.split(names, "\n", trim: true)
+    end
+
+    defp clean?(root) do
+      {:ok, %{code: 0, stdout: status}} =
+        git(root, ["status", "--porcelain", "--untracked-files=all"])
+
+      String.trim(status) == ""
+    end
+
+    test "a file area never written does not make git refuse the others", %{root: root} do
+      write(root, "lib/a.ex", "code")
+
+      assert {:ok, _} =
+               Git.commit(root, ["lib/a.ex", "package-lock.json"], "T-080: lockfile absent")
+
+      assert log(root) == "T-080: lockfile absent"
+      assert head_files(root) == ["lib/a.ex"]
+      assert clean?(root)
+    end
+
+    test "a directory area that does not exist does not make git refuse the others", %{
+      root: root
+    } do
+      write(root, "lib/a.ex", "code")
+
+      assert {:ok, _} = Git.commit(root, ["lib/", "e2e/"], "T-081: e2e absent")
+      assert head_files(root) == ["lib/a.ex"]
+      assert clean?(root)
+    end
+
+    test "an ignored area does not make git refuse the others", %{root: root} do
+      write(root, ".gitignore", "dist/\n")
+      {:ok, %{code: 0}} = git(root, ["add", "--", ".gitignore"])
+      {:ok, %{code: 0}} = git(root, ["commit", "-m", "ignore dist"])
+
+      write(root, "lib/a.ex", "code")
+      write(root, "dist/app.js", "built")
+
+      assert {:ok, _} = Git.commit(root, ["lib/a.ex", "dist/app.js"], "T-082: dist ignored")
+      assert head_files(root) == [".gitignore", "lib/a.ex"]
+    end
+
+    test "nothing changed in the areas: git's own 'nothing to commit', as before", %{root: root} do
+      write(root, "lib/a.ex", "code")
+      {:ok, _} = Git.commit(root, ["lib/a.ex"], "T-083: base")
+
+      assert {:error, {:git_failed, %{stdout: output}}} =
+               Git.commit(root, ["lib/a.ex"], "T-083: again")
+
+      assert output =~ "nothing to commit"
+      assert log(root) == "T-083: base"
+    end
+
+    test "removing a tracked file in the areas still enters the commit", %{root: root} do
+      write(root, "lib/a.ex", "code")
+      write(root, "lib/b.ex", "to remove")
+      {:ok, _} = Git.commit(root, ["lib/a.ex", "lib/b.ex"], "T-084: base")
+
+      File.rm!(Path.join(root, "lib/b.ex"))
+
+      assert {:ok, _} = Git.commit(root, ["lib/b.ex"], "T-084: remove b")
+      assert head_files(root) == ["lib/a.ex"]
+      assert clean?(root)
+    end
+
+    test "a change outside the areas still refuses everything first", %{root: root} do
+      write(root, "lib/a.ex", "code")
+      write(root, "lib/outside.ex", "by mistake")
+
+      assert {:error, {:changes_outside_areas, ["lib/outside.ex"]}} =
+               Git.commit(root, ["lib/a.ex", "package-lock.json"], "T-085: leak")
+
+      assert {:ok, %{code: 128}} = git(root, ["rev-parse", "HEAD"])
+    end
+  end
+
+  describe "absent/2" do
+    test "the paths with no file in HEAD, in the order and spelling given", %{root: root} do
+      write(root, ".gitignore", "dist/\n")
+      write(root, "lib/a.ex", "code")
+      write(root, "docs/guide/intro.md", "intro")
+      write(root, "docs/relatório.md", "accented")
+      commit!(root, [".gitignore", "lib/a.ex", "docs"], "base")
+      write(root, "dist/app.js", "only on disk, ignored")
+
+      paths = ["lib/a.ex", "docs/", "docs/relatório.md", "never.ex", "e2e", "dist/app.js"]
+
+      assert {:ok, ["never.ex", "e2e", "dist/app.js"]} = Git.absent(root, paths)
+    end
+
+    test "a directory asked together with a file below it: both present", %{root: root} do
+      write(root, "e2e/x.ts", "spec")
+      write(root, "e2e/y.ts", "spec")
+      commit!(root, ["e2e"], "base")
+
+      assert {:ok, []} = Git.absent(root, ["e2e", "e2e/x.ts"])
+      assert {:ok, ["e2e/z.ts"]} = Git.absent(root, ["e2e/z.ts", "e2e"])
+    end
+
+    test "no path asked: nothing absent", %{root: root} do
+      write(root, "lib/a.ex", "code")
+      commit!(root, ["lib/a.ex"], "base")
+
+      assert {:ok, []} = Git.absent(root, [])
+    end
+  end
+
   describe "hash/1" do
     test "returns the short hash of the latest commit", %{root: root} do
       write(root, "lib/a.ex", "code")

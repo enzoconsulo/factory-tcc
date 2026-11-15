@@ -55,6 +55,20 @@ defmodule Factory.Queue.Worker.SessionTest do
       assert Worker.doctrine_for(task, :verifier) =~ "`levels`"
     end
 
+    test "both reviewers are told to judge an area with no file under conformance (R-N7)" do
+      for domain <- ["software", "presentation"] do
+        doctrine =
+          Worker.doctrine_for(%TaskSchema{project: %Project{domain: domain}}, :reviewer)
+          |> String.replace(~r/\s+/, " ")
+
+        assert doctrine =~
+                 "When the block names areas of the task that hold no file, the factory " <>
+                   "committed the other areas and decided nothing. Judge it under Conformance"
+
+        assert doctrine =~ "it is not a finding, not even a `low` one."
+      end
+    end
+
     test "a non-software domain delivers the doctrine of priv/doctrine/generic/<agent>.md" do
       task = %TaskSchema{project: %Project{domain: "presentation"}}
 
@@ -451,6 +465,53 @@ defmodule Factory.Queue.Worker.SessionTest do
       assert message.content =~ "[other commits changed these paths"
       assert message.content =~ "+x2"
       refute message.content =~ "+y-FROM-T-311"
+    end
+
+    # R-N7 (FAB-407.7): an area with no file is said to the reviewer, inside the `<diff>` block.
+    test "the reviewer's diff names the areas with no file; with every area present, no line" do
+      root = git_root!()
+      write(root, "lib/a.ex", "code\n")
+      write(root, "lib/b.ex", "code\n")
+      assert {:ok, %{code: 0}} = git(root, ["add", "--", "lib/a.ex", "lib/b.ex"])
+      assert {:ok, %{code: 0}} = git(root, ["commit", "-m", "T-320: add a and b"])
+
+      project = project_at!(root)
+      task = task!(project, %{status: :in_review, code: "T-320", title: "add a and b"})
+      area!(task, "lib/a.ex")
+      area!(task, "e2e/never.spec.ts")
+      area!(task, "lib/b.ex")
+      {:ok, needle} = Fake.start(script: approving_reviewer())
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert [request | _] = Fake.seen(needle)
+      [message] = request.messages
+      [_, diff] = String.split(message.content, "<diff commits=", parts: 2)
+
+      assert diff =~
+               "[areas of this task with no file in the repository: e2e/never.spec.ts. " <>
+                 "The commit carried the other areas and nothing was decided about these: " <>
+                 "judge under conformance whether the request needs them]"
+
+      assert diff |> String.split("</diff>") |> hd() |> String.contains?("e2e/never.spec.ts")
+
+      write(root, "lib/c.ex", "code\n")
+      assert {:ok, %{code: 0}} = git(root, ["add", "--", "lib/c.ex"])
+      assert {:ok, %{code: 0}} = git(root, ["commit", "-m", "T-321: add c"])
+
+      whole = task!(project, %{status: :in_review, code: "T-321", title: "add c"})
+      area!(whole, "lib/a.ex")
+      area!(whole, "lib/c.ex")
+      {:ok, needle2} = Fake.start(script: approving_reviewer())
+      Application.put_env(:factory, :test_needle, needle2)
+
+      assert :ok = Worker.execute(whole.id, :reviewer)
+
+      assert [request2 | _] = Fake.seen(needle2)
+      [message2] = request2.messages
+      assert message2.content =~ "<diff commits="
+      refute message2.content =~ "with no file in the repository"
     end
 
     test "VERIFIER (software): every criterion with a passing command is decided with NO model session" do

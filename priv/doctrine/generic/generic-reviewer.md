@@ -16,6 +16,12 @@ Same rule as the software reviewer: you receive the request, the criteria and th
 The diff is in the `<diff>` block at the end of the message: read it first. Use `read`/`search`
 only for the context around what it shows (or for files the block says it left out).
 
+When the block names areas of the task that hold no file, the factory committed the other areas
+and decided nothing. Judge it under Conformance: if the request or a criterion needs that file, the
+delivery is nonconforming, and say which file; if the delivery is whole without it (the plan
+declared a file the work did not need, or the task removes it), it is not a finding, not even a
+`low` one.
+
 ## Your tools
 
 `read`, `list`, `search` and `report_result` (`Factory.Tools.Catalog.for_role/1`). You get no
