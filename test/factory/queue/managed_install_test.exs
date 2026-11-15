@@ -175,6 +175,23 @@ defmodule Factory.Queue.ManagedInstallTest do
     assert File.exists?(mark)
   end
 
+  test "4b. a dead Python install: the next one starts without the half `.venv` (install_dirs, not share)",
+       ctx do
+    tree = tree!(ctx, "T-001")
+    write(tree, ".venv/lib/half.py", "half
+")
+    File.write!(marker(tree), "")
+    test = self()
+
+    runner = fn dir, _program, _args, _opts ->
+      send(test, {:venv, File.exists?(Path.join(dir, ".venv"))})
+      ok()
+    end
+
+    assert {:ok, %{code: 0}} = ManagedInstall.run(tree, "uv", ["sync"], runner: runner)
+    assert_received {:venv, false}, "the half .venv of the dead install was still there"
+  end
+
   test "5. one install per tree at a time; different trees run side by side", ctx do
     {:ok, spans} = Agent.start_link(fn -> [] end)
 

@@ -25,7 +25,10 @@ defmodule Factory.Ecosystems do
   `{lockfile, command}` per lockfile that has one (the first present at the root wins);
   `share` is what a worktree may take from the main tree instead of installing
   (`Factory.Queue.Setup`): `{:link, dirs}` (one directory link per entry), `{:copy, dirs}`, or
-  `:none` (FAB-503.5).
+  `:none` (FAB-503.5). `install_dirs` is what the installer WRITES in the tree, shared or not
+  (`[".venv"]` for Python, `[]` for a `:toolchain` ecosystem): what a dead install leaves behind
+  and `Factory.Queue.ManagedInstall` removes before the next one; it holds every `share`
+  directory (FAB-503.5).
 
   `installers` are the command prefixes that install what the toolchain needs and that an agent
   may run by hand: the dependencies of the manifest and, for Node, the browser a test runner
@@ -62,6 +65,7 @@ defmodule Factory.Ecosystems do
           installers: [String.t()],
           provision: [{String.t(), String.t()}],
           share: {:link | :copy, [String.t()]} | :none,
+          install_dirs: [String.t()],
           mutators: [String.t()],
           deps: :managed | :toolchain,
           lock_check: {String.t(), String.t()} | nil
@@ -78,6 +82,7 @@ defmodule Factory.Ecosystems do
       installers: ["mix deps.get"],
       provision: [],
       share: {:copy, ["deps", "_build"]},
+      install_dirs: ["deps", "_build"],
       mutators: [
         "mix deps.get",
         "mix deps.update",
@@ -103,6 +108,7 @@ defmodule Factory.Ecosystems do
         {"node_modules/playwright", "npx playwright install"}
       ],
       share: {:link, ["node_modules"]},
+      install_dirs: ["node_modules"],
       mutators: [
         "npm install",
         "npm i",
@@ -157,6 +163,7 @@ defmodule Factory.Ecosystems do
       installers: ["uv sync", "uv lock", "uv add"],
       provision: [],
       share: :none,
+      install_dirs: [".venv"],
       mutators: [
         "uv sync",
         "uv lock",
@@ -183,6 +190,7 @@ defmodule Factory.Ecosystems do
       installers: [],
       provision: [],
       share: :none,
+      install_dirs: [],
       mutators: [
         "cargo add",
         "cargo remove",
@@ -202,6 +210,7 @@ defmodule Factory.Ecosystems do
       installers: [],
       provision: [],
       share: :none,
+      install_dirs: [],
       mutators: [
         "go get",
         "go mod tidy",
@@ -220,6 +229,7 @@ defmodule Factory.Ecosystems do
       installers: [],
       provision: [],
       share: :none,
+      install_dirs: [],
       mutators: [
         "dotnet restore",
         "dotnet add"

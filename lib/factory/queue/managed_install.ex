@@ -15,9 +15,9 @@ defmodule Factory.Queue.ManagedInstall do
     3. **A dead install leaves nothing that blocks the next one.** The mark `factory-installing`
        is written on git's side of the tree (`git rev-parse --git-path`, like `factory-setup`)
        before the command and removed after a success. Found at the entry (the previous one was
-       killed, cut or failed half way): the dependency directories of the command's ecosystem
-       (its `share` directories) are removed before running. The agent never needs a cleaning
-       command.
+       killed, cut or failed half way): what the installer of the command's ecosystem writes in
+       the tree (its `install_dirs`: `.venv` too, which is never shared) is removed before
+       running. The agent never needs a cleaning command.
     4. **The machine's limit**, `Factory.Ecosystems.installer_timeout/0`: on expiry
        `Factory.Tools.Command` kills the process tree and the result says `:timeout`.
     5. The fingerprint of `Factory.Queue.Setup` is NOT written: the verifier installs again,
@@ -60,12 +60,14 @@ defmodule Factory.Queue.ManagedInstall do
     result
   end
 
-  # The dependency directories of the command's ecosystem, left by an install that died.
+  # What the installer of the command's ecosystem writes in the tree, left by an install that
+  # died. Not its `share` directories: those answer what the factory shares, and Python shares
+  # nothing while `uv` leaves a half `.venv`.
   defp clean(tree, program, args) do
     tokens = split(program) ++ split(args)
 
     case Ecosystems.for_command(tokens) do
-      %{share: {_how, dirs}} -> Enum.each(dirs, &File.rm_rf(Path.join(tree, &1)))
+      %{install_dirs: dirs} -> Enum.each(dirs, &File.rm_rf(Path.join(tree, &1)))
       _none -> :ok
     end
   end

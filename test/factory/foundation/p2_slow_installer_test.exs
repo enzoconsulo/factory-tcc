@@ -73,12 +73,7 @@ defmodule Factory.Foundation.P2SlowInstallerTest do
 
   # Cells red by a defect of `lib/` (the proof proves, it does not fix): skipped with the
   # invariant that failed, until the card that owns it fixes it.
-  @defects %{
-    python:
-      "DEFECT (I3, lib/factory/queue/managed_install.ex clean/3): a dead install is cleaned " <>
-        "only in the `share` directories of its ecosystem, and Python declares `share: :none`, " <>
-        "so the half `.venv` of a killed `uv` stays for the next request"
-  }
+  @defects %{}
 
   for sheet <- Foundation.applicable(:p2) do
     if reason = Map.get(@defects, sheet.id) do

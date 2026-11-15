@@ -66,6 +66,28 @@ defmodule Factory.EcosystemsTest do
     assert Ecosystems.by_id(:python).share == :none
   end
 
+  test "what the installer writes in the tree (install_dirs): never empty when :managed, and holds share" do
+    assert Ecosystems.by_id(:elixir).install_dirs == ["deps", "_build"]
+    assert Ecosystems.by_id(:node).install_dirs == ["node_modules"]
+    assert Ecosystems.by_id(:python).install_dirs == [".venv"]
+
+    for ecosystem <- Ecosystems.catalog() do
+      case ecosystem.deps do
+        :managed -> assert ecosystem.install_dirs != [], "#{ecosystem.id} installs nowhere"
+        :toolchain -> assert ecosystem.install_dirs == [], "#{ecosystem.id} has no installer"
+      end
+
+      case ecosystem.share do
+        {_how, dirs} ->
+          assert dirs -- ecosystem.install_dirs == [],
+                 "#{ecosystem.id} shares what its installer does not write"
+
+        :none ->
+          :ok
+      end
+    end
+  end
+
   test "lockfiles/0 and manifests/0 cover every entry" do
     assert "package-lock.json" in Ecosystems.lockfiles()
     assert "uv.lock" in Ecosystems.lockfiles()
