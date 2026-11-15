@@ -28,6 +28,7 @@ defmodule Factory.Queue.Integration do
   alias Factory.Criteria.Suite
   alias Factory.Milestone.Server
   alias Factory.Publishing.Worktree
+  alias Factory.Queue.Inheritance
   alias Factory.Queue.Setup
   alias Factory.Queue.Workspace
   alias Factory.Repo
@@ -343,8 +344,16 @@ defmodule Factory.Queue.Integration do
       refused code and has that code, explicitly, as its base. Integrated again, the main
       receives `base` and the fixes together.
 
+  A substitute of a replanned task gives back only what it built. When the first commit of its
+  range is the copy of its original's work (`Factory.Queue.Inheritance`: the subject that module
+  writes for `code`, and `code` adopted), the range undone starts AFTER that commit: `revert`,
+  `base` and `range` are about the commits that follow it. The inherited work entered the main
+  once, with the first sibling integrated, and is what the other siblings stand on since (their
+  copy of it dropped out); taking it back would pull the ground from under them.
+
   `:none` when there is nothing to undo: no range recorded (`:shared`, never integrated), a main
-  that no longer descends from `to`, or a range that touched only `_management/`.
+  that no longer descends from `to`, a range that touched only `_management/`, or a substitute
+  that brought nothing but the inherited work (the tree is not touched).
   `{:conflict, files, range}` when the replay onto the main conflicts (a later task changed the
   same lines): the tree goes back to where it was and nothing moved. Any other git failure is
   `{:error, reason}`, the tree also put back.
@@ -370,6 +379,8 @@ defmodule Factory.Queue.Integration do
          {:ok, to} <- recorded(root, code, "to"),
          {:ok, head} <- git(root, ["rev-parse", "HEAD"]),
          true <- ancestor?(root, to, head),
+         {:ok, from} <- past_inheritance(root, code, from, to),
+         true <- from != to,
          {:ok, tip} <- git(tree, ["rev-parse", "HEAD"]) do
       range = short(root, from) <> ".." <> short(root, to)
 
@@ -382,6 +393,21 @@ defmodule Factory.Queue.Integration do
       false -> :none
       :none -> :none
       {:error, _} = error -> error
+    end
+  end
+
+  # Where the task's own commits start: after the first commit of `from..to` when that one is the
+  # inheritance of `code` (by its subject AND the ref of the adoption, never by position alone).
+  defp past_inheritance(root, code, from, to) do
+    with {:ok, commits} <- git(root, ["rev-list", "--reverse", from <> ".." <> to]),
+         [first | _] <- lines(commits),
+         {:ok, subject} <- git(root, ["log", "-1", "--format=%s", first]) do
+      if Inheritance.subject?(code, subject) and Inheritance.adopted?(root, code),
+        do: {:ok, first},
+        else: {:ok, from}
+    else
+      [] -> {:ok, from}
+      error -> error
     end
   end
 

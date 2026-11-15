@@ -14,7 +14,9 @@ defmodule Factory.Queue.Inheritance do
   It is adopted once: `refs/factory/inherited/<code>` keeps the original's tip it came from. A replay
   that conflicts with the main leaves the tree on the main, as it was, and `note/3` tells the builder
   where the original's work is. Every substitute of the original adopts the same work; the first one
-  integrated takes it to the main, and the others' copy of it drops out of their rebase.
+  integrated takes it to the main, and the others' copy of it drops out of their rebase. From then
+  on it is the ground the siblings stand on, not the work of the one that took it there: `subject/2`
+  and `adopted?/2` are how `Factory.Queue.Integration.undo/3` tells that commit from the task's own.
   """
 
   alias Factory.Tools.Command
@@ -26,6 +28,27 @@ defmodule Factory.Queue.Inheritance do
           | {:error, term()}
 
   @outside_management ["--", ".", ":(exclude)_management"]
+  @inherited "refs/factory/inherited/"
+  @left_on " left on task/"
+  @replanned " (replanned)"
+
+  @doc "The subject of the commit that brings the work `origin` left into the branch of `code`."
+  @spec subject(String.t(), String.t()) :: String.t()
+  def subject(code, origin),
+    do: code <> ": start from the work " <> origin <> @left_on <> origin <> @replanned
+
+  @doc "Whether `text` is the subject `subject/2` writes for `code`, whatever the original."
+  @spec subject?(String.t(), String.t()) :: boolean()
+  def subject?(code, text) do
+    case String.split(text, @left_on, parts: 2) do
+      [_start, rest] -> text == subject(code, String.replace_suffix(rest, @replanned, ""))
+      _ -> false
+    end
+  end
+
+  @doc "Whether `code` adopted the work of its original (`adopt/4` keeps where it came from)."
+  @spec adopted?(Path.t(), String.t()) :: boolean()
+  def adopted?(root, code), do: match?({:ok, _}, rev(root, @inherited <> code))
 
   @doc """
   Brings the work `origin` left on `task/<origin>` into `tree` (the worktree of `code`, on
@@ -40,7 +63,7 @@ defmodule Factory.Queue.Inheritance do
   """
   @spec adopt(Path.t(), Path.t(), String.t(), String.t()) :: result()
   def adopt(root, tree, code, origin) do
-    case rev(root, "refs/factory/inherited/" <> code) do
+    case rev(root, @inherited <> code) do
       {:ok, adopted} -> {:adopted, left_files(tree, adopted)}
       :none -> from_branch(root, tree, code, origin)
     end
@@ -70,7 +93,7 @@ defmodule Factory.Queue.Inheritance do
   # The original's files outside `_management/`, as one commit on the fork point, replayed onto the
   # main's head (`head`): the 3-way merge of a cherry-pick of the whole work.
   defp replay(at, tip, head, base, files) do
-    message = "#{at.code}: start from the work #{at.origin} left on task/#{at.origin} (replanned)"
+    message = subject(at.code, at.origin)
 
     with {:ok, _} <- git(at.tree, ["reset", "-q", "--hard", base]),
          {:ok, _} <-
@@ -96,7 +119,7 @@ defmodule Factory.Queue.Inheritance do
         :nothing
 
       {:ok, _adopted} ->
-        with {:ok, _} <- git(at.root, ["update-ref", "refs/factory/inherited/" <> at.code, tip]),
+        with {:ok, _} <- git(at.root, ["update-ref", @inherited <> at.code, tip]),
              do: {:adopted, files}
 
       error ->
@@ -153,7 +176,7 @@ defmodule Factory.Queue.Inheritance do
   """
   @spec forget(Path.t(), String.t()) :: :ok
   def forget(root, code) do
-    _ = git(root, ["update-ref", "-d", "refs/factory/inherited/" <> code])
+    _ = git(root, ["update-ref", "-d", @inherited <> code])
     :ok
   end
 

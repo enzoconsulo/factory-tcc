@@ -227,6 +227,69 @@ a3
       assert Integration.landed?(root, "T-010a")
     end
 
+    # T-010a and T-010b adopt the same work; T-010a fixes a file of it, the main receives it at
+    # the verifier's gate (`record/4`), and then the reviewer refuses it (`undo/3`).
+    defp refused_first!(root, base) do
+      tree_a = substitute!(root, base, "T-010a")
+      substitute!(root, base, "T-010b")
+      amend!(base, "T-010a", "lib/a.ex", "a1\na2 fixed by T-010a\na3\n")
+      from = git!(root, ["rev-parse", "main"])
+      git!(root, ["merge", "--ff-only", "task/T-010a"])
+      to = git!(root, ["rev-parse", "main"])
+      :ok = Integration.record(root, "T-010a", from, to)
+
+      assert {:ok, undone} = Integration.undo(root, tree_a, "T-010a")
+      Map.put(undone, :to, to)
+    end
+
+    defp at(root, commit, path),
+      do: root |> git!(["show", commit <> ":" <> path]) |> String.split()
+
+    test "stays on the main when the substitute that took it there is refused: only its own work goes",
+         %{root: root, base: base} do
+      %{revert: revert, base: reapplied, range: range, to: to} = refused_first!(root, base)
+
+      assert at(root, revert, "lib/a.ex") == ~w(a1 a2 a3)
+      assert at(root, revert, "lib/b.ex") == ~w(b1 b2 b3)
+      assert at(root, reapplied, "lib/a.ex") == ~w(a1 a2 fixed by T-010a a3)
+
+      # The range undone starts after the commit of the inheritance.
+      inheritance = git!(root, ["rev-parse", "--short", to <> "~1"])
+      assert range == inheritance <> ".." <> git!(root, ["rev-parse", "--short", to])
+    end
+
+    test "is still under the sibling in flight after the refusal: its own commit chains with no conflict",
+         %{root: root, base: base, project: project, wt_opts: wt_opts} do
+      %{revert: revert} = refused_first!(root, base)
+      git!(root, ["merge", "--ff-only", revert])
+      amend!(base, "T-010b", "lib/a.ex", "a1\na2\na3 fixed by T-010b\n")
+
+      {:ok, bench, head} = Integration.start(root, project.id, wt_opts)
+
+      assert {:ok, %{chained: [second], conflicts: [], deferred: []}} =
+               Integration.chain(bench, root, head, ["T-010b"])
+
+      assert second.count == 1
+      assert lines(Path.join(bench, "lib/a.ex")) == ~w(a1 a2 a3 fixed by T-010b)
+      assert lines(Path.join(bench, "lib/b.ex")) == ~w(b1 b2 b3)
+    end
+
+    test "is all a refused substitute brought: there is nothing of it to undo and the main stays",
+         %{root: root, base: base} do
+      tree_a = substitute!(root, base, "T-010a")
+      from = git!(root, ["rev-parse", "main"])
+      git!(root, ["merge", "--ff-only", "task/T-010a"])
+      to = git!(root, ["rev-parse", "main"])
+      :ok = Integration.record(root, "T-010a", from, to)
+
+      assert Integration.undo(root, tree_a, "T-010a") == :none
+
+      assert git!(root, ["rev-parse", "main"]) == to
+      assert git!(tree_a, ["rev-parse", "HEAD"]) == to
+      assert at(root, "main", "lib/a.ex") == ~w(a1 a2 a3)
+      assert at(root, "main", "lib/b.ex") == ~w(b1 b2 b3)
+    end
+
     test "drops out of the chain when the first substitute landed and changed a file of it",
          %{root: root, base: base, project: project, wt_opts: wt_opts} do
       branch_with!(root, base, "T-010a", @inherited)
@@ -262,6 +325,29 @@ a3
       assert lines(Path.join(bench, "lib/a.ex")) == ~w(a1 a2 fixed by T-010a a3)
       assert lines(Path.join(bench, "lib/b.ex")) == ~w(b1 b2 fixed by T-010b b3)
     end
+  end
+
+  test "undo takes back the whole range of a task that inherited nothing, its first commit included",
+       %{root: root, base: base} do
+    branch!(root, base, "T-001", "a.txt", "a")
+    tree = Path.join(base, "tree-T-001")
+    write(tree, "b.txt", "b")
+    git!(tree, ["add", "-A"])
+    git!(tree, ["commit", "-m", "T-001: b.txt"])
+    from = git!(root, ["rev-parse", "main"])
+    git!(root, ["merge", "--ff-only", "task/T-001"])
+    to = git!(root, ["rev-parse", "main"])
+    :ok = Integration.record(root, "T-001", from, to)
+
+    assert {:ok, %{revert: revert, base: reapplied, range: range}} =
+             Integration.undo(root, tree, "T-001")
+
+    assert git!(root, ["ls-tree", "-r", "--name-only", revert]) == "shared.txt"
+    assert git!(root, ["ls-tree", "-r", "--name-only", reapplied]) == "a.txt\nb.txt\nshared.txt"
+
+    assert range ==
+             git!(root, ["rev-parse", "--short", from]) <>
+               ".." <> git!(root, ["rev-parse", "--short", to])
   end
 
   describe "the bench and the sweep" do
