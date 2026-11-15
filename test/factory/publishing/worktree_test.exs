@@ -580,7 +580,6 @@ defmodule Factory.Publishing.WorktreeTest do
   test "main_branch/1 and the config accessors", %{root: root} do
     assert {:ok, "main"} = Worktree.main_branch(root)
     assert Worktree.branch("T-012") == "task/T-012"
-    assert Worktree.isolation() == :shared
     assert Worktree.path(3, "T-012", base: "/x") == Path.join(["/x", "3", "T-012"])
     assert is_binary(Worktree.base())
   end

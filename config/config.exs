@@ -72,10 +72,14 @@ config :factory, Oban,
     planning: 1
   ]
 
-# How agents share a project's tree. `:shared` is the single tree: builders enter the project gate
-# shared and the verifier exclusive (`Factory.Queue.ProjectGate`). `:worktree` arrives later; any
-# value other than `:shared` makes builder and verifier skip the gate.
-config :factory, :isolation, :shared
+# How agents share a project's tree. `:worktree`, the default: each task is built and verified in
+# its own tree, on the branch `task/<code>` (`Factory.Queue.Workspace`), and its work reaches the
+# main at the verifier's gate. `:shared` is the reserve, the single tree: builders enter the
+# project gate shared and the verifier exclusive (`Factory.Queue.ProjectGate`). The reserve is
+# picked by this line or, for one boot and with no versioned file edited, by
+# `FACTORY_ISOLATION=shared` (`config/runtime.exs`). Only the exact value `:shared` is the
+# reserve: anything else is `:worktree`.
+config :factory, :isolation, :worktree
 # Where `:worktree` builds each task (`Factory.Publishing.Worktree`): nil means a short path by
 # platform ("C:/wt" on Windows, `<tmp>/factory-wt` elsewhere). Creation is refused below the free
 # megabytes of `:worktree_min_free_mb`.

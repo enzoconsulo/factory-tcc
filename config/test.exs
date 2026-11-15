@@ -65,6 +65,12 @@ config :factory, :autopilot_free_memory, :unknown
 # database; the suite turns it off and the tests call `Factory.Boot.run/1` on purpose.
 config :factory, :boot_recovery, false
 
+# The suite runs in the reserve, the single shared tree: most of its projects are a bare directory
+# with no repository, and a task's own worktree needs one. The tests of the default name it, with
+# `isolation: :worktree` or `Application.put_env/3`; `test/factory/isolation_default_test.exs`
+# covers the dispatch that names nothing.
+config :factory, :isolation, :shared
+
 # The verification lot (`Factory.Queue.Integration`) is off in the suite: the tests of the plain
 # worktree verifier keep asserting it as it was, and the ones that cover the lot (and the
 # milestone) turn it on with `verify_batch:` or `Application.put_env/3`.

@@ -34,12 +34,16 @@ defmodule Factory.Publishing.Worktree do
   @lock_retries_ms [200, 400, 800]
   @transient_lock ~r/index\.lock|config\.lock|packed-refs\.lock|could not lock config file|another git process/i
 
-  @doc "How agents share a project tree: `:shared` (default) or `:worktree`."
+  @doc """
+  How agents share a project tree (`config :factory, :isolation`): `:worktree`, a task in its own
+  tree, is the default; `:shared`, the single tree, is the reserve, and only that exact value
+  picks it. An absent key or any other value is `:worktree`.
+  """
   @spec isolation() :: :shared | :worktree
   def isolation do
-    case Application.get_env(:factory, :isolation, :shared) do
-      :worktree -> :worktree
-      _ -> :shared
+    case Application.get_env(:factory, :isolation) do
+      :shared -> :shared
+      _ -> :worktree
     end
   end
 

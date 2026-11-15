@@ -3,6 +3,9 @@ defmodule Factory.RuntimeConfigTest do
   `FACTORY_MAX_BUILDERS` moves the builder cap and the widths of the `builder` AND `reviewer`
   queues together (the reviewer's queue is as wide as the builders that feed it). Without it the
   cap stays `:auto` and `Factory.Capacity` sizes both queues at boot (see `capacity_test.exs`).
+
+  `FACTORY_ISOLATION=shared` picks the reserve (the single shared tree) for that boot; without
+  it the default of `config.exs` stands: a task in its own worktree (R-W10).
   """
 
   use ExUnit.Case, async: false
@@ -10,6 +13,7 @@ defmodule Factory.RuntimeConfigTest do
   import ExUnit.CaptureIO
 
   @runtime Path.expand("../../config/runtime.exs", __DIR__)
+  @config Path.expand("../../config/config.exs", __DIR__)
 
   defp read_with(value) do
     previous = System.get_env("FACTORY_MAX_BUILDERS")
@@ -53,5 +57,53 @@ defmodule Factory.RuntimeConfigTest do
 
     assert warning =~ "FACTORY_MAX_BUILDERS"
     assert warning =~ "1 to 16"
+  end
+
+  defp isolation_with(value) do
+    previous = System.get_env("FACTORY_ISOLATION")
+
+    if value,
+      do: System.put_env("FACTORY_ISOLATION", value),
+      else: System.delete_env("FACTORY_ISOLATION")
+
+    try do
+      @runtime
+      |> Config.Reader.read!(env: :test, target: :host)
+      |> Keyword.get(:factory, [])
+      |> Keyword.fetch(:isolation)
+    after
+      if previous,
+        do: System.put_env("FACTORY_ISOLATION", previous),
+        else: System.delete_env("FACTORY_ISOLATION")
+    end
+  end
+
+  defp default_isolation(env) do
+    @config |> Config.Reader.read!(env: env, target: :host) |> get_in([:factory, :isolation])
+  end
+
+  test "out of the box a task works in its own worktree; the suite pins the shared tree" do
+    assert default_isolation(:dev) == :worktree
+    assert default_isolation(:test) == :shared
+  end
+
+  test "FACTORY_ISOLATION=shared picks the reserve, and worktree names the default" do
+    assert isolation_with("shared") == {:ok, :shared}
+    assert isolation_with("worktree") == {:ok, :worktree}
+  end
+
+  test "without FACTORY_ISOLATION, runtime.exs leaves the isolation to config.exs" do
+    assert isolation_with(nil) == :error
+  end
+
+  test "any other FACTORY_ISOLATION is ignored with a warning that names the two values" do
+    warning =
+      capture_io(:stderr, fn ->
+        assert isolation_with("both") == :error
+      end)
+
+    assert warning =~ "FACTORY_ISOLATION"
+    assert warning =~ "shared"
+    assert warning =~ "worktree"
   end
 end

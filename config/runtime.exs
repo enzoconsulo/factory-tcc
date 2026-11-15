@@ -47,6 +47,23 @@ with value when is_binary(value) <- System.get_env("FACTORY_MAX_BUILDERS") do
   end
 end
 
+# The isolation. `config.exs` sets `:worktree` (each task in its own tree);
+# `FACTORY_ISOLATION=shared` picks the reserve, the single shared tree, for this boot, with no
+# versioned file edited. `worktree` names the default in full. Any other value is ignored, with a
+# warning.
+with value when is_binary(value) <- System.get_env("FACTORY_ISOLATION") do
+  case value do
+    "shared" ->
+      config :factory, :isolation, :shared
+
+    "worktree" ->
+      config :factory, :isolation, :worktree
+
+    _invalid ->
+      IO.warn("FACTORY_ISOLATION=#{inspect(value)} ignored: expected shared or worktree")
+  end
+end
+
 if config_env() == :dev do
   # Reload browser tabs when matching files change.
   config :factory, FactoryWeb.Endpoint,

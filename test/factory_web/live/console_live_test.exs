@@ -267,8 +267,14 @@ defmodule FactoryWeb.ConsoleLiveTest do
     alias Factory.Tools.Command
 
     setup do
-      before = Application.get_env(:factory, :isolation)
-      on_exit(fn -> Application.put_env(:factory, :isolation, before || :shared) end)
+      found = Application.fetch_env(:factory, :isolation)
+
+      on_exit(fn ->
+        case found do
+          {:ok, value} -> Application.put_env(:factory, :isolation, value)
+          :error -> Application.delete_env(:factory, :isolation)
+        end
+      end)
 
       base = Path.join(System.tmp_dir!(), "console-wt-#{System.unique_integer([:positive])}")
       root = Path.join(base, "repo")

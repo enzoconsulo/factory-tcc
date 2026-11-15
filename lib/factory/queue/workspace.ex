@@ -2,11 +2,11 @@ defmodule Factory.Queue.Workspace do
   @moduledoc """
   Where a dispatch works.
 
-    * `:shared` (the default, `config :factory, :isolation`) — the project's own tree, as ever;
-      no side effect.
-    * `:worktree` — the task's own tree (`Factory.Publishing.Worktree`), on the branch
-      `task/<code>`. The main tree keeps ONE writer, the system: nothing here lets an agent write
-      to it.
+    * `:shared` (the reserve, picked by `config :factory, :isolation`) — the project's own tree,
+      as ever; no side effect.
+    * `:worktree` (the default) — the task's own tree (`Factory.Publishing.Worktree`), on the
+      branch `task/<code>`. The main tree keeps ONE writer, the system: nothing here lets an agent
+      write to it.
 
   A worktree isolates FILES, not ports, local databases or caches: the battery of the verifier
   and a builder's rehearsal of it still share those, so they take turns
