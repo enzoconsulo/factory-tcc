@@ -48,6 +48,10 @@ defmodule Factory.Foundation.EntryRuleTest do
     end
   end
 
+  test "the registry holds the ten scenarios of the proof, in table order" do
+    assert Foundation.scenario_ids() == [:p1, :p2, :p3, :p4, :p5, :p6, :p7, :p8, :p9, :p10]
+  end
+
   test "every scenario a sheet applies has its file, which generates its tests from the registry" do
     for {id, %{file: file, scope: scope}} <- Foundation.scenarios() do
       path = Path.join(__DIR__, file)

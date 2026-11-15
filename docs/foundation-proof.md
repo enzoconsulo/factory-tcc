@@ -15,7 +15,7 @@ For every ecosystem of `Factory.Ecosystems.catalog/0` that manages its dependenc
 
 | Scenario | What has to hold |
 |---|---|
-| P1 | A builder that writes the manifest and asks for the installer gets it run by the managed install, the lockfile enters the task's commit and the task goes on to the verifier. |
+| P1 | A builder that writes the manifest and asks for the installer gets it run by the managed install, the lockfile enters the task's commit and the task goes on to the verifier. Where the factory can read the manifest (`lock_check`, Node today), a session that ends with a manifest declaring dependencies and no lockfile has its commit refused with the command to run, and no verifier is dispatched. |
 | P2 | An installer asked by an agent has the installer's limit, not the limit of an ordinary command; past it the machine kills it with its children and says so; the next request starts on a clean dependency directory. The client's limit and the session's wall are above the installer's. |
 | P3 | Installers run in a tree that shares its dependencies (one package less, one package more, frozen) leave the shared side — the store, or the main tree's copy — as it was. |
 | P4 | A store changed from outside is installed again in place; the trees linked to it see it whole again. |
@@ -25,6 +25,7 @@ And once for the whole factory:
 
 | Scenario | What has to hold |
 |---|---|
+| P5 | A `_management/ci.json` with a wrong shape (`stages` as an object, a missing key, broken JSON) is refused by the builder's `write` tool with the schema's message; put there past the tools, the commit is refused in one line; already on the main branch, a whole cycle builder then verifier ends with no exception and no discarded job. |
 | P6 | A substitute replanned again gets unique codes, the planner's cost is recorded, and it inherits the `_management/ci.json` its original wrote. |
 | P7 | A builder that declares `kind: environment` blocks the task with no planner and no model step; "Reopen" on the board creates a clone that finishes once the environment is fixed. |
 | P8 | A project created by the factory under `core.autocrlf=true`, with the JSON the factory writes in `_management/`, passes a format check in a task's tree. |

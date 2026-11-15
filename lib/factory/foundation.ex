@@ -25,7 +25,7 @@ defmodule Factory.Foundation do
   alias Factory.Ecosystems
 
   @typedoc "A scenario of the battery."
-  @type scenario :: :p1 | :p2 | :p3 | :p4 | :p6 | :p7 | :p8 | :p9 | :p10
+  @type scenario :: :p1 | :p2 | :p3 | :p4 | :p5 | :p6 | :p7 | :p8 | :p9 | :p10
 
   @typedoc "The degree of one cell of the table."
   @type degree :: :real | :double | {:na, String.t()}
@@ -52,13 +52,17 @@ defmodule Factory.Foundation do
           tool: String.t() | nil
         }
 
-  # The scenarios of the battery: the file that holds each one and its scope. P5 (a file of
-  # `_management/` with a wrong shape) enters with the schema of `ci.json` (R-F3).
+  # The scenarios of the battery: the file that holds each one and its scope.
   @scenarios [
     p1: %{title: "foundation without a lockfile", file: "p1_lockfile_test.exs", scope: :ecosystem},
     p2: %{title: "slow installer", file: "p2_slow_installer_test.exs", scope: :ecosystem},
     p3: %{title: "installer in a linked tree", file: "p3_linked_tree_test.exs", scope: :ecosystem},
     p4: %{title: "store changed from outside", file: "p4_store_seal_test.exs", scope: :ecosystem},
+    p5: %{
+      title: "wrong-shaped _management file",
+      file: "p5_management_shape_test.exs",
+      scope: :agnostic
+    },
     p6: %{title: "replanning a substitute", file: "p6_replan_test.exs", scope: :agnostic},
     p7: %{title: "environment block", file: "p7_environment_test.exs", scope: :agnostic},
     p8: %{title: "formatter-clean writes", file: "p8_formatter_test.exs", scope: :agnostic},
