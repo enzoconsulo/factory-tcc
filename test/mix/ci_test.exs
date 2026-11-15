@@ -1,8 +1,9 @@
 defmodule Factory.CITest do
   @moduledoc """
-  Locks the battery rules: ORDER, stopping at the first error, and skipping `types` in fast
-  mode. For those rules no real stage runs: the runner is injected. Only the `run_stage/1`
-  block starts a subprocess, because its subject is the OS boundary.
+  Locks the battery rules: ORDER, stopping at the first error, and skipping the slow stages
+  (`foundation`, `types`) in fast mode. For those rules no real stage runs: the runner is
+  injected. Only the `run_stage/1` block starts a subprocess, because its subject is the OS
+  boundary.
   """
 
   use ExUnit.Case, async: true
@@ -183,10 +184,11 @@ defmodule Factory.CITest do
   end
 
   describe "_management/ci.json" do
-    test "is read and declares the seven stages, in order, with the real commands" do
+    test "is read and declares the eight stages, in order, with the real commands" do
       {:ok, stages} = CI.stages()
 
-      assert Enum.map(stages, & &1.name) == ~w[format compile lint catalog tests types backup]
+      assert Enum.map(stages, & &1.name) ==
+               ~w[format compile lint catalog tests foundation types backup]
 
       assert Enum.map(stages, & &1.command) == [
                "mix format --check-formatted",
@@ -194,15 +196,16 @@ defmodule Factory.CITest do
                "mix credo --strict",
                "mix factory.catalog",
                "mix test",
+               "mix factory.foundation",
                "mix dialyzer",
                "mix test.backup"
              ]
     end
 
-    test "only the `types` stage is left out of fast mode" do
+    test "only the `foundation` and `types` stages are left out of fast mode" do
       {:ok, stages} = CI.stages()
 
-      assert Enum.filter(stages, &(not &1.fast)) |> Enum.map(& &1.name) == ["types"]
+      assert Enum.filter(stages, &(not &1.fast)) |> Enum.map(& &1.name) == ["foundation", "types"]
     end
 
     test "every stage declares a non-empty description" do

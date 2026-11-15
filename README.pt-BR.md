@@ -82,11 +82,12 @@ retomar as filas. `/projects/new` cria e planeja um projeto a partir de um pedid
 
 ```
 mix factory.ci          # todos os estágios de _management/ci.json
-mix factory.ci --fast   # pula o Dialyzer
+mix factory.ci --fast   # pula a prova de fundação e o Dialyzer
 ```
 
 Os estágios rodam em ordem e a primeira falha interrompe os seguintes: formatação, compilação
-(aviso conta como erro), Credo estrito, testes, Dialyzer e o ciclo isolado de backup e restauração
+(aviso conta como erro), Credo estrito, o catálogo de especialistas, testes, a prova de fundação
+(`mix factory.foundation`), Dialyzer e o ciclo isolado de backup e restauração
 (`mix test.backup`). A suíte roda sem internet: toda requisição HTTP levanta erro, e o fornecedor e
 o embedder configurados são falsos.
 

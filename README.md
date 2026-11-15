@@ -82,11 +82,12 @@ request. Without `FACTORY_PROVIDER=claude_cli` the provider is the fake one.
 
 ```
 mix factory.ci          # every stage in _management/ci.json
-mix factory.ci --fast   # skips Dialyzer
+mix factory.ci --fast   # skips the foundation proof and Dialyzer
 ```
 
 Stages run in order and the first failure stops the rest: format, compile (warnings as
-errors), strict Credo, tests, Dialyzer and the isolated backup/restore cycle
+errors), strict Credo, the specialist catalog, tests, the foundation proof
+(`mix factory.foundation`), Dialyzer and the isolated backup/restore cycle
 (`mix test.backup`). The suite runs offline: every HTTP request raises, and the configured
 provider and embedder are fakes.
 

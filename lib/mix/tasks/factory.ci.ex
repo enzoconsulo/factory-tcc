@@ -4,8 +4,8 @@ defmodule Mix.Tasks.Factory.Ci do
   @moduledoc """
   Runs the stages of `_management/ci.json` in order, printing each result.
 
-      mix factory.ci          # every stage, including `types`
-      mix factory.ci --fast   # skips stages marked `"fast": false` (Dialyzer)
+      mix factory.ci          # every stage, including the slow ones
+      mix factory.ci --fast   # skips stages marked `"fast": false` (foundation proof, Dialyzer)
 
   The first failing stage stops the rest and the command exits non-zero. Skipped stages are
   printed as SKIPPED. The rules live in `Factory.CI`; this task is only the shell.
