@@ -277,10 +277,20 @@ defmodule Factory.Queue.Worker.Session do
             injected: injected,
             stack: task.project.stack || []
           }
-        ] ++ battery_option(task, role, opts)
+        ] ++ battery_option(task, role, opts) ++ run_runner_option(opts)
       )
 
     tools
+  end
+
+  # `opts[:run_runner]` (a double of `Command.run/4`, for the foundation proof) reaches the
+  # agent's `run` tool as its `:runner`, like `:setup_runner` reaches the machine's installer.
+  # Absent, nothing changes.
+  defp run_runner_option(opts) do
+    case Keyword.get(opts, :run_runner) do
+      nil -> []
+      runner -> [runner: runner]
+    end
   end
 
   # The `run` tool of a builder (or of the verifier's session) waits for the battery slot only

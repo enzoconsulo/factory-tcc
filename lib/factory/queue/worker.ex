@@ -247,6 +247,9 @@ defmodule Factory.Queue.Worker do
   cap (until the oldest dispatch of the window ages out); `perform/1` turns it into
   `{:snooze, seconds}`. Unreadable output only counts as a wall up to a limit of consecutive
   occurrences for the same `{task_id, role}`.
+
+  `opts[:run_runner]` is a double of `Factory.Tools.Command.run/4` for the `run` tool of the
+  agent (the foundation proof, FAB-506.2); without it the tool runs the real command.
   """
   @spec execute(integer(), atom(), keyword()) :: :ok | {:wall, pos_integer()}
   def execute(task_id, role, opts \\ []) when role in @roles do
