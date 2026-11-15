@@ -1319,7 +1319,7 @@ mix test
       management = Path.join(project.path, "_management")
       File.mkdir_p!(management)
       File.write!(Path.join(management, "DECISIONS.md"), "- D-7: payments go through Stripe\n")
-      File.write!(Path.join(management, "MAPA.md"), "lib/pay.ex - PAY-MAP-LINE\n")
+      File.write!(Path.join(management, "MAP.md"), "lib/pay.ex - PAY-MAP-LINE\n")
       needle = script!(valid_plan(1))
       {:ok, _} = Planner.plan("add refunds", project, needle: needle)
 

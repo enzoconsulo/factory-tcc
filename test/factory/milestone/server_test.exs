@@ -179,10 +179,20 @@ defmodule Factory.Milestone.ServerTest do
       assert Server.declared(root) == {:error, {:refused, :binary_not_allowed}}
     end
 
-    test "a port that is not an integer in 1..65535 is invalid", %{root: root} do
-      for port <- ["abc", 0, 70_000, 4173.5] do
+    test "a port above 65535 is invalid", %{root: root} do
+      ci_json(root, %{"name" => "serve", "command" => "npm run start", "port" => 70_000})
+      assert Server.declared(root) == {:error, :invalid_port}
+    end
+
+    # FAB-407.16: a port that is not a positive integer breaks the schema of the whole file
+    # (`Factory.Management.CiFile`), which every reader takes as absent, logged.
+    @tag :capture_log
+    test "a port that is not a positive integer makes the file invalid: no serve stage", %{
+      root: root
+    } do
+      for port <- ["abc", 0, 4173.5] do
         ci_json(root, %{"name" => "serve", "command" => "npm run start", "port" => port})
-        assert Server.declared(root) == {:error, :invalid_port}, "port #{inspect(port)}"
+        assert Server.declared(root) == :none, "port #{inspect(port)}"
       end
     end
 

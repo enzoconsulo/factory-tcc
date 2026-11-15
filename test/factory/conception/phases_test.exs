@@ -838,13 +838,17 @@ exit 1
       File.write!(Path.join(dir, "request.md"), "A habit tracker website")
       management = Path.join(project.path, "_management")
       File.mkdir_p!(management)
-      File.write!(Path.join(management, "MAPA.md"), "The scripts run on Node 20.")
+      File.write!(Path.join(management, "MAP.md"), "The scripts run on Node 20.")
       %{project: approve!(project)}
     end
 
     test "a technology named only in the map does not fix the stack", %{project: project} do
       needle = script([plan_answer("P1", %{}, nil, "web")])
       assert {:ok, _} = Phases.plan_phase(project, "P1", needle: needle)
+
+      # FAB-407.16: the phase planner gets the map the generator writes (`MAP.md`).
+      [%{messages: [%{content: message}]} | _] = Fake.seen(needle)
+      assert message =~ "<map>\nThe scripts run on Node 20.\n</map>"
 
       reloaded = Repo.get!(Project, project.id)
       refute reloaded.stack_fixed

@@ -76,6 +76,7 @@ defmodule Factory.Planner do
   alias Factory.Criteria.ProofLevel
   alias Factory.Dispatch, as: PromptDispatch
   alias Factory.Index.CodeMap
+  alias Factory.Management.Paths
   alias Factory.Planner.CriterionFiles
   alias Factory.Planner.Graph
   alias Factory.Profile
@@ -137,7 +138,7 @@ defmodule Factory.Planner do
   doctrine itself would otherwise make the agent refuse before the validator runs. Such a
   delivered project planned WITHOUT `:require_phase` is maintenance (FAB-407.6): the message also
   carries `<decisions>` and `<map>`, read from `_management/DECISIONS.md` and
-  `_management/MAPA.md` when they exist.
+  `_management/MAP.md` when they exist.
 
   Returns `{:ok, %{project: project, tasks: [task, ...]}}` with the tasks persisted and
   preloaded (`:areas`, `:criteria`, `:dependencies`), or `{:error, reason}` having written
@@ -912,8 +913,8 @@ Put the file in the `areas` of the " <>
     if Keyword.has_key?(opts, :require_phase) do
       []
     else
-      for {tag, name} <- [decisions: "DECISIONS.md", map: "MAPA.md"],
-          {:ok, text} <- [File.read(Path.join([project.path, "_management", name]))],
+      for {tag, relative} <- [decisions: Paths.decisions(), map: Paths.map()],
+          {:ok, text} <- [File.read(Path.join(project.path, relative))],
           String.trim(text) != "",
           do: "<#{tag}>
 #{String.trim(text)}

@@ -10,6 +10,7 @@ defmodule Factory.Agents.ToolsTest do
   alias Factory.Publishing.Git
   alias Factory.Tasks.Area
   alias Factory.Tools.Catalog
+  alias Factory.Tools.Refusal
   alias Factory.Tools.ReportResult
 
   setup do
@@ -276,6 +277,63 @@ defmodule Factory.Agents.ToolsTest do
                )
 
       assert File.read!(Path.join(root, "lib/outside.ex")) == "old"
+    end
+  end
+
+  describe "write and edit of _management/ci.json — refused when the result breaks the schema (FAB-407.16)" do
+    setup %{root: root, collector: collector} do
+      File.mkdir_p!(Path.join(root, "_management"))
+      areas = [%Area{path: "_management/ci.json"}]
+      {:ok, tools} = Tools.build("builder", root, areas, collector)
+      %{tools: tools, ci: Path.join(root, "_management/ci.json")}
+    end
+
+    test "write with stages as an object is refused with the schema's message, the file intact",
+         %{root: root, tools: tools, ci: ci} do
+      File.write!(ci, ~s({"stages": []}))
+
+      assert {:error, reason} =
+               tools["write"].(
+                 %{
+                   "path" => "_management/ci.json",
+                   "content" => ~s({"stages": {"tests": "npm test"}})
+                 },
+                 root
+               )
+
+      message = Refusal.message(reason, root)
+      assert message =~ "_management/ci.json"
+      assert message =~ "stages must be a list"
+      refute message =~ "\n"
+      assert File.read!(ci) == ~s({"stages": []})
+    end
+
+    test "write with a valid content is written", %{root: root, tools: tools, ci: ci} do
+      content = ~s({"stages": [{"name": "tests", "command": "npm test"}]})
+
+      assert {:ok, _} =
+               tools["write"].(%{"path" => "_management/ci.json", "content" => content}, root)
+
+      assert File.read!(ci) == content
+    end
+
+    test "edit that leaves the file invalid is refused and changes nothing",
+         %{root: root, tools: tools, ci: ci} do
+      before = ~s({"stages": [{"name": "tests", "command": "npm test"}]})
+      File.write!(ci, before)
+
+      assert {:error, reason} =
+               tools["edit"].(
+                 %{
+                   "path" => "_management/ci.json",
+                   "target" => ~s("command": "npm test"),
+                   "new" => ~s("command": "")
+                 },
+                 root
+               )
+
+      assert Refusal.message(reason, root) =~ "command"
+      assert File.read!(ci) == before
     end
   end
 

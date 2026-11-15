@@ -16,6 +16,9 @@ defmodule Factory.Profile do
   stability. A project with no marker, no `ci.json`, no `GUIDE.md` and no `MAP.md` gets `""`.
   """
 
+  alias Factory.Management.CiFile
+  alias Factory.Management.Paths
+
   @type t :: %{
           stack: [String.t()],
           proof: String.t() | nil,
@@ -109,22 +112,18 @@ defmodule Factory.Profile do
     if String.contains?(content, needle), do: labels ++ [label], else: labels
   end
 
+  # Through the one reader of `ci.json` (FAB-407.16): a file that breaks the schema is read as
+  # absent (and logged), never decoded here with a tolerance of its own.
   defp proof(path) do
-    with {:ok, raw} <- read(Path.join(path, "_management/ci.json")),
-         {:ok, data} <- Jason.decode(raw) do
-      proof_command(data)
-    else
-      _error -> nil
+    case CiFile.load(path) do
+      nil -> nil
+      ci -> proof_command(ci)
     end
   end
 
-  defp proof_command(data) do
-    tests =
-      data
-      |> Map.get("stages", [])
-      |> Enum.find_value(fn stage -> stage["name"] == "tests" && stage["command"] end)
-
-    full = Enum.find(Map.get(data, "includes_suite", []), &String.contains?(&1, "--fast"))
+  defp proof_command(ci) do
+    tests = with %{"command" => command} <- CiFile.stage(ci, "tests"), do: command
+    full = Enum.find(CiFile.includes_suite(ci), &String.contains?(&1, "--fast"))
 
     case {tests, full} do
       {nil, _full} -> nil
@@ -139,7 +138,7 @@ defmodule Factory.Profile do
   end
 
   defp guide_titles(path) do
-    case read(Path.join(path, "_management/GUIDE.md")) do
+    case read(Path.join(path, Paths.guide())) do
       {:ok, content} ->
         headings =
           content
@@ -157,7 +156,7 @@ defmodule Factory.Profile do
   end
 
   defp module_count(path) do
-    case read(Path.join(path, "_management/MAP.md")) do
+    case read(Path.join(path, Paths.map())) do
       {:ok, content} ->
         count = content |> String.split("\n") |> Enum.count(&String.starts_with?(&1, "### `"))
         "MAP.md indexes #{count} modules"

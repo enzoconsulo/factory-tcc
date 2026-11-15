@@ -13,7 +13,7 @@ defmodule Factory.Milestone.Review do
     architecture rubric) with a cache breakpoint; no factory tools, so the CLI keeps its native
     `Read`, which opens a PNG;
   - the message carries the paths of the screens, the chosen tile (`APPROVAL.md` and its HTML
-    and PNG from `Factory.Conception.tiles/1`), `MAPA.md`, `DECISIONS.md` and the phase entry;
+    and PNG from `Factory.Conception.tiles/1`), `MAP.md`, `DECISIONS.md` and the phase entry;
   - the spend is a `Factory.Projects.PlanningRun` (`reason: "milestone review, phase <id>"`),
     which the autopilot's ceiling already sums.
 
@@ -33,6 +33,7 @@ defmodule Factory.Milestone.Review do
   alias Factory.Conception
   alias Factory.Cost.Usage, as: CostUsage
   alias Factory.JsonAnswer
+  alias Factory.Management.Paths
   alias Factory.Projects.PlanningRun
   alias Factory.Projects.Project
   alias Factory.Provider
@@ -192,8 +193,8 @@ defmodule Factory.Milestone.Review do
       "<screens>\n#{Enum.map_join(screens, "\n", &screen_line/1)}\n</screens>",
       section("chosen-tile", tile_text(project)),
       section("approval", read_conception(project, "APPROVAL.md")),
-      section("map", read_management(project, "MAPA.md")),
-      section("decisions", read_management(project, "DECISIONS.md")),
+      section("map", read_management(project, Paths.map())),
+      section("decisions", read_management(project, Paths.decisions())),
       "Open every screen and the tile's PNG with your read tool, then answer with ONE json " <>
         "block: {\"verdict\": \"approved\" | \"rejected\", \"findings\": [...]}."
     ]
@@ -232,7 +233,7 @@ defmodule Factory.Milestone.Review do
   defp read_conception(project, name),
     do: read(Path.join(Conception.directory(project), name))
 
-  defp read_management(project, name), do: read(Path.join([project.path, "_management", name]))
+  defp read_management(project, relative), do: read(Path.join(project.path, relative))
 
   defp read(path) do
     case File.read(path) do

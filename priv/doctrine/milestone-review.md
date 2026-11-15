@@ -10,7 +10,7 @@ whether the code respects the project's architecture. You only READ; you never e
   open each one with your read tool before judging it;
 - the chosen style tile (`APPROVAL.md` names it; its HTML and its PNG, by path): the visual
   direction the user approved - palette, typography, spacing and component style;
-- the project map (`MAPA.md`): what already exists, where, and with which signature;
+- the project map (`MAP.md`): what already exists, where, and with which signature;
 - the decisions (`DECISIONS.md`): layers, libraries and conventions already chosen;
 - the roadmap entry of the phase: what is true after it.
 
@@ -36,7 +36,7 @@ whether the code respects the project's architecture. You only READ; you never e
 8. **Layers and decisions respected** - the code of the phase follows the layers and the
    decisions in `DECISIONS.md` (no direct database call from the view if the decision says
    otherwise, the chosen library and not a second one).
-9. **Nothing reimplemented** - nothing the MAPA says already exists was written again under
+9. **Nothing reimplemented** - nothing the MAP says already exists was written again under
    another name.
 
 ## Findings

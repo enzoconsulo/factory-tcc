@@ -8,9 +8,10 @@ defmodule Factory.CI do
   the rule is testable without running real commands; `run_stage/1` talks to the OS.
   """
 
+  alias Factory.Management.CiFile
   alias Factory.Tools.Output
 
-  @default_path "_management/ci.json"
+  @default_path CiFile.path()
 
   @type stage :: %{
           name: String.t(),
@@ -29,18 +30,27 @@ defmodule Factory.CI do
   @doc """
   Reads the declared stages. Stages that are not part of the fast mode stay in the list, so
   the output can report them as SKIPPED instead of silently omitting them.
+
+  The file goes through its one reader, `Factory.Management.CiFile` (FAB-407.16): one that breaks
+  the schema is `{:error, {:invalid_ci_json, message}}` (and a log line), never an exception.
   """
   @spec stages(keyword()) :: {:ok, [stage()]} | {:error, term()}
   def stages(opts \\ []) do
     path = Keyword.get(opts, :path, @default_path)
 
-    with {:ok, raw} <- File.read(path),
-         {:ok, %{"stages" => list}} <- Jason.decode(raw) do
-      {:ok, list |> Enum.reject(&(&1["name"] == "setup")) |> Enum.map(&normalize/1)}
-    else
-      {:error, :enoent} -> {:error, {:ci_json_missing, path}}
-      {:ok, _without_stages} -> {:error, :ci_json_without_stages}
-      {:error, reason} -> {:error, reason}
+    case CiFile.read_file(path) do
+      {:ok, %CiFile{data: %{"stages" => list}}} ->
+        {:ok, list |> Enum.reject(&(&1["name"] == "setup")) |> Enum.map(&normalize/1)}
+
+      {:ok, _without_stages} ->
+        {:error, :ci_json_without_stages}
+
+      :none ->
+        {:error, {:ci_json_missing, path}}
+
+      {:error, message} ->
+        CiFile.warn(path |> Path.dirname() |> Path.dirname(), message)
+        {:error, {:invalid_ci_json, message}}
     end
   end
 

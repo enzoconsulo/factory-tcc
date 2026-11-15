@@ -88,6 +88,7 @@ defmodule Factory.Queue.Setup do
 
   alias Factory.Ecosystems
   alias Factory.Events
+  alias Factory.Management.CiFile
   alias Factory.Publishing.Git
   alias Factory.Tasks.AreaPath
   alias Factory.Tools.Command
@@ -103,7 +104,6 @@ defmodule Factory.Queue.Setup do
   @shared_marker ".factory-shared"
   # What a store install needs besides the manifests and lockfiles of `Factory.Ecosystems`.
   @install_settings [".npmrc", ".yarnrc.yml", "pnpm-workspace.yaml"]
-  @ci_file "_management/ci.json"
   # The key of the last provision that succeeded: at the root of a store, or on git's side.
   @provisioned ".factory-provisioned"
   @provision_file "factory-provision"
@@ -158,15 +158,11 @@ defmodule Factory.Queue.Setup do
     end
   end
 
+  # Through the one reader of `ci.json` (FAB-407.16): a file that breaks the schema is absent.
   defp declared(root) do
-    with {:ok, text} <- File.read(Path.join(root, @ci_file)),
-         {:ok, %{"stages" => stages}} when is_list(stages) <- Jason.decode(text),
-         %{"command" => command} when is_binary(command) <-
-           Enum.find(stages, &match?(%{"name" => "setup"}, &1)),
-         true <- String.trim(command) != "" do
-      {:ok, command}
-    else
-      _not_declared -> :none
+    case root |> CiFile.load() |> CiFile.stage("setup") do
+      %{"command" => command} -> {:ok, command}
+      nil -> :none
     end
   end
 
@@ -617,15 +613,10 @@ defmodule Factory.Queue.Setup do
 
   # `"private_deps"` of `_management/ci.json`: paths from the root of the tree, split.
   defp deep_privates(root) do
-    with {:ok, text} <- File.read(Path.join(root, @ci_file)),
-         {:ok, %{"private_deps" => paths}} when is_list(paths) <- Jason.decode(text) do
-      for path when is_binary(path) <- paths,
-          parts = path |> String.replace("\\", "/") |> String.trim("/") |> Path.split(),
-          parts not in [[], ["."]],
-          do: parts
-    else
-      _none -> []
-    end
+    for path <- root |> CiFile.load() |> CiFile.private_deps(),
+        parts = path |> String.replace("\\", "/") |> String.trim("/") |> Path.split(),
+        parts not in [[], ["."]],
+        do: parts
   end
 
   defp link_entries(source, target, privates, store, ctx) do
@@ -883,17 +874,17 @@ defmodule Factory.Queue.Setup do
     end
   end
 
+  # The tree's `ci.json` when it has one (valid or not), the root's otherwise.
   defp declared_provision(root, tree) do
-    text =
-      with {:error, _} <- File.read(Path.join(tree, @ci_file)),
-           do: File.read(Path.join(root, @ci_file))
+    ci =
+      case CiFile.read(tree) do
+        :none -> CiFile.load(root)
+        _present -> CiFile.load(tree)
+      end
 
-    with {:ok, text} <- text,
-         {:ok, %{"provision" => commands}} when is_list(commands) <- Jason.decode(text),
-         true <- Enum.all?(commands, &(is_binary(&1) and String.trim(&1) != "")) do
-      {:ok, commands}
-    else
-      _absent_or_malformed -> :none
+    case CiFile.provision(ci) do
+      nil -> :none
+      commands -> {:ok, commands}
     end
   end
 

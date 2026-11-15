@@ -12,8 +12,8 @@ defmodule Factory.Milestone.Server do
 
   | situation | result |
   |---|---|
-  | no `ci.json` or no `serve` stage | `fun.(nil)`: nothing starts (the behaviour before this module) |
-  | refused command, invalid port or timeout | `{:inconclusive, result}`: the criterion is broken, not the delivery |
+  | no `ci.json`, no `serve` stage, or a `ci.json` that breaks the schema of `Factory.Management.CiFile` (logged) | `fun.(nil)`: nothing starts (the behaviour before this module) |
+  | refused command, port above 65535 | `{:inconclusive, result}`: the criterion is broken, not the delivery |
   | the port ALREADY answers | `{:inconclusive, result}` with `reason: :port_in_use`; nothing starts, nothing is killed |
   | the app exits before the port opens | `{:failed, result}`: the app does not start, which is the delivery's fault |
   | `ready_timeout_ms` runs out with the app alive | `{:failed, result}` |
@@ -42,7 +42,7 @@ defmodule Factory.Milestone.Server do
 
   alias Factory.Criteria
   alias Factory.Criteria.Allowlist
-  alias Factory.Criteria.Suite
+  alias Factory.Management.CiFile
   alias Factory.Tools.Command
 
   @stage "serve"
@@ -83,7 +83,7 @@ defmodule Factory.Milestone.Server do
   """
   @spec declared(Path.t()) :: {:ok, spec()} | :none | {:error, declaration_error()}
   def declared(root) do
-    case Suite.stage(root, @stage) do
+    case root |> CiFile.load() |> CiFile.stage(@stage) do
       nil -> :none
       stage -> validate(stage)
     end
@@ -359,7 +359,7 @@ defmodule Factory.Milestone.Server do
   end
 
   defp serve_command(root) do
-    case Suite.stage(root, @stage) do
+    case root |> CiFile.load() |> CiFile.stage(@stage) do
       %{"command" => command} when is_binary(command) -> command
       _other -> nil
     end

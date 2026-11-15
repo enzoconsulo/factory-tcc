@@ -49,6 +49,15 @@ The file declares:
   directory (a test runner's browsers: `npx playwright install chromium`); without the key the
   factory provides what it knows (the browsers of Playwright), and what must be written inside the
   project belongs to `"setup"`.
+- `"includes_suite"` (optional): the commands that already run the whole suite (`npm run ci`): a
+  criterion with one of them does not get the suite again.
+- `"private_deps"` (optional): paths inside a shared `node_modules` that the battery writes
+  (`node_modules/<lib>/android`): each worktree gets its own copy.
+
+The factory validates the file when it is written: `stages` must be a LIST of objects, each with
+`name` and `command` (`"stages": [{"name": "tests", "command": "npm test"}]`, never an object keyed
+by name), `timeout_ms` a positive integer and the optional lists lists of strings; a `write` or
+`edit` that breaks this form is refused in the session, with the fix.
 
 Minimal example, for a Node project:
 

@@ -24,7 +24,7 @@ defmodule Factory.Milestone.Gates do
   (`write_contract/3`), rewritten before every milestone with the URL of the running app.
   """
 
-  alias Factory.Criteria.Suite
+  alias Factory.Management.CiFile
   alias Factory.Management.Json
 
   @gates ~w(contrast axe perf overflow e2e visual)
@@ -82,7 +82,7 @@ defmodule Factory.Milestone.Gates do
   end
 
   defp command(root, gate) do
-    case Suite.stage(root, stage_name(gate)) do
+    case root |> CiFile.load() |> CiFile.stage(stage_name(gate)) do
       %{"command" => command} when is_binary(command) ->
         case String.trim(command) do
           "" -> nil

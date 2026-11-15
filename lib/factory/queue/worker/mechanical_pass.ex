@@ -64,6 +64,9 @@ defmodule Factory.Queue.Worker.MechanicalPass do
           true -> [undelivered(output)]
         end
 
+      {:error, {:refused, text}} ->
+        [undelivered(text)]
+
       {:error, reason} ->
         [undelivered(inspect(reason))]
     end

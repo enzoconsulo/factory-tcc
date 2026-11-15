@@ -18,7 +18,7 @@ defmodule Factory.Planner.Graph do
       [{2, 1}]
   """
 
-  @ci_file "_management/ci.json"
+  @ci_file Factory.Management.Paths.ci()
 
   @type task :: map()
   @type id :: term()

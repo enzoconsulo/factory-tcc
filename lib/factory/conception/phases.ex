@@ -18,7 +18,7 @@ defmodule Factory.Conception.Phases do
   ## The planner of a phase
 
   `plan_phase/3` calls `Factory.Planner.plan/3` with a request made of the roadmap entry, the
-  approval (`APPROVAL.md`, the chosen tile), the project map (`MAPA.md`), the decisions, the
+  approval (`APPROVAL.md`, the chosen tile), the project map (`MAP.md`), the decisions, the
   promoted lessons and what changed since the conception (finished tasks and phases). The model
   comes from `config :factory, :phase_planner` (`first:` for the first phase, `rest:` for the
   others). It asks the plan to declare ONE `phases` entry whose `version` is the roadmap id, so
@@ -79,6 +79,7 @@ defmodule Factory.Conception.Phases do
   alias Factory.Events
   alias Factory.JsonAnswer
   alias Factory.Management.Json
+  alias Factory.Management.Paths
   alias Factory.Milestone.Gates
   alias Factory.Milestone.Review
   alias Factory.Milestone.Server
@@ -470,8 +471,8 @@ defmodule Factory.Conception.Phases do
       "<roadmap-phase>\n#{Jason.encode!(entry, pretty: true)}\n</roadmap-phase>",
       if(usage?, do: section("usage-tasks", usage_brief(roadmap, entry))),
       section("approval", read(project, "APPROVAL.md")),
-      section("map", read_management(project, "MAPA.md")),
-      section("decisions", read_management(project, "DECISIONS.md")),
+      section("map", read_management(project, Paths.map())),
+      section("decisions", read_management(project, Paths.decisions())),
       section("lessons", lessons(project)),
       section("changes-since-conception", changes(project, state)),
       closing(entry, last_planned?(roadmap, entry, state))
@@ -529,8 +530,8 @@ defmodule Factory.Conception.Phases do
     end
   end
 
-  defp read_management(project, name) do
-    case File.read(Path.join([project.path, "_management", name])) do
+  defp read_management(project, relative) do
+    case File.read(Path.join(project.path, relative)) do
       {:ok, text} -> text
       _ -> nil
     end
@@ -849,7 +850,7 @@ defmodule Factory.Conception.Phases do
   # `:inspected` criterion (the verifier inspects it, the milestone checks the package again when
   # the phase closes again) and the package files join the areas.
   @package_files ~w[DEPLOY.md .env.example CHECKLIST.md README.md .github/workflows/ci.yml]
-  @ci_file "_management/ci.json"
+  @ci_file Factory.Management.Paths.ci()
 
   defp fix(entry, {:delivery, problems}, record) do
     %{
@@ -1027,7 +1028,7 @@ defmodule Factory.Conception.Phases do
     `_management/conception/milestones/#{entry["id"]}/review.md`; the doctrine it judged with is
     the milestone review rubric (hierarchy, spacing, palette, typography and components of the
     chosen tile, empty/loading/error states, coherence between widths; layers and decisions
-    respected, nothing reimplemented of what the MAPA says exists).
+    respected, nothing reimplemented of what the MAP says exists).
 
     Findings:
     #{Enum.map_join(findings, "

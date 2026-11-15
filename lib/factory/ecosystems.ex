@@ -39,7 +39,12 @@ defmodule Factory.Ecosystems do
   that leaves the dependencies alone (`npx playwright install`) is not a mutator. `deps` says how
   the dependencies live: `:managed` (an installer writes them in the tree: `installers`, `setup`
   and `mutators` are never empty) or `:toolchain` (the build or the test downloads them: Rust,
-  Go, .NET) (FAB-503.5).
+  Go, .NET) (FAB-503.5). A one-token mutator (`yarn`) is the bare program, alone or with flags
+  only: `yarn --immutable` installs, `yarn test` does not.
+
+  `lock_check` is `{manifest, installer}` when the factory can tell that the manifest DECLARES
+  dependencies (`missing_lock/2`, only Node's `package.json` today), `nil` otherwise: what it
+  cannot read it never refuses (FAB-407.16).
 
   `provision` is what an INSTALLED dependency still asks from the machine, outside the project
   directory (the browsers of a test runner): `{path, command}` pairs, the path relative to the
@@ -58,7 +63,8 @@ defmodule Factory.Ecosystems do
           provision: [{String.t(), String.t()}],
           share: {:link | :copy, [String.t()]} | :none,
           mutators: [String.t()],
-          deps: :managed | :toolchain
+          deps: :managed | :toolchain,
+          lock_check: {String.t(), String.t()} | nil
         }
 
   @catalog [
@@ -78,7 +84,8 @@ defmodule Factory.Ecosystems do
         "mix deps.clean",
         "mix deps.unlock"
       ],
-      deps: :managed
+      deps: :managed,
+      lock_check: nil
     },
     %{
       id: :node,
@@ -126,6 +133,7 @@ defmodule Factory.Ecosystems do
         "pnpm rebuild",
         "pnpm link",
         "pnpm unlink",
+        "yarn",
         "yarn install",
         "yarn add",
         "yarn remove",
@@ -136,7 +144,8 @@ defmodule Factory.Ecosystems do
         "yarn link",
         "yarn unlink"
       ],
-      deps: :managed
+      deps: :managed,
+      lock_check: {"package.json", "npm install"}
     },
     %{
       id: :python,
@@ -161,7 +170,8 @@ defmodule Factory.Ecosystems do
         "poetry remove",
         "poetry update"
       ],
-      deps: :managed
+      deps: :managed,
+      lock_check: nil
     },
     %{
       id: :rust,
@@ -179,7 +189,8 @@ defmodule Factory.Ecosystems do
         "cargo update",
         "cargo fetch"
       ],
-      deps: :toolchain
+      deps: :toolchain,
+      lock_check: nil
     },
     %{
       id: :go,
@@ -196,7 +207,8 @@ defmodule Factory.Ecosystems do
         "go mod tidy",
         "go mod download"
       ],
-      deps: :toolchain
+      deps: :toolchain,
+      lock_check: nil
     },
     %{
       id: :dotnet,
@@ -212,7 +224,8 @@ defmodule Factory.Ecosystems do
         "dotnet restore",
         "dotnet add"
       ],
-      deps: :toolchain
+      deps: :toolchain,
+      lock_check: nil
     }
   ]
 
@@ -277,9 +290,49 @@ defmodule Factory.Ecosystems do
   @spec for_command([String.t()]) :: t() | nil
   def for_command(tokens) do
     Enum.find(@catalog, fn ecosystem ->
-      Enum.any?(ecosystem.mutators, &List.starts_with?(tokens, String.split(&1)))
+      Enum.any?(ecosystem.mutators, &mutates?(tokens, String.split(&1)))
     end)
   end
+
+  # A one-token prefix would swallow every subcommand of the program (`yarn test`): it stands
+  # for the bare program, followed by flags only.
+  defp mutates?([program | rest], [program]), do: Enum.all?(rest, &String.starts_with?(&1, "-"))
+  defp mutates?(tokens, prefix), do: List.starts_with?(tokens, prefix)
+
+  @doc """
+  The `{manifest, installer}` of the first `:managed` ecosystem whose `lock_check` manifest is
+  among `changed_paths` (relative to `tree`), DECLARES dependencies, and has none of the
+  ecosystem's lockfiles in `tree`; `nil` otherwise. The builder's commit is refused with the
+  installer to run, so the lockfile is part of the task that declared the dependencies
+  (FAB-407.16): without it every worktree after it fails by environment. A manifest without
+  dependencies, unreadable or of an ecosystem with no `lock_check`, is never a refusal.
+  """
+  @spec missing_lock(Path.t(), [String.t()]) :: {String.t(), String.t()} | nil
+  def missing_lock(tree, changed_paths) do
+    Enum.find_value(@catalog, fn
+      %{deps: :managed, lock_check: {manifest, installer}} = ecosystem ->
+        if manifest in changed_paths and declares?(ecosystem.id, Path.join(tree, manifest)) and
+             not Enum.any?(ecosystem.lockfiles, &File.regular?(Path.join(tree, &1))),
+           do: {manifest, installer}
+
+      _cannot_tell ->
+        nil
+    end)
+  end
+
+  defp declares?(:node, file) do
+    with {:ok, text} <- File.read(file),
+         {:ok, %{} = manifest} <- Jason.decode(text) do
+      Enum.any?(
+        ["dependencies", "devDependencies"],
+        &match?(%{} = deps when map_size(deps) > 0, manifest[&1])
+      )
+    else
+      _unreadable -> false
+    end
+  end
+
+  defp declares?(_id, _file), do: false
 
   @doc "Every manifest of the catalog named by its exact file name (the extensions are left out)."
   @spec manifests() :: [String.t()]

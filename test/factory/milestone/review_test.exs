@@ -70,10 +70,11 @@ defmodule Factory.Milestone.ReviewTest do
 
     doctrine = File.read!(Application.app_dir(:factory, "priv/doctrine/milestone-review.md"))
 
-    for word <- ~w(hierarchy spacing palette typography empty loading error widths MAPA anchor) do
+    for word <- ~w(hierarchy spacing palette typography empty loading error widths MAP.md anchor) do
       assert doctrine =~ ~r/#{word}/i, "the doctrine does not mention #{word}"
     end
 
+    refute doctrine =~ "MAPA", "the generator writes MAP.md (FAB-407.16)"
     assert doctrine =~ ~s("verdict")
   end
 
@@ -110,7 +111,7 @@ defmodule Factory.Milestone.ReviewTest do
       File.write!(Path.join(dir, "roadmap.json"), Jason.encode!(roadmap))
 
       File.mkdir_p!(Path.join(root, "_management"))
-      File.write!(Path.join(root, "_management/MAPA.md"), "# Map\n\nlib/app/router.ex\n")
+      File.write!(Path.join(root, "_management/MAP.md"), "# Map\n\nlib/app/router.ex\n")
       File.write!(Path.join(root, "_management/DECISIONS.md"), "# Decisions\n\n1. Phoenix\n")
 
       port = free_port()

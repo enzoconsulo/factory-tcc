@@ -1,0 +1,25 @@
+defmodule Factory.Management.Paths do
+  @moduledoc """
+  The names of the files of a project's `_management/` that more than one module reads, in one
+  place (FAB-407.16). Each was a loose string in every reader, and three of them asked for
+  `MAPA.md` while the generator (`Factory.Index.CodeMap`) writes `MAP.md`: the phase planner, the
+  milestone review and the maintenance planner never got the map. Paths are relative to the
+  project root, with `/`.
+  """
+
+  @doc "The verification battery (`Factory.Management.CiFile`)."
+  @spec ci() :: String.t()
+  def ci, do: "_management/ci.json"
+
+  @doc "The generated code map (`Factory.Index.CodeMap`)."
+  @spec map() :: String.t()
+  def map, do: "_management/MAP.md"
+
+  @doc "The hand-written guide (how things are done)."
+  @spec guide() :: String.t()
+  def guide, do: "_management/GUIDE.md"
+
+  @doc "The decisions already taken."
+  @spec decisions() :: String.t()
+  def decisions, do: "_management/DECISIONS.md"
+end

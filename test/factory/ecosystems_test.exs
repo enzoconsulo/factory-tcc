@@ -147,6 +147,56 @@ defmodule Factory.EcosystemsTest do
       refute Ecosystems.dependency_command?([])
     end
 
+    test "a bare yarn (with flags only) installs; a yarn subcommand that is not one does not" do
+      for line <- ["yarn", "yarn --frozen-lockfile", "yarn --immutable", "yarn add x"] do
+        assert Ecosystems.dependency_command?(String.split(line)), line
+      end
+
+      for line <- ["yarn test", "yarn run build", "yarn vitest --run", "yarnx"] do
+        refute Ecosystems.dependency_command?(String.split(line)), line
+      end
+    end
+  end
+
+  describe "missing_lock/2 — a manifest that declares dependencies needs its lockfile (FAB-407.16)" do
+    setup do
+      tree = Path.join(System.tmp_dir!(), "missing-lock-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(tree)
+      on_exit(fn -> File.rm_rf(tree) end)
+      %{tree: tree}
+    end
+
+    @deps ~s({"devDependencies": {"vitest": "^2.0.0"}})
+
+    test "a changed package.json with dependencies and no lockfile names the installer",
+         %{tree: tree} do
+      File.write!(Path.join(tree, "package.json"), @deps)
+      assert Ecosystems.missing_lock(tree, ["package.json"]) == {"package.json", "npm install"}
+    end
+
+    test "any lockfile of the ecosystem, no dependencies, an unchanged manifest: nil",
+         %{tree: tree} do
+      File.write!(Path.join(tree, "package.json"), @deps)
+      assert Ecosystems.missing_lock(tree, ["src/a.js"]) == nil
+      assert Ecosystems.missing_lock(tree, []) == nil
+
+      File.write!(Path.join(tree, "yarn.lock"), "")
+      assert Ecosystems.missing_lock(tree, ["package.json"]) == nil
+      File.rm!(Path.join(tree, "yarn.lock"))
+
+      for text <- [~s({"dependencies": {}, "devDependencies": {}}), ~s({"name": "x"}), "{ broken"] do
+        File.write!(Path.join(tree, "package.json"), text)
+        assert Ecosystems.missing_lock(tree, ["package.json"]) == nil, text
+      end
+    end
+
+    test "an ecosystem the catalog cannot read is never refused", %{tree: tree} do
+      File.write!(Path.join(tree, "mix.exs"), "defp deps, do: [{:jason, \"~> 1.4\"}]")
+      assert Ecosystems.missing_lock(tree, ["mix.exs"]) == nil
+      assert Ecosystems.by_id(:node).lock_check == {"package.json", "npm install"}
+      assert Ecosystems.by_id(:elixir).lock_check == nil
+    end
+
     test "every entry declares how its dependencies live; a managed one has the three lists" do
       for ecosystem <- Ecosystems.catalog() do
         assert ecosystem.deps in [:managed, :toolchain], inspect(ecosystem.id)

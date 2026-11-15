@@ -3,7 +3,9 @@ defmodule Factory.Rework.Rejection do
   The `<last-rejection>` block of a rework message: what the gate that rejected the task wrote,
   so the builder does not redo the work blind. Pure.
 
-  After a refused commit (`:commit`) the block is the refusal line and one fixed sentence.
+  After a refused commit (`:commit`) the block is the refusal line and the advice of ITS kind:
+  files outside the areas, a `_management/ci.json` that breaks the schema, or a manifest that
+  declares dependencies with no lockfile (FAB-407.16).
 
   The block is bounded (`limit/0`, ~6 KB): a stored report can be arbitrarily large, and the
   builder's context is not the place to pour it. For the verifier, each failed criterion keeps
@@ -17,6 +19,8 @@ defmodule Factory.Rework.Rejection do
   @min_output 150
   @cut_mark "[... cut ...]"
   @commit_advice "Only the task's areas may change: revert the other files, or report a `blocker` if the task needs them."
+  @ci_advice "Fix _management/ci.json to the form the line above names (the factory reads it in every later role) and finish again; the other files of the task are fine."
+  @lock_advice "Run the installer the line above names, in this tree, so the lockfile it writes is part of this task's areas, and finish again."
 
   @doc "The size bound of the block's body, in bytes."
   @spec limit() :: pos_integer()
@@ -58,7 +62,15 @@ defmodule Factory.Rework.Rejection do
       |> Enum.filter(&String.starts_with?(&1, "commit refused"))
       |> Enum.join("\n")
 
-    head(lines) <> "\n" <> @commit_advice
+    head(lines) <> "\n" <> advice(lines)
+  end
+
+  defp advice(lines) do
+    cond do
+      lines =~ "commit refused: _management/ci.json invalid" -> @ci_advice
+      lines =~ "there is no lockfile" -> @lock_advice
+      true -> @commit_advice
+    end
   end
 
   defp head(text) do

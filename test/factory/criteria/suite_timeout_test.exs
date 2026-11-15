@@ -64,11 +64,15 @@ defmodule Factory.Criteria.SuiteTimeoutTest do
              )
   end
 
-  test "a bad timeout_ms (zero, text) is ignored" do
+  # FAB-407.16: a bad `timeout_ms` breaks the schema of `Factory.Management.CiFile`, so the whole
+  # file is read as absent (and logged) instead of each reader picking what it understands. The
+  # `write`/`edit` tools and the builder's commit refuse such a file before it gets here.
+  @tag :capture_log
+  test "a bad timeout_ms (zero, text) makes the file invalid: read as absent, never raised" do
     for bad <- [0, -5, "10", 1.5] do
       root = project([%{"name" => "tests", "command" => "npm test", "timeout_ms" => bad}])
 
-      assert [%{timeout: 600_000}] = Suite.append([], root, detect: false)
+      assert Suite.append([], root, detect: false) == [], inspect(bad)
     end
   end
 

@@ -13,7 +13,9 @@ defmodule Factory.Queue.Worker.Commit do
   require Logger
 
   alias Factory.Cost.Usage, as: CostUsage
+  alias Factory.Ecosystems
   alias Factory.Gates.Reviewer
+  alias Factory.Management.CiFile
   alias Factory.Publishing.Git
   alias Factory.Queue.Worker.Judge
   alias Factory.Queue.Worker.Session
@@ -127,6 +129,10 @@ defmodule Factory.Queue.Worker.Commit do
       {:error, {:secrets, findings}} ->
         {:secrets, secrets_text(task, findings)}
 
+      {:error, {:refused, text}} ->
+        Logger.warning("queue: task #{task.id} - " <> text)
+        {:refused, text}
+
       {:error, {:git_failed, %{stdout: output}}} ->
         warn_commit_failure(task, output, opts)
 
@@ -149,9 +155,48 @@ defmodule Factory.Queue.Worker.Commit do
 
   @doc false
   def git_commit(task, opts) do
-    Git.commit(task.project.path, commit_paths(task), Git.message(task.code, task.title),
-      tolerate: tolerated(task, opts)
-    )
+    with :ok <- deliverable(task) do
+      Git.commit(task.project.path, commit_paths(task), Git.message(task.code, task.title),
+        tolerate: tolerated(task, opts)
+      )
+    end
+  end
+
+  # What the builder changed in its areas and the factory will read later is checked BEFORE the
+  # commit (FAB-407.16), here so the verifier's `retry_commit` gets it too: a `_management/ci.json`
+  # that breaks the schema (written past the `write`/`edit` tools) and a manifest that declares
+  # dependencies with no lockfile. Each is ONE `commit refused` line the rework reads
+  # (`Factory.Rework.Rejection`). Only what THIS task changed is checked: a task that did not touch
+  # the file cannot fix it. A git failure here says nothing; `Git.commit/4` reports it.
+  defp deliverable(task) do
+    root = task.project.path
+
+    case Git.uncommitted(root, commit_paths(task)) do
+      {:ok, changed} -> ci_file(root, changed)
+      {:error, _reason} -> :ok
+    end
+  end
+
+  defp ci_file(root, changed) do
+    with true <- CiFile.path() in changed,
+         {:error, message} <- CiFile.read(root) do
+      {:error, {:refused, "commit refused: #{CiFile.path()} invalid: #{message}"}}
+    else
+      _valid_or_untouched -> lockfile(root, changed)
+    end
+  end
+
+  defp lockfile(root, changed) do
+    case Ecosystems.missing_lock(root, changed) do
+      nil ->
+        :ok
+
+      {manifest, installer} ->
+        {:error,
+         {:refused,
+          "commit refused: #{manifest} declares dependencies and there is no lockfile: " <>
+            ~s(run "#{installer}" so the lockfile is part of this task)}}
+    end
   end
 
   @doc false

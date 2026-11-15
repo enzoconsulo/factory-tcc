@@ -40,6 +40,7 @@ defmodule Factory.Criteria.Suite do
 
   alias Factory.Criteria
   alias Factory.Ecosystems
+  alias Factory.Management.CiFile
 
   @suite_timeout_ms 600_000
 
@@ -50,7 +51,7 @@ defmodule Factory.Criteria.Suite do
   @typedoc "Where the suite command came from."
   @type origin :: :declared | {:detected, atom()}
 
-  @ci_file "_management/ci.json"
+  @ci_file CiFile.path()
   @tests_stage "tests"
 
   @doc """
@@ -97,27 +98,15 @@ defmodule Factory.Criteria.Suite do
     end
   end
 
-  # Tolerant end to end: a missing file, broken JSON or a stage without a command returns `nil`
-  # and falls back to detection. A malformed ci.json must not stop the suite from running.
+  # Tolerant end to end: a missing file, or one that breaks the schema of
+  # `Factory.Management.CiFile` (read as absent, and logged), falls back to detection. A
+  # malformed ci.json must not stop the suite from running.
   defp declared(root) do
-    with {:ok, text} <- File.read(Path.join(root, @ci_file)),
-         {:ok, %{"stages" => stages}} when is_list(stages) <- Jason.decode(text),
-         %{"command" => command} when is_binary(command) <- tests_stage(stages) do
-      empty_to_nil(String.trim(command))
-    else
-      _not_declared -> nil
+    case stage(root, @tests_stage) do
+      %{"command" => command} -> String.trim(command)
+      nil -> nil
     end
   end
-
-  defp tests_stage(stages) do
-    Enum.find(stages, fn
-      %{"name" => name} -> name == @tests_stage
-      _other -> false
-    end)
-  end
-
-  defp empty_to_nil(""), do: nil
-  defp empty_to_nil(command), do: command
 
   @doc """
   The implicit suite criterion, or `nil` when the project has no recognised ecosystem. Its text
@@ -152,21 +141,16 @@ defmodule Factory.Criteria.Suite do
 
   # Tolerant, like `declared/1`: every stage with a usable `timeout_ms`, keyed by command.
   defp stage_timeouts(root) do
-    with {:ok, text} <- File.read(Path.join(root, @ci_file)),
-         {:ok, %{"stages" => stages}} when is_list(stages) <- Jason.decode(text) do
-      for %{"command" => command, "timeout_ms" => ms} <- stages,
-          is_binary(command) and is_integer(ms) and ms > 0,
-          key = key(command),
-          into: %{},
-          do: {key, ms}
-    else
-      _not_declared -> %{}
-    end
+    for %{"command" => command, "timeout_ms" => ms} <- CiFile.stages(CiFile.load(root)),
+        key = key(command),
+        into: %{},
+        do: {key, ms}
   end
 
   @doc """
   The stage called `name` in `_management/ci.json`, as the decoded map, or `nil`. Tolerant like
-  the rest of this module: a missing file or broken JSON is `nil`, never an exception. Whoever
+  the rest of this module: a missing file, or one that breaks the schema of
+  `Factory.Management.CiFile`, is `nil`, never an exception. Whoever
   reads a stage validates its own fields (`Factory.Milestone.Server` reads `serve`).
 
   ## Examples
@@ -175,14 +159,7 @@ defmodule Factory.Criteria.Suite do
       nil
   """
   @spec stage(Path.t(), String.t()) :: map() | nil
-  def stage(root, name) do
-    with {:ok, text} <- File.read(Path.join(root, @ci_file)),
-         {:ok, %{"stages" => stages}} when is_list(stages) <- Jason.decode(text) do
-      Enum.find(stages, &match?(%{"name" => ^name}, &1))
-    else
-      _not_declared -> nil
-    end
-  end
+  def stage(root, name), do: root |> CiFile.load() |> CiFile.stage(name)
 
   @doc """
   A criterion that IS a stage's command with a declared timeout, or the suite's command, takes
@@ -243,16 +220,15 @@ defmodule Factory.Criteria.Suite do
     end
   end
 
-  # Tolerant end to end, like `declared/1`. A malformed list is invalid AS A WHOLE: matching the
-  # valid entries and ignoring the rest would let a badly written field skip the suite partially.
+  # Tolerant end to end, like `declared/1`. A malformed list breaks the schema, so the whole
+  # file is read as absent: matching the valid entries and ignoring the rest would let a badly
+  # written field skip the suite partially.
   defp commands_including_suite(root) do
-    with {:ok, text} <- File.read(Path.join(root, @ci_file)),
-         {:ok, %{"includes_suite" => list}} when is_list(list) <- Jason.decode(text),
-         true <- Enum.all?(list, &is_binary/1) do
-      list |> Enum.map(&key/1) |> Enum.reject(&is_nil/1)
-    else
-      _not_declared -> []
-    end
+    root
+    |> CiFile.load()
+    |> CiFile.includes_suite()
+    |> Enum.map(&key/1)
+    |> Enum.reject(&is_nil/1)
   end
 
   # The same key `Factory.Criteria` deduplicates with, on purpose: a command that matches

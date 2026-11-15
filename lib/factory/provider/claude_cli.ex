@@ -104,8 +104,8 @@ defmodule Factory.Provider.ClaudeCLI do
 
   require Logger
 
-  alias Factory.CI
   alias Factory.Ecosystems
+  alias Factory.Management.CiFile
   alias Factory.Provider.ClaudeCLI.ToolServer
   alias Factory.Provider.Request
   alias Factory.Provider.Response
@@ -754,8 +754,6 @@ defmodule Factory.Provider.ClaudeCLI do
     |> Enum.flat_map(&installers(Map.get(@ecosystem_by_program, &1)))
   end
 
-  @ci_file "_management/ci.json"
-
   @doc """
   The command prefixes approved as `Bash(<prefix>:*)` on native Windows: the `command` of each
   stage of the root's `_management/ci.json`, the installer of the ecosystem it declares, and the
@@ -764,24 +762,18 @@ defmodule Factory.Provider.ClaudeCLI do
   """
   @spec windows_bash_prefixes(Path.t()) :: [String.t()]
   def windows_bash_prefixes(root) do
-    (stage_commands(root) ++ declared_installer(root) ++ @windows_git_prefixes)
+    # One read through the one reader (FAB-407.16): a file that breaks the schema is absent, so
+    # the session still starts, with the fixed set only.
+    ci = CiFile.load(root)
+
+    (stage_commands(ci) ++ installers(CiFile.ecosystem(ci)) ++ @windows_git_prefixes)
     |> Enum.uniq()
   end
 
-  defp stage_commands(root) do
-    case CI.stages(path: Path.join(root, @ci_file)) do
-      {:ok, stages} -> Enum.map(stages, & &1.command)
-      {:error, _reason} -> []
-    end
-  end
-
-  defp declared_installer(root) do
-    with {:ok, raw} <- File.read(Path.join(root, @ci_file)),
-         {:ok, %{"ecosystem" => ecosystem}} <- Jason.decode(raw) do
-      installers(ecosystem)
-    else
-      _no_declared_ecosystem -> []
-    end
+  defp stage_commands(ci) do
+    for %{"name" => name, "command" => command} <- CiFile.stages(ci),
+        name != "setup",
+        do: command
   end
 
   # The installers of an ecosystem DECLARED in `ci.json` or implied by a vouched program (the

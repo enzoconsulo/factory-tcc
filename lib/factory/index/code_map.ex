@@ -14,6 +14,7 @@ defmodule Factory.Index.CodeMap do
   """
 
   alias Factory.Index.RawWildcard
+  alias Factory.Management.Paths
   alias Factory.Tools.Command
   alias Factory.Tools.Files
 
@@ -466,7 +467,7 @@ defmodule Factory.Index.CodeMap do
   @doc "Generates the map and writes it to `_management/MAP.md`. Returns the path and size."
   @spec write(keyword()) :: {:ok, Path.t(), non_neg_integer()}
   def write(opts \\ []) do
-    dest = Keyword.get(opts, :dest, Path.join(root(opts), "_management/MAP.md"))
+    dest = Keyword.get(opts, :dest, Path.join(root(opts), Paths.map()))
 
     content = opts |> extract() |> render(root: root(opts))
 

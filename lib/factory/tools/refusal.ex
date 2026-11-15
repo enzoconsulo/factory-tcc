@@ -16,6 +16,9 @@ defmodule Factory.Tools.Refusal do
 
   def message(:outside_areas, _root), do: "path is not one of this task's areas"
 
+  def message({:invalid_ci_json, message}, _root),
+    do: "_management/ci.json was not written, the result is invalid: #{message}"
+
   def message(:outside_confinement, nil),
     do: "outside_confinement: path leaves the project root; use a path relative to it"
 

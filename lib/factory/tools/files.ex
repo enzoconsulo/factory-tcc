@@ -16,6 +16,7 @@ defmodule Factory.Tools.Files do
   """
 
   alias Factory.Index.RawWildcard
+  alias Factory.Management.CiFile
   alias Factory.Queue.Exclusion
   alias Factory.Tools.Confinement
 
@@ -41,6 +42,7 @@ defmodule Factory.Tools.Files do
           Confinement.reason()
           | Exclusion.reason()
           | {:outside_areas, [Path.t()]}
+          | {:invalid_ci_json, String.t()}
           | :file_missing
           | :file_too_large
           | :target_missing
@@ -168,6 +170,8 @@ defmodule Factory.Tools.Files do
   @doc """
   Writes a project file, creating missing directories.
 
+  Refuses with `{:error, {:invalid_ci_json, message}}` when `path` is `_management/ci.json` and
+  `content` breaks its schema (`Factory.Management.CiFile`), leaving the file as it was.
   Refuses with `{:error, :outside_areas}` when the task `areas` do not contain `path`. Empty
   `areas` allow any path.
   """
@@ -175,10 +179,25 @@ defmodule Factory.Tools.Files do
           {:ok, Path.t()} | {:error, error()}
   def write(root, path, content, areas) do
     with {:ok, absolute} <- Confinement.resolve(root, path),
-         :ok <- allow(areas, path) do
+         :ok <- allow(areas, path),
+         :ok <- schema(path, content) do
       File.mkdir_p!(Path.dirname(absolute))
       File.write!(absolute, content)
       {:ok, absolute}
+    end
+  end
+
+  # A file of `_management/` the factory reads has its schema checked on the RESULT, before it is
+  # written (FAB-407.16): a wrong `ci.json` is refused in the session that wrote it, not three
+  # roles later, and the file on disk does not change.
+  defp schema(path, content) do
+    if CiFile.path?(path) do
+      case CiFile.validate(content) do
+        :ok -> :ok
+        {:error, message} -> {:error, {:invalid_ci_json, message}}
+      end
+    else
+      :ok
     end
   end
 
@@ -194,7 +213,8 @@ defmodule Factory.Tools.Files do
   Replaces ONE exact occurrence of `target` with `new`.
 
   Refuses with `:target_missing` when not found, `:target_ambiguous` when found more than
-  once, and `{:error, :outside_areas}` when `path` is not in the task `areas`. Empty `areas`
+  once, `{:error, {:invalid_ci_json, message}}` when the RESULT breaks the schema of
+  `_management/ci.json`, and `{:error, :outside_areas}` when `path` is not in the task `areas`. Empty `areas`
   allow any path.
   """
   @spec edit(Path.t(), Path.t(), String.t(), String.t(), [Factory.Tasks.Area.t()]) ::
@@ -204,7 +224,8 @@ defmodule Factory.Tools.Files do
          :ok <- allow(areas, path),
          {:ok, content, encoding} <- read_text(root, path),
          :ok <- editable(encoding),
-         {:ok, replaced} <- replace(content, target, new) do
+         {:ok, replaced} <- replace(content, target, new),
+         :ok <- schema(path, replaced) do
       File.write!(absolute, replaced)
       {:ok, absolute}
     end
