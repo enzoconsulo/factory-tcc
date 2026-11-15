@@ -44,7 +44,7 @@ defmodule Factory.Queue.Setup do
       Deleting the worktree deletes the links, never what they point to; `Factory.Queue.Workspace`
       sweeps the stores no live worktree uses (the one of the main's lockfiles stays).
     * Elixir: `deps` and `_build` of the main are COPIED when its lockfiles are the very same
-      (never shared: compiling writes there).
+      (never shared: compiling writes there). The main tree itself (`tree` is `root`) installs.
     * Python (`uv`): nothing to share, `uv sync` runs (its cache already hardlinks).
 
   The work that owns a manifest or a lockfile installs its own. Before installing in a tree
@@ -209,8 +209,12 @@ defmodule Factory.Queue.Setup do
 
   defp step(%{share: {:link, dirs}} = step, true, ctx), do: from_store(step, dirs, ctx)
 
+  # A tree that IS the root (the main tree's own setup) installs: the copy removes the target
+  # first, which would be the source itself.
   defp step(%{share: {:copy, [first | _] = dirs}} = step, true, %{root: root, tree: tree} = ctx) do
-    with true <- lock_digest(root) == ctx.digest and File.dir?(Path.join(root, first)),
+    with true <-
+           not same_dir?(root, tree) and lock_digest(root) == ctx.digest and
+             File.dir?(Path.join(root, first)),
          :ok <- share(:copy, dirs, root, tree) do
       Logger.info("setup: #{ctx.code} takes #{Enum.join(dirs, ", ")} from the main (copy)")
       :shared
@@ -501,6 +505,8 @@ defmodule Factory.Queue.Setup do
   end
 
   defp normalize(path), do: path |> Path.expand() |> String.replace("\\", "/")
+
+  defp same_dir?(a, b), do: fold(normalize(a)) == fold(normalize(b))
 
   # Windows paths compare without case (ASCII only, so the byte offsets stay the same).
   defp fold(path) do
