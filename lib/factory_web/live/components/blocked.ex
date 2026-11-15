@@ -46,7 +46,7 @@ defmodule FactoryWeb.Components.Blocked do
 
     case Reopen.replan(%Task{id: socket.assigns.task_id}, note) do
       {:error, :empty_note} ->
-        {:noreply, assign(socket, message: "Write a note for the planner first.")}
+        {:noreply, assign(socket, message: "Add a note for the planner first.")}
 
       {:error, :not_blocked} ->
         {:noreply, assign(socket, message: "The task is no longer blocked.")}

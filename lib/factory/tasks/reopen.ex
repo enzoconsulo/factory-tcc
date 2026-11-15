@@ -66,7 +66,6 @@ defmodule Factory.Tasks.Reopen do
         priority: original.priority,
         specialist_id: original.specialist_id,
         replanned_from_id: original.id,
-        attempts: 0,
         status: if(all_done?(depends_on), do: :ready, else: :backlog)
       })
     end)

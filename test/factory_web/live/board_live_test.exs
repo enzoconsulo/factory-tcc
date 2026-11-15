@@ -588,7 +588,7 @@ defmodule FactoryWeb.BoardLiveTest do
         |> form("#blocked-replan-form-#{task.id}", %{note: "   "})
         |> render_submit()
 
-      assert html =~ "Write a note"
+      assert html =~ "Add a note for the planner first."
       assert Repo.get!(TaskSchema, task.id).status == :blocked
 
       assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id and c.role == "human")) ==

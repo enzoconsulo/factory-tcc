@@ -49,7 +49,8 @@ defmodule Factory.CanaryTest do
     {:ok, needle} = Fake.start(script: [Fake.response(), Fake.response()])
     Canary.run("node-core", 1, provider: SpyProvider, needle: needle)
 
-    [with_entry, without] = needle |> Fake.seen() |> Enum.map(&inspect/1)
+    [with_entry, without] =
+      needle |> Fake.seen() |> Enum.map(&inspect(&1, printable_limit: :infinity))
 
     assert with_entry =~ "<knowledge>"
     refute without =~ "<knowledge>"

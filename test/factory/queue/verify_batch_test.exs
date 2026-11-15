@@ -417,9 +417,12 @@ defmodule Factory.Queue.VerifyBatchTest do
         assert cycles(a) == []
       end
 
-      assert {:blocked, motive} = Worker.execute(a.id, :verifier, opts)
-      assert motive =~ "the verifier raised: "
+      # R-F5: the third wall blocks the lead and the job has nothing left to repeat (`:ok`); the
+      # motive is written on the lead's blocking cycle.
+      assert :ok = Worker.execute(a.id, :verifier, opts)
       assert [status(a), status(b), status(c)] == [:blocked, :in_testing, :in_testing]
+      assert [%{role: "ladder", outcome: "blocked", report: motive}] = cycles(a)
+      assert motive =~ "the verifier raised: "
     end
 
     test "a task that conflicts with the main itself is rejected with the files; the others are integrated",
