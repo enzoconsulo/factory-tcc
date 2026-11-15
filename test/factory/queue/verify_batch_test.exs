@@ -341,6 +341,55 @@ defmodule Factory.Queue.VerifyBatchTest do
       assert Enum.all?(~w(T-601 T-602 T-603), &ancestor?(root, &1))
     end
 
+    # R-W10: the project was built in `:shared` (the commit went straight to the main, no branch,
+    # no record of the gate) and its verifier now runs in `:worktree`.
+    defp built_in_shared!(ctx, code, content) do
+      task =
+        %TaskSchema{}
+        |> TaskSchema.changeset(%{
+          project_id: ctx.project.id,
+          code: code,
+          title: "write a.txt",
+          status: :in_testing
+        })
+        |> Repo.insert!()
+
+      Repo.insert!(%Area{task_id: task.id, path: "a.txt"})
+
+      Repo.insert!(%Criterion{
+        task_id: task.id,
+        text: "a.txt holds a",
+        command: "node tools/expect.js a.txt a",
+        level: :executed
+      })
+
+      write(ctx.root, "a.txt", content)
+      git!(ctx.root, ["add", "-A"])
+      git!(ctx.root, ["commit", "-m", "#{code}: #{task.title}"])
+      task
+    end
+
+    test "work that reached the main in the shared tree is approved WITH a battery, not as already integrated",
+         %{opts: opts, counter: counter} = ctx do
+      task = built_in_shared!(ctx, "T-611", "a")
+
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+
+      assert status(task) == :in_review
+      assert batteries(counter) == 1
+      assert [cycle] = cycles(task)
+      refute cycle.report =~ "already on the main"
+    end
+
+    test "work that reached the main in the shared tree and fails its criterion is rejected",
+         %{opts: opts} = ctx do
+      task = built_in_shared!(ctx, "T-612", "x")
+
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+
+      assert status(task) == :in_progress
+    end
+
     # R-N2: the lot closes through the same `settle/7`; a trigger refuses the verifier's cycle
     # row, so recording the verdict of the first member raises inside the lot.
     @tag :capture_log

@@ -179,12 +179,61 @@ defmodule Factory.Queue.IntegrationTest do
 
     # T-2 lands as a rebased copy (T-1 goes first), T-1 as the very same commits.
     {:ok, bench, head} = Integration.start(root, project.id, wt_opts)
-    {:ok, %{top: top}} = Integration.chain(bench, root, head, ["T-001", "T-002"])
-    git!(root, ["merge", "--ff-only", top])
+    %{top: top, first: first} = land_two!(root, bench, head)
+
+    # On the main, and the gate has not recorded them yet: not integrated.
+    refute Integration.landed?(root, "T-001")
+    refute Integration.landed?(root, "T-002")
+
+    :ok = Integration.record(root, "T-001", head, first)
+    :ok = Integration.record(root, "T-002", first, top)
 
     assert Integration.landed?(root, "T-001")
     assert Integration.landed?(root, "T-002")
     refute Integration.landed?(root, "T-003")
+  end
+
+  # T-001 and T-002 chained on the bench and the main fast-forwarded to the top, as the lot does.
+  defp land_two!(root, bench, head) do
+    {:ok, %{top: top, chained: [%{commit: first}, _second]}} =
+      Integration.chain(bench, root, head, ["T-001", "T-002"])
+
+    git!(root, ["merge", "--ff-only", top])
+    %{top: top, first: first}
+  end
+
+  # R-W10: in `:shared` the builder commits straight to the main, with no branch and no record of
+  # the gate. The branch the first `:worktree` verifier creates there is level with the main.
+  test "landed? refuses work built in the shared tree: on the main, and the gate never recorded it",
+       %{root: root} do
+    write(root, "a.txt", "a")
+    git!(root, ["add", "-A"])
+    git!(root, ["commit", "-m", "T-020: a.txt"])
+    git!(root, ["branch", "task/T-020", "main"])
+
+    refute Integration.landed?(root, "T-020")
+  end
+
+  test "landed? refuses a task with a commit on the main after its record, or a record off the main",
+       %{root: root, base: base, project: project, wt_opts: wt_opts} do
+    branch!(root, base, "T-001", "a.txt", "a")
+    branch!(root, base, "T-002", "b.txt", "b")
+    {:ok, bench, head} = Integration.start(root, project.id, wt_opts)
+    %{top: top, first: first} = land_two!(root, bench, head)
+    :ok = Integration.record(root, "T-001", head, first)
+    :ok = Integration.record(root, "T-002", first, top)
+
+    # A fix committed in the shared tree, after the gate recorded the task.
+    write(root, "a.txt", "a, fixed late")
+    git!(root, ["commit", "-am", "T-001: late fix"])
+
+    refute Integration.landed?(root, "T-001")
+    assert Integration.landed?(root, "T-002")
+
+    aside = git!(root, ["commit-tree", "main^{tree}", "-p", top, "-m", "aside"])
+    :ok = Integration.record(root, "T-002", first, aside)
+
+    refute Integration.landed?(root, "T-002")
   end
 
   # Two substitutes of one replanned task each start from their own copy of the work the original
@@ -219,7 +268,9 @@ defmodule Factory.Queue.IntegrationTest do
 a2 fixed by T-010a
 a3
 ")
+      from = git!(root, ["rev-parse", "main"])
       git!(root, ["merge", "--ff-only", "task/T-010a"])
+      :ok = Integration.record(root, "T-010a", from, git!(root, ["rev-parse", "main"]))
 
       # The copy of T-010b is a patch the main holds, under the code of T-010a.
       assert git!(root, ["cherry", "main", "task/T-010b"]) =~ ~r/^- \S+$/

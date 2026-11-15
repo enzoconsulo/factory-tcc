@@ -13,8 +13,11 @@ defmodule Factory.Queue.Integration do
   `chain/3` replays each task's commits on top of the bench's head with `git rebase --onto`,
   naming the commits by hash: the branch of a task is never moved. A commit the bench already
   holds as a patch drops out, as it does in the plain rebase. A conflict aborts that task's
-  rebase and leaves it out of the chain, with the files (`chain/4` says when that is a verdict). `landed?/2` is the idempotence test: a
-  task whose commits are already on the main (patch by patch) needs no battery.
+  rebase and leaves it out of the chain, with the files (`chain/4` says when that is a verdict).
+  `landed?/2` is the idempotence test: a task whose commits are already on the main (patch by
+  patch), taken there by the verifier's gate (`record/4`) and with no commit of the task after
+  that, needs no battery. Work that reached the main any other way (built in `:shared`, where the
+  builder commits straight to it) goes to the battery.
 
   The main receives a task at the verifier's gate, before the reviewer reads it: `record/4` keeps
   which of the main's commits are the task's, and `undo/3` prepares the revert the main takes when
@@ -282,6 +285,14 @@ defmodule Factory.Queue.Integration do
   already integrated, and neither is a substitute whose only commit is the copy of its original's
   work (`Factory.Queue.Inheritance`) that a sibling took to the main under the sibling's code.
   That one goes to the battery: its copy drops out of the chain and its criteria run.
+
+  And it must be the verifier's gate that took the work there (R-W10): `record/4` wrote the task's
+  range, its `to` is still in the main's history, and the main has no commit of the task after
+  it. In `:shared` the builder commits straight to the main, with no record; a project built
+  there and verified in `:worktree` has branches level with the main, and a fix committed in the
+  shared tree after a record is not what the gate verified. Both go to the battery. So does a
+  fall between the fast-forward and the record: one battery more, never an approval without one.
+  The record is read only when the rest already holds.
   """
   @spec landed?(Path.t(), String.t()) :: boolean()
   def landed?(root, code) do
@@ -289,16 +300,28 @@ defmodule Factory.Queue.Integration do
          {:ok, output} <- git(root, ["cherry", main, Worktree.branch(code)]) do
       output
       |> lines()
-      |> Enum.all?(&String.starts_with?(&1, "-")) and task_commit_on?(root, main, code)
+      |> Enum.all?(&String.starts_with?(&1, "-")) and task_commit_on?(root, main, code) and
+        gate_integrated?(root, main, code)
     else
       _ -> false
     end
   end
 
-  defp task_commit_on?(root, main, code) do
-    case git(root, ["log", "--format=%s", "--fixed-strings", "--grep=" <> code <> ": ", main]) do
+  defp task_commit_on?(root, range, code) do
+    case git(root, ["log", "--format=%s", "--fixed-strings", "--grep=" <> code <> ": ", range]) do
       {:ok, output} -> Enum.any?(lines(output), &String.starts_with?(&1, code <> ": "))
       _ -> false
+    end
+  end
+
+  # The gate's record of the task stands: written, still in the main, nothing of the task after.
+  defp gate_integrated?(root, main, code) do
+    case recorded(root, code, "to") do
+      {:ok, to} ->
+        ancestor?(root, to, main) and not task_commit_on?(root, to <> ".." <> main, code)
+
+      :none ->
+        false
     end
   end
 
