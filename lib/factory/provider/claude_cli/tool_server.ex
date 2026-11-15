@@ -42,7 +42,7 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   closes the connection and the model reads "The operation timed out.", while the call goes on
   here with nobody to answer. So `mcp_config/1` writes `call_timeout_ms/0`, which is above the
   longest limit the machine gives a command: a slow command is killed by `Factory.Tools.Command`
-  (the whole process tree, with "killed after N s"), never cut by the client.
+  (the whole process tree, with `Factory.Tools.Refusal.killed/1`), never cut by the client.
 
   Two more guarantees around a call:
 
@@ -561,9 +561,9 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
   # Bound tools return `{:ok, _}` / `{:error, reason}`; `report_result` returns its reply map,
   # `run` a `Factory.Tools.Command` result (an error when it fails or does not end normally).
   # Refusal reasons become sentences through `Factory.Tools.Refusal`.
-  # The time the command itself had: an installer runs with ten minutes, the rest with two.
-  defp text({:ok, %{reason: :timeout, duration_ms: duration_ms}}, _root),
-    do: {true, "killed after #{div(duration_ms, 1000)} s; run a narrower command"}
+  # A command the machine killed at its limit: the sentence is `Refusal.killed/1`'s, the
+  # installer's form when `Factory.Queue.ManagedInstall` marked the result.
+  defp text({:ok, %{reason: :timeout} = result}, _root), do: {true, Refusal.killed(result)}
 
   defp text({:ok, %{code: code, stdout: stdout, reason: reason}}, _root),
     do: {code != 0 or reason != :normal, "exit #{code} (#{reason})\n#{readable(stdout)}"}

@@ -34,7 +34,14 @@ defmodule Factory.Tools.Command do
   @typedoc "Why the command ended."
   @type reason :: :normal | :timeout | :cancelled | :output_cap
 
+  @typedoc """
+  What a command left. A command the machine killed at its limit (`reason: :timeout`) also
+  carries `limit_ms`, the limit applied (the time it RAN is `duration_ms`); a dependency command
+  run by `Factory.Queue.ManagedInstall` adds `installer: true` to that result.
+  """
   @type result :: %{
+          optional(:limit_ms) => pos_integer(),
+          optional(:installer) => true,
           code: integer() | nil,
           stdout: String.t(),
           stderr: String.t(),
@@ -671,7 +678,17 @@ defmodule Factory.Tools.Command do
         ) :: {:ok, result()}
   def collect(port, pid, timeout, start, chunks, max \\ @default_max_output, watch \\ []) do
     deadline = System.monotonic_time(:millisecond) + timeout
-    ctx = %{port: port, pid: pid, deadline: deadline, start: start, max: max, watch: watch}
+
+    ctx = %{
+      port: port,
+      pid: pid,
+      deadline: deadline,
+      start: start,
+      max: max,
+      watch: watch,
+      timeout: timeout
+    }
+
     gather(ctx, %{chunks: chunks, size: iodata_size(chunks), code: nil, eof?: false})
   end
 
@@ -707,7 +724,7 @@ defmodule Factory.Tools.Command do
       System.monotonic_time(:millisecond) >= ctx.deadline ->
         chunks = drain(ctx.port, acc.chunks)
         kill(ctx.port, ctx.pid)
-        {:ok, build(nil, chunks, ctx.start, :timeout)}
+        {:ok, Map.put(build(nil, chunks, ctx.start, :timeout), :limit_ms, ctx.timeout)}
 
       watched_size(ctx.watch) > ctx.max ->
         capped(ctx, acc)

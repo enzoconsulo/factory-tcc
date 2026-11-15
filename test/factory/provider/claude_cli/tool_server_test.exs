@@ -10,6 +10,7 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
   alias Factory.Tools.CatalogEntry
   alias Factory.Tools.Confinement
   alias Factory.Tools.Files
+  alias Factory.Tools.Refusal
   alias Factory.Tools.ReportResult
 
   setup_all do
@@ -632,18 +633,28 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
       assert text =~ "ok "
     end
 
-    test "a timeout is a sentence that tells the time the command had", %{root: root} do
-      for {duration_ms, seconds} <- [{120_004, 120}, {600_123, 600}] do
-        ran = fn _, _ ->
-          {:ok, %{code: nil, stdout: "", stderr: "", duration_ms: duration_ms, reason: :timeout}}
-        end
+    test "a timeout is the sentence of the limit the machine applied, in both forms",
+         %{root: root} do
+      ordinary = %{duration_ms: 120_004, limit_ms: 120_000}
+      installer = %{duration_ms: 600_123, limit_ms: 600_000, installer: true}
+
+      for {fields, seconds, advice, absent} <- [
+            {ordinary, 120, "run a narrower command", "kind: environment"},
+            {installer, 600, "kind: environment", "narrower"}
+          ] do
+        result = Map.merge(%{code: nil, stdout: "", stderr: "", reason: :timeout}, fields)
+        ran = fn _, _ -> {:ok, result} end
 
         session = session_with(root, %{"run" => ran}, run_prefixes: ["echo"])
 
         assert %{"isError" => true, "content" => [%{"text" => text}]} =
                  call(session, "run", %{"program" => "echo"})
 
-        assert text == "killed after #{seconds} s; run a narrower command"
+        assert text == Refusal.killed(result)
+        assert text =~ "the machine killed"
+        assert text =~ "#{seconds} s"
+        assert text =~ advice
+        refute text =~ absent
       end
     end
 

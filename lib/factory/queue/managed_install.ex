@@ -19,12 +19,15 @@ defmodule Factory.Queue.ManagedInstall do
        the tree (its `install_dirs`: `.venv` too, which is never shared) is removed before
        running. The agent never needs a cleaning command.
     4. **The machine's limit**, `Factory.Ecosystems.installer_timeout/0`: on expiry
-       `Factory.Tools.Command` kills the process tree and the result says `:timeout`.
+       `Factory.Tools.Command` kills the process tree and the result says `:timeout`, with the
+       `limit_ms` applied; this module adds `installer: true` to it, so the sentence the agent
+       reads (`Factory.Tools.Refusal.killed/1`) is the installer's, not the narrower-command one.
     5. The fingerprint of `Factory.Queue.Setup` is NOT written: the verifier installs again,
        frozen, from the committed lockfile, which is what proves that lockfile is enough.
 
   In a tree that is not shared, steps 2 and 3 find nothing and the command runs as before, only
-  with the lock and the limit. Returns exactly what `Command.run/4` returns. Option `:runner`, a
+  with the lock and the limit. Returns what `Command.run/4` returns (a killed one marked as
+  above). Option `:runner`, a
   `(tree, program, args, opts -> Command.run/4 result)` double for tests.
   """
 
@@ -57,8 +60,13 @@ defmodule Factory.Queue.ManagedInstall do
     result = runner.(tree, program, args, timeout: Ecosystems.installer_timeout())
 
     _ = if mark && success?(result), do: File.rm(mark)
-    result
+    mark_killed(result)
   end
+
+  defp mark_killed({:ok, %{reason: :timeout} = result}),
+    do: {:ok, Map.put(result, :installer, true)}
+
+  defp mark_killed(other), do: other
 
   # What the installer of the command's ecosystem writes in the tree, left by an install that
   # died. Not its `share` directories: those answer what the factory shares, and Python shares

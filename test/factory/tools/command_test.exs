@@ -465,11 +465,15 @@ defmodule Factory.Tools.CommandTest do
 
       assert result.reason == :timeout
       assert result.code == nil, "no exit code: the command never finished"
+      assert result.limit_ms == 800, "the result carries the limit the machine applied"
+      refute Map.has_key?(result, :installer)
     end
 
     test "a fast command does not trigger the timeout", %{root: root} do
-      assert {:ok, %{reason: :normal}} =
+      assert {:ok, %{reason: :normal} = result} =
                Command.run_split_streams(root, echo("fast"), timeout: 10_000)
+
+      refute Map.has_key?(result, :limit_ms), "a command that ended normally does not change"
     end
 
     test "the default timeout is two minutes" do
@@ -486,6 +490,7 @@ defmodule Factory.Tools.CommandTest do
       assert result.reason == :timeout
       assert result.code == nil
       assert result.stdout == "written-before-timeout"
+      assert result.limit_ms == 50
     end
   end
 

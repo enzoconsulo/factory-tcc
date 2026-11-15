@@ -56,4 +56,29 @@ defmodule Factory.Tools.Refusal do
 
   def message(text, _root) when is_binary(text), do: text
   def message(reason, _root), do: inspect(reason)
+
+  @doc """
+  The sentence of a command the machine killed at its limit, from its `Factory.Tools.Command`
+  result: the limit applied (`limit_ms`), not the time it ran. A dependency command
+  (`installer: true`) has no narrower form: it is told that the half install is cleaned, to
+  repeat it once at most and then report a `blocker` with `kind: environment`.
+  """
+  @spec killed(map()) :: String.t()
+  def killed(%{installer: true} = result),
+    do:
+      "the machine killed the installer #{when_killed(result)}; the half install is removed " <>
+        "before the next dependency command; repeat it once at most, and if it dies again " <>
+        "report a blocker that starts with kind: environment (do not insist, do not switch " <>
+        "package manager)"
+
+  def killed(result),
+    do: "the machine killed the command #{when_killed(result)}; run a narrower command"
+
+  defp when_killed(%{limit_ms: limit}) when is_integer(limit),
+    do: "at its limit of #{seconds(limit)} s"
+
+  defp when_killed(%{duration_ms: ran}), do: "after #{div(ran, 1000)} s"
+
+  defp seconds(ms) when rem(ms, 1000) == 0, do: Integer.to_string(div(ms, 1000))
+  defp seconds(ms), do: :erlang.float_to_binary(ms / 1000, [:compact, decimals: 3])
 end

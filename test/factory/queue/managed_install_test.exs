@@ -163,15 +163,30 @@ defmodule Factory.Queue.ManagedInstallTest do
       ok()
     end
 
-    assert {:ok, %{code: 0}} = ManagedInstall.run(tree, "npm", ["install"], runner: runner)
+    assert {:ok, %{code: 0} = done} =
+             ManagedInstall.run(tree, "npm", ["install"], runner: runner)
+
+    refute Map.has_key?(done, :installer), "a command that ended normally does not change"
     assert_received {:found, false, true}
     refute File.exists?(mark)
 
-    timeout = fn _dir, _program, _args, _opts ->
-      {:ok, %{code: nil, stdout: "", stderr: "", duration_ms: 9, reason: :timeout}}
+    timeout = fn _dir, _program, _args, opts ->
+      {:ok,
+       %{
+         code: nil,
+         stdout: "",
+         stderr: "",
+         duration_ms: 9,
+         limit_ms: opts[:timeout],
+         reason: :timeout
+       }}
     end
 
-    assert {:ok, %{reason: :timeout}} = ManagedInstall.run(tree, "npm", ["ci"], runner: timeout)
+    assert {:ok, %{reason: :timeout} = killed} =
+             ManagedInstall.run(tree, "npm", ["ci"], runner: timeout)
+
+    assert killed.installer == true, "the result says it was a dependency command"
+    assert killed.limit_ms == Factory.Ecosystems.installer_timeout()
     assert File.exists?(mark)
   end
 
