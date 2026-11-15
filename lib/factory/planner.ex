@@ -247,14 +247,15 @@ defmodule Factory.Planner do
   REPLANNING MODE: splits `task` (which cannot continue, for `reason`) into 2 to 4 substitutes.
 
   The planner gets the task, `reason`, the reports of its cycles and the index of the project.
-  In ONE transaction the original becomes `cancelled`, the substitutes are written (codes with a
-  letter suffix, `replanned_from` pointing at the original, the original's own dependencies on
+  In ONE transaction the original becomes `cancelled`, the substitutes are written (codes from
+  `substitute_code/2`, `replanned_from` pointing at the original, the original's own dependencies on
   the ones that start the chain) and every task that depended on the original is rewired to the
   substitutes. The planner run is recorded against the original (cycle `planner`, dispatch,
   usages), so its cost counts in the task's spend.
 
   Options as in `plan/3`. Returns `{:ok, %{cancelled: task, tasks: [substitute, ...]}}` or
-  `{:error, reason}` having written no task — only the cost of a run that did answer.
+  `{:error, reason}` having written no task — only the cost of a run that did answer, a plan
+  the database refused to write (`{:error, {:write_failed, step, error}}`) included.
   """
   @spec replan(Task.t(), String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def replan(%Task{} = task, reason, opts \\ []) when is_binary(reason) do
@@ -277,6 +278,23 @@ defmodule Factory.Planner do
         fail_replan(task, error, responses, model)
     end
   end
+
+  @doc """
+  The code of the substitute number `index` (from 0) of the task coded `code`: the WHOLE code of
+  the original plus a letter (FAB-407.17). `T-001` gives `T-001a`, `T-001b`...; `T-001a` gives
+  `T-001aa`, `T-001ab`... It is unique by induction: `code` is unique in its project, and a task
+  is replaced once, since the original becomes `cancelled`, which is terminal.
+
+  ## Examples
+
+      iex> Factory.Planner.substitute_code("T-001", 0)
+      "T-001a"
+      iex> Factory.Planner.substitute_code("T-001a", 1)
+      "T-001ab"
+  """
+  @spec substitute_code(String.t(), 0..25) :: String.t()
+  def substitute_code(code, index) when is_binary(code) and index in 0..25,
+    do: code <> <<?a + index>>
 
   # --- one exchange, with ONE chance to fix refused commands ---------------------------------
 
@@ -1891,8 +1909,6 @@ Put the file in the `areas` of the " <>
   end
 
   defp write_replan(task, substitutes, reason, responses, model) do
-    base = String.replace(task.code, ~r/[a-z]+$/, "")
-
     extra = %{
       replanned_from_id: task.id,
       priority: task.priority,
@@ -1904,7 +1920,7 @@ Put the file in the `areas` of the " <>
         run_opts(responses, model)
 
     Multi.new()
-    |> insert_tasks(task.project, substitutes, &(base <> <<?a + &1>>), extra)
+    |> insert_tasks(task.project, substitutes, &substitute_code(task.code, &1), extra)
     |> Transition.append(task.id, :cancelled, cancel_opts)
     |> Multi.run(:inherit, fn repo, changes ->
       inherit_dependencies(repo, task, substitutes, changes)
@@ -1918,8 +1934,9 @@ Put the file in the `areas` of the " <>
       {:ok, changes} ->
         {:ok, %{cancelled: changes.task, tasks: written_tasks(changes, substitutes)}}
 
+      # The rollback took the planner's cost with it: it is recorded as a refused plan's is.
       {:error, step, error, _changes} ->
-        {:error, {:write_failed, step, error}}
+        fail_replan(task, {:write_failed, step, error}, responses, model)
     end
   end
 

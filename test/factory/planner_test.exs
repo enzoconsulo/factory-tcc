@@ -927,6 +927,51 @@ mix test
       assert count_tasks(project) == 2
     end
 
+    test "a substitute replanned again: its own whole code plus a letter (FAB-407.17)", %{
+      project: project
+    } do
+      original = stuck_task!(project, %{code: "T-001a"})
+      stuck_task!(project, %{code: "T-001b", status: :cancelled})
+
+      assert {:ok, %{cancelled: cancelled, tasks: tasks}} =
+               Planner.replan(original, "stuck", needle: replan_script(2))
+
+      assert Enum.map(tasks, & &1.code) == ["T-001aa", "T-001ab"]
+      assert cancelled.status == :cancelled
+      assert Repo.get!(Task, original.id).status == :cancelled
+    end
+
+    test "the rule has no depth limit: T-001aa replanned gives T-001aaa... (FAB-407.17)", %{
+      project: project
+    } do
+      original = stuck_task!(project, %{code: "T-001a"})
+      {:ok, %{tasks: [first, _]}} = Planner.replan(original, "stuck", needle: replan_script(2))
+
+      assert {:ok, %{tasks: tasks}} =
+               Planner.replan(Repo.get!(Task, first.id), "stuck again", needle: replan_script(3))
+
+      assert Enum.map(tasks, & &1.code) == ["T-001aaa", "T-001aab", "T-001aac"]
+    end
+
+    test "substitute_code/2 is the code of the original plus the index's letter" do
+      assert Planner.substitute_code("T-001", 0) == "T-001a"
+      assert Planner.substitute_code("T-001a", 1) == "T-001ab"
+    end
+
+    test "a write that fails keeps the planner's cost against the original (FAB-407.17)", %{
+      project: project
+    } do
+      original = stuck_task!(project)
+      stuck_task!(project, %{code: "T-020a", status: :cancelled})
+
+      assert {:error, {:write_failed, {:task, _}, _}} =
+               Planner.replan(original, "stuck", needle: replan_script(2))
+
+      assert History.task_spent(original.id) > 0.0
+      assert Repo.get!(Task, original.id).status == :blocked
+      assert count_tasks(project) == 2
+    end
+
     test "the doctrine has a maintenance section for a delivered project (FAB-407.6)" do
       doctrine = File.read!(Application.app_dir(:factory, "priv/doctrine/planner.md"))
       assert doctrine =~ "## Maintenance of a delivered project"
