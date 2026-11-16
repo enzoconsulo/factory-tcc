@@ -1,0 +1,309 @@
+
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Finalizar compra · Camada Peças 3D</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --papel:#F4F1EA;--placa:#E7E1D4;--mesa:#DDD5C4;--legenda:#EBE6DB;--linha:#D6CFBF;
+    --borda:#8A8273;--grafite:#1C1B19;--texto2:#5B574F;--laranja:#B8400F;--laranja-esc:#963209;
+    --verde:#2E6A4E;--amarelo:#E2B13A;--erro:#A32A12;
+    --mono:'IBM Plex Mono', ui-monospace, monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{-webkit-text-size-adjust:100%}
+  body{background:var(--papel);color:var(--grafite);font-family:'Archivo',sans-serif;font-size:15px;line-height:1.45;-webkit-font-smoothing:antialiased}
+  ::selection{background:var(--amarelo);color:var(--grafite)}
+  a{color:inherit;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;text-decoration-color:var(--borda)}
+  a:hover{color:var(--laranja);text-decoration-color:currentColor;text-decoration-thickness:2px}
+  :focus-visible{outline:3px solid var(--verde);outline-offset:3px;border-radius:6px}
+  button{font:inherit;cursor:pointer}
+  .ic{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+  .num{font-variant-numeric:tabular-nums}
+
+  header{min-height:64px;padding:8px 48px;display:flex;align-items:center;justify-content:space-between;gap:16px;border-bottom:1px solid var(--linha)}
+  .logo{display:flex;align-items:center;gap:10px;text-decoration:none;font-stretch:75%;font-weight:800;font-size:25px;letter-spacing:-.01em;line-height:1;min-height:44px}
+  .logo:hover{color:var(--grafite)}
+  .logo small{font-family:var(--mono);font-stretch:100%;font-weight:500;font-size:12px;color:var(--texto2);margin-left:2px}
+  .seguro{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:500;color:var(--texto2)}
+  .seguro .ic{color:var(--verde)}
+
+  .wrap{max-width:1184px;margin:0 auto;padding:28px 48px 56px}
+  .crumbs{font-size:13px;color:var(--texto2);display:flex;gap:8px;flex-wrap:wrap}
+  .crumbs a{display:inline-flex;align-items:center;min-height:24px}
+  .crumbs [aria-current]{color:var(--grafite);font-weight:600}
+  .crumbs span[aria-hidden]{color:var(--borda)}
+  h1{margin-top:10px;font-stretch:75%;font-weight:800;font-size:50px;line-height:1;letter-spacing:-.005em}
+  .sub{margin-top:8px;color:var(--texto2)}
+
+  .grid{margin-top:28px;display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:48px;align-items:start}
+  form{display:flex;flex-direction:column;gap:20px}
+  fieldset{border:0;background:var(--placa);border-radius:10px;padding:20px 22px 22px;min-width:0}
+  legend{float:left;width:100%;display:flex;align-items:center;gap:10px;font-stretch:75%;font-weight:800;font-size:24px;line-height:1.1;margin-bottom:14px}
+  legend + *{clear:both}
+  .step{font-family:var(--mono);font-stretch:100%;font-weight:600;font-size:12px;background:var(--grafite);color:var(--papel);border-radius:4px;padding:3px 7px}
+  .row{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:14px 14px}
+  .f{display:flex;flex-direction:column;gap:6px;min-width:0}
+  .c2{grid-column:span 2}.c3{grid-column:span 3}.c4{grid-column:span 4}.c6{grid-column:span 6}
+  label,.lbl{font-weight:600;font-size:14px}
+  .opt{font-weight:400;color:var(--texto2)}
+  input[type=text],input[type=email],input[type=tel]{
+    width:100%;height:46px;border:1px solid var(--borda);border-radius:8px;background:var(--papel);color:var(--grafite);
+    font-family:'Archivo',sans-serif;font-size:16px;padding:0 12px;
+  }
+  input.m{font-family:var(--mono);font-size:15px;font-variant-numeric:tabular-nums}
+  input:hover{border-color:var(--grafite)}
+  input:focus-visible{outline:3px solid var(--verde);outline-offset:2px;border-radius:8px}
+  input[readonly]{background:var(--legenda);color:var(--texto2);border-style:dashed}
+  input[disabled]{background:var(--legenda);color:#6f6a60;border-color:var(--linha);cursor:not-allowed}
+  input[aria-invalid="true"]{border:2px solid var(--erro);padding:0 11px}
+  .hint{font-size:13px;color:var(--texto2)}
+  .erro{display:flex;align-items:flex-start;gap:6px;font-size:13px;font-weight:600;color:var(--erro)}
+  .erro .ic{width:17px;height:17px;margin-top:1px}
+  .ok{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--verde);font-weight:600;margin-top:2px}
+  .ok .ic{width:17px;height:17px}
+  .cep-wrap{display:flex;gap:10px}
+  .cep-wrap input{flex:1;min-width:0}
+  .btn-sec{height:46px;min-width:44px;padding:0 16px;border:1.5px solid var(--grafite);background:transparent;color:var(--grafite);border-radius:8px;font-weight:600;font-size:14px}
+  .btn-sec:hover{background:var(--grafite);color:var(--papel)}
+  .btn-sec:disabled{border-color:var(--borda);color:#6f6a60;background:transparent;cursor:not-allowed}
+  .btn-sec:disabled:hover{background:transparent;color:#6f6a60}
+
+  .opcoes{list-style:none;display:flex;flex-direction:column;gap:10px}
+  .opcao{position:relative}
+  .opcao input{position:absolute;opacity:0;inset:0;width:100%;height:100%;cursor:pointer;margin:0}
+  .opcao label{display:grid;grid-template-columns:24px 1fr auto;align-items:center;gap:12px;min-height:60px;padding:10px 14px;border:1px solid var(--borda);border-radius:8px;background:var(--papel);font-weight:400}
+  .opcao:hover label{border-color:var(--grafite)}
+  .opcao input:checked + label{border:2px solid var(--grafite);padding:9px 13px}
+  .opcao input:focus-visible + label{outline:3px solid var(--verde);outline-offset:3px}
+  .opcao input:disabled + label{background:var(--legenda);color:#6f6a60;border-style:dashed;border-color:var(--borda)}
+  .opcao input:disabled{cursor:not-allowed}
+  .radio{width:18px;height:18px;border-radius:50%;border:1.5px solid var(--grafite);display:grid;place-items:center}
+  .opcao input:checked + label .radio::after{content:"";width:8px;height:8px;border-radius:50%;background:var(--grafite)}
+  .op{font-weight:700;display:block}
+  .quando{display:block;font-size:13px;color:var(--texto2)}
+  .valor{font-family:var(--mono);font-weight:500;font-variant-numeric:tabular-nums}
+
+  .guest{display:flex;gap:10px;align-items:flex-start;margin-bottom:14px;font-size:14px;color:var(--texto2)}
+  .guest .ic{color:var(--verde);margin-top:1px}
+
+  aside{position:sticky;top:20px;background:var(--placa);border-radius:10px;padding:22px}
+  aside h2{font-stretch:75%;font-weight:800;font-size:24px;line-height:1.1;margin-bottom:14px}
+  .itens{list-style:none}
+  .item{display:grid;grid-template-columns:64px 1fr auto;gap:12px;align-items:center;padding:12px 0;border-top:1px solid var(--linha)}
+  .item:first-child{border-top:0;padding-top:0}
+  .thumb{width:64px;height:64px;border-radius:8px;background:var(--papel);display:grid;place-items:center}
+  .item b{display:block;font-weight:700;font-size:15px;line-height:1.25}
+  .item span.d{display:block;font-size:13px;color:var(--texto2)}
+  .item .valor{font-size:14px;align-self:start}
+  .linhas{margin-top:4px;border-top:1px solid var(--borda);padding-top:12px}
+  .linhas div{display:flex;justify-content:space-between;gap:12px;padding:3px 0;font-size:14px}
+  .linhas dt{color:var(--texto2)}
+  .linhas dd{font-family:var(--mono);font-weight:500;font-variant-numeric:tabular-nums}
+  .linhas .desc dd,.linhas .desc dt{color:var(--verde);font-weight:600}
+  .total{margin-top:12px;padding-top:12px;border-top:1px solid var(--borda)}
+  .pix-line{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+  .tot-l{font-weight:700;font-size:15px;width:100%}
+  .valor-pix{font-stretch:75%;font-weight:800;font-size:44px;line-height:1;font-variant-numeric:tabular-nums}
+  .no-pix{display:flex;align-items:center;gap:5px;font-weight:600;font-size:15px;align-self:center}
+  .no-pix .ic{width:17px;height:17px;color:var(--verde)}
+  .tag{align-self:center;background:var(--amarelo);color:var(--grafite);font-size:12px;font-weight:700;padding:3px 8px;border-radius:4px}
+  .cartao{margin-top:6px;font-size:14px;color:var(--texto2);font-variant-numeric:tabular-nums}
+
+  .btn-primary{
+    margin-top:16px;width:100%;min-height:56px;border:0;border-radius:8px;background:var(--laranja);color:#fff;
+    font-weight:700;font-size:16px;display:flex;align-items:center;justify-content:center;gap:10px;
+    box-shadow:0 4px 12px rgba(150,50,9,.22);transition:background .15s ease, box-shadow .15s ease;
+  }
+  .btn-primary:hover{background:var(--laranja-esc);box-shadow:0 6px 16px rgba(150,50,9,.28)}
+  .btn-primary:active{transform:translateY(1px)}
+  .btn-primary:focus-visible{outline:3px solid var(--verde);outline-offset:3px}
+  .btn-primary:disabled{background:var(--mesa);color:#5B574F;box-shadow:none;cursor:not-allowed;transform:none}
+  .nota{margin-top:12px;font-size:13px;color:var(--texto2);display:flex;gap:8px;align-items:flex-start}
+  .nota .ic{width:17px;height:17px;color:var(--grafite);margin-top:1px}
+
+  @media (max-width:900px){
+    .grid{grid-template-columns:minmax(0,1fr);gap:24px}
+    aside{position:static}
+  }
+  @media (max-width:600px){
+    header{padding:8px 16px}
+    .seguro span{display:none}
+    .wrap{padding:20px 16px 40px}
+    h1{font-size:38px}
+    fieldset{padding:18px 16px 20px}
+    legend{font-size:22px}
+    .c2,.c3,.c4{grid-column:span 6}
+    .row .c2.half{grid-column:span 3}
+    .valor-pix{font-size:40px}
+    .btn-primary{position:sticky;bottom:12px}
+  }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <path id="vasePath" d="M275 60 C310 90 310 130 268 170 C236 200 320 220 305 260 C292 300 250 310 270 350 C285 380 270 400 250 400 L150 400 C130 400 115 380 130 350 C150 310 108 300 95 260 C80 220 164 200 132 170 C90 130 90 90 125 60 Z"/>
+    <clipPath id="vaseClip"><use href="#vasePath"/></clipPath>
+    <pattern id="layers" width="12" height="6" patternUnits="userSpaceOnUse"><rect y="4.6" width="12" height="1.4" fill="#000" opacity=".16"/></pattern>
+    <symbol id="vaseArt" viewBox="0 0 400 440">
+      <use href="#vasePath" fill="currentColor"/>
+      <g clip-path="url(#vaseClip)">
+        <rect x="108" y="40" width="34" height="380" fill="#fff" opacity=".22"/>
+        <rect x="252" y="40" width="80" height="380" fill="#000" opacity=".14"/>
+        <rect x="0" y="40" width="400" height="380" fill="url(#layers)"/>
+      </g>
+      <ellipse cx="200" cy="60" rx="75" ry="12" fill="currentColor"/>
+      <ellipse cx="200" cy="61" rx="64" ry="8.5" fill="#000" opacity=".34"/>
+    </symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s6-5.6 6-11a6 6 0 0 0-12 0c0 5.4 6 11 6 11z"/><circle cx="12" cy="10" r="2.2"/></symbol>
+    <symbol id="i-pix" viewBox="0 0 24 24"><path d="M12 3l9 9-9 9-9-9z"/><path d="M8.5 12h7"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="10" cy="8" r="3.5"/><path d="M3.5 20a6.5 6.5 0 0 1 11-4.6"/><path d="M15.5 18l2 2 4-4"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.5"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5M12 16v.2"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/></symbol>
+  </defs>
+</svg>
+
+<header>
+  <a class="logo" href="#" aria-label="Camada Peças 3D, voltar à loja">
+    <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+      <rect x="3" y="19" width="22" height="5" rx="1.5" fill="#1C1B19"/>
+      <rect x="6" y="12" width="16" height="5" rx="1.5" fill="#B8400F"/>
+      <rect x="9" y="5" width="10" height="5" rx="1.5" fill="#1C1B19"/>
+    </svg>
+    Camada <small>peças 3D</small>
+  </a>
+  <p class="seguro"><svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg><span>Compra segura, sem criar conta</span></p>
+</header>
+
+<div class="wrap">
+  <p class="crumbs"><a href="#">Sacola</a><span aria-hidden="true">/</span><span aria-current="step">Finalizar compra</span><span aria-hidden="true">/</span><span>Pagamento por Pix</span></p>
+  <h1>Finalizar compra</h1>
+  <p class="sub">Sem cadastro. Você recebe o link para acompanhar o pedido por e-mail e WhatsApp.</p>
+
+  <div class="grid">
+    <form action="#" novalidate aria-label="Dados do pedido">
+      <fieldset>
+        <legend><span class="step">1</span>Seus dados</legend>
+        <p class="guest"><svg class="ic" aria-hidden="true"><use href="#i-user"/></svg>Você está comprando como visitante. Não precisa de senha.</p>
+        <div class="row">
+          <div class="f c6">
+            <label for="nome">Nome completo</label>
+            <input type="text" id="nome" value="Marina Albuquerque Souza" autocomplete="name">
+          </div>
+          <div class="f c3">
+            <label for="email">E-mail</label>
+            <input type="email" id="email" value="marina.souza@email.com" autocomplete="email" inputmode="email">
+          </div>
+          <div class="f c3">
+            <label for="tel">Celular com DDD</label>
+            <input type="tel" id="tel" class="m" value="(11) 9876-54" autocomplete="tel" inputmode="tel" aria-invalid="true" aria-describedby="tel-erro">
+            <p class="erro" id="tel-erro"><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>Faltam dígitos. Use DDD e 9 números, como (11) 98765-4321.</p>
+          </div>
+          <div class="f c3">
+            <label for="cpf">CPF <span class="opt">(para a nota fiscal)</span></label>
+            <input type="text" id="cpf" class="m" value="123.456.789-09" inputmode="numeric" autocomplete="off">
+          </div>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend><span class="step">2</span>Endereço de entrega</legend>
+        <div class="row">
+          <div class="f c2">
+            <label for="cep">CEP</label>
+            <div class="cep-wrap">
+              <input type="text" id="cep" class="m" value="01310-100" inputmode="numeric" autocomplete="postal-code" aria-describedby="cep-ok">
+            </div>
+          </div>
+          <div class="f c4" style="justify-content:flex-end">
+            <p class="ok" id="cep-ok"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>CEP encontrado: Bela Vista, São Paulo - SP</p>
+          </div>
+          <div class="f c4">
+            <label for="rua">Rua</label>
+            <input type="text" id="rua" value="Avenida Paulista" readonly autocomplete="address-line1">
+          </div>
+          <div class="f c2">
+            <label for="num">Número</label>
+            <input type="text" id="num" class="m" value="1578" inputmode="numeric">
+          </div>
+          <div class="f c3">
+            <label for="comp">Complemento <span class="opt">(opcional)</span></label>
+            <input type="text" id="comp" value="Apto 82, bloco B" autocomplete="address-line2">
+          </div>
+          <div class="f c3">
+            <label for="bairro">Bairro</label>
+            <input type="text" id="bairro" value="Bela Vista" readonly>
+          </div>
+          <div class="f c4">
+            <label for="cidade">Cidade</label>
+            <input type="text" id="cidade" value="São Paulo" readonly>
+          </div>
+          <div class="f c2">
+            <label for="uf">Estado</label>
+            <input type="text" id="uf" value="SP" readonly>
+          </div>
+        </div>
+      </fieldset>
+
+      <fieldset>
+        <legend><span class="step">3</span>Entrega</legend>
+        <ul class="opcoes">
+          <li class="opcao">
+            <input type="radio" name="frete" id="pac" checked>
+            <label for="pac"><span class="radio" aria-hidden="true"></span><span><span class="op">PAC</span><span class="quando">Chega até qui., 26 nov, depois de 3 dias úteis de impressão</span></span><span class="valor">R$ 18,50</span></label>
+          </li>
+          <li class="opcao">
+            <input type="radio" name="frete" id="sedex">
+            <label for="sedex"><span class="radio" aria-hidden="true"></span><span><span class="op">SEDEX</span><span class="quando">Chega até seg., 23 nov</span></span><span class="valor">R$ 32,90</span></label>
+          </li>
+          <li class="opcao">
+            <input type="radio" name="frete" id="retira" disabled>
+            <label for="retira"><span class="radio" aria-hidden="true"></span><span><span class="op">Retirar no ateliê</span><span class="quando">Indisponível para o seu CEP</span></span><span class="valor">R$ 0,00</span></label>
+          </li>
+        </ul>
+      </fieldset>
+    </form>
+
+    <aside aria-labelledby="resumo">
+      <h2 id="resumo">Resumo do pedido</h2>
+      <ul class="itens">
+        <li class="item">
+          <span class="thumb"><svg width="52" height="52" viewBox="0 0 52 52" aria-hidden="true"><use href="#vaseArt" x="4" y="2" width="44" height="48" style="color:#D2582A"/></svg></span>
+          <span><b>Vaso Ondas, médio</b><span class="d">Laranja tijolo · PLA · 18 cm · 1 un.</span></span>
+          <span class="valor">R$ 89,90</span>
+        </li>
+        <li class="item">
+          <span class="thumb"><svg width="52" height="52" viewBox="0 0 52 52" aria-hidden="true"><use href="#vaseArt" x="6" y="4" width="40" height="44" style="color:#3C7A5B"/></svg></span>
+          <span><b>Vaso Ondas, pequeno</b><span class="d">Verde musgo · PLA · 12 cm · 1 un.</span></span>
+          <span class="valor">R$ 64,90</span>
+        </li>
+      </ul>
+      <dl class="linhas">
+        <div><dt>Subtotal (2 itens)</dt><dd>R$ 154,80</dd></div>
+        <div class="desc"><dt>Desconto Pix, 5%</dt><dd>− R$ 7,74</dd></div>
+        <div><dt>Frete PAC</dt><dd>R$ 18,50</dd></div>
+      </dl>
+      <div class="total">
+        <div class="pix-line">
+          <span class="tot-l">Total</span>
+          <span class="valor-pix">R$ 165,56</span>
+          <span class="no-pix"><svg class="ic" aria-hidden="true"><use href="#i-pix"/></svg>no Pix</span>
+          <span class="tag">5% off</span>
+        </div>
+        <p class="cartao">ou R$ 173,30 no cartão, em até 3x de R$ 57,77 sem juros</p>
+      </div>
+      <button class="btn-primary" type="submit"><svg class="ic" aria-hidden="true"><use href="#i-pix"/></svg>Gerar Pix de R$ 165,56</button>
+      <p class="nota"><svg class="ic" aria-hidden="true"><use href="#i-link"/></svg>O código Pix vale por 30 minutos. A impressão começa quando o pagamento é confirmado.</p>
+    </aside>
+  </div>
+</div>
+</body>
+</html>

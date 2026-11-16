@@ -1,0 +1,521 @@
+[
+ {
+  "antipattern": "cream-palette",
+  "name": "Cream / beige palette",
+  "description": "A warm cream or beige page background has become the default \"tasteful\" AI surface, reached for by reflex. Choose a background that comes from a deliberate palette, not the safe warm off-white.",
+  "severity": "warning",
+  "category": "slop",
+  "file": "checkout-opus.html",
+  "line": 0,
+  "snippet": "cream/beige page background rgb(244, 241, 234)"
+ },
+ {
+  "antipattern": "low-contrast",
+  "name": "Low contrast text",
+  "description": "Text does not meet WCAG AA contrast requirements (4.5:1 for body, 3:1 for large text). Increase the contrast between text and background.",
+  "severity": "advisory",
+  "category": "quality",
+  "file": "checkout-sonnet.html",
+  "line": 0,
+  "snippet": "4.3:1 (need 4.5:1) — text #6f6a60 on #ebe6db (and 1 more)",
+  "advisory": true
+ },
+ {
+  "antipattern": "cramped-padding",
+  "name": "Cramped padding",
+  "description": "Text is too close to the edge of its container. Two shapes: (1) an element with its own text where the space between the rendered text and the border box is too small for the font size, and (2) a wrapper whose children's text lands flush against a visible boundary (border, outline, or non-transparent background) with nothing to inset it. Add at least 8px (ideally 12–16px) of space inside bordered, outlined, or colored containers.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "checkout-sonnet.html",
+  "line": 0,
+  "snippet": "<li> \"item\": children flush against border-top on top (no inset)"
+ },
+ {
+  "antipattern": "cream-palette",
+  "name": "Cream / beige palette",
+  "description": "A warm cream or beige page background has become the default \"tasteful\" AI surface, reached for by reflex. Choose a background that comes from a deliberate palette, not the safe warm off-white.",
+  "severity": "warning",
+  "category": "slop",
+  "file": "checkout-sonnet.html",
+  "line": 0,
+  "snippet": "cream/beige page background rgb(244, 241, 234)"
+ },
+ {
+  "antipattern": "low-contrast",
+  "name": "Low contrast text",
+  "description": "Text does not meet WCAG AA contrast requirements (4.5:1 for body, 3:1 for large text). Increase the contrast between text and background.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "3.3:1 (need 4.5:1) — text #fffdf9 on #e8622c (and 1 more)"
+ },
+ {
+  "antipattern": "low-contrast",
+  "name": "Low contrast text",
+  "description": "Text does not meet WCAG AA contrast requirements (4.5:1 for body, 3:1 for large text). Increase the contrast between text and background.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "4.0:1 (need 4.5:1) — text #c24e1e on #fce6da"
+ },
+ {
+  "antipattern": "low-contrast",
+  "name": "Low contrast text",
+  "description": "Text does not meet WCAG AA contrast requirements (4.5:1 for body, 3:1 for large text). Increase the contrast between text and background.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "3.6:1 (need 4.5:1) — text #1f8a70 on #ddf0e9 (and 2 more)"
+ },
+ {
+  "antipattern": "low-contrast",
+  "name": "Low contrast text",
+  "description": "Text does not meet WCAG AA contrast requirements (4.5:1 for body, 3:1 for large text). Increase the contrast between text and background.",
+  "severity": "advisory",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "4.2:1 (need 4.5:1) — text #1f8a70 on #fffdf9",
+  "advisory": true
+ },
+ {
+  "antipattern": "undersized-ui-text",
+  "name": "Undersized functional text",
+  "description": "Interactive and content-bearing UI text (links, buttons, nav items, labels, table cells, meta rows, timecodes) below 11px is a legibility failure, not a style choice. WCAG sets no absolute pixel floor, but functional text under 11px is a defensible quality bar: it fails on high-DPI and small viewports and it degrades tap and read targets. The 11px floor holds even inside a footer; only non-interactive legal smallprint gets the softer 10px floor. Being ON the DESIGN.md size ramp does not exempt a value here: adding 8px to the ramp launders the token but not the legibility problem, and that is exactly the escape hatch this rule closes. Exempts sup/sub, visually-hidden (sr-only) text, and code/terminal contexts. Decorative letterspaced micro-labels are still functional and stay in scope.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "10.5px functional text \"Botões e destaques\" (below 11px floor)"
+ },
+ {
+  "antipattern": "tiny-text",
+  "name": "Tiny body text",
+  "description": "Body text below 12px is hard to read, especially on high-DPI screens. Use at least 14px for body content, 16px is ideal.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "10.5px body text"
+ },
+ {
+  "antipattern": "undersized-ui-text",
+  "name": "Undersized functional text",
+  "description": "Interactive and content-bearing UI text (links, buttons, nav items, labels, table cells, meta rows, timecodes) below 11px is a legibility failure, not a style choice. WCAG sets no absolute pixel floor, but functional text under 11px is a defensible quality bar: it fails on high-DPI and small viewports and it degrades tap and read targets. The 11px floor holds even inside a footer; only non-interactive legal smallprint gets the softer 10px floor. Being ON the DESIGN.md size ramp does not exempt a value here: adding 8px to the ramp launders the token but not the legibility problem, and that is exactly the escape hatch this rule closes. Exempts sup/sub, visually-hidden (sr-only) text, and code/terminal contexts. Decorative letterspaced micro-labels are still functional and stay in scope.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "10.5px functional text \"Textos e contornos\" (below 11px floor)"
+ },
+ {
+  "antipattern": "undersized-ui-text",
+  "name": "Undersized functional text",
+  "description": "Interactive and content-bearing UI text (links, buttons, nav items, labels, table cells, meta rows, timecodes) below 11px is a legibility failure, not a style choice. WCAG sets no absolute pixel floor, but functional text under 11px is a defensible quality bar: it fails on high-DPI and small viewports and it degrades tap and read targets. The 11px floor holds even inside a footer; only non-interactive legal smallprint gets the softer 10px floor. Being ON the DESIGN.md size ramp does not exempt a value here: adding 8px to the ramp launders the token but not the legibility problem, and that is exactly the escape hatch this rule closes. Exempts sup/sub, visually-hidden (sr-only) text, and code/terminal contexts. Decorative letterspaced micro-labels are still functional and stay in scope.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "10.5px functional text \"Fundo das páginas\" (below 11px floor)"
+ },
+ {
+  "antipattern": "tiny-text",
+  "name": "Tiny body text",
+  "description": "Body text below 12px is hard to read, especially on high-DPI screens. Use at least 14px for body content, 16px is ideal.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "10.5px body text"
+ },
+ {
+  "antipattern": "undersized-ui-text",
+  "name": "Undersized functional text",
+  "description": "Interactive and content-bearing UI text (links, buttons, nav items, labels, table cells, meta rows, timecodes) below 11px is a legibility failure, not a style choice. WCAG sets no absolute pixel floor, but functional text under 11px is a defensible quality bar: it fails on high-DPI and small viewports and it degrades tap and read targets. The 11px floor holds even inside a footer; only non-interactive legal smallprint gets the softer 10px floor. Being ON the DESIGN.md size ramp does not exempt a value here: adding 8px to the ramp launders the token but not the legibility problem, and that is exactly the escape hatch this rule closes. Exempts sup/sub, visually-hidden (sr-only) text, and code/terminal contexts. Decorative letterspaced micro-labels are still functional and stay in scope.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "10.5px functional text \"Textos de apoio\" (below 11px floor)"
+ },
+ {
+  "antipattern": "undersized-ui-text",
+  "name": "Undersized functional text",
+  "description": "Interactive and content-bearing UI text (links, buttons, nav items, labels, table cells, meta rows, timecodes) below 11px is a legibility failure, not a style choice. WCAG sets no absolute pixel floor, but functional text under 11px is a defensible quality bar: it fails on high-DPI and small viewports and it degrades tap and read targets. The 11px floor holds even inside a footer; only non-interactive legal smallprint gets the softer 10px floor. Being ON the DESIGN.md size ramp does not exempt a value here: adding 8px to the ramp launders the token but not the legibility problem, and that is exactly the escape hatch this rule closes. Exempts sup/sub, visually-hidden (sr-only) text, and code/terminal contexts. Decorative letterspaced micro-labels are still functional and stay in scope.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "10px functional text \"TÍTULO · SANS EXTRA-NEGRITO 28\" (below 11px floor)"
+ },
+ {
+  "antipattern": "undersized-ui-text",
+  "name": "Undersized functional text",
+  "description": "Interactive and content-bearing UI text (links, buttons, nav items, labels, table cells, meta rows, timecodes) below 11px is a legibility failure, not a style choice. WCAG sets no absolute pixel floor, but functional text under 11px is a defensible quality bar: it fails on high-DPI and small viewports and it degrades tap and read targets. The 11px floor holds even inside a footer; only non-interactive legal smallprint gets the softer 10px floor. Being ON the DESIGN.md size ramp does not exempt a value here: adding 8px to the ramp launders the token but not the legibility problem, and that is exactly the escape hatch this rule closes. Exempts sup/sub, visually-hidden (sr-only) text, and code/terminal contexts. Decorative letterspaced micro-labels are still functional and stay in scope.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "10px functional text \"CORPO · SANS REGULAR 15\" (below 11px floor)"
+ },
+ {
+  "antipattern": "undersized-ui-text",
+  "name": "Undersized functional text",
+  "description": "Interactive and content-bearing UI text (links, buttons, nav items, labels, table cells, meta rows, timecodes) below 11px is a legibility failure, not a style choice. WCAG sets no absolute pixel floor, but functional text under 11px is a defensible quality bar: it fails on high-DPI and small viewports and it degrades tap and read targets. The 11px floor holds even inside a footer; only non-interactive legal smallprint gets the softer 10px floor. Being ON the DESIGN.md size ramp does not exempt a value here: adding 8px to the ramp launders the token but not the legibility problem, and that is exactly the escape hatch this rule closes. Exempts sup/sub, visually-hidden (sr-only) text, and code/terminal contexts. Decorative letterspaced micro-labels are still functional and stay in scope.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "10px functional text \"LEGENDA · MONO 12\" (below 11px floor)"
+ },
+ {
+  "antipattern": "undersized-ui-text",
+  "name": "Undersized functional text",
+  "description": "Interactive and content-bearing UI text (links, buttons, nav items, labels, table cells, meta rows, timecodes) below 11px is a legibility failure, not a style choice. WCAG sets no absolute pixel floor, but functional text under 11px is a defensible quality bar: it fails on high-DPI and small viewports and it degrades tap and read targets. The 11px floor holds even inside a footer; only non-interactive legal smallprint gets the softer 10px floor. Being ON the DESIGN.md size ramp does not exempt a value here: adding 8px to the ramp launders the token but not the legibility problem, and that is exactly the escape hatch this rule closes. Exempts sup/sub, visually-hidden (sr-only) text, and code/terminal contexts. Decorative letterspaced micro-labels are still functional and stay in scope.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "10px functional text \"MAIS VENDIDO\" (below 11px floor)"
+ },
+ {
+  "antipattern": "tiny-text",
+  "name": "Tiny body text",
+  "description": "Body text below 12px is hard to read, especially on high-DPI screens. Use at least 14px for body content, 16px is ideal.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "11px body text"
+ },
+ {
+  "antipattern": "tiny-text",
+  "name": "Tiny body text",
+  "description": "Body text below 12px is hard to read, especially on high-DPI screens. Use at least 14px for body content, 16px is ideal.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "11px body text"
+ },
+ {
+  "antipattern": "undersized-ui-text",
+  "name": "Undersized functional text",
+  "description": "Interactive and content-bearing UI text (links, buttons, nav items, labels, table cells, meta rows, timecodes) below 11px is a legibility failure, not a style choice. WCAG sets no absolute pixel floor, but functional text under 11px is a defensible quality bar: it fails on high-DPI and small viewports and it degrades tap and read targets. The 11px floor holds even inside a footer; only non-interactive legal smallprint gets the softer 10px floor. Being ON the DESIGN.md size ramp does not exempt a value here: adding 8px to the ramp launders the token but not the legibility problem, and that is exactly the escape hatch this rule closes. Exempts sup/sub, visually-hidden (sr-only) text, and code/terminal contexts. Decorative letterspaced micro-labels are still functional and stay in scope.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "10px functional text \"1/4\" (below 11px floor)"
+ },
+ {
+  "antipattern": "tiny-text",
+  "name": "Tiny body text",
+  "description": "Body text below 12px is hard to read, especially on high-DPI screens. Use at least 14px for body content, 16px is ideal.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "10.5px body text"
+ },
+ {
+  "antipattern": "tiny-text",
+  "name": "Tiny body text",
+  "description": "Body text below 12px is hard to read, especially on high-DPI screens. Use at least 14px for body content, 16px is ideal.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "11px body text"
+ },
+ {
+  "antipattern": "undersized-ui-text",
+  "name": "Undersized functional text",
+  "description": "Interactive and content-bearing UI text (links, buttons, nav items, labels, table cells, meta rows, timecodes) below 11px is a legibility failure, not a style choice. WCAG sets no absolute pixel floor, but functional text under 11px is a defensible quality bar: it fails on high-DPI and small viewports and it degrades tap and read targets. The 11px floor holds even inside a footer; only non-interactive legal smallprint gets the softer 10px floor. Being ON the DESIGN.md size ramp does not exempt a value here: adding 8px to the ramp launders the token but not the legibility problem, and that is exactly the escape hatch this rule closes. Exempts sup/sub, visually-hidden (sr-only) text, and code/terminal contexts. Decorative letterspaced micro-labels are still functional and stay in scope.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "10.5px functional text \"Sem cadastro\" (below 11px floor)"
+ },
+ {
+  "antipattern": "undersized-ui-text",
+  "name": "Undersized functional text",
+  "description": "Interactive and content-bearing UI text (links, buttons, nav items, labels, table cells, meta rows, timecodes) below 11px is a legibility failure, not a style choice. WCAG sets no absolute pixel floor, but functional text under 11px is a defensible quality bar: it fails on high-DPI and small viewports and it degrades tap and read targets. The 11px floor holds even inside a footer; only non-interactive legal smallprint gets the softer 10px floor. Being ON the DESIGN.md size ramp does not exempt a value here: adding 8px to the ramp launders the token but not the legibility problem, and that is exactly the escape hatch this rule closes. Exempts sup/sub, visually-hidden (sr-only) text, and code/terminal contexts. Decorative letterspaced micro-labels are still functional and stay in scope.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "10.5px functional text \"Acompanhe pelo link\" (below 11px floor)"
+ },
+ {
+  "antipattern": "cream-palette",
+  "name": "Cream / beige palette",
+  "description": "A warm cream or beige page background has become the default \"tasteful\" AI surface, reached for by reflex. Choose a background that comes from a deliberate palette, not the safe warm off-white.",
+  "severity": "warning",
+  "category": "slop",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "cream/beige page background rgb(246, 241, 233)"
+ },
+ {
+  "antipattern": "skipped-heading",
+  "name": "Skipped heading level",
+  "description": "Heading levels should not skip (e.g. h1 then h3 with no h2). Screen readers use heading hierarchy for navigation. Skipping levels breaks the document outline.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "<h1> \"Camada por Camada\" followed by <h3> \"Porta-fone Polvo\" (missing h2)"
+ },
+ {
+  "antipattern": "repeating-stripes-gradient",
+  "name": "Repeating-gradient stripes",
+  "description": "Repeating-gradient stripes used as surface decoration are a recurring generated-UI signature. Reach for a deliberate texture or leave the surface plain.",
+  "severity": "advisory",
+  "category": "slop",
+  "file": "modelo-opus-atual.html",
+  "line": 0,
+  "snippet": "repeating-gradient decorative stripes",
+  "advisory": true
+ },
+ {
+  "antipattern": "cramped-padding",
+  "name": "Cramped padding",
+  "description": "Text is too close to the edge of its container. Two shapes: (1) an element with its own text where the space between the rendered text and the border box is too small for the font size, and (2) a wrapper whose children's text lands flush against a visible boundary (border, outline, or non-transparent background) with nothing to inset it. Add at least 8px (ideally 12–16px) of space inside bordered, outlined, or colored containers.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-opus-nova.html",
+  "line": 0,
+  "snippet": "<div> \"figure\": children flush against bg on all sides (no inset)"
+ },
+ {
+  "antipattern": "cream-palette",
+  "name": "Cream / beige palette",
+  "description": "A warm cream or beige page background has become the default \"tasteful\" AI surface, reached for by reflex. Choose a background that comes from a deliberate palette, not the safe warm off-white.",
+  "severity": "warning",
+  "category": "slop",
+  "file": "modelo-opus-nova.html",
+  "line": 0,
+  "snippet": "cream/beige page background rgb(244, 241, 234)"
+ },
+ {
+  "antipattern": "dark-glow",
+  "name": "Glowing shadow accents",
+  "description": "Colored glow shadows — a zero-offset chromatic halo (box- or text-shadow) on any background, or any colored blurred shadow on a dark background — are the default \"cool\" look of AI-generated UIs. Use neutral elevation shadows and subtle, purposeful lighting instead.",
+  "severity": "warning",
+  "category": "slop",
+  "file": "modelo-opus-nova.html",
+  "line": 0,
+  "snippet": "Colored box-shadow glow (#963209) on dark page"
+ },
+ {
+  "antipattern": "low-contrast",
+  "name": "Low contrast text",
+  "description": "Text does not meet WCAG AA contrast requirements (4.5:1 for body, 3:1 for large text). Increase the contrast between text and background.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-sonnet-atual.html",
+  "line": 0,
+  "snippet": "3.1:1 (need 4.5:1) — text #ffffff on #ff5a1f (and 2 more)"
+ },
+ {
+  "antipattern": "low-contrast",
+  "name": "Low contrast text",
+  "description": "Text does not meet WCAG AA contrast requirements (4.5:1 for body, 3:1 for large text). Increase the contrast between text and background.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-sonnet-atual.html",
+  "line": 0,
+  "snippet": "2.4:1 (need 4.5:1) — text #9a9ea2 on #f6f3ee (and 2 more)"
+ },
+ {
+  "antipattern": "tiny-text",
+  "name": "Tiny body text",
+  "description": "Body text below 12px is hard to read, especially on high-DPI screens. Use at least 14px for body content, 16px is ideal.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-sonnet-atual.html",
+  "line": 0,
+  "snippet": "11px body text"
+ },
+ {
+  "antipattern": "tiny-text",
+  "name": "Tiny body text",
+  "description": "Body text below 12px is hard to read, especially on high-DPI screens. Use at least 14px for body content, 16px is ideal.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-sonnet-atual.html",
+  "line": 0,
+  "snippet": "11px body text"
+ },
+ {
+  "antipattern": "kicker-above-heading",
+  "name": "Kicker / eyebrow label above heading",
+  "description": "A tiny tracked uppercase or small-caps label sitting as its own block directly above a heading is banned outright, repeated or not. Generated kickers never earn their place: the heading carries its own weight. Delete the label and let the heading speak; if the words matter, work them into the heading or the body.",
+  "severity": "warning",
+  "category": "slop",
+  "file": "modelo-sonnet-atual.html",
+  "line": 0,
+  "snippet": "kicker \"Direção visual\" above h1 \"Oficina Clara\""
+ },
+ {
+  "antipattern": "cream-palette",
+  "name": "Cream / beige palette",
+  "description": "A warm cream or beige page background has become the default \"tasteful\" AI surface, reached for by reflex. Choose a background that comes from a deliberate palette, not the safe warm off-white.",
+  "severity": "warning",
+  "category": "slop",
+  "file": "modelo-sonnet-atual.html",
+  "line": 0,
+  "snippet": "cream/beige page background rgb(246, 243, 238)"
+ },
+ {
+  "antipattern": "repeating-stripes-gradient",
+  "name": "Repeating-gradient stripes",
+  "description": "Repeating-gradient stripes used as surface decoration are a recurring generated-UI signature. Reach for a deliberate texture or leave the surface plain.",
+  "severity": "advisory",
+  "category": "slop",
+  "file": "modelo-sonnet-atual.html",
+  "line": 0,
+  "snippet": "repeating-gradient decorative stripes",
+  "advisory": true
+ },
+ {
+  "antipattern": "tiny-text",
+  "name": "Tiny body text",
+  "description": "Body text below 12px is hard to read, especially on high-DPI screens. Use at least 14px for body content, 16px is ideal.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-sonnet-nova.html",
+  "line": 0,
+  "snippet": "10.5px body text"
+ },
+ {
+  "antipattern": "undersized-ui-text",
+  "name": "Undersized functional text",
+  "description": "Interactive and content-bearing UI text (links, buttons, nav items, labels, table cells, meta rows, timecodes) below 11px is a legibility failure, not a style choice. WCAG sets no absolute pixel floor, but functional text under 11px is a defensible quality bar: it fails on high-DPI and small viewports and it degrades tap and read targets. The 11px floor holds even inside a footer; only non-interactive legal smallprint gets the softer 10px floor. Being ON the DESIGN.md size ramp does not exempt a value here: adding 8px to the ramp launders the token but not the legibility problem, and that is exactly the escape hatch this rule closes. Exempts sup/sub, visually-hidden (sr-only) text, and code/terminal contexts. Decorative letterspaced micro-labels are still functional and stay in scope.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-sonnet-nova.html",
+  "line": 0,
+  "snippet": "10.5px functional text \"Pinho Pix #1F5C4D\" (below 11px floor)"
+ },
+ {
+  "antipattern": "undersized-ui-text",
+  "name": "Undersized functional text",
+  "description": "Interactive and content-bearing UI text (links, buttons, nav items, labels, table cells, meta rows, timecodes) below 11px is a legibility failure, not a style choice. WCAG sets no absolute pixel floor, but functional text under 11px is a defensible quality bar: it fails on high-DPI and small viewports and it degrades tap and read targets. The 11px floor holds even inside a footer; only non-interactive legal smallprint gets the softer 10px floor. Being ON the DESIGN.md size ramp does not exempt a value here: adding 8px to the ramp launders the token but not the legibility problem, and that is exactly the escape hatch this rule closes. Exempts sup/sub, visually-hidden (sr-only) text, and code/terminal contexts. Decorative letterspaced micro-labels are still functional and stay in scope.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-sonnet-nova.html",
+  "line": 0,
+  "snippet": "10.5px functional text \"Kraft #E6D7BB\" (below 11px floor)"
+ },
+ {
+  "antipattern": "undersized-ui-text",
+  "name": "Undersized functional text",
+  "description": "Interactive and content-bearing UI text (links, buttons, nav items, labels, table cells, meta rows, timecodes) below 11px is a legibility failure, not a style choice. WCAG sets no absolute pixel floor, but functional text under 11px is a defensible quality bar: it fails on high-DPI and small viewports and it degrades tap and read targets. The 11px floor holds even inside a footer; only non-interactive legal smallprint gets the softer 10px floor. Being ON the DESIGN.md size ramp does not exempt a value here: adding 8px to the ramp launders the token but not the legibility problem, and that is exactly the escape hatch this rule closes. Exempts sup/sub, visually-hidden (sr-only) text, and code/terminal contexts. Decorative letterspaced micro-labels are still functional and stay in scope.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-sonnet-nova.html",
+  "line": 0,
+  "snippet": "10.5px functional text \"Papel #F7F0E1\" (below 11px floor)"
+ },
+ {
+  "antipattern": "undersized-ui-text",
+  "name": "Undersized functional text",
+  "description": "Interactive and content-bearing UI text (links, buttons, nav items, labels, table cells, meta rows, timecodes) below 11px is a legibility failure, not a style choice. WCAG sets no absolute pixel floor, but functional text under 11px is a defensible quality bar: it fails on high-DPI and small viewports and it degrades tap and read targets. The 11px floor holds even inside a footer; only non-interactive legal smallprint gets the softer 10px floor. Being ON the DESIGN.md size ramp does not exempt a value here: adding 8px to the ramp launders the token but not the legibility problem, and that is exactly the escape hatch this rule closes. Exempts sup/sub, visually-hidden (sr-only) text, and code/terminal contexts. Decorative letterspaced micro-labels are still functional and stay in scope.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-sonnet-nova.html",
+  "line": 0,
+  "snippet": "10.5px functional text \"Tinta #1F1B16\" (below 11px floor)"
+ },
+ {
+  "antipattern": "undersized-ui-text",
+  "name": "Undersized functional text",
+  "description": "Interactive and content-bearing UI text (links, buttons, nav items, labels, table cells, meta rows, timecodes) below 11px is a legibility failure, not a style choice. WCAG sets no absolute pixel floor, but functional text under 11px is a defensible quality bar: it fails on high-DPI and small viewports and it degrades tap and read targets. The 11px floor holds even inside a footer; only non-interactive legal smallprint gets the softer 10px floor. Being ON the DESIGN.md size ramp does not exempt a value here: adding 8px to the ramp launders the token but not the legibility problem, and that is exactly the escape hatch this rule closes. Exempts sup/sub, visually-hidden (sr-only) text, and code/terminal contexts. Decorative letterspaced micro-labels are still functional and stay in scope.",
+  "severity": "warning",
+  "category": "quality",
+  "file": "modelo-sonnet-nova.html",
+  "line": 0,
+  "snippet": "10.5px functional text \"Texto suave #5B5143\" (below 11px floor)"
+ },
+ {
+  "antipattern": "tiny-text",
+  "name": "Tiny body text",
+  "description": "Body text below 12px is hard to read, especially on high-DPI screens. Use at least 14px for body content, 16px is ideal.",
+  "severity": "advisory",
+  "category": "quality",
+  "file": "modelo-sonnet-nova.html",
+  "line": 0,
+  "snippet": "10.5px body text",
+  "advisory": true
+ },
+ {
+  "antipattern": "cream-palette",
+  "name": "Cream / beige palette",
+  "description": "A warm cream or beige page background has become the default \"tasteful\" AI surface, reached for by reflex. Choose a background that comes from a deliberate palette, not the safe warm off-white.",
+  "severity": "warning",
+  "category": "slop",
+  "file": "modelo-sonnet-nova.html",
+  "line": 0,
+  "snippet": "cream/beige page background rgb(247, 240, 225)"
+ },
+ {
+  "antipattern": "hard-offset-shadow",
+  "name": "Hard offset shadow",
+  "description": "A visible, unblurred shadow displaced by at least 4px can belong to an intentional neobrutalist direction. Check whether it fits the intended design; this is a review prompt, not evidence of AI authorship or a request to remove it automatically. Waive intentional uses with data-impeccable-ignore=\"hard-offset-shadow\".",
+  "severity": "advisory",
+  "category": "quality",
+  "file": "lojinha-tile-2.html (modelo aprovado da loja)",
+  "line": 0,
+  "snippet": "box-shadow: 6px 6px 0#17143a: hard offset with no blur; check whether this belongs to the intended visual direction",
+  "advisory": true
+ },
+ {
+  "antipattern": "hard-offset-shadow",
+  "name": "Hard offset shadow",
+  "description": "A visible, unblurred shadow displaced by at least 4px can belong to an intentional neobrutalist direction. Check whether it fits the intended design; this is a review prompt, not evidence of AI authorship or a request to remove it automatically. Waive intentional uses with data-impeccable-ignore=\"hard-offset-shadow\".",
+  "severity": "advisory",
+  "category": "quality",
+  "file": "lojinha-tile-2.html (modelo aprovado da loja)",
+  "line": 0,
+  "snippet": "box-shadow: 6px 6px 0#17143a: hard offset with no blur; check whether this belongs to the intended visual direction",
+  "advisory": true
+ },
+ {
+  "antipattern": "hard-offset-shadow",
+  "name": "Hard offset shadow",
+  "description": "A visible, unblurred shadow displaced by at least 4px can belong to an intentional neobrutalist direction. Check whether it fits the intended design; this is a review prompt, not evidence of AI authorship or a request to remove it automatically. Waive intentional uses with data-impeccable-ignore=\"hard-offset-shadow\".",
+  "severity": "advisory",
+  "category": "quality",
+  "file": "lojinha-tile-2.html (modelo aprovado da loja)",
+  "line": 0,
+  "snippet": "box-shadow: 6px 6px 0#17143a: hard offset with no blur; check whether this belongs to the intended visual direction",
+  "advisory": true
+ },
+ {
+  "antipattern": "cream-palette",
+  "name": "Cream / beige palette",
+  "description": "A warm cream or beige page background has become the default \"tasteful\" AI surface, reached for by reflex. Choose a background that comes from a deliberate palette, not the safe warm off-white.",
+  "severity": "warning",
+  "category": "slop",
+  "file": "lojinha-tile-2.html (modelo aprovado da loja)",
+  "line": 0,
+  "snippet": "cream/beige page background rgb(255, 247, 230)"
+ },
+ {
+  "antipattern": "repeating-stripes-gradient",
+  "name": "Repeating-gradient stripes",
+  "description": "Repeating-gradient stripes used as surface decoration are a recurring generated-UI signature. Reach for a deliberate texture or leave the surface plain.",
+  "severity": "advisory",
+  "category": "slop",
+  "file": "lojinha-tile-2.html (modelo aprovado da loja)",
+  "line": 0,
+  "snippet": "repeating-gradient decorative stripes",
+  "advisory": true
+ }
+]

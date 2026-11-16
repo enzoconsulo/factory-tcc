@@ -1,0 +1,68 @@
+defmodule Factory.InterfaceGate.PageTest do
+  @moduledoc """
+  The rendered-page half of the interface gate (`priv/interface_gate/check.mjs`), on the pages
+  of the 16/11 test: the checkout whose main button covers the order summary at 390 px, the one
+  that does not, and a block 60% empty.
+
+  Like the capture test of the conception, these need Edge or Chrome: without one the check is
+  `unavailable`, and that is what is asserted.
+  """
+
+  use ExUnit.Case, async: true
+
+  alias Factory.Conception.Capture
+  alias Factory.InterfaceGate
+  alias Factory.InterfaceGate.Page
+
+  @fixtures Path.expand("../../support/fixtures/interface_gate", __DIR__)
+
+  defp page(name), do: Path.join(@fixtures, name)
+
+  defp check(name), do: InterfaceGate.check(page(name), root: @fixtures, detector: false)
+
+  defp blocking(findings), do: Enum.filter(findings, & &1.blocking)
+
+  if Capture.browser() do
+    test "the sonnet checkout at 390 px: the main button covers the summary, and it blocks" do
+      assert {:ok, %{findings: findings, unavailable: []}} = check("checkout-sonnet.html")
+
+      assert [_ | _] = overlaps = Enum.filter(blocking(findings), &(&1.rule == "overlap"))
+      assert Enum.all?(overlaps, &(&1.detail =~ "390x844"))
+      assert Enum.any?(overlaps, &(&1.detail =~ "btn-primary" and &1.detail =~ "Resumo"))
+      assert Enum.all?(overlaps, &(&1.file == page("checkout-sonnet.html")))
+    end
+
+    test "the opus checkout has no blocking finding" do
+      assert {:ok, %{findings: findings, unavailable: []}} = check("checkout-opus.html")
+      assert blocking(findings) == []
+    end
+
+    test "a block 60% empty is a blocking empty-area" do
+      assert {:ok, %{findings: findings, unavailable: []}} = check("empty-60.html")
+
+      assert [%{rule: "empty-area", severity: "error", detail: detail} | _] = blocking(findings)
+      assert detail =~ "60% empty"
+    end
+  else
+    test "without Edge or Chrome the rendered page is unavailable, never a failure" do
+      assert {:ok, %{findings: [], unavailable: [reason]}} = check("checkout-sonnet.html")
+      assert reason =~ "browser"
+    end
+  end
+
+  test "without node the rendered page is unavailable" do
+    assert {:ok, %{findings: [], unavailable: [reason]}} =
+             InterfaceGate.check(page("empty-60.html"),
+               root: @fixtures,
+               detector: false,
+               node: "no-such-node-#{System.unique_integer([:positive])}",
+               browser: "C:/any/browser.exe"
+             )
+
+    assert reason =~ "node"
+  end
+
+  test "both widths are measured" do
+    assert Page.viewports() == ["1280x800", "390x844"]
+  end
+end
