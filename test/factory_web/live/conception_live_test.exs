@@ -14,6 +14,17 @@ defmodule FactoryWeb.ConceptionLiveTest do
   alias Factory.Provider.Fake
   alias Factory.Repo
 
+  # How long the whole conception started by the form may take until the page redirects: seven
+  # fake answers, the artifacts written, the project created and committed (git process spawns),
+  # the two tiles, the capture refused at once by the missing browser. The property is the order
+  # (the redirect comes when `Conception.run` is over), not the time. Measured on Windows in the
+  # same partition: alone 1.8-2.2 s (11 runs); with `mix test test/factory/conception` beside it
+  # 1.9-2.9 s (12 runs); with `test/factory/conception test/factory/autopilot` and `test/factory/
+  # queue test/factory/publishing` in two loops beside it 2.7-6.2 s (15 runs), past the old 5 s
+  # bound as in the CI, and then the whole test (mount and submit included) 4.1-8.0 s (12 more
+  # runs). 3x the worst.
+  @conception_ms 24_000
+
   # A real 1x1 PNG, so the data URI in the page is a valid image.
   @png Base.decode64!(
          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
@@ -173,7 +184,7 @@ defmodule FactoryWeb.ConceptionLiveTest do
       )
       |> render_submit(%{"mode" => "conceive"})
 
-      {path, _flash} = assert_redirect(view, 5000)
+      {path, _flash} = assert_redirect(view, @conception_ms)
       project = Repo.get_by!(Project, name: name)
 
       assert path == ~p"/board?project_id=#{project.id}"
