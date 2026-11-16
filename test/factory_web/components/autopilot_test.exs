@@ -266,6 +266,114 @@ defmodule FactoryWeb.Components.AutopilotTest do
     end
   end
 
+  # R-F12 / FAB-704.8: "then continue with" — the long run's caps, and the verdict on the panel.
+  describe "foundation and then continue" do
+    defp then_field(id, name),
+      do: "#autopilot-form-#{id} input[name='autopilot[#{name}]']"
+
+    test "the two fields only show with Foundation only; one alone is a readable error", %{
+      conn: conn
+    } do
+      project = project_fixture()
+      ready_task_fixture(project)
+      {:ok, view, _html} = mount_host(conn, project)
+      pid = GenServer.whereis(Server.name(project.id))
+      allow_database(pid)
+      id = project.id
+
+      refute has_element?(view, then_field(id, "then_spend_cap"))
+      refute has_element?(view, then_field(id, "then_max_rounds"))
+
+      view
+      |> form("#autopilot-form-#{id}", autopilot: %{"foundation_only" => "true"})
+      |> render_change()
+
+      assert has_element?(view, then_field(id, "then_spend_cap"))
+      assert has_element?(view, then_field(id, "then_max_rounds"))
+
+      view
+      |> form("#autopilot-form-#{id}",
+        autopilot: %{
+          "spend_cap" => "1.5",
+          "max_rounds" => "5",
+          "foundation_only" => "true",
+          "then_spend_cap" => "50"
+        }
+      )
+      |> render_submit()
+
+      refute Server.state(pid).enabled?
+
+      assert view |> element("#autopilot-error-#{id}") |> render() =~
+               "enter both the spend cap and the maximum rounds"
+
+      view
+      |> form("#autopilot-form-#{id}",
+        autopilot: %{
+          "spend_cap" => "1.5",
+          "max_rounds" => "5",
+          "foundation_only" => "true",
+          "then_spend_cap" => "50",
+          "then_max_rounds" => "20"
+        }
+      )
+      |> render_submit()
+
+      assert Server.state(pid).then == %{spend_cap: 50.0, max_rounds: 20}
+
+      assert view |> element("#autopilot-foundation-#{id}") |> render() =~
+               "then continues with US$ 50.00 / 20 rounds"
+    end
+
+    test "the verdict shows: passed and continuing, or the reason it failed", %{conn: conn} do
+      project = project_fixture()
+      {:ok, view, _html} = mount_host(conn, project)
+      pid = GenServer.whereis(Server.name(project.id))
+      allow_database(pid)
+      id = project.id
+
+      :sys.replace_state(pid, fn state ->
+        %{
+          state
+          | enabled?: true,
+            spend_cap: 50.0,
+            max_rounds: 20,
+            foundation_run: %{
+              only?: false,
+              then: %{spend_cap: 50.0, max_rounds: 20},
+              walls: %{},
+              verdict: %{passed?: true, detail: nil, spent: 1.25, rounds: 3}
+            }
+        }
+      end)
+
+      Phoenix.LiveView.send_update(view.pid, Autopilot, id: "autopilot", project_id: id)
+      line = view |> element("#autopilot-foundation-#{id}") |> render()
+      assert line =~ "foundation passed, continuing with US$ 50.00 / 20 rounds"
+      assert line =~ "foundation: US$ 1.25 in 3 rounds"
+
+      :sys.replace_state(pid, fn state ->
+        %{
+          state
+          | enabled?: false,
+            stop_reason: :foundation_failed,
+            stop_detail: "T-001 blocked",
+            foundation_run: %{
+              state.foundation_run
+              | verdict: %{passed?: false, detail: "T-001 blocked", spent: 0.5, rounds: 1}
+            }
+        }
+      end)
+
+      Phoenix.LiveView.send_update(view.pid, Autopilot, id: "autopilot", project_id: id)
+
+      assert view |> element("#autopilot-foundation-#{id}") |> render() =~
+               "foundation failed: T-001 blocked"
+
+      assert view |> element("#autopilot-status-#{id}") |> render() =~ "T-001 blocked"
+    end
+  end
+
   describe "the elastic limit on the panel (FAB-503.7)" do
     test "the reason and the direction show; the toggle and Restore capacity work", %{conn: conn} do
       project = project_fixture()

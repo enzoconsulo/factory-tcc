@@ -45,6 +45,14 @@ defmodule Factory.Autopilot.Decision do
   and stops with `:foundation_done` when all of them are `done`, `cancelled` or `blocked` (rule
   3b). The caps on spend and rounds stay mandatory.
 
+  ## Foundation and then continue (FAB-704.8)
+
+  With the long run's caps also given (`enable_then/2`), `{:stop, :foundation_done}` is where
+  the caller asks for the VERDICT (`foundation_verdict/2`): passed, it turns to the long run
+  (`turn_to_long_run/2`: the long run's caps, spend and rounds from zero, the foundation's use
+  kept apart) and decides again; failed, it stops with `:foundation_failed`. The brakes stay the
+  same in both halves.
+
   `:hold` means "launch nothing, wait": the tasks in flight are not cut, and the end of any of
   them asks again, so a slot that opens is refilled without waiting for the whole batch.
   """
@@ -62,6 +70,7 @@ defmodule Factory.Autopilot.Decision do
           | :budget
           | :max_rounds
           | :foundation_done
+          | :foundation_failed
 
   @typedoc "Continue, hold (wait for what is in flight), sleep until a time, or stop."
   @type decision ::
@@ -230,8 +239,7 @@ defmodule Factory.Autopilot.Decision do
   """
   @spec foundation([plan_task()]) :: foundation()
   def foundation(tasks) do
-    by_id = Map.new(tasks, &{&1.id, &1})
-    layer = Enum.filter(tasks, &(origin(&1, by_id, []).dependencies == []))
+    layer = layer(tasks)
     replaced = MapSet.new(layer, &Map.get(&1, :replanned_from_id))
 
     %{
@@ -242,6 +250,128 @@ defmodule Factory.Autopilot.Decision do
       cancelled:
         Enum.count(layer, &(&1.status == :cancelled and not MapSet.member?(replaced, &1.id)))
     }
+  end
+
+  defp layer(tasks) do
+    by_id = Map.new(tasks, &{&1.id, &1})
+    Enum.filter(tasks, &(origin(&1, by_id, []).dependencies == []))
+  end
+
+  ## Foundation and then continue (FAB-704.8)
+  #
+  # With the long run's caps given at `enable`, the end of the foundation layer is a VERDICT
+  # instead of a stop: passed, the same autopilot goes on with those caps counted from zero
+  # (`turn_to_long_run/2`); failed, it stops with `:foundation_failed`, naming the rule and the
+  # task. Without them, `:foundation_done` as before.
+
+  @typedoc "The caps of the long run that follows a passed foundation."
+  @type then :: %{spend_cap: number(), max_rounds: pos_integer()}
+
+  @typedoc "What the long run starts from, and what the foundation used (kept apart)."
+  @type verdict :: %{
+          passed?: boolean(),
+          detail: String.t() | nil,
+          spent: number(),
+          rounds: non_neg_integer()
+        }
+
+  @doc """
+  The long run's caps, given with "foundation only": both (a real cap each, as `enable/2`) or
+  neither (`{:ok, nil}`, the option off). Only one is an error.
+
+  ## Examples
+
+      iex> Factory.Autopilot.Decision.enable_then(nil, nil)
+      {:ok, nil}
+
+      iex> Factory.Autopilot.Decision.enable_then(50.0, nil)
+      {:error, [:then_incomplete]}
+  """
+  @spec enable_then(number() | nil, pos_integer() | nil) ::
+          {:ok, then() | nil} | {:error, [:then_incomplete, ...]}
+  def enable_then(spend_cap, max_rounds) do
+    case {absent?(spend_cap), absent?(max_rounds)} do
+      {true, true} -> {:ok, nil}
+      {false, false} -> {:ok, %{spend_cap: spend_cap, max_rounds: max_rounds}}
+      _one -> {:error, [:then_incomplete]}
+    end
+  end
+
+  @doc """
+  The verdict of a finished foundation layer. Passes only when (a) every task of the layer is
+  `done`, (b) none is `blocked`, (c) no environment wall was seen on a task of the layer
+  (`walls`: task id => walls counted since the autopilot was enabled) and (d) no task of the
+  PROJECT has `replanned_from_id` (no substitute was born). Failed, it lists every failure, in
+  the order of the task code: "T-001 blocked", "environment wall on T-001", "T-012 replaces
+  T-001". A foundation task cancelled and replaced reads only as its substitute (rule d).
+  """
+  @spec foundation_verdict([plan_task()], %{optional(term()) => non_neg_integer()}) ::
+          :passed | {:failed, String.t()}
+  def foundation_verdict(tasks, walls) do
+    by_id = Map.new(tasks, &{&1.id, &1})
+    replaced = MapSet.new(tasks, &Map.get(&1, :replanned_from_id))
+
+    failures =
+      tasks
+      |> Enum.sort_by(&{label(&1), &1.id})
+      |> Enum.flat_map(&task_failures(&1, by_id, replaced, walls))
+
+    case failures do
+      [] -> :passed
+      failures -> {:failed, Enum.join(failures, "; ")}
+    end
+  end
+
+  # The failures of one task: of the layer (rules a to c) and as a substitute (rule d).
+  defp task_failures(task, by_id, replaced, walls) do
+    in_layer? = origin(task, by_id, []).dependencies == []
+    layer_failures = if in_layer?, do: layer_failures(task, replaced, walls), else: []
+    layer_failures ++ substitute_failure(task, by_id)
+  end
+
+  defp layer_failures(task, replaced, walls) do
+    wall = if Map.get(walls, task.id, 0) > 0, do: ["environment wall on #{label(task)}"], else: []
+
+    not_done =
+      cond do
+        task.status == :done -> []
+        task.status == :cancelled and MapSet.member?(replaced, task.id) -> []
+        true -> ["#{label(task)} #{task.status}"]
+      end
+
+    wall ++ not_done
+  end
+
+  defp substitute_failure(task, by_id) do
+    case Map.get(task, :replanned_from_id) do
+      nil -> []
+      from -> ["#{label(task)} replaces #{by_id |> Map.get(from, %{id: from}) |> label()}"]
+    end
+  end
+
+  defp label(task), do: Map.get(task, :code) || "task #{task.id}"
+
+  @doc """
+  The turn to the long run after a passed verdict: the caps become the long run's, the spend
+  and the rounds count from zero, and what the foundation used goes to `foundation_verdict`
+  (`passed?: true`). `foundation_only?` turns off.
+  """
+  @spec turn_to_long_run(map(), then()) :: map()
+  def turn_to_long_run(counters, then) do
+    Map.merge(counters, %{
+      spend_cap: then.spend_cap,
+      max_rounds: then.max_rounds,
+      total_spent: 0,
+      rounds_done: 0,
+      rounds_without_progress: 0,
+      foundation_only?: false,
+      foundation_verdict: %{
+        passed?: true,
+        detail: nil,
+        spent: counters.total_spent,
+        rounds: counters.rounds_done
+      }
+    })
   end
 
   # The first original of a chain of substitutes; `seen` guards against a cycle in the data. A

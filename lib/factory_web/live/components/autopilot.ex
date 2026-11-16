@@ -12,6 +12,10 @@ defmodule FactoryWeb.Components.Autopilot do
   The capacity line (FAB-503.7) says where the elastic limit is and why ("capacity 1 of 7: free
   memory 900 MB"), only while there is one; beside it the "Grow back by itself" toggle
   (`Server.set_grow_back/2`) and the "Restore capacity" button (`Server.restore_capacity/1`).
+  With "foundation only" checked, "Then continue with" shows the long run's spend cap and rounds
+  (FAB-704.8, `then_spend_cap:`/`then_max_rounds:` of `Server.enable/4`; both or neither), and
+  the foundation line (`#autopilot-foundation-<id>`) says the verdict: passed and continuing,
+  with what the foundation used, or why it failed.
 
   Expects `:id` and `:project_id` in the `<.live_component>` assigns.
   """
@@ -38,7 +42,14 @@ defmodule FactoryWeb.Components.Autopilot do
 
   defp empty_form,
     do:
-      to_form(%{"spend_cap" => "", "max_rounds" => "", "foundation_only" => "false"},
+      to_form(
+        %{
+          "spend_cap" => "",
+          "max_rounds" => "",
+          "foundation_only" => "false",
+          "then_spend_cap" => "",
+          "then_max_rounds" => ""
+        },
         as: :autopilot
       )
 
@@ -47,7 +58,11 @@ defmodule FactoryWeb.Components.Autopilot do
     cap = parse_number(params["spend_cap"])
     max = parse_integer(params["max_rounds"])
 
-    opts = [foundation_only: params["foundation_only"] == "true"]
+    opts = [
+      foundation_only: params["foundation_only"] == "true",
+      then_spend_cap: parse_number(params["then_spend_cap"]),
+      then_max_rounds: parse_integer(params["then_max_rounds"])
+    ]
 
     case Server.enable(socket.assigns.pid, cap, max, opts) do
       {:ok, _public} ->
@@ -57,6 +72,10 @@ defmodule FactoryWeb.Components.Autopilot do
         {:noreply, assign(socket, error: reasons, form: to_form(params, as: :autopilot))}
     end
   end
+
+  # Only re-renders the form: "Then continue with" follows the "foundation only" box.
+  def handle_event("change", %{"autopilot" => params}, socket),
+    do: {:noreply, assign(socket, form: to_form(params, as: :autopilot))}
 
   def handle_event("disable", _params, socket) do
     :ok = Server.disable(socket.assigns.pid)
@@ -98,6 +117,10 @@ defmodule FactoryWeb.Components.Autopilot do
        when reason in [:budget, :foundation_done] and is_binary(detail),
        do: "Stopped: #{detail}"
 
+  defp status_text(%{enabled?: false, stop_reason: :foundation_failed, stop_detail: detail})
+       when is_binary(detail),
+       do: "Stopped: foundation failed: #{detail}"
+
   defp status_text(%{enabled?: false, stop_reason: :replanning, stop_detail: detail})
        when is_binary(detail),
        do: "Stopped: replanning #{detail}"
@@ -117,6 +140,7 @@ defmodule FactoryWeb.Components.Autopilot do
   defp reason_text(:budget), do: "the next task does not fit in the spend cap"
   defp reason_text(:max_rounds), do: "maximum rounds reached"
   defp reason_text(:foundation_done), do: "the foundation layer is finished"
+  defp reason_text(:foundation_failed), do: "the foundation did not pass"
   defp reason_text(reason), do: reason |> to_string() |> String.replace("_", " ")
 
   defp status_class(%{enabled?: false, stop_reason: nil}), do: "badge-neutral"
@@ -139,7 +163,41 @@ defmodule FactoryWeb.Components.Autopilot do
 
   defp error_reason(:no_spend_cap), do: "enter the spend cap"
   defp error_reason(:no_max_rounds), do: "enter the maximum number of rounds"
+
+  defp error_reason(:then_incomplete),
+    do:
+      "to continue after the foundation, enter both the spend cap and the maximum rounds " <>
+        "(or leave both empty)"
+
   defp error_reason(reason), do: to_string(reason)
+
+  defp then_open?(form), do: form[:foundation_only].value in [true, "true"]
+
+  # The foundation line (FAB-704.8): the verdict once there is one, else what the option will do.
+  defp foundation_text(%{foundation_verdict: %{passed?: true}, then: then}) when is_map(then),
+    do: "foundation passed, continuing with #{long_run(then)}"
+
+  defp foundation_text(%{foundation_verdict: %{passed?: true}} = autopilot),
+    do: "foundation passed, continuing with #{long_run(autopilot)}"
+
+  defp foundation_text(%{foundation_verdict: %{passed?: false, detail: detail}}),
+    do: "foundation failed: #{detail}"
+
+  defp foundation_text(%{enabled?: true, foundation_only?: true, then: then}) when is_map(then),
+    do: "Foundation only: then continues with #{long_run(then)}"
+
+  defp foundation_text(%{enabled?: true, foundation_only?: true}),
+    do: "Foundation only: stops when the foundation layer is finished"
+
+  defp foundation_text(_autopilot), do: nil
+
+  defp long_run(%{spend_cap: cap, max_rounds: rounds}),
+    do: "US$ #{format(cap / 1)} / #{rounds} rounds"
+
+  defp foundation_used(%{foundation_verdict: %{passed?: true, spent: spent, rounds: rounds}}),
+    do: "foundation: US$ #{format(spent / 1)} in #{rounds} rounds"
+
+  defp foundation_used(_autopilot), do: nil
 
   @impl true
   def render(assigns) do
@@ -185,11 +243,23 @@ defmodule FactoryWeb.Components.Autopilot do
         </button>
       </div>
 
+      <p
+        :if={foundation_text(@autopilot)}
+        id={"autopilot-foundation-#{@project_id}"}
+        class="mt-2 text-sm text-base-content/70"
+      >
+        {foundation_text(@autopilot)}
+        <span :if={foundation_used(@autopilot)} id={"autopilot-foundation-used-#{@project_id}"}>
+          · {foundation_used(@autopilot)}
+        </span>
+      </p>
+
       <div :if={not @autopilot.enabled?} class="mt-3">
         <.form
           for={@form}
           id={"autopilot-form-#{@project_id}"}
           phx-submit="enable"
+          phx-change="change"
           phx-target={@myself}
         >
           <.input
@@ -204,6 +274,24 @@ defmodule FactoryWeb.Components.Autopilot do
             label="Foundation only (stop after the foundation layer)"
           />
           <.input field={@form[:max_rounds]} type="number" label="Maximum rounds" />
+          <fieldset
+            :if={then_open?(@form)}
+            id={"autopilot-then-#{@project_id}"}
+            class="mt-2 rounded border border-base-300 p-2"
+          >
+            <legend class="text-sm">Then continue with (empty: stop after the foundation)</legend>
+            <.input
+              field={@form[:then_spend_cap]}
+              type="number"
+              step="0.01"
+              label="Spend cap of the long run (US$)"
+            />
+            <.input
+              field={@form[:then_max_rounds]}
+              type="number"
+              label="Maximum rounds of the long run"
+            />
+          </fieldset>
           <button
             type="submit"
             id={"autopilot-enable-#{@project_id}"}
@@ -223,13 +311,6 @@ defmodule FactoryWeb.Components.Autopilot do
         </p>
         <p id={"autopilot-rounds-#{@project_id}"}>
           Rounds: {@autopilot.rounds_done} / {format(@autopilot.max_rounds)}
-        </p>
-        <p
-          :if={@autopilot.foundation_only?}
-          id={"autopilot-foundation-#{@project_id}"}
-          class="text-base-content/70"
-        >
-          Foundation only: stops when the foundation layer is finished
         </p>
         <p
           :if={@autopilot.sleeping_until}

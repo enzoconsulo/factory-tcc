@@ -353,6 +353,102 @@ defmodule Factory.Autopilot.DecisionTest do
     end
   end
 
+  # R-F12 / FAB-704.8: "foundation and then continue" — the verdict of the foundation layer and
+  # the turn to the long run, with its own caps counted from zero.
+  describe "the foundation verdict and the turn to the long run" do
+    defp coded(id, code, status, opts \\ []) do
+      %{
+        id: id,
+        code: code,
+        status: status,
+        dependencies: Keyword.get(opts, :on, []),
+        replanned_from_id: Keyword.get(opts, :from)
+      }
+    end
+
+    @counters %{
+      spend_cap: 2.0,
+      max_rounds: 5,
+      total_spent: 1.3,
+      rounds_done: 3,
+      rounds_without_progress: 1
+    }
+
+    test "the layer all done and clean passes; the long run starts with its caps from zero" do
+      tasks = [coded(1, "T-001", :done), coded(2, "T-002", :ready, on: [1])]
+
+      assert Decision.foundation_verdict(tasks, %{}) == :passed
+
+      turned = Decision.turn_to_long_run(@counters, %{spend_cap: 50.0, max_rounds: 20})
+
+      assert turned.spend_cap == 50.0
+      assert turned.max_rounds == 20
+      assert turned.total_spent == 0
+      assert turned.rounds_done == 0
+      assert turned.rounds_without_progress == 0
+      refute turned.foundation_only?
+      assert turned.foundation_verdict == %{passed?: true, detail: nil, spent: 1.3, rounds: 3}
+    end
+
+    test "one blocked task of the layer fails, naming it" do
+      tasks = [
+        coded(1, "T-001", :blocked),
+        coded(3, "T-003", :done),
+        coded(2, "T-002", :backlog, on: [1])
+      ]
+
+      assert Decision.foundation_verdict(tasks, %{}) == {:failed, "T-001 blocked"}
+    end
+
+    test "a substitute anywhere in the project fails, naming both tasks" do
+      # The whole layer is done: only rule (d) can fail it.
+      tasks = [
+        coded(1, "T-001", :done),
+        coded(2, "T-002", :cancelled, on: [1]),
+        coded(21, "T-021", :ready, from: 2, on: [1])
+      ]
+
+      assert Decision.foundation_verdict(tasks, %{}) == {:failed, "T-021 replaces T-002"}
+    end
+
+    test "a cancelled foundation task replaced by a done substitute reads as the substitute" do
+      tasks = [coded(1, "T-001", :cancelled), coded(12, "T-012", :done, from: 1)]
+
+      assert Decision.foundation_verdict(tasks, %{}) == {:failed, "T-012 replaces T-001"}
+    end
+
+    test "an environment wall counted on a layer task fails even though it ended done" do
+      tasks = [coded(1, "T-001", :done), coded(2, "T-002", :ready, on: [1])]
+
+      assert Decision.foundation_verdict(tasks, %{1 => 1}) ==
+               {:failed, "environment wall on T-001"}
+
+      # A wall on a task outside the layer is not the foundation's.
+      assert Decision.foundation_verdict(tasks, %{2 => 3}) == :passed
+    end
+
+    test "a layer task cancelled with no substitute is not done" do
+      tasks = [coded(1, "T-001", :done), coded(3, "T-003", :cancelled)]
+
+      assert Decision.foundation_verdict(tasks, %{}) == {:failed, "T-003 cancelled"}
+    end
+
+    test "every failure is listed, in order of the code" do
+      tasks = [coded(3, "T-003", :blocked), coded(1, "T-001", :done)]
+
+      assert Decision.foundation_verdict(tasks, %{1 => 2}) ==
+               {:failed, "environment wall on T-001; T-003 blocked"}
+    end
+
+    test "the long run caps: both or neither, one alone is an error" do
+      assert Decision.enable_then(nil, nil) == {:ok, nil}
+      assert Decision.enable_then(50.0, 20) == {:ok, %{spend_cap: 50.0, max_rounds: 20}}
+      assert Decision.enable_then(50.0, nil) == {:error, [:then_incomplete]}
+      assert Decision.enable_then(nil, 20) == {:error, [:then_incomplete]}
+      assert Decision.enable_then(0, 20) == {:error, [:then_incomplete]}
+    end
+  end
+
   describe "the elastic limit: down in a ladder, up slowly (FAB-503.7)" do
     # A heartbeat reading for plan 7, `in_flight` in flight and `free` MB free (floor 1000,
     # 1200 per session, the defaults).

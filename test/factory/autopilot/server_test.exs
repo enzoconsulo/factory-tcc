@@ -2582,6 +2582,114 @@ defmodule Factory.Autopilot.ServerTest do
       assert state.foundation_only?
     end
 
+    # R-F12 / FAB-704.8: "foundation and then continue".
+    @then [foundation_only: true, then_spend_cap: 50.0, then_max_rounds: 20]
+
+    defp environment_wall!(task) do
+      Factory.Events.dispatch_stop(%{
+        task_id: task.id,
+        outcome: {:wall, :environment},
+        turns: 0,
+        spent_usd: 0.1
+      })
+    end
+
+    test "R-F12 2: the foundation passes and T-002 launches with no new enable, from zero", %{
+      project: project,
+      directory: directory
+    } do
+      {first, second} = chain!(project)
+      pid = quiet_autopilot!(project, directory)
+
+      {:ok, public} = Server.enable(pid, 2.0, 10, @then)
+      assert public.then == %{spend_cap: 50.0, max_rounds: 20}
+
+      end_round!(first)
+
+      long = Server.state(pid)
+      assert long.enabled?
+      refute long.foundation_only?
+      assert {long.spend_cap, long.max_rounds} == {50.0, 20}
+      assert long.total_spent == 0
+      assert long.rounds_done == 0
+      assert long.foundation_verdict == %{passed?: true, detail: nil, spent: 0.4, rounds: 1}
+      assert Repo.get!(Task, second.id).status == :in_progress
+      assert :sys.get_state(pid).in_flight == MapSet.new([second.id])
+
+      verdict = persisted(directory, project)["foundation_verdict"]
+      assert verdict["passed?"] == true
+      assert verdict["rounds"] == 1
+
+      # The long run's own spend starts from zero.
+      end_round!(second)
+      assert Server.state(pid).total_spent == 0.4
+      assert Server.state(pid).rounds_done == 1
+    end
+
+    test "R-F12 3: an environment wall on the foundation fails it though the task ended done",
+         %{project: project, directory: directory} do
+      {first, second} = chain!(project)
+      pid = quiet_autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 2.0, 10, @then)
+
+      environment_wall!(first)
+      end_round!(first)
+
+      stopped = Server.state(pid)
+      refute stopped.enabled?
+      assert stopped.stop_reason == :foundation_failed
+      assert stopped.stop_detail == "environment wall on T-001"
+      assert stopped.foundation_verdict.passed? == false
+      assert Repo.get!(Task, second.id).status == :ready
+      refute_enqueued(worker: Factory.Queue.Worker, args: %{task_id: second.id})
+    end
+
+    test "R-F12 4: a restart in the middle of the foundation keeps the option and the walls", %{
+      project: project,
+      directory: directory
+    } do
+      {first, _second} = chain!(project)
+      pid = quiet_autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 2.0, 10, @then)
+      environment_wall!(first)
+      _ = Server.state(pid)
+      GenServer.stop(pid)
+
+      again = quiet_autopilot!(project, directory)
+      restored = :sys.get_state(again)
+      assert restored.foundation_run.then == %{spend_cap: 50.0, max_rounds: 20}
+      assert restored.foundation_run.walls == %{first.id => 1}
+      assert restored.foundation_run.only?
+
+      end_round!(first)
+      assert Server.state(again).stop_reason == :foundation_failed
+      assert Server.state(again).stop_detail == "environment wall on T-001"
+      assert persisted(directory, project)["stop_reason"] == "foundation_failed"
+    end
+
+    test "R-F12: only one of the long run caps is refused; a file without the fields has none",
+         %{project: project, directory: directory} do
+      _ = chain!(project)
+      pid = quiet_autopilot!(project, directory)
+
+      assert Server.enable(pid, 2.0, 10, foundation_only: true, then_spend_cap: 50.0) ==
+               {:error, [:then_incomplete]}
+
+      refute Server.state(pid).enabled?
+      GenServer.stop(pid)
+
+      File.mkdir_p!(directory)
+
+      File.write!(
+        Path.join(directory, "#{project.id}.json"),
+        Jason.encode!(%{"enabled?" => false, "foundation_only?" => true})
+      )
+
+      old = project |> quiet_autopilot!(directory) |> Server.state()
+      assert old.then == nil
+      assert old.foundation_verdict == nil
+    end
+
     test "5: the :replanning stop names the tasks being split in stop_detail", %{
       project: project,
       directory: directory

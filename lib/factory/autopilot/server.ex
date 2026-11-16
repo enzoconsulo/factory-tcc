@@ -151,6 +151,19 @@ defmodule Factory.Autopilot.Server do
   persisted with the rest (it survives the resume after a quota wall and a restart) and is reset
   by every `enable`. The `:replanning` stop names the tasks being split in `stop_detail`.
 
+  ## Foundation and then continue (FAB-704.8)
+
+  `enable/4` with `then_spend_cap:` and `then_max_rounds:` beside `foundation_only: true` (both
+  or neither, `Decision.enable_then/2`; one alone is `{:error, [:then_incomplete]}`) turns the
+  end of the foundation into a verdict (`Decision.foundation_verdict/2`) instead of a stop:
+  passed, the SAME autopilot goes on with no new enable, with the long run's caps and its spend
+  and rounds counted from zero (`Decision.turn_to_long_run/2`; what the foundation used stays in
+  `foundation_verdict`); failed, it stops with `:foundation_failed` and the rule and the task in
+  `stop_detail`. Environment walls (`{:wall, :environment}` stop events) are counted per task in
+  `foundation_run.walls` while `foundation_only?` holds, since the worker keeps its own streak only in
+  `:persistent_term`. The option, the walls and the verdict are persisted; a file without them
+  loads as "no option".
+
   ## Naming and persistence
 
   One autopilot per project, registered with `{:global, ...}` (`name/1`) so it can be found
@@ -199,6 +212,8 @@ defmodule Factory.Autopilot.Server do
   # Above this utilisation of any live quota window, nothing new is launched (FAB-503.4).
   @default_quota_hold 0.92
   @default_round_sweep_ms 60_000
+  # What `Decision.turn_to_long_run/2` resets when the foundation passes (FAB-704.8).
+  @counters [:spend_cap, :max_rounds, :total_spent, :rounds_done, :rounds_without_progress]
 
   @typedoc "What the UI shows: both caps, what was consumed, and the wake-up when sleeping."
   @type public_state :: %{
@@ -212,6 +227,8 @@ defmodule Factory.Autopilot.Server do
           stop_reason: atom() | nil,
           stop_detail: String.t() | nil,
           foundation_only?: boolean(),
+          then: Decision.then() | nil,
+          foundation_verdict: Decision.verdict() | nil,
           capacity: %{
             limit: pos_integer() | nil,
             plan: pos_integer(),
@@ -232,7 +249,10 @@ defmodule Factory.Autopilot.Server do
             sleeping_until: nil,
             stop_reason: nil,
             stop_detail: nil,
-            foundation_only?: false,
+            # "Foundation only" (FAB-704.7) and, FAB-704.8, the long run's caps, the environment
+            # walls per task and the verdict: one field, since one more key would pass the 32 of a
+            # flat map.
+            foundation_run: %{only?: false, then: nil, walls: %{}, verdict: nil},
             task_spend: %{},
             in_flight: MapSet.new(),
             replanning: [],
@@ -284,7 +304,8 @@ defmodule Factory.Autopilot.Server do
   Enables the autopilot with both mandatory brakes (`Factory.Autopilot.Decision.enable/2`).
   On success it evaluates the decision right away, starting the first round if there is work.
   `opts`: `foundation_only: true` launches only the foundation layer and stops when it is done
-  (see "Foundation only"); absent, it is off.
+  (see "Foundation only"); absent, it is off. With it, `then_spend_cap:` and `then_max_rounds:`
+  continue after a passed foundation (see "Foundation and then continue").
   """
   @spec enable(GenServer.server(), number() | nil, pos_integer() | nil, keyword()) ::
           {:ok, public_state()} | {:error, [atom(), ...]}
@@ -585,8 +606,10 @@ defmodule Factory.Autopilot.Server do
 
   @impl GenServer
   def handle_call({:enable, spend_cap, max_rounds, opts}, _from, state) do
-    case Decision.enable(spend_cap, max_rounds) do
-      {:ok, config} ->
+    foundation_only? = Keyword.get(opts, :foundation_only, false) == true
+
+    case enable_config(spend_cap, max_rounds, foundation_only?, opts) do
+      {:ok, config, then} ->
         :ok = forget_round_sweep(state.project_id)
 
         new_state =
@@ -597,7 +620,7 @@ defmodule Factory.Autopilot.Server do
               max_rounds: config.max_rounds,
               stop_reason: nil,
               stop_detail: nil,
-              foundation_only?: Keyword.get(opts, :foundation_only, false) == true,
+              foundation_run: %{only?: foundation_only?, then: then, walls: %{}, verdict: nil},
               task_spend: %{},
               sleeping_until: nil,
               total_spent: with_planning(state),
@@ -648,6 +671,7 @@ defmodule Factory.Autopilot.Server do
   @impl GenServer
   def handle_info({:factory, [:factory, :dispatch, :stop], _measurements, metadata}, state) do
     task_id = Map.get(metadata, :task_id)
+    state = count_foundation_wall(state, task_id, Map.get(metadata, :outcome))
 
     cond do
       MapSet.member?(state.in_flight, task_id) ->
@@ -722,6 +746,22 @@ defmodule Factory.Autopilot.Server do
     end
   end
 
+  # Both brakes and, with "foundation only", the long run's caps (both or neither).
+  defp enable_config(spend_cap, max_rounds, foundation_only?, opts) do
+    then =
+      if foundation_only?,
+        do: Decision.enable_then(opts[:then_spend_cap], opts[:then_max_rounds]),
+        else: {:ok, nil}
+
+    case {Decision.enable(spend_cap, max_rounds), then} do
+      {{:ok, config}, {:ok, then}} -> {:ok, config, then}
+      {main, then} -> {:error, errors(main) ++ errors(then)}
+    end
+  end
+
+  defp errors({:error, reasons}), do: reasons
+  defp errors({:ok, _value}), do: []
+
   # A project that has not spent through the autopilot yet starts from what planning cost: that
   # run emits no dispatch event, so the cap would otherwise ignore it. Assigned, not added, so
   # enabling twice before the first round counts it once.
@@ -729,6 +769,25 @@ defmodule Factory.Autopilot.Server do
     do: History.planning_spent(state.project_id)
 
   defp with_planning(state), do: state.total_spent
+
+  # An environment wall while the foundation runs (FAB-704.8): counted for the verdict, persisted
+  # here because the worker's streak lives only in `:persistent_term`. The task is checked to be of
+  # this project; whether it is of the layer is the verdict's to say.
+  defp count_foundation_wall(
+         %{enabled?: true, foundation_run: %{only?: true}} = state,
+         task_id,
+         {:wall, :environment}
+       )
+       when not is_nil(task_id) do
+    if MapSet.member?(state.in_flight, task_id) or same_project_task?(state, task_id) do
+      walls = Map.update(state.foundation_run.walls, task_id, 1, &(&1 + 1))
+      persist(put_run(state, :walls, walls))
+    else
+      state
+    end
+  end
+
+  defp count_foundation_wall(state, _task_id, _outcome), do: state
 
   # The round's own measurement: what each task cost in this run, so that the estimate can use
   # the mean of the tasks that finished here before falling back to the project history.
@@ -943,9 +1002,51 @@ defmodule Factory.Autopilot.Server do
       :hold -> persist(state)
       {:wait, ms} -> wait(state, ms)
       {:sleep, time} -> sleep(state, time, result)
+      {:stop, :foundation_done} -> after_foundation(state, result, situation, tasks)
       {:stop, reason} -> stop(state, reason, stop_detail(reason, state, situation, tasks))
     end
   end
+
+  # The end of the foundation layer (FAB-704.8): without the long run's caps, the stop of
+  # FAB-704.7; with them, the verdict - passed turns to the long run and decides again, failed
+  # stops naming the rule and the task.
+  defp after_foundation(%{foundation_run: %{then: nil}} = state, _result, situation, tasks),
+    do: stop(state, :foundation_done, stop_detail(:foundation_done, state, situation, tasks))
+
+  defp after_foundation(state, result, _situation, tasks) do
+    run = state.foundation_run
+
+    case Decision.foundation_verdict(tasks, run.walls) do
+      :passed ->
+        {turned, counters} =
+          state
+          |> Map.take(@counters)
+          |> Decision.turn_to_long_run(run.then)
+          |> Map.split([:foundation_only?, :foundation_verdict])
+
+        Logger.info("autopilot: project #{state.project_id} foundation passed, continuing")
+        run = %{run | only?: turned.foundation_only?, verdict: turned.foundation_verdict}
+
+        state
+        |> Map.merge(counters)
+        |> Map.put(:foundation_run, run)
+        |> persist()
+        |> evaluate_and_act(result)
+
+      {:failed, detail} ->
+        verdict = %{
+          passed?: false,
+          detail: detail,
+          spent: state.total_spent,
+          rounds: state.rounds_done
+        }
+
+        stop(put_run(state, :verdict, verdict), :foundation_failed, detail)
+    end
+  end
+
+  defp put_run(state, key, value),
+    do: %{state | foundation_run: Map.put(state.foundation_run, key, value)}
 
   # What `stop_detail` says for each reason; nil when the reason says it all.
   defp stop_detail(:budget, _state, situation, _tasks), do: Decision.budget_message(situation)
@@ -1063,8 +1164,8 @@ defmodule Factory.Autopilot.Server do
       history_costs: History.done_task_costs(state.project_id),
       in_flight: MapSet.size(state.in_flight),
       capacity: capacity_now(state, quota, free),
-      foundation_only?: state.foundation_only?,
-      foundation: if(state.foundation_only?, do: Decision.foundation(tasks))
+      foundation_only?: state.foundation_run.only?,
+      foundation: if(state.foundation_run.only?, do: Decision.foundation(tasks))
     }
   end
 
@@ -1235,7 +1336,9 @@ defmodule Factory.Autopilot.Server do
       sleeping_until: state.sleeping_until,
       stop_reason: state.stop_reason,
       stop_detail: state.stop_detail,
-      foundation_only?: state.foundation_only?,
+      foundation_only?: state.foundation_run.only?,
+      then: state.foundation_run.then,
+      foundation_verdict: state.foundation_run.verdict,
       capacity: %{
         limit: state.elastic.limit,
         plan: plan(state),
@@ -1266,7 +1369,11 @@ defmodule Factory.Autopilot.Server do
       sleeping_until: state.sleeping_until && DateTime.to_iso8601(state.sleeping_until),
       stop_reason: state.stop_reason,
       stop_detail: state.stop_detail,
-      foundation_only?: state.foundation_only?,
+      foundation_only?: state.foundation_run.only?,
+      then: state.foundation_run.then,
+      # Integer keys become strings in the JSON; `persisted_walls/1` converts them back.
+      foundation_walls: state.foundation_run.walls,
+      foundation_verdict: state.foundation_run.verdict,
       in_flight: state.in_flight |> MapSet.to_list() |> Enum.sort(),
       replanning: state.replanning,
       # Integer keys become strings in the JSON; `persisted_task_spend/1` converts them back.
@@ -1302,7 +1409,12 @@ defmodule Factory.Autopilot.Server do
         sleeping_until: data |> Map.get("sleeping_until") |> parse_datetime(),
         stop_reason: data |> Map.get("stop_reason") |> parse_reason(),
         stop_detail: Map.get(data, "stop_detail"),
-        foundation_only?: Map.get(data, "foundation_only?") == true,
+        foundation_run: %{
+          only?: Map.get(data, "foundation_only?") == true,
+          then: data |> Map.get("then") |> persisted_then(),
+          walls: data |> Map.get("foundation_walls") |> persisted_walls(),
+          verdict: data |> Map.get("foundation_verdict") |> persisted_verdict()
+        },
         in_flight: persisted_in_flight(data),
         replanning: persisted_replanning(data),
         task_spend: persisted_task_spend(Map.get(data, "task_spend")),
@@ -1317,6 +1429,38 @@ defmodule Factory.Autopilot.Server do
         grow_back?: Map.get(data, "grow_back?") != false
     }
   end
+
+  # A file older than FAB-704.8 has none of the three: "no option".
+  defp persisted_then(%{"spend_cap" => cap, "max_rounds" => rounds}) do
+    case Decision.enable_then(cap, rounds) do
+      {:ok, then} -> then
+      {:error, _reasons} -> nil
+    end
+  end
+
+  defp persisted_then(_other), do: nil
+
+  defp persisted_walls(walls) when is_map(walls) do
+    for {key, count} <- walls,
+        {id, ""} <- [Integer.parse(to_string(key))],
+        is_integer(count) and count > 0,
+        into: %{} do
+      {id, count}
+    end
+  end
+
+  defp persisted_walls(_other), do: %{}
+
+  defp persisted_verdict(%{"passed?" => passed?} = data) when is_boolean(passed?) do
+    %{
+      passed?: passed?,
+      detail: Map.get(data, "detail"),
+      spent: Map.get(data, "spent", 0),
+      rounds: persisted_count(Map.get(data, "rounds"))
+    }
+  end
+
+  defp persisted_verdict(_other), do: nil
 
   defp serialize_why({:walls, n}), do: %{kind: "walls", n: n}
   defp serialize_why({:memory, free}), do: %{kind: "memory", free_mb: free}
@@ -1394,7 +1538,8 @@ defmodule Factory.Autopilot.Server do
     "spend_cap" => :spend_cap,
     "budget" => :budget,
     "max_rounds" => :max_rounds,
-    "foundation_done" => :foundation_done
+    "foundation_done" => :foundation_done,
+    "foundation_failed" => :foundation_failed
   }
 
   defp parse_reason(nil), do: nil
