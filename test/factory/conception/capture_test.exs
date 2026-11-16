@@ -2,14 +2,17 @@ defmodule Factory.Conception.CaptureTest do
   @moduledoc """
   FAB-407.19: a style tile that loads a family from Google Fonts is only ready after the font, so
   the capture gives the browser a wait budget (`--virtual-time-budget`, the browser's own clock)
-  before the screenshot. No browser and no network here: the browser is an injected runner.
+  before the screenshot. Whether the font arrived is the browser's answer too (a probe page with
+  the same links, read back from its DOM dump): the factory opens no socket of its own. No
+  browser and no network here: the browser is an injected runner that plays the network.
   """
 
   use ExUnit.Case, async: true
 
   alias Factory.Conception.Capture
 
-  @font_link ~s(<link href="https://fonts.googleapis.com/css2?family=Fraunces&display=swap" rel="stylesheet">)
+  @font_href "https://fonts.googleapis.com/css2?family=Fraunces&display=swap"
+  @font_link ~s(<link href="#{@font_href}" rel="stylesheet">)
 
   setup do
     root = Path.join(System.tmp_dir!(), "capture-#{System.unique_integer([:positive])}")
@@ -24,17 +27,39 @@ defmodule Factory.Conception.CaptureTest do
     path
   end
 
-  # A fake browser: records what it was given and writes the PNG only once its clock, which
-  # starts at zero, has run through the whole budget it received (zero when none).
-  defp browser(test_pid) do
+  # A fake browser on a fake network (`:up`, `:down`, or `:mute`, a browser that dumps nothing).
+  # A screenshot run records what it was given and writes the PNG only once its clock, which
+  # starts at zero, has run through the whole budget it received (zero when none). A DOM-dump
+  # run is the font probe: it reads the probe page and answers as the real browser does.
+  defp browser(test_pid, network) do
     fn _exe, args, timeout_ms ->
-      budget = Enum.find_value(args, 0, &budget_of/1)
-      "--screenshot=" <> png = Enum.find(args, &String.starts_with?(&1, "--screenshot="))
-      send(test_pid, {:browser, %{budget: budget, clock_at_png: budget, timeout: timeout_ms}})
-      File.write!(png, "png")
-      :ok
+      if "--dump-dom" in args,
+        do: probe(test_pid, network, args),
+        else: shot(test_pid, args, timeout_ms)
     end
   end
+
+  defp shot(test_pid, args, timeout_ms) do
+    budget = Enum.find_value(args, 0, &budget_of/1)
+    "--screenshot=" <> png = Enum.find(args, &String.starts_with?(&1, "--screenshot="))
+    send(test_pid, {:browser, %{budget: budget, clock_at_png: budget, timeout: timeout_ms}})
+    File.write!(png, "png")
+    {"", 0}
+  end
+
+  defp probe(test_pid, network, args) do
+    page = args |> List.last() |> local_path() |> File.read!()
+    send(test_pid, {:probe, %{budget: Enum.find_value(args, 0, &budget_of/1), page: page}})
+
+    case network do
+      :up -> {~s(<html data-fonts="loaded"><head></head><body></body></html>), 0}
+      :down -> {~s(<html data-fonts="failed"><head></head><body></body></html>), 0}
+      :mute -> {"", 1}
+    end
+  end
+
+  defp local_path("file:///" <> rest),
+    do: if(rest =~ ~r/^[A-Za-z]:/, do: rest, else: "/" <> rest)
 
   defp budget_of(arg) do
     case Regex.run(~r/^--virtual-time-budget=(\d+)$/, arg) do
@@ -44,7 +69,8 @@ defmodule Factory.Conception.CaptureTest do
   end
 
   defp capture(html, opts) do
-    defaults = [browser: "fake-browser", runner: browser(self()), online?: fn -> true end]
+    {network, opts} = Keyword.pop(opts, :network, :up)
+    defaults = [browser: "fake-browser", runner: browser(self(), network)]
     Capture.png_with_notes(html, Path.rootname(html) <> ".png", Keyword.merge(defaults, opts))
   end
 
@@ -60,12 +86,13 @@ defmodule Factory.Conception.CaptureTest do
     assert timeout > 7_000, "the session would be killed before the budget"
   end
 
-  test "a page without web fonts is captured with no wait", %{root: root} do
+  test "a page without web fonts is captured with no wait and no probe", %{root: root} do
     html = page(root, "<style>h1{font-family:Georgia,serif}</style>")
     refute Capture.web_fonts?(html)
 
     assert {:ok, _png, []} = capture(html, font_wait_ms: 7_000)
     assert_received {:browser, %{budget: 0}}
+    refute_received {:probe, _}
   end
 
   test "without network the capture does not fail: fallback font, and a note says so", %{
@@ -73,15 +100,46 @@ defmodule Factory.Conception.CaptureTest do
   } do
     html = page(root, @font_link)
 
-    assert {:ok, png, [:font_fallback]} =
-             capture(html, font_wait_ms: 7_000, online?: fn -> false end)
-
+    assert {:ok, png, [:font_fallback]} = capture(html, font_wait_ms: 7_000, network: :down)
     assert File.exists?(png)
+  end
+
+  test "the font check is the browser's: the probe carries the tile's links and the budget", %{
+    root: root
+  } do
+    html = page(root, @font_link)
+    assert {:ok, _png, []} = capture(html, font_wait_ms: 7_000)
+
+    assert_received {:probe, %{budget: 7_000, page: probe}}
+    assert probe =~ @font_href, "the probe does not load the font the tile links"
+    assert probe =~ "data-fonts"
+  end
+
+  test "a browser that gives no answer leaves the font unconfirmed: the note says fallback", %{
+    root: root
+  } do
+    html = page(root, @font_link)
+    assert {:ok, png, [:font_fallback]} = capture(html, font_wait_ms: 7_000, network: :mute)
+    assert File.exists?(png)
+  end
+
+  test "the probe carries the stylesheets and the direct font files, never the tile" do
+    gstatic = "https://fonts.gstatic.com/s/fraunces/v31/a.woff2"
+
+    probe =
+      Capture.probe_page(
+        ~s|<html><head>#{@font_link}<style>@font-face{src:url(#{gstatic})}</style></head>| <>
+          ~s(<body><h1>secret tile text</h1></body></html>)
+      )
+
+    assert probe =~ ~s(<link rel="stylesheet" href="#{@font_href}">)
+    assert probe =~ ~s[src:url(#{gstatic})]
+    refute probe =~ "secret tile text"
   end
 
   test "png/3 keeps its contract: {:ok, png} or an error, never the notes", %{root: root} do
     html = page(root, @font_link)
-    opts = [browser: "fake-browser", runner: browser(self()), online?: fn -> false end]
+    opts = [browser: "fake-browser", runner: browser(self(), :down)]
     assert {:ok, png} = Capture.png(html, Path.rootname(html) <> ".png", opts)
     assert File.exists?(png)
   end

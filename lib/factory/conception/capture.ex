@@ -20,15 +20,41 @@ defmodule Factory.Conception.Capture do
   A style tile may load its families from Google Fonts, and the page is only ready once the
   font is. `png_with_notes/3` gives such a page a wait budget (`:font_wait_ms`), passed to the
   browser as `--virtual-time-budget`: the browser's clock runs through it, fetching what the
-  page asks for, before the screenshot. Without network the capture does not fail: the fonts
-  host is probed first, the PNG comes out with the fallback font and the note
-  `:font_fallback` says so.
+  page asks for, before the screenshot. Without network the capture does not fail: the PNG
+  comes out with the fallback font and the note `:font_fallback` says so.
+
+  Whether the font arrived is the browser's answer, never a socket of the factory's (no
+  production source opens a connection by hand, `milestone_e2_test.exs`): a second, short run
+  of the same browser opens a probe page with the tile's font links, which marks `data-fonts`
+  on its root once every family has loaded or failed, and the mark is read back from the DOM
+  dump (`--dump-dom`). No mark (a browser that crashed or dumped nothing) counts as not
+  loaded: the note is absent only when the browser confirmed the font.
   """
 
   @viewport {1280, 800}
   @timeout_ms 60_000
   @font_wait_ms 8_000
   @font_hosts ["fonts.googleapis.com", "fonts.gstatic.com"]
+  @font_url ~r{https://fonts\.(?:googleapis|gstatic)\.com/[^"'()\s<>]+}
+
+  # The probe's script: once the page (and so its stylesheets) has loaded, every family the
+  # stylesheets declared is loaded for real; `data-fonts` says whether all of them arrived.
+  @probe_script """
+  addEventListener("load", function () {
+    var mark = function (v) { document.documentElement.setAttribute("data-fonts", v); };
+    var families = Array.from(new Set(Array.from(document.fonts, function (f) {
+      return f.family.replace(/"/g, "");
+    })));
+    if (!families.length) return mark("failed");
+    Promise.all(families.map(function (f) { return document.fonts.load('16px "' + f + '"'); }))
+      .then(function (sets) {
+        var ok = sets.every(function (s) {
+          return s.length > 0 && s.every(function (x) { return x.status === "loaded"; });
+        });
+        mark(ok ? "loaded" : "failed");
+      }, function () { mark("failed"); });
+  });
+  """
 
   @candidates [
     "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
@@ -75,11 +101,12 @@ defmodule Factory.Conception.Capture do
 
   @doc """
   Like `png/3`, and says what the image lacks: `{:ok, png, notes}`, where `notes` is `[]` or
-  `[:font_fallback]` (the page links web fonts and the fonts host is unreachable). A local
-  page that links Google Fonts gets the wait budget `:font_wait_ms` (default #{@font_wait_ms}).
+  `[:font_fallback]` (the page links web fonts and the browser did not confirm they arrived).
+  A local page that links Google Fonts gets the wait budget `:font_wait_ms` (default
+  #{@font_wait_ms}) and, after the screenshot, the font probe (see the module doc).
 
-  Options for tests: `:browser` (the executable, skipping the lookup), `:runner` (a function
-  `(exe, args, timeout_ms)` running the browser) and `:online?` (a zero-arity function).
+  Options for tests: `:browser` (the executable, skipping the lookup) and `:runner` (a
+  function `(exe, args, timeout_ms)` running the browser, answering as `System.cmd/3` does).
   """
   @spec png_with_notes(Path.t() | String.t(), Path.t(), keyword()) ::
           {:ok, Path.t(), [atom()]} | {:error, term()}
@@ -104,27 +131,74 @@ defmodule Factory.Conception.Capture do
 
   defp render_with_fonts(exe, target, png_path, opts) do
     if web_fonts?(target) do
-      online? = Keyword.get(opts, :online?, &fonts_reachable?/0)
-      notes = if online?.(), do: [], else: [:font_fallback]
-      budget = Keyword.get(opts, :font_wait_ms, @font_wait_ms)
+      opts = Keyword.put(opts, :font_wait_ms, Keyword.get(opts, :font_wait_ms, @font_wait_ms))
 
-      with {:ok, png} <- render(exe, target, png_path, Keyword.put(opts, :font_wait_ms, budget)),
-           do: {:ok, png, notes}
+      with {:ok, png} <- render(exe, target, png_path, opts),
+           do: {:ok, png, font_notes(fonts_loaded?(exe, target, opts))}
     else
       with {:ok, png} <- render(exe, target, png_path, Keyword.delete(opts, :font_wait_ms)),
            do: {:ok, png, []}
     end
   end
 
-  defp fonts_reachable? do
-    case :gen_tcp.connect(~c"fonts.gstatic.com", 443, [:binary, active: false], 3_000) do
-      {:ok, socket} ->
-        :gen_tcp.close(socket)
-        true
+  defp font_notes(true = _loaded), do: []
+  defp font_notes(false = _loaded), do: [:font_fallback]
 
-      {:error, _reason} ->
-        false
+  # The browser's answer on the fonts of the local page `target`: true only when it confirmed
+  # them. The probe gets the same wait budget as the screenshot.
+  defp fonts_loaded?(exe, target, opts) do
+    dir = Path.join(System.tmp_dir!(), "factory-font-probe-#{System.unique_integer([:positive])}")
+    probe = Path.join(dir, "probe.html")
+
+    try do
+      File.mkdir_p!(dir)
+      File.write!(probe, probe_page(File.read!(target)))
+
+      args =
+        [
+          "--headless",
+          "--disable-gpu",
+          "--no-first-run",
+          "--user-data-dir=#{Path.join(dir, "profile")}",
+          "--dump-dom"
+        ] ++ font_wait(Keyword.fetch!(opts, :font_wait_ms)) ++ [location(probe)]
+
+      case run(exe, args, Keyword.fetch!(opts, :font_wait_ms), opts) do
+        {:ok, {dom, _status}} when is_binary(dom) -> dom =~ ~s(data-fonts="loaded")
+        _no_answer -> false
+      end
+    rescue
+      _unwritable in File.Error -> false
+    after
+      _ = File.rm_rf(dir)
     end
+  end
+
+  @doc """
+  The font probe for a page whose HTML is `html` (pure, for tests): the page's Google Fonts
+  stylesheets as `<link>`s, its direct font files as `@font-face`, and the script that marks
+  `data-fonts="loaded"` (or `"failed"`) on the root once every family has been loaded.
+  """
+  @spec probe_page(String.t()) :: String.t()
+  def probe_page(html) do
+    {sheets, files} =
+      @font_url
+      |> Regex.scan(html)
+      |> List.flatten()
+      |> Enum.uniq()
+      |> Enum.split_with(&String.contains?(&1, "fonts.googleapis.com"))
+
+    links = Enum.map_join(sheets, &~s(<link rel="stylesheet" href="#{&1}">))
+
+    faces =
+      files
+      |> Enum.with_index(1)
+      |> Enum.map_join(fn {url, n} ->
+        ~s[@font-face{font-family:"probe #{n}";src:url(#{url})}]
+      end)
+
+    "<!doctype html><html><head>#{links}<style>#{faces}</style>" <>
+      "<script>#{@probe_script}</script></head><body></body></html>"
   end
 
   @doc """
@@ -165,22 +239,30 @@ defmodule Factory.Conception.Capture do
     _ = File.rm(png_path)
     args = args(target, png_path, Keyword.put(opts, :profile, profile))
 
-    # The wait budget runs inside the session: the session's limit grows by it.
-    timeout_ms = @timeout_ms + Keyword.get(opts, :font_wait_ms, 0)
-    runner = Keyword.get(opts, :runner, &run_browser/3)
-    task = Task.async(fn -> runner.(exe, args, timeout_ms) end)
-
     outcome =
-      case Task.yield(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do
+      case run(exe, args, Keyword.get(opts, :font_wait_ms), opts) do
         {:ok, _ran} -> check(png_path)
-        {:exit, reason} -> {:error, {:capture_failed, reason}}
-        nil -> {:error, {:capture_failed, :timeout}}
+        {:error, reason} -> {:error, {:capture_failed, reason}}
       end
 
     _ = File.rm_rf(profile)
     outcome
+  end
+
+  # One run of the browser: `{:ok, what the runner returned}` or `{:error, reason}`. The wait
+  # budget runs inside the session, so the session's limit grows by it.
+  defp run(exe, args, budget_ms, opts) do
+    timeout_ms = @timeout_ms + (budget_ms || 0)
+    runner = Keyword.get(opts, :runner, &run_browser/3)
+    task = Task.async(fn -> runner.(exe, args, timeout_ms) end)
+
+    case Task.yield(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, ran} -> {:ok, ran}
+      {:exit, reason} -> {:error, reason}
+      nil -> {:error, :timeout}
+    end
   rescue
-    error in ErlangError -> {:error, {:capture_failed, error.original}}
+    error in ErlangError -> {:error, error.original}
   end
 
   defp run_browser(exe, args, _timeout_ms), do: System.cmd(exe, args, stderr_to_stdout: true)
