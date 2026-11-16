@@ -8,8 +8,9 @@ defmodule Factory.Conception do
       C conception (Opus)    `CONCEPCAO.md` + the roadmap JSON of the WHOLE project
       D critic     (Opus)    tries to bring scope, premises and schedule down; one correction
       E validation (code)    `Factory.Conception.Roadmap`; invalid roadmap is refused unwritten
-      F summary    (Sonnet)  `SUMMARY.md` (one page for the human) + 2-3 style tiles, each an
-                             HTML file rendered to a PNG beside it
+      F summary    (Sonnet)  `SUMMARY.md`: one page of prose for the human
+      G direction  (Sonnet)  three style tiles, ONE call each and in parallel, each an HTML
+                             file rendered to a PNG beside it (FAB-407.19)
 
   C and D share the SAME request prefix (doctrine + request + brief + research), on the same
   model and role, back to back: D reads the prefix from the cache C wrote. Only the message
@@ -30,15 +31,30 @@ defmodule Factory.Conception do
   the roadmap, is never left `done` behind a refused roadmap, so "run again" redoes D (with the
   refusal) instead of re-reading the same `D-critique.md` into the same error.
 
-  ## Step F: summary and style tiles
+  ## Step F: summary
 
-  F reads the revised conception and the roadmap and answers ONE message: the one-page summary
-  followed by 2-3 fenced `html` blocks. Code (not the model) writes `SUMMARY.md` and
-  `style-tiles/tile-N.html`, and renders each tile to `style-tiles/tile-N.png` with
-  `Factory.Conception.Capture` (Edge/Chrome headless). A machine without a browser still
-  finishes F: the HTML stays, the PNG is absent, and `SUMMARY.md` and the step's `error` column
-  say so. Fewer than 2 or more than 3 tiles is refused (`{:invalid_summary, ...}`) and F is
-  retried alone on the next run.
+  F reads the revised conception and the roadmap and answers the one-page summary, in prose.
+  An empty summary is refused (`{:invalid_summary, :no_summary}`) and F is retried alone.
+
+  ## Step G: the visual direction (FAB-407.19)
+
+  The style tiles used to be a paragraph of F's prompt, asked in the same call as the summary;
+  measured on the `lojinha-3d` demonstration, they came out as sample boards and all fell into
+  the same direction. G gives them a step and a doctrine of their own (`direction.md`): ONE
+  call per tile, the three in flight together (`Task.async_stream`, ordered, all awaited),
+  each with the request, `CONCEPCAO.md`, the visual front of the research and ONE variety
+  constraint given by code (`direction_constraints/0`), because free generations converge.
+
+  Each answer must be exactly one fenced `html` block with no fence inside the file. A refused
+  answer is asked ONCE more with the refusal attached (as R-F10 does for the roadmap); a second
+  refusal leaves that tile out (`G-raw-tile-N.txt` keeps the answer) and the step passes when
+  at least 2 tiles are valid. Fewer fails G with a sentence for a human; a rerun redoes only G,
+  and only the tiles not yet on disk. Each tile is rendered to `style-tiles/tile-N.png` with
+  `Factory.Conception.Capture.png_with_notes/3`, which waits for the web font; a machine
+  without a browser still finishes G (the HTML stays, the PNG is absent, and `SUMMARY.md` and
+  the step's `error` column say so).
+
+  A conception from before G (F `done` and `style-tiles/` on disk, no G row) counts G as done.
 
   ## The gate
 
@@ -49,7 +65,8 @@ defmodule Factory.Conception do
   ## Configuration
 
   `config :factory, :conception` maps `:briefing | :research | :concept | :critic` to
-  `%{model:, effort:, max_turns:}`; `step_config/1` reads it (`:summary` too). Opus only in
+  `%{model:, effort:, max_turns:}`; `step_config/1` reads it (`:summary` and `:direction` too;
+  `:direction` also carries `max_tokens`, `timeout` and `font_wait_ms`). Opus only in
   `:concept` and `:critic`. `effort` is recorded on the step and passed to the provider, which
   the CLI adapter turns into `--effort <level>`.
 
@@ -85,7 +102,8 @@ defmodule Factory.Conception do
     {"C", :concept, "concept"},
     {"D", :critic, "critic"},
     {"E", :validation, "validation"},
-    {"F", :summary, "summary"}
+    {"F", :summary, "summary"},
+    {"G", :direction, "direction"}
   ]
 
   @fronts [
@@ -94,7 +112,7 @@ defmodule Factory.Conception do
     {"platform",
      "Platform and technique: the realistic way to build this on the chosen platform, the libraries and services that exist for it, limits and costs."},
     {"visual",
-     "Visual references: products and design systems in this space, their layout, typography and colour conventions, what to imitate and what to avoid."}
+     "Visual references: three real references of this segment and, for each, what distinguishes it (its ground colour, its type voice, its signature); then the default page this category always ships, named as the look to avoid."}
   ]
 
   @defaults %{
@@ -102,8 +120,28 @@ defmodule Factory.Conception do
     research: %{model: "sonnet-5", effort: "medium", max_turns: 15},
     concept: %{model: "opus-5", effort: "high", max_turns: 10},
     critic: %{model: "opus-5", effort: "high", max_turns: 10},
-    summary: %{model: "sonnet-5", effort: "medium", max_turns: 6}
+    summary: %{model: "sonnet-5", effort: "medium", max_turns: 6},
+    # Measured on the tile test (16/11): up to 51k output tokens and 489 s in one Opus call;
+    # 9k to 19k and 72 s to 151 s in Sonnet. `max_tokens` reaches the Messages API adapter (its
+    # own default is 8192); `timeout` replaces the CLI session's 10 minutes for this step only.
+    direction: %{
+      model: "sonnet-5",
+      effort: "medium",
+      max_turns: 6,
+      max_tokens: 64_000,
+      timeout: :timer.minutes(20),
+      font_wait_ms: 8_000
+    }
   }
+
+  # One per tile, by code: five of five free generations fell into the same direction.
+  @direction_constraints [
+    "Ground: white or near-white and cool. Heading voice: a serif.",
+    "Ground: a saturated or deep colour. Heading voice: a grotesque sans-serif.",
+    "Free: the ground and the heading voice are yours to choose."
+  ]
+
+  @min_tiles 2
 
   # Research is the only step with the web. The names are the catalogue's; the CLI adapter owns
   # their translation (`web_search`/`web_fetch` are in its vocabulary only, not in the role
@@ -117,8 +155,21 @@ defmodule Factory.Conception do
   @spec steps() :: [{String.t(), atom(), String.t()}]
   def steps, do: @steps
 
-  @doc "Model, effort and turn cap of an agent step (`:briefing`, `:research`, `:concept`, `:critic`)."
-  @spec step_config(atom()) :: %{model: String.t(), effort: String.t(), max_turns: pos_integer()}
+  @doc "The research fronts of step B as `{front, focus}`."
+  @spec fronts() :: [{String.t(), String.t()}]
+  def fronts, do: @fronts
+
+  @doc "The variety constraint of each style tile of step G, in tile order."
+  @spec direction_constraints() :: [String.t()]
+  def direction_constraints, do: @direction_constraints
+
+  @doc "Model, effort and turn cap of an agent step (`:briefing` ... `:summary`, `:direction`)."
+  @spec step_config(atom()) :: %{
+          required(:model) => String.t(),
+          required(:effort) => String.t(),
+          required(:max_turns) => pos_integer(),
+          optional(atom()) => term()
+        }
   def step_config(step) do
     configured = Application.get_env(:factory, :conception, %{})
     Map.merge(Map.fetch!(@defaults, step), Map.get(configured, step, %{}))
@@ -385,7 +436,7 @@ defmodule Factory.Conception do
 
   defp run_steps(ctx) do
     Enum.reduce_while(@steps, :ok, fn {key, atom, name}, :ok ->
-      case step_row(ctx.project, key, name) do
+      case run_row(ctx.project, key, name) do
         %Step{status: "done"} -> {:cont, :ok}
         %Step{} = row -> run_step(ctx, row, atom)
       end
@@ -407,6 +458,37 @@ defmodule Factory.Conception do
   end
 
   defp run_step(ctx, row, atom), do: execute(ctx, row, atom)
+
+  # A conception from before step G (FAB-407.19) has its tiles on disk, written by F, and no G
+  # row: G counts as done, so it stays approvable and a rerun does not pay for new tiles.
+  defp run_row(project, "G", name) do
+    case Repo.get_by(Step, project_id: project.id, key: "G") do
+      nil ->
+        if tiles(project) == [],
+          do: step_row(project, "G", name),
+          else: inherited_direction(project, name)
+
+      row ->
+        row
+    end
+  end
+
+  defp run_row(project, key, name), do: step_row(project, key, name)
+
+  defp inherited_direction(project, name) do
+    Repo.insert!(
+      Step.changeset(%Step{}, %{
+        project_id: project.id,
+        key: "G",
+        name: name,
+        status: "done",
+        model: "code",
+        output_path: Path.join(directory(project), "style-tiles"),
+        error: "style tiles written by step F, before step G existed",
+        finished_at: DateTime.utc_now()
+      })
+    )
+  end
 
   defp step_row(project, key, name) do
     Repo.get_by(Step, project_id: project.id, key: key) ||
@@ -490,6 +572,9 @@ defmodule Factory.Conception do
     d = step_row(ctx.project, "D", "critic")
     save(d, %{status: "failed", error: "the roadmap it wrote was refused by step E"})
   end
+
+  defp failure(_ctx, row, :direction, {:too_few_tiles, sentence}),
+    do: save(row, %{status: "failed", error: sentence})
 
   defp failure(_ctx, row, _atom, reason),
     do: save(row, %{status: "failed", error: inspect(reason)})
@@ -610,64 +695,242 @@ defmodule Factory.Conception do
 
     with {:ok, answer, spend} <- chat(ctx, config, "planner", doctrine_prefix(), text) do
       case split_summary(answer) do
-        {:ok, prose, tiles} ->
-          {path, missing} = write_summary(ctx, prose, tiles)
-          {:ok, config |> output(path, spend) |> Map.put(:error, missing_note(missing))}
-
-        {:error, reason} ->
-          {:error, reason, %{raw: answer, spend: spend}}
+        {:ok, prose} -> {:ok, output(config, write!(ctx, "SUMMARY.md", prose <> "\n"), spend)}
+        {:error, reason} -> {:error, reason, %{raw: answer, spend: spend}}
       end
     end
   end
 
-  # The summary answer: prose first, then 2-3 fenced html blocks (the tiles).
-  defp split_summary(answer) do
-    blocks = Regex.scan(~r/```html[ \t]*\r?\n(.*?)\s*```/s, answer)
-    prose = answer |> String.replace(~r/```html[ \t]*\r?\n.*?```/s, "") |> String.trim()
+  defp perform(:direction, ctx) do
+    config = step_config(:direction)
+    tiles_dir = Path.join(ctx.dir, "style-tiles")
+    File.mkdir_p!(tiles_dir)
+    prefix = direction_prefix(ctx)
+    count = length(@direction_constraints)
 
-    cond do
-      length(blocks) not in 2..3 -> {:error, {:invalid_summary, {:tiles, length(blocks)}}}
-      prose == "" -> {:error, {:invalid_summary, :no_summary}}
-      true -> {:ok, prose, Enum.map(blocks, fn [_, html] -> html end)}
+    results =
+      @direction_constraints
+      |> Enum.with_index(1)
+      |> Elixir.Task.async_stream(
+        fn {constraint, number} ->
+          html_path = Path.join(tiles_dir, "tile-#{number}.html")
+          direction_tile(ctx, config, prefix, html_path, {number, constraint})
+        end,
+        max_concurrency: count,
+        ordered: true,
+        timeout: :infinity
+      )
+      |> Enum.zip(1..count)
+      |> Enum.map(fn
+        {{:ok, result}, _number} -> result
+        {{:exit, reason}, number} -> {number, {:absent, {:crashed, reason}}, zero()}
+      end)
+
+    spent = Enum.reduce(results, zero(), fn {_n, _outcome, spend}, acc -> add(acc, spend) end)
+    valid = for {number, {:ok, html_path}, _spend} <- results, do: {number, html_path}
+
+    if length(valid) < @min_tiles do
+      sentence = too_few_tiles(results, valid)
+      {:error, {:too_few_tiles, sentence}, %{raw: sentence, spend: spent}}
+    else
+      lines = Enum.map(results, &tile_line(ctx, config, &1))
+      _ = write_tiles_footer(ctx, lines)
+      notes = for {_line, note} <- lines, note, do: note
+      error = if notes == [], do: nil, else: Enum.join(notes, "; ")
+      {:ok, config |> output(tiles_dir, spent) |> Map.put(:error, error)}
     end
   end
 
-  # Writes the tiles, renders them and writes SUMMARY.md. Returns `{summary_path, missing}` where
-  # `missing` is `[{tile_number, reason}]` for the previews that could not be rendered.
-  defp write_summary(ctx, prose, tiles) do
-    tiles_dir = Path.join(ctx.dir, "style-tiles")
-    _ = File.rm_rf!(tiles_dir)
-    File.mkdir_p!(tiles_dir)
-    capture = Keyword.get(ctx.opts, :capture, &Capture.png/2)
-
-    results =
-      tiles
-      |> Enum.with_index(1)
-      |> Enum.map(fn {html, number} ->
-        html_path = Path.join(tiles_dir, "tile-#{number}.html")
-        File.write!(html_path, html)
-
-        case capture.(html_path, Path.rootname(html_path) <> ".png") do
-          {:ok, _png} -> {number, :ok}
-          {:error, reason} -> {number, {:missing, reason}}
-        end
-      end)
-
-    missing = for {number, {:missing, reason}} <- results, do: {number, reason}
-    path = write!(ctx, "SUMMARY.md", prose <> "\n\n" <> summary_footer(ctx, results))
-    {path, missing}
+  # The summary answer is prose; a stray html block (the old format) is dropped, not refused.
+  defp split_summary(answer) do
+    prose = answer |> String.replace(~r/```html[ \t]*\r?\n.*?```/s, "") |> String.trim()
+    if prose == "", do: {:error, {:invalid_summary, :no_summary}}, else: {:ok, prose}
   end
 
-  defp summary_footer(ctx, results) do
-    lines =
-      Enum.map(results, fn
-        {number, :ok} ->
-          "- Tile #{number}: `style-tiles/tile-#{number}.html` (preview `tile-#{number}.png`)"
+  # --- step G ---------------------------------------------------------------------------
 
-        {number, {:missing, reason}} ->
-          "- Tile #{number}: `style-tiles/tile-#{number}.html` - PREVIEW NOT CAPTURED " <>
-            "(#{inspect(reason)}); open the HTML in a browser"
-      end)
+  # The context every tile shares, as a cached prefix; the constraint goes in the message.
+  defp direction_prefix(ctx) do
+    context =
+      Enum.join(
+        [
+          "<request>\n#{String.trim(ctx.request)}\n</request>",
+          "<conception>\n#{String.trim(read!(ctx, "CONCEPCAO.md"))}\n</conception>",
+          "<visual_research>\n#{visual_research(ctx)}\n</visual_research>"
+        ],
+        "\n\n"
+      )
+
+    doctrine_prefix() ++ [%Block{text: context, cache_breakpoint: true}]
+  end
+
+  @visual_section ~r/^## Front: visual\s*$(.*?)(?=^## Front: |\z)/ms
+
+  defp visual_research(ctx) do
+    front = Path.join(ctx.dir, "B-research-visual.md")
+    research = Path.join(ctx.dir, "B-research.md")
+
+    cond do
+      File.exists?(front) ->
+        front |> File.read!() |> String.trim()
+
+      File.exists?(research) ->
+        case Regex.run(@visual_section, File.read!(research)) do
+          [_, section] -> String.trim(section)
+          nil -> "(no visual research)"
+        end
+
+      true ->
+        "(no visual research)"
+    end
+  end
+
+  # A tile already on disk (a rerun after G failed) is not asked, nor paid, again.
+  defp direction_tile(ctx, config, prefix, html_path, {number, constraint}) do
+    if File.exists?(html_path) do
+      {number, {:ok, html_path}, zero()}
+    else
+      text = template("direction", %{"tile" => "#{number}", "constraint" => constraint})
+      ask_tile(ctx, config, %{prefix: prefix, html_path: html_path, number: number}, text, 1)
+    end
+  end
+
+  # A refused answer is asked once more with the refusal attached; a second refusal (or a
+  # provider error, which has no answer to correct) leaves the tile out. `tile` carries the
+  # prefix, the HTML path, the number and the spend so far.
+  defp ask_tile(ctx, config, tile, text, attempt) do
+    tile = Map.put_new(tile, :spent, zero())
+
+    case chat(ctx, config, "planner", tile.prefix, text) do
+      {:ok, answer, spend} ->
+        tile = %{tile | spent: add(tile.spent, spend)}
+
+        case tile_html(answer) do
+          {:ok, html} ->
+            File.write!(tile.html_path, html)
+            {tile.number, {:ok, tile.html_path}, tile.spent}
+
+          {:error, why} ->
+            _ = write!(ctx, "G-raw-tile-#{tile.number}.txt", answer)
+            retry_tile(ctx, config, tile, {text, attempt}, why)
+        end
+
+      {:error, why, %{raw: raw, spend: spend}} ->
+        _ = write!(ctx, "G-raw-tile-#{tile.number}.txt", raw)
+        retry_tile(ctx, config, %{tile | spent: add(tile.spent, spend)}, {text, attempt}, why)
+
+      {:error, reason} ->
+        {tile.number, {:absent, reason}, tile.spent}
+    end
+  end
+
+  defp retry_tile(ctx, config, tile, {text, 1}, why),
+    do: ask_tile(ctx, config, tile, text <> refusal_note(why), 2)
+
+  defp retry_tile(_ctx, _config, tile, {_text, _attempt}, why),
+    do: {tile.number, {:absent, why}, tile.spent}
+
+  defp refusal_note(why) do
+    "\n\nYour previous answer was REFUSED: it #{tile_problem(why)}. Answer again with exactly " <>
+      "ONE fenced ```html block holding the whole file, and no ``` fence anywhere inside the " <>
+      "file.\n"
+  end
+
+  @doc """
+  The HTML of a step G answer: exactly one fenced `html` block, with no fence inside the file
+  (the model once wrapped a script in one). `{:error, reason}` otherwise.
+  """
+  @spec tile_html(String.t()) :: {:ok, String.t()} | {:error, term()}
+  def tile_html(answer) do
+    case Regex.split(~r/```html[ \t]*\r?\n/, answer) do
+      [_before, rest] -> closed_tile(rest)
+      [_no_block] -> {:error, {:html_blocks, 0}}
+      parts -> {:error, {:html_blocks, length(parts) - 1}}
+    end
+  end
+
+  defp closed_tile(rest) do
+    case :binary.matches(rest, "```") do
+      [] ->
+        {:error, :unclosed}
+
+      [{close, _length}] ->
+        html = rest |> binary_part(0, close) |> String.trim()
+        if html == "", do: {:error, :empty_html}, else: {:ok, html <> "\n"}
+
+      [_ | _] ->
+        {:error, :fence_inside}
+    end
+  end
+
+  defp tile_problem({:html_blocks, 0}), do: "carried no fenced html block"
+  defp tile_problem({:html_blocks, n}), do: "carried #{n} html blocks instead of one"
+  defp tile_problem(:fence_inside), do: "put a ``` fence inside the file"
+  defp tile_problem(:unclosed), do: "left the html block unclosed"
+  defp tile_problem(:empty_html), do: "sent an empty html block"
+  defp tile_problem({:empty_answer, _stop}), do: "was empty"
+  defp tile_problem(:refusal), do: "was a refusal"
+  defp tile_problem({:provider, _reason}), do: "never came: the provider failed"
+  defp tile_problem({:crashed, _reason}), do: "never came: the call crashed"
+  defp tile_problem(_other), do: "could not be read"
+
+  defp too_few_tiles(results, valid) do
+    absent =
+      for {number, {:absent, why}, _spend} <- results,
+          do: "tile #{number} #{tile_problem(why)}"
+
+    "only #{length(valid)} of #{length(results)} style tiles came back valid " <>
+      "(at least #{@min_tiles} are needed): " <> Enum.join(absent, "; ")
+  end
+
+  # The SUMMARY line of a tile and the note for the step's `error` column (`nil`: nothing to
+  # say). A valid tile is rendered here, unless its PNG is already there.
+  defp tile_line(_ctx, _config, {number, {:absent, why}, _spend}) do
+    {"- Tile #{number}: not delivered (it #{tile_problem(why)})",
+     "tile #{number} not delivered: #{tile_problem(why)}"}
+  end
+
+  defp tile_line(ctx, config, {number, {:ok, html_path}, _spend}) do
+    png = Path.rootname(html_path) <> ".png"
+    files = "`style-tiles/tile-#{number}.html`"
+
+    case render_tile(ctx, config, html_path, png) do
+      :ok ->
+        {"- Tile #{number}: #{files} (preview `tile-#{number}.png`)", nil}
+
+      {:notes, notes} ->
+        {"- Tile #{number}: #{files} (preview `tile-#{number}.png`, captured WITHOUT the web " <>
+           "font, no network: the fallback font is shown; open the HTML to see the real one)",
+         "font_fallback: tile #{number} #{inspect(notes)}"}
+
+      {:missing, reason} ->
+        {"- Tile #{number}: #{files} - PREVIEW NOT CAPTURED (#{inspect(reason)}); open the " <>
+           "HTML in a browser", "png_missing: tile #{number} #{inspect(reason)}"}
+    end
+  end
+
+  defp render_tile(ctx, config, html_path, png) do
+    if File.exists?(png) do
+      :ok
+    else
+      default = &Capture.png_with_notes(&1, &2, font_wait_ms: config.font_wait_ms)
+
+      case Keyword.get(ctx.opts, :capture, default).(html_path, png) do
+        {:ok, _png} -> :ok
+        {:ok, _png, []} -> :ok
+        {:ok, _png, notes} -> {:notes, notes}
+        {:error, reason} -> {:missing, reason}
+      end
+    end
+  end
+
+  # SUMMARY.md is F's prose; G puts the tiles section at its end, replaced on every G.
+  defp write_tiles_footer(ctx, lines) do
+    prose =
+      case File.read(Path.join(ctx.dir, "SUMMARY.md")) do
+        {:ok, text} -> text |> String.split(~r/^## Style tiles\s*$/m) |> hd() |> String.trim()
+        {:error, _reason} -> ""
+      end
 
     spent =
       ctx.project
@@ -675,23 +938,22 @@ defmodule Factory.Conception do
       |> Enum.reduce(Decimal.new(0), &Decimal.add(&2, &1.cost_usd))
       |> Decimal.round(2)
 
-    Enum.join(
-      ["## Style tiles"] ++
-        lines ++
-        [
-          "",
-          "Approve with `mix factory.conceive --approve --project #{ctx.project.name} --tile N`.",
-          "Spent on the conception so far: US$ #{spent} (an estimate; the subscription is quota)."
-        ],
-      "\n"
-    ) <> "\n"
+    approve = "mix factory.conceive --approve --project #{ctx.project.name} --tile N"
+
+    footer =
+      Enum.join(
+        ["## Style tiles"] ++
+          Enum.map(lines, &elem(&1, 0)) ++
+          [
+            "",
+            "Approve with `#{approve}`.",
+            "Spent on the conception so far: US$ #{spent} (an estimate; the subscription is quota)."
+          ],
+        "\n"
+      )
+
+    write!(ctx, "SUMMARY.md", String.trim_leading(prose <> "\n\n" <> footer) <> "\n")
   end
-
-  defp missing_note([]), do: nil
-
-  defp missing_note(missing),
-    do:
-      "png_missing: " <> Enum.map_join(missing, "; ", fn {n, r} -> "tile #{n} #{inspect(r)}" end)
 
   @doc """
   One sentence, for a human, saying why step E refused the roadmap - never an Elixir term.
@@ -895,6 +1157,7 @@ defmodule Factory.Conception do
       ctx.opts
       |> Keyword.take([:needle])
       |> Keyword.merge(root: ctx.project.path, effort: config.effort)
+      |> Keyword.merge(config |> Map.take([:timeout, :max_tokens]) |> Map.to_list())
 
     case Provider.chat(request, provider_opts) do
       {:ok, %{stop_reason: :refusal} = response} ->

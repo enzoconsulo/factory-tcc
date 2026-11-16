@@ -77,16 +77,40 @@ defmodule Factory.ConceptionTest do
     ]
   end
 
-  defp script(list) do
-    {:ok, needle} = Fake.start(script: list)
+  # Step G (FAB-407.19) runs its three calls together, so the script (consumed in arrival order)
+  # cannot answer them: a responder answers each direction request by its tile number, with a
+  # valid tile unless `on_tile` says otherwise. Every other request goes to the script.
+  defp script(list, on_tile \\ &valid_tile/2) do
+    {:ok, needle} =
+      Fake.start(
+        script: list,
+        responder: fn request ->
+          if direction?(request), do: on_tile.(tile_of(request), request), else: :script
+        end
+      )
+
     needle
   end
 
+  defp direction?(request), do: hd(request.messages).content =~ "Step G - VISUAL DIRECTION"
+
+  defp tile_of(request),
+    do:
+      Regex.run(~r/style tile (\d) of 3/, hd(request.messages).content)
+      |> List.last()
+      |> String.to_integer()
+
+  defp valid_tile(n, _request), do: {:ok, text("```html\n#{tile_html(n)}\n```")}
+
+  # The requests of steps A to F (what the tests before step G counted).
+  defp seen(needle), do: needle |> Fake.seen() |> Enum.reject(&direction?/1)
+
+  defp directions(needle), do: needle |> Fake.seen() |> Enum.filter(&direction?/1)
+
   defp tile_html(n), do: "<html><body><h1>direction #{n}</h1></body></html>"
 
-  defp summary_answer(tiles \\ 3) do
-    blocks = Enum.map_join(1..tiles//1, "\n", &"```html\n#{tile_html(&1)}\n```")
-    text("## Problem\nhabits slip\n\n## Needs your decision\n- nothing\n\n" <> blocks)
+  defp summary_answer do
+    text("## Problem\nhabits slip\n\n## Needs your decision\n- nothing\n")
   end
 
   defp full_script(map \\ roadmap()),
@@ -121,7 +145,7 @@ defmodule Factory.ConceptionTest do
       end
 
       rows = steps(project)
-      assert Map.keys(rows) == ~w[A B C D E F]
+      assert Map.keys(rows) == ~w[A B C D E F G]
 
       for key <- ~w[A B C D E] do
         assert rows[key].status == "done"
@@ -138,13 +162,16 @@ defmodule Factory.ConceptionTest do
       assert {:ok, %{"phases" => [_, _]}} = Jason.decode(text)
     end
 
-    test "step F writes SUMMARY.md, the tiles and a done row", %{root: root, name: name} do
+    test "step F writes SUMMARY.md, step G the tiles; both rows done", %{root: root, name: name} do
       needle = script(full_script())
       {:ok, %{project: project}} = conceive(name, root, needle)
       dir = Conception.directory(project)
 
       assert %{status: "done", name: "summary", model: "sonnet-5", error: nil} =
                steps(project)["F"]
+
+      assert %{status: "done", name: "direction", model: "sonnet-5", error: nil} =
+               steps(project)["G"]
 
       assert steps(project)["F"].output_path == Path.join(dir, "SUMMARY.md")
 
@@ -154,13 +181,14 @@ defmodule Factory.ConceptionTest do
       assert summary =~ "tile-3.png"
 
       for n <- 1..3 do
-        assert File.read!(Path.join(dir, "style-tiles/tile-#{n}.html")) == tile_html(n)
+        assert File.read!(Path.join(dir, "style-tiles/tile-#{n}.html")) == tile_html(n) <> "
+"
         assert File.exists?(Path.join(dir, "style-tiles/tile-#{n}.png"))
       end
 
       assert [%{number: 1}, %{number: 2}, %{number: 3}] = Conception.tiles(project)
       assert Conception.summary(project) == summary
-      assert List.last(Fake.seen(needle)).model == "sonnet-5"
+      assert Enum.all?(directions(needle), &(&1.model == "sonnet-5"))
     end
 
     test "without a browser the HTML stays, the PNG is absent and the flow does not fail", %{
@@ -173,7 +201,7 @@ defmodule Factory.ConceptionTest do
         )
 
       dir = Conception.directory(project)
-      assert %{status: "done", error: error} = steps(project)["F"]
+      assert %{status: "done", error: error} = steps(project)["G"]
       assert error =~ "png_missing" and error =~ "browser_unavailable"
       assert File.read!(Path.join(dir, "SUMMARY.md")) =~ "PREVIEW NOT CAPTURED"
       assert File.exists?(Path.join(dir, "style-tiles/tile-1.html"))
@@ -191,32 +219,13 @@ defmodule Factory.ConceptionTest do
       end
     end
 
-    test "an answer with one tile or four is refused and F is retried alone", %{
-      root: root,
-      name: name
-    } do
-      first = script(Enum.take(full_script(), 6) ++ [summary_answer(1)])
-      assert {:error, {"F", {:invalid_summary, {:tiles, 1}}}} = conceive(name, root, first)
-      assert steps(project!(name))["F"].status == "failed"
-      assert project!(name).conception_state == "in_progress"
-
-      again = script([summary_answer(4)])
-      assert {:error, {"F", {:invalid_summary, {:tiles, 4}}}} = conceive(name, root, again)
-      assert length(Fake.seen(again)) == 1
-
-      retry = script([summary_answer(2)])
-      assert {:ok, %{state: "awaiting_approval"}} = conceive(name, root, retry)
-      assert length(Fake.seen(retry)) == 1
-      assert [%{number: 1}, %{number: 2}] = Conception.tiles(project!(name))
-    end
-
     test "the three research fronts run in sequence, one request each", %{root: root, name: name} do
       needle = script(full_script())
       {:ok, _} = conceive(name, root, needle)
 
       fronts =
         needle
-        |> Fake.seen()
+        |> seen()
         |> Enum.map(&hd(&1.messages).content)
         |> Enum.slice(1, 3)
         |> Enum.map(&(Regex.run(~r/front: \*\*(\w+)\*\*/, &1) |> List.last()))
@@ -235,7 +244,11 @@ defmodule Factory.ConceptionTest do
         Fake.start(
           script: script,
           responder: fn request ->
-            if request.role == "researcher", do: on_front.(front_of(request)), else: :script
+            cond do
+              request.role == "researcher" -> on_front.(front_of(request))
+              direction?(request) -> valid_tile(tile_of(request), request)
+              true -> :script
+            end
           end
         )
 
@@ -354,7 +367,7 @@ defmodule Factory.ConceptionTest do
       needle = script(full_script())
       {:ok, project} = conceive(name, root, needle) |> then(fn {:ok, r} -> {:ok, r.project} end)
 
-      requests = Fake.seen(needle)
+      requests = seen(needle)
 
       assert Enum.map(requests, & &1.model) ==
                ~w[sonnet-5 sonnet-5 sonnet-5 sonnet-5 opus-5 opus-5 sonnet-5]
@@ -366,7 +379,7 @@ defmodule Factory.ConceptionTest do
       assert Enum.any?(c.prefix, & &1.cache_breakpoint)
 
       assert Enum.map(Conception.list_steps(project), & &1.model) ==
-               ["sonnet-5", "sonnet-5", "opus-5", "opus-5", "code", "sonnet-5"]
+               ["sonnet-5", "sonnet-5", "opus-5", "opus-5", "code", "sonnet-5", "sonnet-5"]
     end
   end
 
@@ -376,7 +389,7 @@ defmodule Factory.ConceptionTest do
       needle = script(full_script())
       {:ok, _} = conceive(name, root, needle)
 
-      [a, _b1, _b2, _b3, c, d, f] = Fake.seen(needle)
+      [a, _b1, _b2, _b3, c, d, f] = seen(needle)
       text = fn request -> Enum.map_join(request.prefix, "\n", & &1.text) end
 
       for id <- ["market-feasibility", "user-personas"] do
@@ -399,7 +412,7 @@ defmodule Factory.ConceptionTest do
       needle = script(full_script())
       {:ok, _} = conceive(name, root, needle)
 
-      {research, others} = needle |> Fake.seen() |> Enum.split_with(&(&1.role == "researcher"))
+      {research, others} = needle |> seen() |> Enum.split_with(&(&1.role == "researcher"))
 
       assert length(research) == 3
       assert Enum.all?(others, &is_nil(&1.vocabulary))
@@ -503,7 +516,7 @@ defmodule Factory.ConceptionTest do
       needle = script([critic_answer(roadmap()), summary_answer()])
       assert {:ok, %{state: "awaiting_approval"}} = conceive(name, root, needle)
 
-      assert [only, _summary] = Fake.seen(needle)
+      assert [only, _summary] = seen(needle)
       assert hd(only.messages).content =~ "REFUSED by the roadmap validator"
       assert hd(only.messages).content =~ "dependency cycle"
     end
@@ -525,7 +538,7 @@ defmodule Factory.ConceptionTest do
     end
 
     defp critic_requests(needle),
-      do: Enum.filter(Fake.seen(needle), &(hd(&1.messages).content =~ "Step D - CRITIC"))
+      do: Enum.filter(seen(needle), &(hd(&1.messages).content =~ "Step D - CRITIC"))
 
     test "the critic is asked once more with the refusal and the run reaches approval", %{
       root: root,
@@ -660,7 +673,7 @@ defmodule Factory.ConceptionTest do
       assert {:error, {:conception_not_approved, "awaiting_approval"}} =
                Plan.plan("build it", name, needle: needle)
 
-      assert Fake.seen(needle) == []
+      assert seen(needle) == []
     end
 
     test "an unfinished conception also blocks planning", %{root: root, name: name} do
@@ -737,7 +750,7 @@ defmodule Factory.ConceptionTest do
     test "a failure in step C does not repeat A and B on the next run", %{root: root, name: name} do
       first = script(upstream() ++ [{:error, {:quota, nil}}])
       assert {:error, {"C", {:provider, {:quota, nil}}}} = conceive(name, root, first)
-      assert length(Fake.seen(first)) == 5
+      assert length(seen(first)) == 5
 
       rows = steps(project!(name))
 
@@ -752,7 +765,7 @@ defmodule Factory.ConceptionTest do
       second = script([concept_answer(roadmap()), critic_answer(roadmap()), summary_answer()])
       assert {:ok, %{state: "awaiting_approval", project: project}} = conceive(name, root, second)
 
-      assert length(Fake.seen(second)) == 3
+      assert length(seen(second)) == 3
       assert File.stat!(a_file).mtime == before
 
       assert Map.new(steps(project), fn {key, step} -> {key, step.status} end) ==
@@ -762,7 +775,8 @@ defmodule Factory.ConceptionTest do
                  "C" => "done",
                  "D" => "done",
                  "E" => "done",
-                 "F" => "done"
+                 "F" => "done",
+                 "G" => "done"
                }
     end
 
@@ -773,7 +787,7 @@ defmodule Factory.ConceptionTest do
       second = script([concept_answer(roadmap()), critic_answer(roadmap()), summary_answer()])
       {:ok, _} = conceive("another request", name, root, second)
 
-      [c | _] = Fake.seen(second)
+      [c | _] = seen(second)
       assert Enum.map_join(c.prefix, & &1.text) =~ "the original request"
     end
 
@@ -813,7 +827,7 @@ defmodule Factory.ConceptionTest do
         )
 
       assert {:ok, _} = conceive(name, root, retry)
-      assert length(Fake.seen(retry)) == 5
+      assert length(seen(retry)) == 5
 
       done = steps(project!(name))["B"]
       assert done.status == "done"
@@ -865,8 +879,10 @@ defmodule Factory.ConceptionTest do
     end
 
     test "the refused summary is kept too", %{root: root, name: name} do
-      first = script(Enum.take(full_script(), 6) ++ [summary_answer(1)])
-      assert {:error, {"F", {:invalid_summary, _}}} = conceive(name, root, first)
+      first = script(Enum.take(full_script(), 6) ++ [text("```html
+<html></html>
+```")])
+      assert {:error, {"F", {:invalid_summary, :no_summary}}} = conceive(name, root, first)
       assert File.exists?(Path.join(Conception.directory(project!(name)), "F-raw.txt"))
       assert Decimal.compare(steps(project!(name))["F"].cost_usd, 0) == :gt
     end
@@ -939,5 +955,165 @@ revised:
 " <> json <> "
 ```
 "
+  end
+
+  # --- FAB-407.19: the visual direction is its own step -------------------------------------
+
+  describe "step G: one call per style tile (FAB-407.19)" do
+    defp fenced_inside(n),
+      do: {:ok, text("```html
+<html><body>#{n}
+```js
+alert(1)
+```
+</body></html>
+```")}
+
+    test "steps/0 ends in direction and F accepts prose without an html block", %{
+      root: root,
+      name: name
+    } do
+      assert List.last(Conception.steps()) == {"G", :direction, "direction"}
+
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      assert steps(project)["F"].status == "done"
+      assert File.read!(Path.join(Conception.directory(project), "SUMMARY.md")) =~ "habits slip"
+    end
+
+    test "G makes three calls, each with its own variety constraint", %{root: root, name: name} do
+      needle = script(full_script())
+      {:ok, _} = conceive(name, root, needle)
+
+      constraints = Conception.direction_constraints()
+      assert length(Enum.uniq(constraints)) == 3
+
+      requests = directions(needle)
+      assert requests |> Enum.map(&tile_of/1) |> Enum.sort() == [1, 2, 3]
+
+      for request <- requests do
+        content = hd(request.messages).content
+        own = Enum.at(constraints, tile_of(request) - 1)
+        assert content =~ own
+
+        for other <- constraints -- [own], do: refute(content =~ other)
+        assert Enum.any?(request.prefix, &(&1.text =~ "<conception>"))
+      end
+    end
+
+    test "a fence inside the file is refused once more; two failures leave the tile out", %{
+      root: root,
+      name: name
+    } do
+      on_tile = fn
+        2, _request ->
+          fenced_inside(2)
+
+        3, request ->
+          if hd(request.messages).content =~ "REFUSED",
+            do: valid_tile(3, request),
+            else: fenced_inside(3)
+
+        n, request ->
+          valid_tile(n, request)
+      end
+
+      needle = script(full_script(), on_tile)
+
+      assert {:ok, %{state: "awaiting_approval", project: project}} =
+               conceive(name, root, needle)
+
+      requests = directions(needle)
+      assert length(requests) == 5
+      retries = Enum.filter(requests, &(hd(&1.messages).content =~ "REFUSED"))
+      assert retries |> Enum.map(&tile_of/1) |> Enum.sort() == [2, 3]
+      assert Enum.all?(retries, &(hd(&1.messages).content =~ "fence"))
+
+      assert [%{number: 1}, %{number: 3}] = Conception.tiles(project)
+      dir = Conception.directory(project)
+      assert File.exists?(Path.join(dir, "G-raw-tile-2.txt"))
+      assert steps(project)["G"].status == "done"
+      assert steps(project)["G"].error =~ "tile 2"
+      assert File.read!(Path.join(dir, "SUMMARY.md")) =~ "Tile 2: not delivered"
+    end
+
+    test "one valid tile fails G with a readable error and the rerun redoes only G", %{
+      root: root,
+      name: name
+    } do
+      only_first = fn
+        1, request -> valid_tile(1, request)
+        n, _request -> fenced_inside(n)
+      end
+
+      assert {:error, {"G", _reason}} = conceive(name, root, script(full_script(), only_first))
+
+      project = project!(name)
+      assert project.conception_state == "in_progress"
+      g = steps(project)["G"]
+      assert g.status == "failed"
+      assert g.error =~ "1 of 3"
+      refute g.error =~ "{"
+      assert Decimal.compare(g.cost_usd, 0) == :gt
+
+      needle = script([])
+      assert {:ok, %{state: "awaiting_approval"}} = conceive(name, root, needle)
+      assert seen(needle) == []
+      # tile 1 passed and is on disk: only the two that failed are asked again
+      assert needle |> directions() |> Enum.map(&tile_of/1) |> Enum.sort() == [2, 3]
+      assert [_, _, _] = Conception.tiles(project!(name))
+    end
+
+    test "a conception from before step G (tiles on disk, no G row) is still approvable", %{
+      root: root,
+      name: name
+    } do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      Repo.delete_all(from(s in Factory.Conception.Step, where: s.key == "G"))
+      {:ok, _} = project |> Project.changeset(%{conception_state: "in_progress"}) |> Repo.update()
+
+      needle = script([])
+      assert {:ok, %{state: "awaiting_approval"}} = conceive(name, root, needle)
+      assert Fake.seen(needle) == []
+      assert steps(project)["G"].status == "done"
+
+      assert {:ok, %Project{conception_state: "approved", conception_tile: 2}} =
+               Conception.approve(name, tile: 2)
+    end
+
+    test "an old project awaiting approval with no G row approves as before", %{
+      root: root,
+      name: name
+    } do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      Repo.delete_all(from(s in Factory.Conception.Step, where: s.key == "G"))
+
+      assert {:ok, %Project{conception_state: "approved"}} = Conception.approve(project, tile: 3)
+    end
+
+    test "the doctrine: direction.md names Google Fonts and inline SVG; summary.md has no tiles" do
+      read = &File.read!(Application.app_dir(:factory, "priv/doctrine/conception/" <> &1))
+
+      direction = read.("direction.md")
+      assert direction =~ "Google Fonts"
+      assert direction =~ "inline SVG"
+      refute direction =~ ~r/AI/
+      refute read.("summary.md") =~ ~r/tile/i
+    end
+
+    test "the visual research front asks for three references and the category default" do
+      {"visual", focus} = List.keyfind(Conception.fronts(), "visual", 0)
+      assert focus =~ "three"
+      assert focus =~ "ground"
+      assert focus =~ "default"
+    end
+
+    test "the direction step has its own room: long answers and a long session" do
+      config = Conception.step_config(:direction)
+      assert config.model == "sonnet-5"
+      assert config.max_turns == 6
+      assert config.max_tokens >= 51_000
+      assert config.timeout > :timer.seconds(489)
+      assert config.font_wait_ms > 0
+    end
   end
 end

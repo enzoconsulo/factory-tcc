@@ -160,15 +160,23 @@ defmodule FactoryWeb.ConceptionLiveTest do
 
       {:ok, needle} =
         Fake.start(
-          script: [
-            text("## Objective\nx"),
-            research("market"),
-            research("platform"),
-            research("visual"),
-            text("## MVP\nsmall\n\n```json\n#{roadmap_json()}\n```"),
-            critic,
-            summary
-          ]
+          script:
+            [
+              text("## Objective\nx"),
+              research("market"),
+              research("platform"),
+              research("visual"),
+              text("## MVP\nsmall\n\n```json\n#{roadmap_json()}\n```"),
+              critic,
+              summary
+              # step G (FAB-407.19): one call per style tile, any order
+            ] ++
+              List.duplicate(
+                text("```html
+<html>tile</html>
+```"),
+                3
+              )
         )
 
       Application.put_env(:factory, :conception_live_needle, needle)
@@ -189,7 +197,7 @@ defmodule FactoryWeb.ConceptionLiveTest do
 
       assert path == ~p"/board?project_id=#{project.id}"
       assert project.conception_state == "awaiting_approval"
-      assert [_, _] = Conception.tiles(project)
+      assert [_, _, _] = Conception.tiles(project)
       assert Conception.summary(project) =~ "PREVIEW NOT CAPTURED"
     end
 

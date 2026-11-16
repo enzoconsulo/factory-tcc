@@ -164,7 +164,19 @@ config :factory, :conception, %{
   briefing: %{model: "sonnet-5", effort: "low", max_turns: 6},
   research: %{model: "sonnet-5", effort: "medium", max_turns: 15},
   concept: %{model: "opus-5", effort: "high", max_turns: 10},
-  critic: %{model: "opus-5", effort: "high", max_turns: 10}
+  critic: %{model: "opus-5", effort: "high", max_turns: 10},
+  # Step G, the visual direction (FAB-407.19): one call per style tile, three in parallel. Long
+  # answers and long sessions measured on the tile test (up to 51k output tokens and 489 s in
+  # Opus): `max_tokens` lifts the Messages API default of 8192, `timeout` the CLI session's 10
+  # minutes; `font_wait_ms` is the capture's wait for the tile's Google Fonts.
+  direction: %{
+    model: "sonnet-5",
+    effort: "medium",
+    max_turns: 6,
+    max_tokens: 64_000,
+    timeout: :timer.minutes(20),
+    font_wait_ms: 8_000
+  }
 }
 
 # Research fronts of the conception (step B) in flight at once; 1 = one at a time (FAB-407.14).
