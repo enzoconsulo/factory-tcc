@@ -116,6 +116,11 @@ defmodule FactoryWeb.NewProjectLive do
     do:
       "conception stopped at step #{step}: the provider failed: #{inspect(reason)} (run again to resume)"
 
+  # Step E refused the roadmap even after the critic's repair; D was left out of `done`, so a
+  # rerun asks the critic again (R-F10).
+  defp readable({"E", reason}),
+    do: Conception.refusal_summary(reason) <> "; run again to let the critic fix it"
+
   defp readable({:provider, reason}), do: "the provider failed: #{inspect(reason)}"
   defp readable(reason), do: inspect(reason)
 

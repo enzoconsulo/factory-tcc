@@ -20,8 +20,15 @@ defmodule Factory.Conception do
   Each step writes its output under `<project>/_management/conception/` and a row in
   `conception_steps` (status, model, effort, tokens, cost). A rerun skips every step already
   `done` and resumes at the first one that is not - a quota wall or a provider error in the
-  middle costs only the step that was in flight. If E refuses the roadmap, D goes back to
-  pending and its next run receives the refusal.
+  middle costs only the step that was in flight.
+
+  ## A refused roadmap goes back to the critic (R-F10)
+
+  If E refuses the roadmap, the same run asks D ONCE more, with the refusal attached as a
+  readable sentence and the way to fix it (`refusal_summary/1` plus a fix hint), then runs E
+  again. A second refusal stops the conception with D and E `failed`: D, the step that wrote
+  the roadmap, is never left `done` behind a refused roadmap, so "run again" redoes D (with the
+  refusal) instead of re-reading the same `D-critique.md` into the same error.
 
   ## Step F: summary and style tiles
 
@@ -59,6 +66,7 @@ defmodule Factory.Conception do
   alias Factory.Conception.Roadmap
   alias Factory.Conception.Step
   alias Factory.Cost.Pricing
+  alias Factory.Criteria.Allowlist
   alias Factory.Dispatch, as: PromptDispatch
   alias Factory.Management.Json
   alias Factory.Projects.Project
@@ -379,10 +387,26 @@ defmodule Factory.Conception do
     Enum.reduce_while(@steps, :ok, fn {key, atom, name}, :ok ->
       case step_row(ctx.project, key, name) do
         %Step{status: "done"} -> {:cont, :ok}
-        %Step{} = row -> execute(ctx, row, atom)
+        %Step{} = row -> run_step(ctx, row, atom)
       end
     end)
   end
+
+  # E refused the roadmap: D (already reset to failed, the refusal recorded on E) is asked once
+  # more in this same run, and E judges its new answer. A second refusal halts.
+  defp run_step(ctx, row, :validation) do
+    case execute(ctx, row, :validation) do
+      {:halt, {:error, {"E", _reason}}} ->
+        with {:cont, :ok} <- execute(ctx, step_row(ctx.project, "D", "critic"), :critic) do
+          execute(ctx, Repo.reload!(row), :validation)
+        end
+
+      other ->
+        other
+    end
+  end
+
+  defp run_step(ctx, row, atom), do: execute(ctx, row, atom)
 
   defp step_row(project, key, name) do
     Repo.get_by(Step, project_id: project.id, key: key) ||
@@ -417,7 +441,7 @@ defmodule Factory.Conception do
   end
 
   # A step that failed (and was paid for) and then succeeded on a rerun keeps the failed
-  # attempts' spend; so does D, which a refused roadmap resets to pending after it was paid.
+  # attempts' spend; so does D, which a refused roadmap resets to failed after it was paid.
   defp carry_previous_spend(%{cost_usd: _} = result, %Step{status: status} = row)
        when status in ["failed", "pending"] do
     spent =
@@ -459,15 +483,16 @@ defmodule Factory.Conception do
     }
   end
 
-  # A refused roadmap sends D back to pending: its next run receives the refusal text.
-  defp failure(ctx, row, atom, reason) do
-    save(row, %{status: "failed", error: inspect(reason)})
-
-    if atom == :validation do
-      d = step_row(ctx.project, "D", "critic")
-      save(d, %{status: "pending"})
-    end
+  # A refused roadmap records the refusal on E as text for a human and for the critic (no
+  # Elixir term), and takes D out of `done`: its next attempt receives that text.
+  defp failure(ctx, row, :validation, reason) do
+    save(row, %{status: "failed", error: refusal_summary(reason) <> ". " <> refusal_fix(reason)})
+    d = step_row(ctx.project, "D", "critic")
+    save(d, %{status: "failed", error: "the roadmap it wrote was refused by step E"})
   end
+
+  defp failure(_ctx, row, _atom, reason),
+    do: save(row, %{status: "failed", error: inspect(reason)})
 
   defp save(row, attrs), do: row |> Step.changeset(attrs) |> Repo.update!()
 
@@ -667,6 +692,84 @@ defmodule Factory.Conception do
   defp missing_note(missing),
     do:
       "png_missing: " <> Enum.map_join(missing, "; ", fn {n, r} -> "tile #{n} #{inspect(r)}" end)
+
+  @doc """
+  One sentence, for a human, saying why step E refused the roadmap - never an Elixir term.
+
+      iex> Factory.Conception.refusal_summary({:milestone_not_executable, "P5", :chaining_forbidden})
+      "the roadmap's milestone for P5 chains commands"
+  """
+  @spec refusal_summary(term()) :: String.t()
+  def refusal_summary({:milestone_not_executable, id, why}),
+    do: "the roadmap's milestone for #{id} " <> milestone_problem(why)
+
+  def refusal_summary({:planned_tasks_out_of_range, id, count}),
+    do: "phase #{id} of the roadmap lists #{count} planned tasks"
+
+  def refusal_summary({:invalid_phase, id, field}),
+    do: "phase #{id} of the roadmap has a missing or invalid `#{field}`"
+
+  def refusal_summary({:duplicate_phase, id}), do: "the roadmap has phase #{id} twice"
+
+  def refusal_summary({:invalid_quality, field}),
+    do: "the roadmap's quality block has a missing or invalid `#{field}`"
+
+  def refusal_summary(:phase_dependency_cycle), do: "the roadmap's phases form a dependency cycle"
+
+  def refusal_summary(:unknown_dependency),
+    do: "a roadmap phase depends on a phase that does not exist"
+
+  def refusal_summary(:phases_missing), do: "the roadmap has no phases"
+  def refusal_summary(:response_without_json), do: "the critic's answer carries no roadmap JSON"
+  def refusal_summary({:invalid_json, _}), do: "the critic's roadmap JSON does not parse"
+  def refusal_summary(_other), do: "the roadmap was refused by the validator"
+
+  defp milestone_problem(:chaining_forbidden), do: "chains commands"
+  defp milestone_problem(:quoted_argument), do: "passes a quoted argument"
+  defp milestone_problem(:inline_script), do: "runs an inline script"
+  defp milestone_problem(:binary_not_allowed), do: "runs a program outside the allowlist"
+  defp milestone_problem(:no_command), do: "has no command"
+  defp milestone_problem(:git_not_read_only), do: "runs git in a mode that writes"
+  defp milestone_problem(:uv_subcommand_not_allowed), do: "runs a uv subcommand that installs"
+  defp milestone_problem(_other), do: "is not an executable command"
+
+  # How to fix it, said to the critic.
+  defp refusal_fix({:milestone_not_executable, id, why}) do
+    script = "`npm run check:#{String.downcase(to_string(id))}`"
+
+    "The milestone of #{id} must be ONE command from the allowlist " <>
+      "(#{Enum.join(Allowlist.binaries(), ", ")}), with no `&&`, `|`, `;`, redirects or " <>
+      "`$(...)`, no quoted argument and no inline script (`node -e`, `python -c`). " <>
+      milestone_fix(why, script)
+  end
+
+  defp refusal_fix({:planned_tasks_out_of_range, id, _count}) do
+    range = Roadmap.task_range()
+    "Phase #{id} must list #{range.first} to #{range.last} planned tasks: split or merge them."
+  end
+
+  defp refusal_fix(:phase_dependency_cycle),
+    do: "`depends_on` must not form a cycle, and the first phase depends on nothing."
+
+  defp refusal_fix(:unknown_dependency),
+    do: "`depends_on` may only list ids of phases declared in the roadmap."
+
+  defp refusal_fix({:invalid_json, _}), do: refusal_fix(:response_without_json)
+
+  defp refusal_fix(reason) when reason in [:response_without_json, :phases_missing],
+    do: "End the answer with ONE fenced ```json block holding the full roadmap object."
+
+  defp refusal_fix(_other),
+    do: "Answer again with the full corrected roadmap under the roadmap rules above."
+
+  defp milestone_fix(:chaining_forbidden, script),
+    do: "Split it, or call one project script entry such as #{script} that runs both."
+
+  defp milestone_fix(:binary_not_allowed, script),
+    do: "Call the tool through a project script such as #{script}."
+
+  defp milestone_fix(_why, script),
+    do: "Move what it needs into a project script such as #{script} and call that."
 
   defp previous_error(ctx) do
     case Repo.get_by(Step, project_id: ctx.project.id, key: "E") do

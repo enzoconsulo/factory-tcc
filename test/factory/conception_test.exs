@@ -450,8 +450,9 @@ defmodule Factory.ConceptionTest do
       test "refuses #{label} without writing roadmap.json", %{root: root, name: name} do
         label = unquote(label)
 
-        needle =
-          script(upstream() ++ [concept_answer(roadmap()), critic_answer(bad_roadmap(label))])
+        # The refusal is repaired once in the same run (R-F10): the critic errs twice.
+        bad = critic_answer(bad_roadmap(label))
+        needle = script(upstream() ++ [concept_answer(roadmap()), bad, bad])
 
         assert {:error, {"E", reason}} = conceive(name, root, needle)
         assert reason == unquote(Macro.escape(expected))
@@ -462,23 +463,21 @@ defmodule Factory.ConceptionTest do
         refute File.exists?(Path.join(dir, "CONCEPCAO.md"))
         assert project.conception_state == "in_progress"
         assert steps(project)["E"].status == "failed"
+        assert steps(project)["D"].status == "failed"
       end
     end
 
     test "refuses malformed JSON without writing roadmap.json", %{root: root, name: name} do
-      needle =
-        script(
-          upstream() ++
-            [concept_answer(roadmap()), raw_critic_answer("```json\n{\"phases\": [\n```\n")]
-        )
+      malformed = raw_critic_answer("```json\n{\"phases\": [\n```\n")
+      needle = script(upstream() ++ [concept_answer(roadmap()), malformed, malformed])
 
       assert {:error, {"E", {:invalid_json, _}}} = conceive(name, root, needle)
       refute File.exists?(Path.join(Conception.directory(project!(name)), "roadmap.json"))
     end
 
     test "refuses an answer with no JSON block", %{root: root, name: name} do
-      needle =
-        script(upstream() ++ [concept_answer(roadmap()), raw_critic_answer("no block here")])
+      none = raw_critic_answer("no block here")
+      needle = script(upstream() ++ [concept_answer(roadmap()), none, none])
 
       assert {:error, {"E", :response_without_json}} = conceive(name, root, needle)
     end
@@ -490,28 +489,144 @@ defmodule Factory.ConceptionTest do
                Roadmap.validate(roadmap([phase("P1", tasks: Enum.map(1..12, &"t#{&1}"))]))
     end
 
-    test "a refused roadmap sends D back to pending, and the rerun tells it why", %{
+    test "a roadmap refused twice leaves D failed, and the rerun tells it why", %{
       root: root,
       name: name
     } do
-      {:error, {"E", _}} =
-        conceive(
-          name,
-          root,
-          script(
-            upstream() ++
-              [concept_answer(roadmap()), critic_answer(bad_roadmap("circular dependency"))]
-          )
-        )
+      bad = critic_answer(bad_roadmap("circular dependency"))
 
-      assert steps(project!(name))["D"].status == "pending"
+      {:error, {"E", _}} =
+        conceive(name, root, script(upstream() ++ [concept_answer(roadmap()), bad, bad]))
+
+      assert steps(project!(name))["D"].status == "failed"
 
       needle = script([critic_answer(roadmap()), summary_answer()])
       assert {:ok, %{state: "awaiting_approval"}} = conceive(name, root, needle)
 
       assert [only, _summary] = Fake.seen(needle)
       assert hd(only.messages).content =~ "REFUSED by the roadmap validator"
-      assert hd(only.messages).content =~ "phase_dependency_cycle"
+      assert hd(only.messages).content =~ "dependency cycle"
+    end
+  end
+
+  # --- R-F10: a refused roadmap is repaired, not stuck --------------------------------------
+
+  describe "a refused roadmap goes back to the critic (R-F10)" do
+    @chained "npm test -- tests/pix && npm run test:e2e -- e2e/checkout.spec.ts"
+
+    defp chained_roadmap do
+      roadmap([
+        phase("P1"),
+        phase("P5",
+          depends_on: ["P1"],
+          milestone: %{"criterion" => "checkout works", "command" => @chained}
+        )
+      ])
+    end
+
+    defp critic_requests(needle),
+      do: Enum.filter(Fake.seen(needle), &(hd(&1.messages).content =~ "Step D - CRITIC"))
+
+    test "the critic is asked once more with the refusal and the run reaches approval", %{
+      root: root,
+      name: name
+    } do
+      needle =
+        script(
+          upstream() ++
+            [
+              concept_answer(roadmap()),
+              critic_answer(chained_roadmap()),
+              critic_answer(roadmap()),
+              summary_answer()
+            ]
+        )
+
+      assert {:ok, %{state: "awaiting_approval"}} = conceive(name, root, needle)
+
+      assert [first, repair] = critic_requests(needle)
+      refute hd(first.messages).content =~ "REFUSED"
+
+      repair = hd(repair.messages).content
+      assert repair =~ "REFUSED by the roadmap validator"
+      assert repair =~ "P5"
+      assert repair =~ "&&"
+      assert repair =~ "ONE command"
+      assert repair =~ "npm run check:p5"
+
+      steps = steps(project!(name))
+      assert steps["D"].status == "done"
+      assert steps["E"].status == "done"
+      assert steps["E"].error == nil
+      # both critic attempts are paid and kept on the row
+      assert steps["D"].output_tokens == 420
+      assert File.exists?(Path.join(Conception.directory(project!(name)), "roadmap.json"))
+    end
+
+    test "refused twice: it stops, D is failed, and a rerun asks the critic again", %{
+      root: root,
+      name: name
+    } do
+      bad = critic_answer(chained_roadmap())
+      needle = script(upstream() ++ [concept_answer(roadmap()), bad, bad])
+
+      assert {:error, {"E", {:milestone_not_executable, "P5", :chaining_forbidden}}} =
+               conceive(name, root, needle)
+
+      assert length(critic_requests(needle)) == 2
+      steps = steps(project!(name))
+      assert steps["D"].status == "failed"
+      assert steps["E"].status == "failed"
+      refute steps["E"].error =~ "{:"
+
+      rerun = script([bad, critic_answer(roadmap()), summary_answer()])
+      assert {:ok, %{state: "awaiting_approval"}} = conceive(name, root, rerun)
+
+      assert [again, repair] = critic_requests(rerun)
+      assert hd(again.messages).content =~ "REFUSED by the roadmap validator"
+      assert hd(repair.messages).content =~ "REFUSED by the roadmap validator"
+    end
+
+    test "refusal_summary/1 is a sentence for every refusal, never an Elixir term" do
+      for reason <- [
+            {:milestone_not_executable, "P5", :chaining_forbidden},
+            {:milestone_not_executable, "P5", :quoted_argument},
+            {:milestone_not_executable, "P5", :inline_script},
+            {:milestone_not_executable, "P5", :binary_not_allowed},
+            {:milestone_not_executable, "P5", :no_command},
+            {:milestone_not_executable, "P5", :git_not_read_only},
+            {:milestone_not_executable, "P5", :uv_subcommand_not_allowed},
+            {:planned_tasks_out_of_range, "P2", 13},
+            {:invalid_phase, "P2", "objective"},
+            {:invalid_phase, 1, "object"},
+            {:duplicate_phase, "P2"},
+            {:invalid_quality, "contrast"},
+            :phase_dependency_cycle,
+            :unknown_dependency,
+            :phases_missing,
+            :response_without_json,
+            {:invalid_json, :not_an_object},
+            {:something_new, %{x: 1}}
+          ] do
+        summary = Conception.refusal_summary(reason)
+        assert is_binary(summary) and summary != ""
+        refute summary =~ "{:", inspect(reason)
+        refute summary =~ "%{", inspect(reason)
+      end
+
+      assert Conception.refusal_summary({:milestone_not_executable, "P5", :chaining_forbidden}) ==
+               "the roadmap's milestone for P5 chains commands"
+    end
+
+    test "the critic doctrine spells out the roadmap rules instead of pointing at step C" do
+      critic = File.read!(Application.app_dir(:factory, "priv/doctrine/conception/critic.md"))
+
+      assert critic =~ "&&"
+      assert critic =~ "single command"
+      assert critic =~ "8 to 12"
+      assert critic =~ "quote"
+      assert critic =~ "inline script"
+      refute critic =~ "same rules as step C"
     end
   end
 
@@ -707,25 +822,25 @@ defmodule Factory.ConceptionTest do
       assert File.read!(Path.join(dir, "B-research.md")) =~ "market"
     end
 
-    test "D's first spend survives the refused roadmap that sends it back to pending", %{
+    test "D's spend survives the refused roadmap that leaves it failed", %{
       root: root,
       name: name
     } do
       bad = critic_answer(bad_roadmap("circular dependency"))
 
       {:error, {"E", _}} =
-        conceive(name, root, script(upstream() ++ [concept_answer(roadmap()), bad]))
+        conceive(name, root, script(upstream() ++ [concept_answer(roadmap()), bad, bad]))
 
       first_d = steps(project!(name))["D"]
-      assert first_d.status == "pending"
-      assert first_d.output_tokens == 210
+      assert first_d.status == "failed"
+      assert first_d.output_tokens == 420
 
       needle = script([critic_answer(roadmap()), summary_answer()])
       assert {:ok, _} = conceive(name, root, needle)
 
       d = steps(project!(name))["D"]
       assert d.status == "done"
-      assert d.output_tokens == 420
+      assert d.output_tokens == 630
       assert Decimal.compare(d.cost_usd, first_d.cost_usd) == :gt
     end
 

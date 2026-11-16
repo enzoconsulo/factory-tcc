@@ -20,6 +20,7 @@ defmodule FactoryWeb.NewProjectLiveTest do
   alias Factory.Provider.Fake
   alias Factory.Repo
   alias Factory.Tasks.Task
+  alias Mix.Tasks.Factory.Plan
 
   defmodule ForwardingProvider do
     @moduledoc false
@@ -152,6 +153,81 @@ defmodule FactoryWeb.NewProjectLiveTest do
       assert html =~ "empty"
       refute Repo.get_by(Project, name: name)
       assert Fake.seen(needle) == []
+    end
+  end
+
+  describe "a conception stopped at step E (R-F10)" do
+    defp text_response(body), do: Fake.response(blocks: [%{type: :text, text: body}])
+
+    defp chained_critic do
+      phase = %{
+        "id" => "P5",
+        "title" => "checkout",
+        "objective" => "the buyer pays",
+        "deliverables" => ["checkout"],
+        "milestone" => %{
+          "criterion" => "checkout works",
+          "command" => "npm test -- tests/pix && npm run test:e2e -- e2e/checkout.spec.ts"
+        },
+        "planned_tasks" => Enum.map(1..8, &"task #{&1}"),
+        "depends_on" => []
+      }
+
+      text_response(
+        "## Critique\n- x\n\n## Revised conception\nrevised\n\n```json\n" <>
+          Jason.encode!(%{"phases" => [phase]}) <> "\n```\n"
+      )
+    end
+
+    defp research(front) do
+      text_response(
+        "```json\n" <>
+          Jason.encode!(%{
+            "front" => front,
+            "summary" => "s",
+            "findings" => ["f"],
+            "sources" => ["https://x.dev"],
+            "gaps" => []
+          }) <> "\n```\n"
+      )
+    end
+
+    test "shows the refusal as a sentence, without an Elixir tuple", %{conn: conn} do
+      name = "project-#{System.unique_integer([:positive])}"
+      root = Path.join(System.tmp_dir!(), "new-project-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm_rf(root) end)
+      {:ok, _project} = Plan.ensure_project(name, root, "software")
+
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            text_response("## Objective\nx\n\n## Assumptions\n- Assumption: web"),
+            research("market"),
+            research("platform"),
+            research("visual"),
+            text_response("## Audience\nsomeone\n"),
+            chained_critic(),
+            chained_critic()
+          ]
+        )
+
+      Application.put_env(:factory, :new_project_test_needle, needle)
+
+      {:ok, view, _html} = live(conn, ~p"/projects/new")
+
+      view
+      |> form("#new-project-form",
+        new_project: %{"name" => name, "domain" => "software", "request" => "a shop"}
+      )
+      |> render_submit(%{"mode" => "conceive"})
+
+      render_async(view, 30_000)
+      error = view |> element("#new-project-error") |> render()
+
+      assert error =~ "the roadmap&#39;s milestone for P5 chains commands"
+      assert error =~ "run again to let the critic fix it"
+      refute error =~ "{:"
+      refute error =~ "{&quot;"
     end
   end
 
