@@ -89,7 +89,7 @@ defmodule Mix.Tasks.Factory.Foundation do
         {{scenario, id}, degree}
       end)
 
-    File.rm(ledger)
+    _ = File.rm(ledger)
     System.delete_env("FACTORY_FOUNDATION_LEDGER")
     {passed?, cells}
   end

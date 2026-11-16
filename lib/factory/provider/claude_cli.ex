@@ -288,7 +288,10 @@ defmodule Factory.Provider.ClaudeCLI do
   `Factory.Ecosystems.installer_timeout/0`: an installer allowed its ten minutes inside a
   session of ten minutes would kill the session; any other session keeps `default_timeout/0`.
   """
-  @spec session_timeout(keyword(), %{session: ToolServer.session()} | nil) :: pos_integer()
+  @spec session_timeout(
+          keyword(),
+          %{:session => ToolServer.session(), optional(atom()) => term()} | nil
+        ) :: pos_integer()
   def session_timeout(opts, served) do
     case Keyword.fetch(opts, :timeout) do
       {:ok, timeout} ->

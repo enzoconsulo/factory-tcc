@@ -231,7 +231,7 @@ defmodule Factory.Autopilot.Decision do
   @spec foundation([plan_task()]) :: foundation()
   def foundation(tasks) do
     by_id = Map.new(tasks, &{&1.id, &1})
-    layer = Enum.filter(tasks, &(origin(&1, by_id, MapSet.new()).dependencies == []))
+    layer = Enum.filter(tasks, &(origin(&1, by_id, []).dependencies == []))
     replaced = MapSet.new(layer, &Map.get(&1, :replanned_from_id))
 
     %{
@@ -244,12 +244,14 @@ defmodule Factory.Autopilot.Decision do
     }
   end
 
-  # The first original of a chain of substitutes; `seen` guards against a cycle in the data.
+  # The first original of a chain of substitutes; `seen` guards against a cycle in the data. A
+  # plain list of ids: an opaque `MapSet` crossing the recursion trips Dialyzer, and a chain of
+  # substitutes is short (one link per replan).
   defp origin(task, by_id, seen) do
     with from when not is_nil(from) <- Map.get(task, :replanned_from_id),
-         false <- MapSet.member?(seen, from),
+         false <- from in seen,
          %{} = original <- Map.get(by_id, from) do
-      origin(original, by_id, MapSet.put(seen, task.id))
+      origin(original, by_id, [task.id | seen])
     else
       _root -> task
     end

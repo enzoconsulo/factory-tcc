@@ -55,7 +55,11 @@ defmodule Factory.Tasks.Reopen do
     depends_on = Enum.map(original.dependencies, & &1.depends_on_id)
     code = Planner.substitute_code(original.code, 0)
 
-    Multi.new()
+    # The transition opens the Multi: the row lock and the `blocked -> cancelled` check come
+    # before the writes, all in the same transaction. Starting from `Transition.build/3` (a
+    # `Multi.t()`) rather than a bare `Multi.new()` keeps Dialyzer's opacity check quiet.
+    original.id
+    |> Transition.build(:cancelled)
     |> Multi.insert(:clone, fn _changes ->
       Task.changeset(%Task{}, %{
         project_id: original.project_id,
@@ -88,7 +92,6 @@ defmodule Factory.Tasks.Reopen do
           "a clone of the same work, with a fresh count."
       )
     end)
-    |> Transition.append(original.id, :cancelled)
   end
 
   defp copy_work(repo, original, clone) do
