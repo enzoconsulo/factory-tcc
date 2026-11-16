@@ -1406,6 +1406,42 @@ mix test
     end
   end
 
+  describe "the project's DESIGN.md reaches the phase planner (FAB-707.28)" do
+    defp phase_plan do
+      Map.put(valid_plan(8), "phases", [
+        %{"version" => "P1", "title" => "p1", "milestones" => [%{"title" => "m", "task" => 1}]}
+      ])
+    end
+
+    defp seen_prefix(needle) do
+      [request | _] = Fake.seen(needle)
+      Enum.map_join(request.prefix, "\n", & &1.text)
+    end
+
+    test "with the file, the prefix carries the <design> block", %{project: project} do
+      management = Path.join(project.path, "_management")
+      File.mkdir_p!(management)
+      File.write!(Path.join(management, "DESIGN.md"), "# Lojinha\nRadius 8px everywhere.\n")
+      needle = script!(phase_plan())
+
+      assert {:ok, _} =
+               Planner.plan("Plan phase P1.", project, needle: needle, require_phase: "P1")
+
+      text = seen_prefix(needle)
+      assert text =~ "<design>"
+      assert text =~ "Radius 8px everywhere."
+    end
+
+    test "without the file, no block", %{project: project} do
+      needle = script!(phase_plan())
+
+      assert {:ok, _} =
+               Planner.plan("Plan phase P1.", project, needle: needle, require_phase: "P1")
+
+      refute seen_prefix(needle) =~ "<design>"
+    end
+  end
+
   describe "nothing passes validation to die at write time (FAB-407.11)" do
     defp plan_with_first(overrides) do
       tasks = [task_json(1, overrides) | Enum.map(2..8, &task_json/1)]

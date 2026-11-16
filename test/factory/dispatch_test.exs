@@ -468,6 +468,118 @@ stack: elixir"
     end
   end
 
+  describe "the project's DESIGN.md in screen tasks (FAB-707.28)" do
+    defp design!(project, text) do
+      management = Path.join(project.path, "_management")
+      File.mkdir_p!(management)
+      File.write!(Path.join(management, "DESIGN.md"), text)
+    end
+
+    defp screen_task!(project, path, title) do
+      task = task!(project, %{title: title})
+      area!(task, path)
+      reload(task)
+    end
+
+    # Everything up to the end of the <design> block.
+    defp through_design(text) do
+      [head, _rest] = String.split(text, "</design>", parts: 2)
+      head <> "</design>"
+    end
+
+    @design "---\ncolors:\n  primary: \"#0B5FFF\"\n---\n\n# Lojinha\nButtons are 8px round.\n"
+
+    test "a builder of a screen task gets the block after the project entries, before the task",
+         %{project: project} do
+      project = with_stack!(project, ["elixir"])
+      design!(project, @design)
+      task = screen_task!(project, "src/pages/Cart.tsx", "cart page UNIQUE-CART")
+
+      assert {:ok, prefix} = build!(task, :builder, "role")
+      text = prefix.text
+
+      assert text =~ "<design>"
+      assert text =~ "Buttons are 8px round."
+      assert text =~ "deviation"
+
+      {design_at, _} = :binary.match(text, "<design>")
+      {knowledge_at, _} = :binary.match(text, ~s(<entry id="elixir-phoenix">))
+      {task_at, _} = :binary.match(text, "UNIQUE-CART")
+      assert knowledge_at < design_at
+      assert design_at < task_at
+
+      assert "DESIGN.md" in Dispatch.entries(task, role: :builder)
+    end
+
+    test "two screen tasks of the project share the prefix byte for byte through the block", %{
+      project: project
+    } do
+      project = with_stack!(project, ["elixir"])
+      design!(project, @design)
+      cart = screen_task!(project, "src/pages/Cart.tsx", "cart page UNIQUE-CART")
+      checkout = screen_task!(project, "src/styles/checkout.css", "checkout UNIQUE-CHECKOUT")
+
+      {:ok, one} = build!(cart, :builder, "role")
+      {:ok, two} = build!(checkout, :builder, "role")
+
+      assert through_design(one.text) == through_design(two.text)
+      refute through_design(one.text) =~ "UNIQUE-CART"
+    end
+
+    test "the reviewer of a screen task gets it; the verifier and a server task do not", %{
+      project: project
+    } do
+      design!(project, @design)
+      screen = screen_task!(project, "src/pages/Cart.tsx", "cart page")
+      server = screen_task!(project, "src/server/routes.ts", "routes")
+
+      {:ok, reviewer} = build!(screen, :reviewer, "role")
+      {:ok, verifier} = build!(screen, :verifier, "role")
+      {:ok, builder} = build!(server, :builder, "role")
+
+      assert reviewer.text =~ "<design>"
+      refute verifier.text =~ "<design>"
+      refute builder.text =~ "<design>"
+      refute "DESIGN.md" in Dispatch.entries(screen, role: :verifier)
+      refute "DESIGN.md" in Dispatch.entries(server, role: :builder)
+    end
+
+    test "without the file the prompt is what it was before the card", %{project: project} do
+      task = screen_task!(project, "src/pages/Cart.tsx", "cart page")
+
+      {:ok, without_file} = build!(task, :builder, "role")
+      {:ok, disabled} = build!(task, :builder, "role", design: :none)
+
+      refute without_file.text =~ "<design>"
+      assert without_file.text == disabled.text
+      refute "DESIGN.md" in Dispatch.entries(task, role: :builder)
+    end
+
+    test "a 40 KB file is cut at 12 000 bytes with the cut line", %{project: project} do
+      design!(project, String.duplicate("a design line of the project ✓\n", 1_300))
+      task = screen_task!(project, "src/pages/Cart.tsx", "cart page")
+
+      {:ok, prefix} = build!(task, :builder, "role")
+      [_, block] = String.split(prefix.text, "<design>", parts: 2)
+      [block, _] = String.split(block, "</design>", parts: 2)
+
+      assert block =~ "[DESIGN.md truncated]"
+      assert String.valid?(block)
+      assert byte_size(block) < 12_000 + 400
+    end
+
+    test "the planned record is what the build injects", %{project: project} do
+      design!(project, @design)
+      task = screen_task!(project, "src/pages/Cart.tsx", "cart page")
+
+      planned = Dispatch.plan_entries(task, role: :builder)
+      assert "DESIGN.md" in Dispatch.recorded(planned)
+
+      {:ok, prefix} = build!(task, :builder, "role", planned: planned)
+      assert prefix.text =~ "<design>"
+    end
+  end
+
   describe "the doctrine band apart from the message (R-T1)" do
     test "two tasks of the same project and role share the doctrine bytes; the rest differs", %{
       project: project

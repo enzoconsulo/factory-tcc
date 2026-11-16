@@ -339,8 +339,8 @@ defmodule Factory.Queue.Worker.Session do
   # What the plan injected, not a recomputation (the selection ran once, in the plan). A plan
   # built without it (a test seam) recomputes, without registering gaps again.
   @doc false
-  def injected_entries(%{entries: %{project: project, task: task_ids}}, _task, _role),
-    do: project ++ task_ids
+  def injected_entries(%{entries: %{project: _, task: _} = planned}, _task, _role),
+    do: Dispatch.recorded(planned)
 
   def injected_entries(_plan, task, role), do: Dispatch.entries(task, gap: :none, role: role)
 

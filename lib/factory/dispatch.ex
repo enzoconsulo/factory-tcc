@@ -50,6 +50,21 @@ defmodule Factory.Dispatch do
   becomes a `blocked` task, idempotently; a failure to write it is only logged, never stops the
   dispatch. `opts[:gap]: :none` disables it.
 
+  ## The project's DESIGN.md in screen tasks (FAB-707.28)
+
+  When `_management/DESIGN.md` exists (`Factory.Management.Paths.design/0`, read raw), the
+  builder and the reviewer of a task whose `areas` hold a screen file (`.tsx`, `.css`, `.html`,
+  `.jsx`, `.vue`, `.svelte`: the globs of the `interface` area rule plus the other screen
+  extensions) get it in a `<design>` block at the END of the `:doctrine` band, after the
+  `<knowledge>` block of the project entries and before anything that changes per task: the
+  same bytes in every screen task of the project, so the cache reads it, and inside the prefix
+  estimate like every other band. One sentence of use rides with it; the file is cut at 12 000
+  bytes with the line `[DESIGN.md truncated]`. The verifier never gets it, and no file means the
+  text is byte-for-byte what it was before. `plan_entries/2` records it as the id `"DESIGN.md"`
+  under `:design`, so the dispatch row lists it next to the catalog entries (`recorded/1`).
+  `opts[:design]: :none` disables it. `design_block/1` is public so the phase planner
+  (`Factory.Planner`) shares the bytes.
+
   Retrieved project memory (`Factory.Memory.Context`) is appended AFTER the prefix, never
   inside the cached bands. Without retrieved chunks the text is byte-for-byte the prefix;
   `memory: false` disables retrieval entirely.
@@ -60,6 +75,7 @@ defmodule Factory.Dispatch do
   alias Factory.Catalog.Levers
   alias Factory.Catalog.Selection
   alias Factory.Index.CodeMap
+  alias Factory.Management.Paths
   alias Factory.Memory.Context
   alias Factory.Profile
   alias Factory.Profile.Gap
@@ -70,6 +86,11 @@ defmodule Factory.Dispatch do
 
   @default_model "sonnet-5"
   @task_limit 2
+
+  @design_id "DESIGN.md"
+  @design_limit 12_000
+  @design_roles [:builder, :reviewer]
+  @screen_extensions ~w(.tsx .css .html .jsx .vue .svelte)
 
   @doc """
   Builds the prefix ready for `Factory.Agents.State.new/1`.
@@ -91,15 +112,25 @@ defmodule Factory.Dispatch do
       {:ok, tools} ->
         model = Keyword.get(opts, :model, @default_model)
 
-        %{project: project_ids, task: task_ids} =
+        planned =
           Keyword.get_lazy(opts, :planned, fn ->
             plan_entries(task, Keyword.put(opts, :role, role))
+          end)
+
+        %{project: project_ids, task: task_ids} = planned
+
+        design_ids =
+          Map.get_lazy(planned, :design, fn ->
+            design_ids(task, Keyword.put(opts, :role, role))
           end)
 
         prefix =
           Prefix.build(model,
             tools: tools,
-            doctrine: doctrine(task, role, role_text, project_ids, opts),
+            doctrine:
+              task
+              |> doctrine(role, role_text, project_ids, opts)
+              |> append_block(design_for(task, design_ids)),
             index: index(task),
             # The catalog index varies with the injected entries, so it rides AFTER the code
             # map (which is the biggest block): before it, it would turn the map into a cache
@@ -168,20 +199,95 @@ defmodule Factory.Dispatch do
   """
   @spec entries(Task.t(), keyword()) :: [String.t()]
   def entries(%Task{} = task, opts \\ []) do
-    %{project: project_ids, task: task_ids} = plan_entries(task, opts)
-    project_ids ++ task_ids
+    task |> plan_entries(opts) |> recorded()
   end
 
   @doc """
+  What a dispatch records as injected, from `plan_entries/2`: the catalog ids of both bands,
+  then `"DESIGN.md"` when the project's design contract went in. A plan without `:design` (built
+  before FAB-707.28) records only the catalog ids.
+  """
+  @spec recorded(map()) :: [String.t()]
+  def recorded(%{project: project_ids, task: task_ids} = planned),
+    do: project_ids ++ task_ids ++ Map.get(planned, :design, [])
+
+  @doc """
   The ids `build/4` injects, split by band (`project` rides in the doctrine, `task` in the task
-  band). Computed ONCE per dispatch: hand the result to `build/4` as `opts[:planned]` and keep
+  band; `design` is `["DESIGN.md"]` when the project's design contract goes in, else `[]`).
+  Computed ONCE per dispatch: hand the result to `build/4` as `opts[:planned]` and keep
   `project ++ task` for what the dispatch records, so what is recorded is what was injected and
   the catalog selection (and its gap registration) does not run again.
   """
-  @spec plan_entries(Task.t(), keyword()) :: %{project: [String.t()], task: [String.t()]}
+  @spec plan_entries(Task.t(), keyword()) :: %{
+          project: [String.t()],
+          task: [String.t()],
+          design: [String.t()]
+        }
   def plan_entries(%Task{} = task, opts \\ []) do
     project_ids = project_ids(task, opts)
-    %{project: project_ids, task: task_ids(task, project_ids, opts)}
+
+    %{
+      project: project_ids,
+      task: task_ids(task, project_ids, opts),
+      design: design_ids(task, opts)
+    }
+  end
+
+  # The design contract goes to the builder and the reviewer of a screen task, when the file
+  # exists. `opts[:role]` is the dispatch's role; `opts[:design]: :none` disables it.
+  defp design_ids(task, opts) do
+    if Keyword.get(opts, :design, :default) != :none and
+         Keyword.get(opts, :role) in @design_roles and screen_task?(task.areas) and
+         File.regular?(Path.join(task.project.path, Paths.design())) do
+      [@design_id]
+    else
+      []
+    end
+  end
+
+  defp screen_task?(areas), do: Enum.any?(areas, &screen_path?(&1.path))
+
+  defp screen_path?(path), do: String.downcase(Path.extname(path)) in @screen_extensions
+
+  defp design_for(_task, []), do: nil
+  defp design_for(task, [@design_id]), do: design_block(task.project.path)
+
+  @doc """
+  The `<design>` block of the project at `root`, or `nil` when `_management/DESIGN.md` does not
+  exist or is blank: one sentence of use, then the file read raw and cut at 12 000 bytes (on a
+  character boundary) with the line `[DESIGN.md truncated]`. Same file, same bytes.
+  """
+  @spec design_block(Path.t()) :: String.t() | nil
+  def design_block(root) do
+    with {:ok, text} <- File.read(Path.join(root, Paths.design())),
+         true <- String.trim(text) != "" do
+      Enum.join(
+        [
+          "<design>",
+          "The project's approved design contract (`#{Paths.design()}`). Tokens, typography, " <>
+            "radius, spacing and components come from it; a color or font outside it is a " <>
+            "deviation and needs a reason in your report.",
+          "",
+          text |> cut_design() |> String.trim_trailing(),
+          "</design>"
+        ],
+        "\n"
+      )
+    else
+      _ -> nil
+    end
+  end
+
+  defp cut_design(text) when byte_size(text) <= @design_limit, do: text
+
+  defp cut_design(text),
+    do: valid_prefix(binary_part(text, 0, @design_limit)) <> "\n[DESIGN.md truncated]"
+
+  # A cut in the middle of a multi-byte character leaves at most 3 stray bytes at the end.
+  defp valid_prefix(bytes) do
+    if String.valid?(bytes),
+      do: bytes,
+      else: valid_prefix(binary_part(bytes, 0, byte_size(bytes) - 1))
   end
 
   # `opts[:entries]` wins; without it the `:dispatch_entries` config decides (default `:default`).

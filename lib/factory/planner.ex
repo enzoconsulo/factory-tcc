@@ -786,6 +786,7 @@ Put the file in the `areas` of the " <>
       |> Resolution.doctrine(doctrine_text(Tracks.for_domain(project.domain)))
       |> Kernel.<>("\n\n" <> catalog_block())
       |> append_knowledge(opts)
+      |> append_design(project)
 
     index =
       [root: project.path]
@@ -814,6 +815,15 @@ Put the file in the `areas` of the " <>
       block -> doctrine <> "
 
 " <> block
+    end
+  end
+
+  # The project's design contract (FAB-707.28), whenever `_management/DESIGN.md` exists: the
+  # same `<design>` bytes the builders of the screen tasks get, last in the doctrine band.
+  defp append_design(doctrine, project) do
+    case PromptDispatch.design_block(project.path) do
+      nil -> doctrine
+      block -> doctrine <> "\n\n" <> block
     end
   end
 
