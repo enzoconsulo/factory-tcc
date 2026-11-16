@@ -1,61 +1,66 @@
 ---
 id: interface
-version: 4
-origin: "distilled from anthropics/skills frontend-design (2026-10-26), pbakaus/impeccable and Nutlope/hallmark gates.md (2026-10-27)"
-license: "frontend-design: see the skill's LICENSE.txt; impeccable: Apache-2.0; hallmark: MIT"
-reviewed: 2026-10-27
+version: 5
+origin: "distilled on 2026-11-16 from pbakaus/impeccable craft-floor.md @ d41d986, vercel-labs/web-interface-guidelines command.md @ 434b7f9, Leonxlnx/taste-skill SKILL.md @ f6b7657, addyosmani/agent-skills frontend-ui-engineering @ 39b723c and blader/humanizer @ b48c832; keeps the v4 rules from anthropics/skills frontend-design (2026-10-26) and Nutlope/hallmark gates.md (2026-10-27)"
+license: "impeccable: Apache-2.0; web-interface-guidelines: MIT; taste-skill: MIT; agent-skills: MIT; humanizer: MIT; hallmark: MIT; frontend-design: see the skill's LICENSE.txt"
+reviewed: 2026-11-16
 remove-when: "the contrast check and the screenshots show no difference against the generic role, or the factory stops generating screens"
 proof: "screenshot of the screen (capture script) + automated AA contrast check"
 labels: interface
 ---
 
-## Visual base
+## Precedence
 
-- Every colour and every space value comes from one named scale. Colour: tokens in the theme
-  (4-6 base values); spacing: multiples of 4px. A component rule only references them, never
-  states its own value. This holds when you EXTEND an existing stylesheet: values already
-  there that bypass the scale (an inherited colour, a 6px or 10px gap) are moved onto it in
-  the same change, rounded to the nearest step, even where the old look must be kept.
-- An accent colour that carries TEXT needs its own `-ink` token (`--color-primary-ink`):
-  same hue and chroma, lightness adjusted for the text role. One tone rarely serves both
-  as text and as a button background (Nutlope/hallmark, "button ink" gate).
-- One type family, or two clearly distinct, with a defined scale. Running text up to ~80
-  characters per line.
-- Table and cost numbers use tabular figures, right-aligned, without line breaks.
+- The project's `DESIGN.md`, when it exists, decides direction, palette, type and every
+  rule it names. This entry is the floor under it: where they disagree, `DESIGN.md` wins.
 
-## Hierarchy
+## Tokens, colour and type
 
-- One primary action per screen, visibly the strongest. The others at lesser weight.
-- Avoid the generic kit: identical cards, grey shadows, background gradients, big number +
-  small label, "->" on every button.
-- Motion only when it answers a user action; respect `prefers-reduced-motion`.
+- Every colour and space value comes from one named scale: 4-6 colour tokens in `:root`,
+  spacing in multiples of 4px. Outside `:root` a colour is always `var(--token)`, shadows,
+  focus rings and overlays included: no hex, `rgb()`, `rgba()` or `hsl()`.
+- Values already in the stylesheet that bypass the scale (a stray hex, a 6px gap, 10px
+  padding) move onto it in the same change, rounded to the nearest step, even where the old
+  look must stay.
+- An accent that carries text gets its own `-ink` token (same hue, lightness set for text).
+- AA contrast for every text/background pair the theme resolves: 4.5:1 for body text, 3:1
+  for large text and control outlines.
+- Running text 65-75ch wide at most.
+- Prices, costs and table numbers: `font-variant-numeric: tabular-nums`, right-aligned, no
+  wrap, with currency and unit (`$0.41`, `12.5 kg`).
 
-## States (every screen and every list)
+## Layout
 
-- Empty: says what it is and invites action ("No tasks yet - create a project").
-- Loading: shows progress without shifting the layout.
-- Error: a failed load is its own state, never the empty one, and it replaces the content
-  that did not arrive. Same place, two parts: (1) a sentence stating the failure outright,
-  as the user's request that did not complete (a state description such as "unavailable"
-  or "no data" does not say that anything went wrong); (2) the step to take now, with the
-  control that performs it inside the message (a button that runs the load again, and the
-  cause they can check). Own words, never built from the thrown exception, a status
-  code, a vague "something went wrong" or an apology. Always handle the rejection of the
-  data call in code.
+- One primary action per screen, visibly the strongest; the rest at lesser weight.
+- The screen reads at 390 and at 1280 px wide with no horizontal scroll.
+- A sticky or fixed bar reserves its own space and never covers content or the focused
+  element.
+- Every `img` has `width` and `height`.
 
-## Accessibility (a floor, not decoration)
+## States
 
-- AA contrast: 4.5:1 for normal text, 3:1 for large text and control outlines, in every theme.
-- Visible focus on every interactive element; full keyboard navigation.
-- Colour is never the only state signal (status carries text or an icon).
-- The layout works at 1400px and at 390px with no horizontal scroll.
+- Every interactive element: hover, a `:focus-visible` ring (never `outline: none` without
+  one), active, disabled, and loading while its request runs.
+- Every data view: loading without layout shift; empty that says what it is and offers the
+  next action; error as its own state, never the empty one, saying which request failed and
+  holding the control that retries. Own words: no raw exception, status code or apology.
+  Always handle the rejection of the data call in code (`.catch` or `try`).
+
+## Forms and touch
+
+- Touch targets of 44px or more on phones; inputs at 16px or more.
+- Every field has a `<label>` and an `autocomplete` value; its error sits next to it.
+- Paste is never blocked.
+- Motion answers a user action. Every `transition` or `animation` is switched off in a
+  `@media (prefers-reduced-motion: reduce)` rule.
+
+## Refuse, unless `DESIGN.md` asks
+
+- Gradient text; glass or blur as the default surface; a card with a coloured side border;
+  a grid of same-size icon cards; a small label above every heading; emoji as icons; hard
+  offset shadows with no blur. These are the generic template look.
 
 ## Text
 
-- User language, active voice, consistent action names across the flow. Values with unit and
-  local format (`$0.41`, ISO or local dates).
-
-## Proof
-
-- Before/after screenshots at the declared widths, in `_management/evidence/<task>/`, and an
-  automated contrast check over the theme's text/background pairs.
+- Labels name the specific thing. A button says verb and object ("Export shipments", not
+  "Continue"). No decorative headings, no filler sentences, no placeholder copy left in.

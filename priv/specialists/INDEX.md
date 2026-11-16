@@ -17,7 +17,7 @@ Rules of an entry (checked by format, not by goodwill):
 | `elixir-phoenix` | Elixir/Phoenix/LiveView project | `mix test` |
 | `sql-ecto` | schema, migration, query or transaction with Ecto/Postgres | `mix ecto.migrate && mix test` |
 | `react-typescript` | React front end with TypeScript | `npm test` and `npx tsc --noEmit` |
-| `interface` | any screen: visual identity, hierarchy, states, accessibility | screenshot + contrast check |
+| `interface` | any screen, the floor under the project's `DESIGN.md`: tokens, contrast, control and data states, forms, touch, 390 and 1280 widths, refused template looks | screenshot + contrast check |
 | `security-audit` | phase-milestone security audit: finder and refuter over the code of a finished phase | the report lists `file:line` and the entry point of each surviving finding |
 | `node-core` | CLI, HTTP/WebSocket server or script in plain Node | `node --test` |
 | `python-pytest` | any Python project with tests in pytest | `uv run pytest` |
