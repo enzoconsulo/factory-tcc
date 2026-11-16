@@ -109,7 +109,10 @@ defmodule Factory.RuntimeConfigTest do
 
   # R-F8 / FAB-704.7: `FACTORY_NO_RELOAD=1` brings the dev app up without the code reloader, the
   # asset watchers and the live reload (a real run measured 30-55 s per request with them on).
-  # The endpoint reads `code_reloader` at COMPILE time, so it has to come from the config file.
+  # R-F8b: `code_reloader` is compile env of the endpoint, so it stays `true` (flipping it stops
+  # the boot of a build compiled the other way); the request reloader is the runtime switch
+  # `:reload_requests` of `FactoryWeb.CodeReloaderSwitch`. The boot itself, alternating the
+  # variable on one build, is proved in `test/factory_web/no_reload_test.exs`.
   @dev Path.expand("../../config/dev.exs", __DIR__)
 
   defp endpoint_with_no_reload(value) do
@@ -124,7 +127,8 @@ defmodule Factory.RuntimeConfigTest do
       runtime = Config.Reader.read!(@runtime, env: :dev, target: :host)
       endpoint = get_in(dev, [:factory, FactoryWeb.Endpoint])
       live_reload = get_in(runtime, [:factory, FactoryWeb.Endpoint, :live_reload])
-      {endpoint[:code_reloader], endpoint[:watchers], live_reload}
+      reload_requests = Keyword.get(runtime[:factory] || [], :reload_requests, true)
+      {endpoint[:code_reloader], reload_requests, endpoint[:watchers], live_reload}
     after
       if previous,
         do: System.put_env("FACTORY_NO_RELOAD", previous),
@@ -137,17 +141,23 @@ defmodule Factory.RuntimeConfigTest do
   end
 
   test "without FACTORY_NO_RELOAD the dev endpoint reloads as before" do
-    assert {true, watchers, live_reload} = endpoint_with_no_reload(nil)
+    assert {true, true, watchers, live_reload} = endpoint_with_no_reload(nil)
     assert Keyword.has_key?(watchers, :esbuild)
     assert Keyword.has_key?(watchers, :tailwind)
     assert live_reload[:patterns] != []
   end
 
-  test "FACTORY_NO_RELOAD=1: no code reloader, no watchers, no live reload" do
-    assert {false, [], nil} = endpoint_with_no_reload("1")
+  test "FACTORY_NO_RELOAD=1: no request reloader, no watchers, no live reload" do
+    assert {true, false, [], nil} = endpoint_with_no_reload("1")
+  end
+
+  test "FACTORY_NO_RELOAD never moves the compile-time code_reloader" do
+    for value <- [nil, "1", "0"] do
+      assert {true, _, _, _} = endpoint_with_no_reload(value)
+    end
   end
 
   test "FACTORY_NO_RELOAD with any other value changes nothing" do
-    assert {true, [_ | _], [_ | _]} = endpoint_with_no_reload("0")
+    assert {true, true, [_ | _], [_ | _]} = endpoint_with_no_reload("0")
   end
 end

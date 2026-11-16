@@ -64,7 +64,13 @@ with value when is_binary(value) <- System.get_env("FACTORY_ISOLATION") do
   end
 end
 
-# `FACTORY_NO_RELOAD=1` (see `dev.exs`): no live reload either.
+# `FACTORY_NO_RELOAD=1` (see `dev.exs`): no request goes through `Phoenix.CodeReloader`
+# (`FactoryWeb.CodeReloaderSwitch` reads `:reload_requests` on every request), and no live reload
+# either. Both are runtime, so alternating the variable needs no recompile.
+if config_env() == :dev and System.get_env("FACTORY_NO_RELOAD") == "1" do
+  config :factory, :reload_requests, false
+end
+
 if config_env() == :dev and System.get_env("FACTORY_NO_RELOAD") != "1" do
   # Reload browser tabs when matching files change.
   config :factory, FactoryWeb.Endpoint,
