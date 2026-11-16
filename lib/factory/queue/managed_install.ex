@@ -31,6 +31,7 @@ defmodule Factory.Queue.ManagedInstall do
   `(tree, program, args, opts -> Command.run/4 result)` double for tests.
   """
 
+  alias Factory.Capacity
   alias Factory.Ecosystems
   alias Factory.Queue.Setup
   alias Factory.Tools.Command
@@ -57,7 +58,12 @@ defmodule Factory.Queue.ManagedInstall do
     _ = if mark && File.exists?(mark), do: clean(tree, program, args)
     _ = if mark, do: File.write(mark, "")
 
-    result = runner.(tree, program, args, timeout: Ecosystems.installer_timeout())
+    # An installer is a heavy command of the machine: it waits its turn when memory is tight
+    # (`Factory.Capacity.heavy/2`, FAB-503.7).
+    result =
+      Capacity.heavy(fn ->
+        runner.(tree, program, args, timeout: Ecosystems.installer_timeout())
+      end)
 
     _ = if mark && success?(result), do: File.rm(mark)
     mark_killed(result)

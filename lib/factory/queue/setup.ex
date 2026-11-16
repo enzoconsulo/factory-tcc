@@ -86,6 +86,7 @@ defmodule Factory.Queue.Setup do
 
   require Logger
 
+  alias Factory.Capacity
   alias Factory.Ecosystems
   alias Factory.Events
   alias Factory.Management.CiFile
@@ -532,18 +533,24 @@ defmodule Factory.Queue.Setup do
   end
 
   # A double of three arguments, or one of four that also sees the limit (the default is
-  # `Command.run/4`): both always called as `(tree, program, args)`.
+  # `Command.run/4`): both always called as `(tree, program, args)`, under the machine's gate of
+  # heavy commands (`Factory.Capacity.heavy/2`, FAB-503.7).
   defp runner(opts) do
     case Keyword.get(opts, :runner) || (&Command.run/4) do
       run when is_function(run, 4) ->
-        fn tree, program, args ->
-          run.(tree, program, args, timeout: Ecosystems.installer_timeout())
-        end
+        fn tree, program, args -> heavy_install(run, tree, program, args) end
 
       run ->
-        run
+        fn tree, program, args -> heavy_install(run, tree, program, args) end
     end
   end
+
+  defp heavy_install(run, tree, program, args) when is_function(run, 4),
+    do:
+      Capacity.heavy(fn -> run.(tree, program, args, timeout: Ecosystems.installer_timeout()) end)
+
+  defp heavy_install(run, tree, program, args),
+    do: Capacity.heavy(fn -> run.(tree, program, args) end)
 
   # An installer that empties `node_modules` must not walk into the store's through a link.
   defp unlink(%{share: {:link, dirs}}, tree), do: unlink_dirs(tree, dirs)

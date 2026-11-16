@@ -61,8 +61,9 @@ config :factory, :max_builders, 3
 # `free_memory:` to `Factory.Autopilot.Server`.
 config :factory, :autopilot_free_memory, :unknown
 
-# Nor on the machine's: the gate of heavy commands and the walls of a session cut with the memory
-# below the floor (`Factory.Capacity.machine_free_mb/1`, FAB-503.7) are covered with `free_memory:`.
+# Nor on the machine's: the gate of heavy commands and the walls of a session cut with the
+# memory below the floor (`Factory.Capacity.machine_free_mb/1`, FAB-503.7) are covered with
+# `free_memory:` or by setting this key inside the test.
 config :factory, :machine_free_memory, :unknown
 
 # The boot recovery (`Factory.Boot`) touches the queue and the autopilot files of the whole

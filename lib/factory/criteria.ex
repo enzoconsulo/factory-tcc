@@ -21,6 +21,7 @@ defmodule Factory.Criteria do
   this" from "someone asked for this".
   """
 
+  alias Factory.Capacity
   alias Factory.Criteria.Allowlist
   alias Factory.Criteria.FailureClass
   alias Factory.Tools.Command
@@ -218,13 +219,19 @@ defmodule Factory.Criteria do
       Map.get(criterion, :timeout) || Keyword.get(opts, :timeout, Command.default_timeout())
 
     # `activate: true`: the project's own tools (.venv, node_modules/.bin) come first in the
-    # child's PATH; an already qualified command (`uv run ...`) is unaffected.
-    case Command.run(root, program, args,
-           timeout: timeout,
-           activate: true,
-           env: Keyword.get(opts, :env, []),
-           max_output: Keyword.get(opts, :max_output, Command.default_max_output())
-         ) do
+    # child's PATH; an already qualified command (`uv run ...`) is unaffected. The suite and the
+    # build are the machine's heavy commands: they wait their turn when memory is tight
+    # (`Factory.Capacity.heavy/2`, FAB-503.7), without failing.
+    run = fn ->
+      Command.run(root, program, args,
+        timeout: timeout,
+        activate: true,
+        env: Keyword.get(opts, :env, []),
+        max_output: Keyword.get(opts, :max_output, Command.default_max_output())
+      )
+    end
+
+    case Capacity.heavy(run) do
       {:ok, %{code: 0, reason: :normal} = output} ->
         {result(criterion, :passed, output), 0}
 

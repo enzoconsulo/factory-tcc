@@ -238,4 +238,44 @@ defmodule Factory.Queue.ManagedInstallTest do
     refute run_two.([one, one]), "the same tree: the two installs overlapped"
     assert run_two.([one, two]), "different trees: the installs waited for each other"
   end
+
+  describe "an installer goes through the machine's gate of heavy commands (FAB-503.7)" do
+    setup do
+      previous = Application.get_env(:factory, :machine_free_memory)
+      Application.put_env(:factory, :machine_free_memory, fn -> 500 end)
+      on_exit(fn -> Application.put_env(:factory, :machine_free_memory, previous) end)
+      :ok
+    end
+
+    test "with the memory tight it waits for the slot held by another heavy command", ctx do
+      tree = tree!(ctx, "T-002")
+      test = self()
+
+      holder =
+        Task.async(fn ->
+          Factory.Capacity.heavy(fn ->
+            send(test, :held)
+
+            receive do
+              :release -> :ok
+            end
+          end)
+        end)
+
+      assert_receive :held, 2_000
+
+      runner = fn _tree, _program, _args, _opts ->
+        send(test, :installing)
+        {:ok, %{code: 0, stdout: "", stderr: "", duration_ms: 1, reason: :normal}}
+      end
+
+      install = Task.async(fn -> ManagedInstall.run(tree, "npm", ["install"], runner: runner) end)
+      refute_receive :installing, 700
+
+      send(holder.pid, :release)
+      assert_receive :installing, 3_000
+      assert {:ok, %{code: 0}} = Task.await(install, 5_000)
+      Task.await(holder)
+    end
+  end
 end

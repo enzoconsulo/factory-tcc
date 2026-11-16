@@ -237,6 +237,47 @@ defmodule Factory.Queue.Worker.WallsTest do
       assert Repo.all(from(t in TaskSchema, where: t.replanned_from_id == ^task.id)) == []
     end
 
+    # FAB-503.7: the machine's free memory is read through `:machine_free_memory`.
+    defp with_free_memory(free) do
+      previous = Application.get_env(:factory, :machine_free_memory)
+      Application.put_env(:factory, :machine_free_memory, fn -> free end)
+      on_exit(fn -> Application.put_env(:factory, :machine_free_memory, previous) end)
+    end
+
+    test "BUILDER whose session was cut by time with the memory below the floor: an environment wall, no attempt",
+         %{project: project} do
+      task = task!(project, %{status: :ready})
+      on_exit(fn -> :persistent_term.erase({Worker, :environment_walls, task.id, :builder}) end)
+      with_free_memory(600)
+      _needle = script!([{:error, :timeout}, plan_response(2)])
+      :ok = Events.subscribe()
+
+      assert {:wall, _seconds} = Worker.execute(task.id, :builder)
+
+      reloaded = Repo.get!(TaskSchema, task.id)
+      assert reloaded.status == :in_progress
+      assert reloaded.attempts == 1
+      assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
+
+      assert_receive {:factory, [:factory, :dispatch, :stop], _m,
+                      %{outcome: {:wall, :environment}}},
+                     2_000
+    end
+
+    test "the same session cut by time with the machine at ease is still the task's, not a wall",
+         %{project: project} do
+      task = task!(project, %{status: :ready})
+      on_exit(fn -> :persistent_term.erase({Worker, :environment_walls, task.id, :builder}) end)
+      with_free_memory(20_000)
+      _needle = script!([{:error, :timeout}, plan_response(2)])
+      :ok = Events.subscribe()
+
+      refute match?({:wall, _}, Worker.execute(task.id, :builder))
+
+      refute_received {:factory, [:factory, :dispatch, :stop], _m,
+                       %{outcome: {:wall, :environment}}}
+    end
+
     @tag :capture_log
     test "VERIFIER: a verdict recorded without raising zeroes the streak of exceptions while closing" do
       task = closing_task!()

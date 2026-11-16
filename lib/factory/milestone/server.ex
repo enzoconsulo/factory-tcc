@@ -40,6 +40,7 @@ defmodule Factory.Milestone.Server do
 
   require Logger
 
+  alias Factory.Capacity
   alias Factory.Criteria
   alias Factory.Criteria.Allowlist
   alias Factory.Management.CiFile
@@ -129,9 +130,11 @@ defmodule Factory.Milestone.Server do
         {:inconclusive, declaration_result(root, reason)}
 
       {:ok, spec} ->
+        # The app server is a heavy command of the machine (`Factory.Capacity.heavy/2`,
+        # FAB-503.7): it holds its slot while up, and the criteria run inside it re-enter it.
         if answers?(spec.port),
           do: {:inconclusive, port_in_use(spec)},
-          else: start_and_run(root, spec, fun, opts)
+          else: heavy_start_and_run(root, spec, fun, opts)
     end
   end
 
@@ -228,6 +231,9 @@ defmodule Factory.Milestone.Server do
        }, position}
     end)
   end
+
+  defp heavy_start_and_run(root, spec, fun, opts),
+    do: Capacity.heavy(fn -> start_and_run(root, spec, fun, opts) end)
 
   defp start_and_run(root, spec, fun, opts) do
     [program | args] = spec.argv

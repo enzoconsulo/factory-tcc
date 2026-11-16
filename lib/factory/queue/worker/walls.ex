@@ -12,6 +12,7 @@ defmodule Factory.Queue.Worker.Walls do
 
   require Logger
 
+  alias Factory.Capacity
   alias Factory.Events
   alias Factory.Queue.Worker
   alias Factory.Queue.Worker.Judge
@@ -193,10 +194,35 @@ defmodule Factory.Queue.Worker.Walls do
     {:retry_environment, Settle.environment_motive(text)}
   end
 
-  # An error that IS the work's (`:timeout`, `:outside_confinement`, turn cap).
+  # A session cut by time (`:timeout`) or ended from outside (`:incomplete_stream`: the CLI died
+  # mid-session) while the free memory is below the floor (FAB-503.7): the machine ran out, not
+  # the work. A wall of the environment, under the cap of `retry_environment/4`, no attempt. The
+  # same error with the machine at ease stays the work's, below.
+  defp classify_wall(reason, task_id, role) when reason in [:timeout, :incomplete_stream] do
+    forget_walls(task_id, role)
+
+    case Capacity.machine_free_mb() do
+      free when is_integer(free) ->
+        if Capacity.below_floor?(free),
+          do: {:retry_environment, Settle.environment_motive(starved_text(reason, free))},
+          else: :judge
+
+      :unknown ->
+        :judge
+    end
+  end
+
+  # An error that IS the work's (`:outside_confinement`, turn cap).
   defp classify_wall(_other, task_id, role) do
     forget_walls(task_id, role)
     :judge
+  end
+
+  defp starved_text(reason, free) do
+    how = if reason == :timeout, do: "cut by its time limit", else: "ended from outside"
+
+    "the session was #{how} with #{free} MB of free memory, below the machine's floor; " <>
+      "it runs again when memory allows"
   end
 
   # The streak of consecutive unreadable-output walls, keyed by the same pair as the job's

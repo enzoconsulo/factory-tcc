@@ -206,4 +206,65 @@ defmodule Factory.CapacityTest do
       assert Capacity.memory_room(5_000, free_floor_mb: 0, session_mb: 1_000) == 5
     end
   end
+
+  describe "heavy/2: the machine's gate of heavy commands (FAB-503.7)" do
+    # Two callers that each report entering and then wait for the test to let them out.
+    defp two_heavy(free) do
+      test = self()
+
+      for name <- [:a, :b], do: Task.async(fn -> heavy_caller(test, name, free) end)
+    end
+
+    defp heavy_caller(test, name, free),
+      do: Capacity.heavy(fn -> inside(test, name) end, free_memory: fn -> free end, poll_ms: 20)
+
+    defp inside(test, name) do
+      send(test, {:in, name, self()})
+
+      receive do
+        :out -> name
+      end
+    end
+
+    test "memory below the floor: two requests run one after the other, the second waits" do
+      tasks = two_heavy(500)
+
+      assert_receive {:in, first, first_pid}, 2_000
+      refute_receive {:in, _second, _pid}, 300
+
+      send(first_pid, :out)
+      assert_receive {:in, second, second_pid}, 2_000
+      assert second != first
+
+      send(second_pid, :out)
+      assert Enum.sort(Task.await_many(tasks)) == [:a, :b], "the one that waited did not fail"
+    end
+
+    test "with room for both they run side by side" do
+      tasks = two_heavy(20_000)
+
+      assert_receive {:in, _one, one}, 2_000
+      assert_receive {:in, _other, other}, 2_000
+
+      Enum.each([one, other], &send(&1, :out))
+      assert Enum.sort(Task.await_many(tasks)) == [:a, :b]
+    end
+
+    test "free memory unknown: no gate; a holder enters again without waiting" do
+      assert Capacity.heavy(fn -> :ran end, free_memory: fn -> :unknown end) == :ran
+
+      nested =
+        Capacity.heavy(
+          fn -> Capacity.heavy(fn -> :inner end, free_memory: fn -> 500 end) end,
+          free_memory: fn -> 500 end
+        )
+
+      assert nested == :inner
+    end
+
+    test "below_floor?/1 compares with free_floor_mb" do
+      assert Capacity.below_floor?(999)
+      refute Capacity.below_floor?(1_000)
+    end
+  end
 end

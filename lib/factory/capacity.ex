@@ -189,7 +189,7 @@ defmodule Factory.Capacity do
       end
 
     taken =
-      Enum.find_value(0..(width - 1), fn index ->
+      Enum.find_value(0..(width - 1)//1, fn index ->
         slot = {{__MODULE__, :heavy, index}, self()}
         if :global.set_lock(slot, [node()], 0), do: slot
       end)
