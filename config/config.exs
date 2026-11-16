@@ -187,6 +187,15 @@ config :factory, :phase_planner, %{
 # the mechanical pass approved. `enabled: false` approves without calling.
 config :factory, :milestone_review, %{model: "opus-5", enabled: true}
 
+# Visual foundation (FAB-405.7, `Factory.Queue.Worker.Plan`): in a project with
+# `_management/DESIGN.md`, the task of lowest code whose areas match these globs (with no earlier
+# one done) runs its FIRST builder dispatch on the builder's `reinforced` model: the look is
+# decided there and the other screens copy it. `enabled: false` keeps every first run on `base`.
+config :factory, :visual_foundation, enabled: true
+
+config :factory, :visual_foundation_globs, ~w(**/tokens/** tokens/** **/tailwind* tailwind*
+                                              **/theme* **/*.css **/layout* **/components/ui/**)
+
 # Mechanical interface gate of the verifier (FAB-404.10, `Factory.InterfaceGate`): pattern
 # detector (`npx impeccable@4.9.2 detect`) over a screen task's files, plus the rendered page
 # (overflow-x, overlap, empty-area) when the project declares a `serve` stage. `blocking` lists

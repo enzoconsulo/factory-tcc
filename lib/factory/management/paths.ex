@@ -22,4 +22,11 @@ defmodule Factory.Management.Paths do
   @doc "The decisions already taken."
   @spec decisions() :: String.t()
   def decisions, do: "_management/DECISIONS.md"
+
+  @doc """
+  The project's approved visual contract (tokens, typography, radius, spacing, components),
+  written by the conception and carried into the screen tasks by `Factory.Dispatch`.
+  """
+  @spec design() :: String.t()
+  def design, do: "_management/DESIGN.md"
 end

@@ -15,6 +15,7 @@ defmodule Factory.Queue.Worker.Plan do
   alias Factory.Criteria.FailureClass
   alias Factory.Dispatch
   alias Factory.Gates.Reviewer
+  alias Factory.Management.Paths
   alias Factory.Queue.Worker.Judge
   alias Factory.Queue.Worker.Session
   alias Factory.Queue.Worker.Settle
@@ -42,6 +43,10 @@ defmodule Factory.Queue.Worker.Plan do
     verifier: %{base: "haiku-4.5", reinforced: "haiku-4.5", generic: "sonnet-5"},
     reviewer: %{base: "sonnet-5", reinforced: "sonnet-5"}
   }
+  # Fallback for `config :factory, :visual_foundation_globs` (`visual_foundation?/1`).
+  @foundation_note "visual foundation: strong model on the first run"
+  @default_foundation_globs ~w(**/tokens/** tokens/** **/tailwind* tailwind* **/theme* **/*.css
+                               **/layout* **/components/ui/**)
   @max_turns 30
   @round_window_hours 6
   @round_wait_floor_seconds 60
@@ -107,7 +112,9 @@ defmodule Factory.Queue.Worker.Plan do
   end
 
   defp first_plan(task, role) do
-    model = model_for(role, :base, Tracks.for_domain(task.project.domain))
+    foundation? = role == :builder and visual_foundation?(task)
+    tier = if foundation?, do: :reinforced, else: :base
+    model = model_for(role, tier, Tracks.for_domain(task.project.domain))
 
     planned = Dispatch.plan_entries(task, role: role)
     message_for = &Session.initial_message(&1, role, model, planned)
@@ -121,8 +128,76 @@ defmodule Factory.Queue.Worker.Plan do
       doctrine: doctrine,
       message_for: message_for,
       entries: planned,
-      note: nil
+      note: if(foundation?, do: @foundation_note)
     }
+  end
+
+  # The visual foundation (FAB-405.7): the look is DECIDED once, in the task that lays the tokens,
+  # the page shell and the base components, and the other screens copy it, so that first run goes
+  # on the builder's reinforced model. Read from the code, with no field the planner marks: in a
+  # project with `DESIGN.md`, the task of LOWEST code among the not-finished ones whose areas
+  # match `:visual_foundation_globs`, while no earlier task with such areas is `done`. Only the
+  # first run: the rework stays the ladder's (`attempts` is not touched).
+  @doc false
+  @spec visual_foundation?(Task.t()) :: boolean()
+  def visual_foundation?(%Task{} = task) do
+    enabled = Keyword.get(Application.get_env(:factory, :visual_foundation, []), :enabled, true)
+
+    enabled != false and design_file?(task.project) and foundation_matches?(task) and
+      foundation_of_project?(task)
+  end
+
+  defp design_file?(%{path: root}) when is_binary(root),
+    do: File.regular?(Path.join(root, Paths.design()))
+
+  defp design_file?(_project), do: false
+
+  defp foundation_matches?(task),
+    do: task |> Repo.preload(:areas) |> Map.get(:areas) |> Enum.any?(&foundation_path?(&1.path))
+
+  # Among the project's earlier tasks (lower code) touching the foundation globs: none is done
+  # (the foundation was already laid) and none is still open (that one is the foundation). A
+  # cancelled one is gone: its replacements take its place.
+  defp foundation_of_project?(task) do
+    mine = code_number(task.code)
+
+    earlier =
+      Repo.all(
+        from t in Task,
+          join: a in assoc(t, :areas),
+          where: t.project_id == ^task.project_id and t.id != ^task.id,
+          select: {t.code, t.status, a.path}
+      )
+      |> Enum.filter(fn {code, _status, path} ->
+        code_number(code) < mine and foundation_path?(path)
+      end)
+      |> Enum.map(fn {_code, status, _path} -> status end)
+
+    :done not in earlier and Enum.all?(earlier, &(&1 in [:done, :cancelled]))
+  end
+
+  defp foundation_path?(path) do
+    globs = Application.get_env(:factory, :visual_foundation_globs, @default_foundation_globs)
+    Enum.any?(globs, &Regex.match?(glob_regex(&1), path))
+  end
+
+  # `**/` is zero or more folders, a trailing `**` anything below, `*` anything inside one name.
+  defp glob_regex(glob) do
+    body =
+      glob
+      |> Regex.escape()
+      |> String.replace("\\*\\*/", "(?:.*/)?")
+      |> String.replace("\\*\\*", ".*")
+      |> String.replace("\\*", "[^/]*")
+
+    Regex.compile!("\\A#{body}\\z")
+  end
+
+  defp code_number(code) do
+    case Regex.run(~r/(\d+)/, code || "") do
+      [_, digits] -> String.to_integer(digits)
+      nil -> 0
+    end
   end
 
   defp rework_plan(task, decision, finished) do
