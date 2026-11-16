@@ -18,6 +18,7 @@ defmodule Factory.InterfaceGate.Page do
   alias Factory.Tools.Command
 
   @viewports ["1280x800", "390x844"]
+  @width_height 900
   @timeout_ms 90_000
   @tail_chars 600
 
@@ -27,7 +28,8 @@ defmodule Factory.InterfaceGate.Page do
 
   @doc """
   Checks `pages` (local files or `http(s)://` URLs) inside `root`. Options: `:browser` (default
-  `Capture.browser/0`), `:node` (default `"node"`) and `:timeout` (ms, default 90 000). Each
+  `Capture.browser/0`), `:node` (default `"node"`), `:timeout` (ms, default 90 000) and
+  `:widths` (viewport widths at a height of 900 px, in place of `viewports/0`). Each
   finding carries the page in `file` (line 0) and the viewport at the head of `detail`.
   """
   @spec run([String.t()], Path.t(), keyword()) ::
@@ -43,7 +45,7 @@ defmodule Factory.InterfaceGate.Page do
 
   defp measure(pages, root, browser, opts) do
     timeout = Keyword.get(opts, :timeout, @timeout_ms)
-    viewports = Enum.flat_map(@viewports, &["--viewport", &1])
+    viewports = opts |> viewports() |> Enum.flat_map(&["--viewport", &1])
     args = [script(), "--browser", browser, "--timeout", to_string(timeout)] ++ viewports
 
     # The script has its own deadline; the command's is a margin over it for the browser's exit.
@@ -64,6 +66,13 @@ defmodule Factory.InterfaceGate.Page do
 
       {:error, reason} ->
         {:unavailable, "the rendered page was not checked: #{inspect(reason)}"}
+    end
+  end
+
+  defp viewports(opts) do
+    case Keyword.get(opts, :widths) do
+      nil -> @viewports
+      widths -> Enum.map(widths, &"#{&1}x#{@width_height}")
     end
   end
 

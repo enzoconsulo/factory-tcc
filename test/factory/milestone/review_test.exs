@@ -277,6 +277,110 @@ defmodule Factory.Milestone.ReviewTest do
       assert Phases.state(ctx.project)["phases"]["P1"]["milestone_failures"] in [nil, 0]
     end
 
+    test "without DESIGN.md the request asks for no conformity verdict", ctx do
+      needle = script([answer("approved", []), plan_answer("P2")])
+
+      assert {:ok, :planned, _} = Phases.close_phase(ctx.project, ctx.phase, close_opts(needle))
+
+      assert [%{messages: [%{content: message}]}, _planner] = Fake.seen(needle)
+      refute message =~ "conformity"
+      refute message =~ "DESIGN.md"
+      refute File.read!(review_path(ctx.project)) =~ "Design conformity"
+    end
+
+    # FAB-705.5 (R-V7): the approved visual contract reaches the milestone reviewer.
+    test "with DESIGN.md the request carries the file and asks for a conformity verdict", ctx do
+      design = "# Design\n\n- primary: #0F766E\n- radius: 12px\n- type: Inter / Fraunces\n"
+      File.write!(Path.join(ctx.project.path, "_management/DESIGN.md"), design)
+
+      conformity = %{"verdict" => "deviates", "notes" => ["buttons use 4px, not 12px"]}
+      needle = script([answer("approved", [], conformity), plan_answer("P2")])
+
+      assert {:ok, :planned, _} = Phases.close_phase(ctx.project, ctx.phase, close_opts(needle))
+
+      assert [%{messages: [%{content: message}]}, _planner] = Fake.seen(needle)
+      assert message =~ "primary: #0F766E"
+      assert message =~ "radius: 12px"
+      assert message =~ "conformity"
+
+      review_md = File.read!(review_path(ctx.project))
+      assert review_md =~ "## Design conformity"
+      assert review_md =~ "deviates"
+      assert review_md =~ "buttons use 4px, not 12px"
+    end
+
+    # FAB-705.5 (R-V7): the rendered page is the CODE's verdict, at every page and width.
+    test "a blocking finding of the interface gate fails the milestone without the model", ctx do
+      interface_gate_on()
+      test = self()
+
+      page = fn pages, _root, opts ->
+        send(test, {:gate, pages, opts[:widths]})
+
+        case opts[:widths] do
+          [375] -> {:ok, [page_finding("overlap", "error", "the button covers the total")], []}
+          _other -> {:ok, [], []}
+        end
+      end
+
+      needle = script([answer("approved", [])])
+      opts = Keyword.put(close_opts(needle), :interface_page, page)
+
+      assert {:ok, :milestone_failed} = Phases.close_phase(ctx.project, ctx.phase, opts)
+      assert Fake.seen(needle) == []
+
+      widths = for {:gate, [url], [width]} <- gate_calls(), do: {url, width}
+      assert Enum.map(widths, &elem(&1, 1)) == [375, 768, 1280]
+      assert Enum.all?(widths, fn {url, _} -> url =~ ~r{\Ahttp://127\.0\.0\.1:\d+/\z} end)
+
+      failure = Phases.state(ctx.project)["phases"]["P1"]["last_milestone_failure"]
+      assert failure["gate"] == "review:interface"
+      assert failure["output_tail"] =~ "overlap"
+      assert failure["output_tail"] =~ "`/`"
+      assert failure["output_tail"] =~ "375 px"
+
+      assert [fix] = fixes(ctx.project)
+      assert [%{text: text}] = fix.criteria
+      assert text =~ "overlap"
+      assert File.read!(review_path(ctx.project)) =~ "interface gate"
+    end
+
+    test "an ignored rule with a reason and the overflow (already a gate) do not fail it", ctx do
+      interface_gate_on()
+
+      File.write!(
+        Path.join(ctx.project.path, "_management/interface-gate.json"),
+        Jason.encode!(%{"ignore" => [%{"rule" => "overlap", "reason" => "a sticky bar"}]})
+      )
+
+      page = fn _pages, _root, _opts ->
+        {:ok,
+         [
+           page_finding("overlap", "error", "the bar covers the footer"),
+           page_finding("overflow-x", "error", "the page scrolls sideways")
+         ], []}
+      end
+
+      needle = script([answer("approved", []), plan_answer("P2")])
+      opts = Keyword.put(close_opts(needle), :interface_page, page)
+
+      assert {:ok, :planned, _} = Phases.close_phase(ctx.project, ctx.phase, opts)
+      assert [%{role: "reviewer"}, _planner] = Fake.seen(needle)
+      assert Phases.state(ctx.project)["phases"]["P1"]["status"] == "done"
+    end
+
+    test "an unavailable rendered page is a note and does not fail the milestone", ctx do
+      interface_gate_on()
+      page = fn _pages, _root, _opts -> {:unavailable, "no Edge or Chrome browser"} end
+
+      needle = script([answer("approved", []), plan_answer("P2")])
+      opts = Keyword.put(close_opts(needle), :interface_page, page)
+
+      assert {:ok, :planned, _} = Phases.close_phase(ctx.project, ctx.phase, opts)
+      assert Phases.state(ctx.project)["phases"]["P1"]["status"] == "done"
+      assert File.read!(review_path(ctx.project)) =~ "no Edge or Chrome browser"
+    end
+
     test "with the review disabled nothing is captured or called and the phase is done", ctx do
       previous = Application.get_env(:factory, :milestone_review)
       on_exit(fn -> Application.put_env(:factory, :milestone_review, previous) end)
@@ -320,6 +424,25 @@ defmodule Factory.Milestone.ReviewTest do
 
   defp passed(_project, _entry), do: :passed
 
+  # The gate is off in the test environment (its detector downloads a package); the milestone
+  # only uses the rendered-page half, which the tests replace with `:interface_page`.
+  defp interface_gate_on do
+    previous = Application.get_env(:factory, :interface_gate)
+    on_exit(fn -> Application.put_env(:factory, :interface_gate, previous) end)
+    Application.put_env(:factory, :interface_gate, Keyword.put(previous, :enabled, true))
+  end
+
+  defp page_finding(rule, severity, detail),
+    do: %{rule: rule, severity: severity, file: "page", line: 0, detail: detail}
+
+  defp gate_calls(acc \\ []) do
+    receive do
+      {:gate, _pages, _widths} = call -> gate_calls([call | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
+
   defp captured(acc \\ []) do
     receive do
       {:captured, shot} -> captured([shot | acc])
@@ -331,8 +454,12 @@ defmodule Factory.Milestone.ReviewTest do
   defp review_path(project),
     do: Path.join([Conception.directory(project), "milestones", "P1", "review.md"])
 
-  defp answer(verdict, findings) do
-    body = Jason.encode!(%{"verdict" => verdict, "findings" => findings})
+  defp answer(verdict, findings, conformity \\ nil) do
+    body =
+      %{"verdict" => verdict, "findings" => findings}
+      |> then(&if conformity, do: Map.put(&1, "design_conformity", conformity), else: &1)
+      |> Jason.encode!()
+
     Fake.response(blocks: [%{type: :text, text: "Reviewed.\n```json\n#{body}\n```"}])
   end
 

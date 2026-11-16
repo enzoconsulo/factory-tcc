@@ -52,7 +52,9 @@ defmodule Factory.Conception.Phases do
   reviewer (`Factory.Milestone.Review`) judges them against the rubric and the chosen tile.
   Anchored findings fail the milestone like a gate, with at most two correctives (one `visual`,
   one `architecture`, a `:judged` criterion per finding); no server, no browser, a failed
-  capture, an unreadable answer or a provider error leave it inconclusive.
+  capture, an unreadable answer or a provider error leave it inconclusive. With the app still up,
+  the interface gate checks the same pages and widths (`Review.page_gate/4`, FAB-705.5): a
+  blocking finding fails the milestone with one `interface` corrective and no paid call.
 
   ## The end
 
@@ -635,10 +637,17 @@ defmodule Factory.Conception.Phases do
     run = fn server -> {:verdict, inside_server(project, roadmap, entry, server, opts)} end
 
     case Server.with_server(project.path, run, Keyword.take(opts, [:probe_ms, :stop_wait_ms])) do
-      {:verdict, {:screens, screens}} -> review(project, entry, screens, opts)
-      {:verdict, verdict} -> verdict
-      {:failed, result} -> {:failures, [{:server, result}]}
-      {:inconclusive, _result} = inconclusive -> inconclusive
+      {:verdict, {:screens, screens, gate}} ->
+        review(project, entry, screens, Keyword.put(opts, :page_gate, gate))
+
+      {:verdict, verdict} ->
+        verdict
+
+      {:failed, result} ->
+        {:failures, [{:server, result}]}
+
+      {:inconclusive, _result} = inconclusive ->
+        inconclusive
     end
   end
 
@@ -701,7 +710,8 @@ defmodule Factory.Conception.Phases do
           width <- quality["widths"] || @screen_widths,
           do: %{page: page, width: width, path: Path.join(dir, "#{page_slug(page)}-#{width}.png")}
 
-    Enum.reduce_while(shots, {:screens, []}, fn shot, {:screens, done} ->
+    shots
+    |> Enum.reduce_while({:screens, []}, fn shot, {:screens, done} ->
       case capture.(url <> page_path(shot.page), shot.path,
              viewport: {shot.width, @screen_height}
            ) do
@@ -709,7 +719,18 @@ defmodule Factory.Conception.Phases do
         {:error, reason} -> {:halt, {:review_inconclusive, {:capture, reason}}}
       end
     end)
+    |> with_page_gate(project, quality, url, opts)
   end
+
+  # With the app still up, the interface gate checks the same pages and widths (FAB-705.5); its
+  # verdict travels to `Review.run/4`, which decides on a blocking finding without the model.
+  # Option `:interface_page` replaces the gate's rendered-page half, for tests.
+  defp with_page_gate({:screens, shots}, project, quality, url, opts) do
+    gate_opts = opts |> Keyword.take([:interface_page]) |> Enum.map(fn {_, f} -> {:page, f} end)
+    {:screens, shots, Review.page_gate(project, url, quality, gate_opts)}
+  end
+
+  defp with_page_gate(other, _project, _quality, _url, _opts), do: other
 
   defp page_path("/" <> _ = page), do: page
   defp page_path(page), do: "/" <> page
@@ -724,13 +745,13 @@ defmodule Factory.Conception.Phases do
   # The paid review, with the app already down. Anchored findings fail the milestone through the
   # same path as a gate: at most two correctives, one per kind (visual first).
   defp review(project, entry, screens, opts) do
-    case Review.run(project, entry, screens, Keyword.take(opts, [:needle])) do
+    case Review.run(project, entry, screens, Keyword.take(opts, [:needle, :page_gate])) do
       :approved ->
         :passed
 
       {:rejected, findings} ->
         failures =
-          for kind <- ~w(visual architecture),
+          for kind <- ~w(interface visual architecture),
               of_kind = Enum.filter(findings, &(&1.kind == kind)),
               of_kind != [],
               do: {:review, kind, of_kind, screens}
@@ -911,6 +932,30 @@ defmodule Factory.Conception.Phases do
         }
       ],
       extra_areas: [@ci_file]
+    }
+  end
+
+  # The interface gate's findings (rule, page, width) were the code's verdict; the corrective's
+  # screen areas meet the same gate again in its own verifier (`Factory.InterfaceGate.verify/1`).
+  defp fix(entry, {:review, "interface", findings, screens}, _record) do
+    %{
+      title: "#{entry["id"]} fix: interface gate",
+      milestone_title: "fix: interface gate",
+      goal: "Make the pages of phase #{entry["id"]}'s milestone pass the interface gate.",
+      context: """
+      The interface gate (`Factory.InterfaceGate`, rendered page at every page and width of the
+      roadmap's `quality`) failed the milestone of phase #{entry["id"]}. A rule that the approved
+      direction breaks on purpose is ignored with a reason in `_management/interface-gate.json`.
+
+      Findings:
+      #{Enum.map_join(findings, "\n", &"- #{&1.what}")}
+
+      Screens:
+      #{Enum.map_join(screens, "\n", &"- `#{&1.page}` at #{&1.width} px: #{&1.path}")}
+      """,
+      criteria:
+        Enum.map(findings, &%{text: "#{&1.what} Fix: #{&1.fix}", command: nil, level: :judged}),
+      extra_areas: []
     }
   end
 

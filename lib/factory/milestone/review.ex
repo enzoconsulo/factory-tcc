@@ -28,10 +28,29 @@ defmodule Factory.Milestone.Review do
   | `approved`, or `rejected` with no anchored finding | `:approved` |
   | `rejected` with anchored findings | `{:rejected, findings}` |
   | unreadable answer, unknown verdict or provider error | `{:inconclusive, reason}` |
+
+  ## Against the `DESIGN.md` (FAB-705.5)
+
+  When the project has `_management/DESIGN.md` (the approved visual contract), the message
+  carries it and asks for one more item of the answer, `"design_conformity"`: a verdict of the
+  screens against it (colour, typography, radius, components) with notes, written to `review.md`
+  under `## Design conformity`. A deviation that must be fixed is a `visual` finding anchored to
+  the `DESIGN.md` line. Without the file the message is the one it always was.
+
+  ## The rendered page (FAB-705.5)
+
+  While the app is still up, `page_gate/4` runs `Factory.InterfaceGate.check/2` on every page and
+  width of the roadmap's `quality` (rendered-page half only; `overflow-x` is left out, it is
+  already the project's `gate:overflow`). That verdict is the CODE's: `run/4` given a
+  `:page_gate` with a blocking finding writes `review.md` and answers `{:rejected, findings}` (kind
+  `interface`, with the rule, the page and the width) WITHOUT calling the model; a rule ignored
+  with a reason in `_management/interface-gate.json` never blocks; what was unavailable is a
+  note of `review.md`.
   """
 
   alias Factory.Conception
   alias Factory.Cost.Usage, as: CostUsage
+  alias Factory.InterfaceGate
   alias Factory.JsonAnswer
   alias Factory.Management.Paths
   alias Factory.Projects.PlanningRun
@@ -45,9 +64,14 @@ defmodule Factory.Milestone.Review do
   @role "reviewer"
   @max_turns 25
   @kinds ~w(visual architecture)
+  # Already a gate of the project (`Factory.Milestone.Gates`, `gate:overflow`): not repeated.
+  @page_gate_skipped ~w(overflow-x)
 
   @typedoc "A screen captured for the review."
   @type screen :: %{page: String.t(), width: pos_integer(), path: Path.t()}
+
+  @typedoc "What the rendered page said, from `page_gate/4` (`nil`: the gate is off)."
+  @type page_gate :: %{blocking: [map()], warnings: [map()], notes: [String.t()]} | nil
 
   @typedoc "An anchored finding."
   @type finding :: %{
@@ -79,7 +103,75 @@ defmodule Factory.Milestone.Review do
   @spec run(Project.t(), map(), [screen()], keyword()) ::
           :approved | {:rejected, [finding()]} | {:inconclusive, term()}
   def run(%Project{} = project, entry, screens, opts \\ []) do
-    if enabled?(), do: review(project, entry, screens, opts), else: :approved
+    gate = Keyword.get(opts, :page_gate)
+
+    cond do
+      not enabled?() -> :approved
+      gate_blocks?(gate) -> gate_rejected(project, entry, screens, gate)
+      true -> review(project, entry, screens, opts)
+    end
+  end
+
+  @doc """
+  The interface gate on the running app (see the moduledoc): one `Factory.InterfaceGate.check/2`
+  per page and width of `quality`, at `url`. `nil` when the gate is off. Option `:page` replaces
+  the rendered-page half of the gate (tests).
+  """
+  @spec page_gate(Project.t(), String.t(), map(), keyword()) :: page_gate()
+  def page_gate(%Project{} = project, url, quality, opts \\ []) do
+    if InterfaceGate.enabled?() do
+      checks =
+        for page <- List.wrap(quality["pages"] || "/"),
+            width <- quality["widths"] || [],
+            do: check_page(project, url <> page_path(page), page, width, opts)
+
+      findings = Enum.flat_map(checks, &elem(&1, 0))
+      {blocking, warnings} = Enum.split_with(findings, & &1.blocking)
+      notes = checks |> Enum.flat_map(&elem(&1, 1)) |> Enum.uniq()
+      %{blocking: blocking, warnings: warnings, notes: notes}
+    end
+  end
+
+  defp check_page(project, target, page, width, opts) do
+    gate_opts =
+      [root: project.path, pages: [target], detector: false, widths: [width]] ++
+        Keyword.take(opts, [:page])
+
+    {:ok, report} = InterfaceGate.check(target, gate_opts)
+
+    findings =
+      for f <- report.findings,
+          f.rule not in @page_gate_skipped,
+          do: gate_finding(f, page, width)
+
+    {findings, report.unavailable}
+  end
+
+  defp gate_finding(f, page, width) do
+    %{
+      kind: "interface",
+      page: page,
+      width: width,
+      rule: f.rule,
+      blocking: f.blocking,
+      what: "`#{f.rule}` at `#{page}` #{width} px: #{f.detail}",
+      anchor: "interface gate rule `#{f.rule}` (priv/interface_gate/rules.md)",
+      fix:
+        "make `#{page}` at #{width} px pass `#{f.rule}`, or ignore the rule with a reason " <>
+          "in _management/interface-gate.json"
+    }
+  end
+
+  defp page_path("/" <> _ = page), do: page
+  defp page_path(page), do: "/" <> page
+
+  defp gate_blocks?(%{blocking: [_ | _]}), do: true
+  defp gate_blocks?(_gate), do: false
+
+  # The code decided: no paid call.
+  defp gate_rejected(project, entry, screens, gate) do
+    write(project, entry, gate_text(entry, screens, gate))
+    {:rejected, gate.blocking}
   end
 
   defp review(project, entry, screens, opts) do
@@ -97,7 +189,11 @@ defmodule Factory.Milestone.Review do
 
       case JsonAnswer.decode(raw, "verdict") do
         {:ok, %{"verdict" => verdict} = answer} when verdict in ["approved", "rejected"] ->
-          judge(project, entry, screens, request.model, verdict, answer["findings"])
+          extra =
+            conformity_text(project, answer["design_conformity"]) <>
+              gate_section(opts[:page_gate])
+
+          judge(project, entry, screens, request.model, verdict, answer["findings"], extra)
 
         _unreadable ->
           write(project, entry, unreadable_text(entry, request.model, raw))
@@ -106,7 +202,7 @@ defmodule Factory.Milestone.Review do
     end
   end
 
-  defp judge(project, entry, screens, model, verdict, raw_findings) do
+  defp judge(project, entry, screens, model, verdict, raw_findings, extra) do
     {kept, discarded} =
       raw_findings
       |> List.wrap()
@@ -114,7 +210,7 @@ defmodule Factory.Milestone.Review do
       |> Enum.map(&normalize/1)
       |> Enum.split_with(&anchored?/1)
 
-    write(project, entry, review_text(entry, model, verdict, screens, kept, discarded))
+    write(project, entry, review_text(entry, model, verdict, screens, kept, discarded) <> extra)
 
     if verdict == "rejected" and kept != [], do: {:rejected, kept}, else: :approved
   end
@@ -195,12 +291,33 @@ defmodule Factory.Milestone.Review do
       section("approval", read_conception(project, "APPROVAL.md")),
       section("map", read_management(project, Paths.map())),
       section("decisions", read_management(project, Paths.decisions())),
+      design_section(project),
       "Open every screen and the tile's PNG with your read tool, then answer with ONE json " <>
-        "block: {\"verdict\": \"approved\" | \"rejected\", \"findings\": [...]}."
+        ~s<block: {"verdict": "approved" | "rejected", "findings": [...]> <>
+        conformity_key(project) <> "}."
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join("\n\n")
   end
+
+  # The approved visual contract, when the project has one, and the item of the answer it asks.
+  defp design_section(project) do
+    with text when is_binary(text) <- design(project) do
+      section("design", text) <>
+        "\n\nThe project has an approved `DESIGN.md` (above). Besides the findings, give a " <>
+        "conformity verdict of the screens against it (colour, typography, radius, " <>
+        "components) in the key \"design_conformity\". A deviation that must be fixed is ALSO " <>
+        "a `visual` finding anchored to the `DESIGN.md` line it breaks."
+    end
+  end
+
+  defp conformity_key(project) do
+    if design(project),
+      do: ~s<, "design_conformity": {"verdict": "conforms" | "deviates", "notes": [...]}>,
+      else: ""
+  end
+
+  defp design(project), do: read_management(project, Paths.design())
 
   defp screen_line(screen), do: "- page `#{screen.page}` at #{screen.width} px: #{screen.path}"
 
@@ -291,6 +408,59 @@ defmodule Factory.Milestone.Review do
   defp where(%{page: nil, width: nil}), do: "no screen"
   defp where(%{page: page, width: nil}), do: "`#{page}`"
   defp where(%{page: page, width: width}), do: "`#{page}` at #{width} px"
+
+  defp conformity_text(project, conformity) do
+    if design(project) do
+      {verdict, notes} =
+        case conformity do
+          %{"verdict" => verdict} = given -> {text(verdict), List.wrap(given["notes"])}
+          _missing -> {"not given", []}
+        end
+
+      """
+
+      ## Design conformity
+
+      - Against: #{Paths.design()}
+      - Verdict: #{verdict}
+      #{Enum.map_join(notes, "\n", &"- #{text(&1)}")}
+      """
+    else
+      ""
+    end
+  end
+
+  defp gate_section(nil), do: ""
+
+  defp gate_section(gate) do
+    warnings = Enum.map(gate.warnings, &"- (warning) #{&1.what}")
+    notes = Enum.map(gate.notes, &"- (note) #{&1}")
+
+    """
+
+    ## Interface gate
+
+    #{if warnings ++ notes == [], do: "no finding", else: Enum.join(warnings ++ notes, "\n")}
+    """
+  end
+
+  defp gate_text(entry, screens, gate) do
+    """
+    # Milestone review - phase #{entry["id"]}
+
+    - Reviewed at: #{now()}
+    - Model: none (the interface gate decided)
+    - Verdict: rejected by the interface gate
+
+    ## Screens
+
+    #{Enum.map_join(screens, "\n", &screen_line/1)}
+
+    ## Findings
+
+    #{Enum.map_join(gate.blocking, "\n", &"- [executado] interface gate, #{&1.what}")}
+    """ <> gate_section(gate)
+  end
 
   defp unreadable_text(entry, model, raw) do
     """

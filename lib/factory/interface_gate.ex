@@ -118,6 +118,10 @@ defmodule Factory.InterfaceGate do
     * `:detector` - `{program, args}` in place of `npx --yes impeccable@4.9.2`, or `false` to
       skip it;
     * `:blocking` - in place of `blocking_rules/0`;
+    * `:widths` - the viewport widths the rendered page is measured at (height 900), in place
+      of `Factory.InterfaceGate.Page.viewports/0` (the milestone passes the roadmap's widths);
+    * `:page` - `(pages, root, opts) -> {:ok, findings, unavailable} | {:unavailable, reason}`
+      in place of `Factory.InterfaceGate.Page.run/3` (tests);
     * `:browser`, `:node`, `:timeout` - to the halves.
   """
   @spec check(String.t() | [String.t()], keyword()) :: {:ok, report()}
@@ -172,7 +176,7 @@ defmodule Factory.InterfaceGate do
   end
 
   defp page_half([], _root, _opts), do: :skipped
-  defp page_half(pages, root, opts), do: Page.run(pages, root, opts)
+  defp page_half(pages, root, opts), do: Keyword.get(opts, :page, &Page.run/3).(pages, root, opts)
 
   defp default_root([target | _]) do
     path = Path.expand(target)
