@@ -14,10 +14,21 @@ defmodule Factory.Conception.Capture do
   Returns `{:error, :browser_unavailable}` when there is none, and `{:error, {:capture_failed,
   detail}}` when it ran and produced no image - the caller records the absence and goes on,
   a missing preview never fails the conception.
+
+  ## Web fonts (FAB-407.19)
+
+  A style tile may load its families from Google Fonts, and the page is only ready once the
+  font is. `png_with_notes/3` gives such a page a wait budget (`:font_wait_ms`), passed to the
+  browser as `--virtual-time-budget`: the browser's clock runs through it, fetching what the
+  page asks for, before the screenshot. Without network the capture does not fail: the fonts
+  host is probed first, the PNG comes out with the fallback font and the note
+  `:font_fallback` says so.
   """
 
   @viewport {1280, 800}
   @timeout_ms 60_000
+  @font_wait_ms 8_000
+  @font_hosts ["fonts.googleapis.com", "fonts.gstatic.com"]
 
   @candidates [
     "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
@@ -56,16 +67,70 @@ defmodule Factory.Conception.Capture do
   """
   @spec png(Path.t() | String.t(), Path.t(), keyword()) :: {:ok, Path.t()} | {:error, term()}
   def png(target, png_path, opts) do
-    case browser() do
+    case png_with_notes(target, png_path, opts) do
+      {:ok, png, _notes} -> {:ok, png}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @doc """
+  Like `png/3`, and says what the image lacks: `{:ok, png, notes}`, where `notes` is `[]` or
+  `[:font_fallback]` (the page links web fonts and the fonts host is unreachable). A local
+  page that links Google Fonts gets the wait budget `:font_wait_ms` (default #{@font_wait_ms}).
+
+  Options for tests: `:browser` (the executable, skipping the lookup), `:runner` (a function
+  `(exe, args, timeout_ms)` running the browser) and `:online?` (a zero-arity function).
+  """
+  @spec png_with_notes(Path.t() | String.t(), Path.t(), keyword()) ::
+          {:ok, Path.t(), [atom()]} | {:error, term()}
+  def png_with_notes(target, png_path, opts \\ []) do
+    case Keyword.get_lazy(opts, :browser, &browser/0) do
       nil -> {:error, :browser_unavailable}
-      exe -> render(exe, target, png_path, opts)
+      exe -> render_with_fonts(exe, target, png_path, opts)
+    end
+  end
+
+  @doc "Whether the local page `target` loads a family from Google Fonts (a URL is never read)."
+  @spec web_fonts?(Path.t() | String.t()) :: boolean()
+  def web_fonts?("http://" <> _), do: false
+  def web_fonts?("https://" <> _), do: false
+
+  def web_fonts?(path) do
+    case File.read(path) do
+      {:ok, html} -> Enum.any?(@font_hosts, &String.contains?(html, &1))
+      {:error, _reason} -> false
+    end
+  end
+
+  defp render_with_fonts(exe, target, png_path, opts) do
+    if web_fonts?(target) do
+      online? = Keyword.get(opts, :online?, &fonts_reachable?/0)
+      notes = if online?.(), do: [], else: [:font_fallback]
+      budget = Keyword.get(opts, :font_wait_ms, @font_wait_ms)
+
+      with {:ok, png} <- render(exe, target, png_path, Keyword.put(opts, :font_wait_ms, budget)),
+           do: {:ok, png, notes}
+    else
+      with {:ok, png} <- render(exe, target, png_path, Keyword.delete(opts, :font_wait_ms)),
+           do: {:ok, png, []}
+    end
+  end
+
+  defp fonts_reachable? do
+    case :gen_tcp.connect(~c"fonts.gstatic.com", 443, [:binary, active: false], 3_000) do
+      {:ok, socket} ->
+        :gen_tcp.close(socket)
+        true
+
+      {:error, _reason} ->
+        false
     end
   end
 
   @doc """
   The browser's arguments to render `target` to `png_path` (pure, for tests). Options:
-  `viewport: {width, height}` (default `{1280, 800}`) and `profile`, the throwaway user-data
-  directory.
+  `viewport: {width, height}` (default `{1280, 800}`), `profile`, the throwaway user-data
+  directory, and `font_wait_ms`, the wait budget of a page with web fonts (absent: no wait).
   """
   @spec args(Path.t() | String.t(), Path.t(), keyword()) :: [String.t()]
   def args(target, png_path, opts) do
@@ -78,10 +143,12 @@ defmodule Factory.Conception.Capture do
       "--no-first-run",
       "--window-size=#{width},#{height}",
       "--user-data-dir=#{Keyword.get(opts, :profile, "")}",
-      "--screenshot=#{Path.expand(png_path)}",
-      location(target)
-    ]
+      "--screenshot=#{Path.expand(png_path)}"
+    ] ++ font_wait(Keyword.get(opts, :font_wait_ms)) ++ [location(target)]
   end
+
+  defp font_wait(nil), do: []
+  defp font_wait(ms), do: ["--virtual-time-budget=#{ms}"]
 
   defp location("http://" <> _ = url), do: url
   defp location("https://" <> _ = url), do: url
@@ -98,11 +165,14 @@ defmodule Factory.Conception.Capture do
     _ = File.rm(png_path)
     args = args(target, png_path, Keyword.put(opts, :profile, profile))
 
-    task = Task.async(fn -> System.cmd(exe, args, stderr_to_stdout: true) end)
+    # The wait budget runs inside the session: the session's limit grows by it.
+    timeout_ms = @timeout_ms + Keyword.get(opts, :font_wait_ms, 0)
+    runner = Keyword.get(opts, :runner, &run_browser/3)
+    task = Task.async(fn -> runner.(exe, args, timeout_ms) end)
 
     outcome =
-      case Task.yield(task, @timeout_ms) || Task.shutdown(task, :brutal_kill) do
-        {:ok, {_output, _code}} -> check(png_path)
+      case Task.yield(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do
+        {:ok, _ran} -> check(png_path)
         {:exit, reason} -> {:error, {:capture_failed, reason}}
         nil -> {:error, {:capture_failed, :timeout}}
       end
@@ -112,6 +182,8 @@ defmodule Factory.Conception.Capture do
   rescue
     error in ErlangError -> {:error, {:capture_failed, error.original}}
   end
+
+  defp run_browser(exe, args, _timeout_ms), do: System.cmd(exe, args, stderr_to_stdout: true)
 
   defp check(png_path) do
     case File.stat(png_path) do
