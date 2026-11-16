@@ -20,15 +20,15 @@ defmodule Factory.Dispatch do
 
   `Factory.Catalog.Selection` decides WHICH entries go in: `for_project/2` (up to 2, by label
   of the project's `stack`) at the END of the `:doctrine` band, in a `<knowledge>` block -
-  stable text per project, which is what the cache reads; `for_task/3` (up to 2, by area
-  rules) at the START of the `:task` band, so the cached block is not invalidated. An empty
+  stable text per project, which is what the cache reads; `for_task/3` (up to 2 by area
+  rules, 4 when the task has a screen area) at the START of the `:task` band, so the cached block is not invalidated. An empty
   stack and no matching area: no block, and the text is byte-for-byte what it was before.
   `opts[:entries]` overrides: `:none` injects nothing, a list of ids injects exactly those.
   Without the option, `config :factory, :dispatch_entries` decides (`:default`, or `:none`
   to run a whole project without the catalog: the OFF arm of the FAB-707.17 experiment).
   For the builder, with the default selection, the `role-builder` entries share the task-level
   ceiling of 2: area entries first, role entries fill what is left (so a task that already
-  matches 2 area rules gets none).
+  matches 2 area rules gets none). A screen task's 3 or 4 area entries are never cut by it.
   `entries/2` returns only the ids, for the dispatch record.
 
   ## The catalog index (FAB-707.18)
@@ -325,8 +325,9 @@ defmodule Factory.Dispatch do
     end
   end
 
-  # Task level, ceiling of 2 (`for_task/3`'s own): the area entries come first and the
-  # `role-builder` entries only fill the vacancies, never duplicating an id already chosen.
+  # Task level, ceiling of 2: the area entries come first and the `role-builder` entries only
+  # fill the vacancies, never duplicating an id already chosen. A screen task may bring up to 4
+  # area entries (`for_task/3`'s own ceiling): those are kept whole, and roles get no vacancy.
   # Only the builder gets role entries; verifier, reviewer and the rest do not.
   defp task_level_ids(task, project_ids, opts) do
     by_area = Selection.for_task(task.areas, project_ids, opts)
@@ -337,7 +338,7 @@ defmodule Factory.Dispatch do
         |> Selection.for_role(Keyword.take(opts, [:directory]))
         |> Enum.reject(&(&1 in project_ids or &1 in by_area))
 
-      Enum.take(by_area ++ by_role, @task_limit)
+      Enum.take(by_area ++ by_role, max(@task_limit, length(by_area)))
     else
       by_area
     end

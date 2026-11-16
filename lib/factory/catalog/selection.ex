@@ -6,7 +6,10 @@ defmodule Factory.Catalog.Selection do
     * `for_project/2` - up to 2 entries whose label matches the project's stack. Stable per
       project, so the block built from it is cache-friendly.
     * `for_task/3` - up to 2 more, by glob rules over the task's areas, from a small table in
-      code (every rule that matches, in table order). No rule matching means `[]`.
+      code (every rule that matches, in table order). No rule matching means `[]`. A task with
+      a screen area (`.tsx`, `.jsx`, `.css`, `.html`, `.vue`, `.svelte`) takes up to 4: it
+      already spends two on `interface` and `a11y-wcag`, and `design-system` or any other
+      screen entry would never reach the builder.
     * `for_role/2` - up to 2 entries labelled `role-<role>` (`role-planner`,
       `role-documenter`), for roles that work on no task of their own. A `role-*` label is
       never a stack: it does not match in `for_project/2` nor in `for_path/3`.
@@ -23,10 +26,20 @@ defmodule Factory.Catalog.Selection do
 
   @project_limit 2
   @area_limit 2
+  @screen_area_limit 4
+  @screen_globs [
+    "**/*.tsx",
+    "**/*.jsx",
+    "**/*.css",
+    "**/*.html",
+    "*.html",
+    "**/*.vue",
+    "**/*.svelte"
+  ]
   @role_limit 2
   @role_prefix "role-"
 
-  # Glob -> entry id. Every rule that matches contributes; the cut is `@area_limit`.
+  # Glob -> entry id. Every rule that matches contributes; the cut is `area_limit/1`.
   @area_rules [
     {["**/*.tsx", "**/*.css"], "interface"},
     {["**/*.tsx", "**/*.css", "**/*.html", "*.html"], "a11y-wcag"},
@@ -63,8 +76,9 @@ defmodule Factory.Catalog.Selection do
     {["**/*.css", "**/tokens/**", "tokens/**", "**/tailwind*", "tailwind*", "*.css"],
      "design-system"},
     # Build/bundler configs, HTML documents and public assets: where the LCP image, fonts, script
-    # loading and cache headers are decided. NOT `*.tsx` or `*.css`: those already hold
-    # `interface` and `a11y-wcag` in every UI task, and the area ceiling is 2.
+    # loading and cache headers are decided. NOT `*.tsx` or `*.css`: a component or a stylesheet
+    # is not where those are decided, and matching them would push `web-performance` into
+    # every UI task, ahead of a screen entry that is (the screen ceiling is 4).
     {[
        "**/vite.config.*",
        "vite.config.*",
@@ -146,9 +160,9 @@ defmodule Factory.Catalog.Selection do
   end
 
   @doc """
-  Up to 2 ids from the area table: every rule whose glob matches an area, whose id is not in
-  `already_used` and whose entry exists and is not retired, in table order, cut after the
-  filters. `areas` takes `%{path: ...}` (what `task.areas` carries) or loose strings.
+  Up to `area_limit/1` ids from the area table: every rule whose glob matches an area, whose id
+  is not in `already_used` and whose entry exists and is not retired, in table order, cut after
+  the filters. `areas` takes `%{path: ...}` (what `task.areas` carries) or loose strings.
   """
   @spec for_task([map() | String.t()], [String.t()], keyword()) :: [String.t()]
   def for_task(areas, already_used, opts \\ []) do
@@ -161,7 +175,20 @@ defmodule Factory.Catalog.Selection do
     end)
     |> Enum.map(fn {_globs, id} -> id end)
     |> Enum.uniq()
-    |> Enum.take(@area_limit)
+    |> Enum.take(area_limit(paths))
+  end
+
+  @doc """
+  The ceiling of area entries for a task with these `areas`: 4 when any area is a screen file
+  (`.tsx`, `.jsx`, `.css`, `.html`, `.vue`, `.svelte`), 2 otherwise.
+  """
+  @spec area_limit([map() | String.t()]) :: pos_integer()
+  def area_limit(areas) do
+    paths = Enum.map(areas, &path/1)
+
+    if Enum.any?(@screen_globs, &any_path_matches?(paths, &1)),
+      do: @screen_area_limit,
+      else: @area_limit
   end
 
   @doc """

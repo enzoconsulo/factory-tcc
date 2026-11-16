@@ -115,6 +115,18 @@ defmodule Factory.DispatchRoleEntriesTest do
     refute text(task, :builder, directory: ctx.catalog) =~ "BODY-OF-role-"
   end
 
+  test "a screen task keeps its 3 area entries whole (FAB-707.29), roles get no vacancy", ctx do
+    entry(ctx.catalog, "design-system", "tokens")
+    task = task!(ctx.project, ["src/pages/Cart.tsx", "src/styles/tokens.css"])
+
+    assert Dispatch.entries(task, directory: ctx.catalog, gap: :none, role: :builder) ==
+             ["interface", "a11y-wcag", "design-system"]
+
+    built = text(task, :builder, directory: ctx.catalog)
+    assert built =~ "BODY-OF-design-system"
+    refute built =~ "BODY-OF-role-"
+  end
+
   test "entries: :none and an explicit list never receive role entries", ctx do
     task = task!(ctx.project, [])
 

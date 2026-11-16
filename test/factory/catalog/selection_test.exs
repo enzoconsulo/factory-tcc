@@ -116,17 +116,23 @@ defmodule Factory.Catalog.SelectionTest do
       assert Selection.for_task(["routes/x.js"], ["api-design"], opts) == ["web-security-owasp"]
     end
 
-    test "token and Tailwind areas select `design-system`; plain css falls behind interface", %{
-      opts: opts,
-      directory: directory
-    } do
+    test "token and Tailwind areas select `design-system`; plain css adds it after the UI pair",
+         %{
+           opts: opts,
+           directory: directory
+         } do
       put(directory, "interface", "interface")
       put(directory, "a11y-wcag", "a11y")
       put(directory, "design-system", "design-system")
 
       assert Selection.for_task(["src/tokens/colors.json"], [], opts) == ["design-system"]
       assert Selection.for_task(["tailwind.config.js"], [], opts) == ["design-system"]
-      assert Selection.for_task(["styles/theme.css"], [], opts) == ["interface", "a11y-wcag"]
+      # a stylesheet is a screen area: the ceiling is 4, so `design-system` is no longer cut
+      assert Selection.for_task(["styles/theme.css"], [], opts) == [
+               "interface",
+               "a11y-wcag",
+               "design-system"
+             ]
 
       assert Selection.for_task(["styles/theme.css"], ["interface"], opts) == [
                "a11y-wcag",
@@ -272,6 +278,59 @@ defmodule Factory.Catalog.SelectionTest do
       areas = ["priv/repo/migrations/1_x.exs", "assets/App.tsx"]
       assert Selection.for_task(areas, [], opts) == ["interface", "sql-ecto"]
       assert Selection.for_task(areas, ["interface"], opts) == ["sql-ecto"]
+    end
+  end
+
+  describe "screen tasks take up to four area entries (FAB-707.29)" do
+    setup %{directory: directory} do
+      for {id, label} <- [
+            {"interface", "interface"},
+            {"a11y-wcag", "a11y"},
+            {"sql-ecto", "ecto"},
+            {"postgres-performance", "pg"},
+            {"api-design", "api-design"},
+            {"web-security-owasp", "owasp"},
+            {"design-system", "design-system"},
+            {"web-performance", "perf"}
+          ] do
+        put(directory, id, label)
+      end
+
+      :ok
+    end
+
+    test "a page and a token stylesheet get interface, a11y-wcag and design-system, in order",
+         %{opts: opts} do
+      assert Selection.for_task(["src/pages/Cart.tsx", "src/styles/tokens.css"], [], opts) == [
+               "interface",
+               "a11y-wcag",
+               "design-system"
+             ]
+    end
+
+    test "a screen task is cut at 4, in table order", %{opts: opts} do
+      areas = ["src/pages/Cart.tsx", "src/styles/tokens.css", "routes/cart.js"]
+
+      assert Selection.for_task(areas, [], opts) ==
+               ["interface", "a11y-wcag", "api-design", "web-security-owasp"]
+    end
+
+    test "every screen glob lifts the ceiling, even one no rule of its own matches", %{opts: opts} do
+      for screen <- [
+            "src/Cart.jsx",
+            "src/Cart.vue",
+            "src/Cart.svelte",
+            "web/cart.html",
+            "cart.html"
+          ] do
+        areas = [screen, "priv/repo/migrations/1_x.exs", "routes/cart.js"]
+        assert length(Selection.for_task(areas, [], opts)) == 4, screen
+      end
+    end
+
+    test "a task with no screen area stays cut at 2", %{opts: opts} do
+      areas = ["priv/repo/migrations/1_x.exs", "routes/cart.js"]
+      assert Selection.for_task(areas, [], opts) == ["sql-ecto", "postgres-performance"]
     end
   end
 
