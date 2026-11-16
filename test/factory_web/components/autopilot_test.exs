@@ -265,4 +265,44 @@ defmodule FactoryWeb.Components.AutopilotTest do
       refute Server.state(pid).foundation_only?
     end
   end
+
+  describe "the elastic limit on the panel (FAB-503.7)" do
+    test "the reason and the direction show; the toggle and Restore capacity work", %{conn: conn} do
+      project = project_fixture()
+      {:ok, view, _html} = mount_host(conn, project)
+
+      pid = GenServer.whereis(Server.name(project.id))
+      allow_database(pid)
+      id = project.id
+
+      refute has_element?(view, "#autopilot-capacity-text-#{id}"), "no limit, no line"
+      refute has_element?(view, "#autopilot-restore-#{id}")
+
+      :sys.replace_state(pid, fn state ->
+        %{state | elastic: %{state.elastic | limit: 1, why: {:memory, 900}}}
+      end)
+
+      Phoenix.LiveView.send_update(view.pid, Autopilot, id: "autopilot", project_id: id)
+
+      assert view |> element("#autopilot-capacity-text-#{id}") |> render() =~
+               "capacity 1 of 3: free memory 900 MB"
+
+      :sys.replace_state(pid, fn state ->
+        %{state | elastic: %{state.elastic | why: {:growing, :memory}}}
+      end)
+
+      Phoenix.LiveView.send_update(view.pid, Autopilot, id: "autopilot", project_id: id)
+      assert render(view) =~ "growing: 1 of 3, memory has room"
+
+      assert has_element?(view, "#autopilot-grow-back-#{id}[checked]")
+      view |> element("#autopilot-grow-back-#{id}") |> render_click()
+      refute Server.state(pid).capacity.grow_back?
+      refute has_element?(view, "#autopilot-grow-back-#{id}[checked]")
+
+      view |> element("#autopilot-restore-#{id}") |> render_click()
+      assert Server.state(pid).capacity.limit == nil
+      refute has_element?(view, "#autopilot-capacity-text-#{id}")
+      refute has_element?(view, "#autopilot-restore-#{id}")
+    end
+  end
 end

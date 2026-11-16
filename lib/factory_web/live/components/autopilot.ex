@@ -9,6 +9,9 @@ defmodule FactoryWeb.Components.Autopilot do
   page does not stop the autopilot. Enable/Disable call `Server.enable/4` and
   `Server.disable/1`. The "foundation only" box beside the spend cap passes
   `foundation_only: true` (FAB-704.7): the short real run of the foundation layer of a new stack.
+  The capacity line (FAB-503.7) says where the elastic limit is and why ("capacity 1 of 7: free
+  memory 900 MB"), only while there is one; beside it the "Grow back by itself" toggle
+  (`Server.set_grow_back/2`) and the "Restore capacity" button (`Server.restore_capacity/1`).
 
   Expects `:id` and `:project_id` in the `<.live_component>` assigns.
   """
@@ -58,6 +61,15 @@ defmodule FactoryWeb.Components.Autopilot do
   def handle_event("disable", _params, socket) do
     :ok = Server.disable(socket.assigns.pid)
     {:noreply, socket |> assign(error: nil) |> refresh_state()}
+  end
+
+  def handle_event("grow_back", _params, socket) do
+    on? = not socket.assigns.autopilot.capacity.grow_back?
+    {:noreply, assign(socket, autopilot: Server.set_grow_back(socket.assigns.pid, on?))}
+  end
+
+  def handle_event("restore_capacity", _params, socket) do
+    {:noreply, assign(socket, autopilot: Server.restore_capacity(socket.assigns.pid))}
   end
 
   defp parse_number(nil), do: nil
@@ -138,6 +150,39 @@ defmodule FactoryWeb.Components.Autopilot do
         <span id={"autopilot-status-#{@project_id}"} class={["badge", status_class(@autopilot)]}>
           {status_text(@autopilot)}
         </span>
+      </div>
+
+      <div
+        id={"autopilot-capacity-#{@project_id}"}
+        class="mt-2 flex flex-wrap items-center gap-3 text-sm"
+      >
+        <span
+          :if={@autopilot.capacity.text}
+          id={"autopilot-capacity-text-#{@project_id}"}
+          class="text-base-content/70"
+        >
+          {@autopilot.capacity.text}
+        </span>
+        <label class="flex items-center gap-1">
+          <input
+            type="checkbox"
+            id={"autopilot-grow-back-#{@project_id}"}
+            class="toggle toggle-sm"
+            checked={@autopilot.capacity.grow_back?}
+            phx-click="grow_back"
+            phx-target={@myself}
+          /> Grow back by itself
+        </label>
+        <button
+          :if={@autopilot.capacity.limit}
+          type="button"
+          id={"autopilot-restore-#{@project_id}"}
+          phx-click="restore_capacity"
+          phx-target={@myself}
+          class="btn btn-ghost btn-xs"
+        >
+          Restore capacity
+        </button>
       </div>
 
       <div :if={not @autopilot.enabled?} class="mt-3">

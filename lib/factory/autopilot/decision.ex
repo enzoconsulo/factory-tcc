@@ -358,4 +358,170 @@ defmodule Factory.Autopilot.Decision do
   def budget_message(situation) do
     Budget.explain(situation.total_spent, situation.spend_cap, estimate_costs(situation))
   end
+
+  ## The elastic limit (FAB-503.7)
+  #
+  # One number between 1 and the boot plan, `nil` being the whole plan. Going DOWN is always on
+  # (it is safety): each wall halves the CURRENT limit, and free memory below the floor with
+  # sessions in flight brings it down to what is in flight (nothing is ever cut). Going UP needs
+  # the user's "grow back" toggle: one slot per finished task, or one slot after
+  # `@room_readings` heartbeat readings in a row with room for one more session; after any
+  # descent `@cooldown_readings` readings count for nothing, and a reading without room zeroes
+  # the streak. Reaching the plan lifts the limit.
+
+  @typedoc """
+  The elastic limit: `limit` (`nil` = the whole plan), the heartbeat readings still in the
+  cooldown after a descent, the streak of readings with room, and why the limit is where it is.
+  """
+  @type elastic :: %{
+          limit: pos_integer() | nil,
+          cooldown: non_neg_integer(),
+          streak: non_neg_integer(),
+          why: nil | {:walls, pos_integer()} | {:memory, integer()} | {:growing, :memory | :task}
+        }
+
+  @typedoc "One heartbeat reading of the machine, as `memory_reading/2` takes it."
+  @type reading :: %{
+          plan: pos_integer(),
+          in_flight: non_neg_integer(),
+          free_mb: integer(),
+          room: non_neg_integer(),
+          below_floor?: boolean(),
+          grow?: boolean()
+        }
+
+  @cooldown_readings 2
+  @room_readings 3
+
+  @doc "No limit: the whole plan."
+  @spec elastic() :: elastic()
+  def elastic, do: %{limit: nil, cooldown: 0, streak: 0, why: nil}
+
+  @doc "Readings with room in a row that give one slot back."
+  @spec room_readings() :: pos_integer()
+  def room_readings, do: @room_readings
+
+  @doc "Readings after a descent that count for nothing."
+  @spec cooldown_readings() :: pos_integer()
+  def cooldown_readings, do: @cooldown_readings
+
+  @doc """
+  A wall: half of the CURRENT limit (the plan when there is none), never below 1 — the second
+  wall shrinks again (7 -> 3 -> 1 -> 1).
+
+  ## Examples
+
+      iex> alias Factory.Autopilot.Decision
+      iex> e = Decision.elastic() |> Decision.shrink_on_wall(7)
+      iex> {e.limit, e.why}
+      {3, {:walls, 1}}
+      iex> e = e |> Decision.shrink_on_wall(7) |> Decision.shrink_on_wall(7)
+      iex> {e.limit, e.why}
+      {1, {:walls, 3}}
+  """
+  @spec shrink_on_wall(elastic(), pos_integer()) :: elastic()
+  def shrink_on_wall(elastic, plan) do
+    walls =
+      case elastic.why do
+        {:walls, n} -> n + 1
+        _other -> 1
+      end
+
+    descend(elastic, max(div(elastic.limit || plan, 2), 1), {:walls, walls})
+  end
+
+  @doc """
+  At every decision: free memory below the floor with sessions in flight brings the limit down
+  to what is in flight (never below 1), so nothing more is launched; nothing in flight is cut.
+  """
+  @spec memory_guard(elastic(), pos_integer(), non_neg_integer(), integer(), boolean()) ::
+          elastic()
+  def memory_guard(elastic, plan, in_flight, free_mb, below_floor?) do
+    if below_floor? and in_flight > 0 and in_flight < (elastic.limit || plan),
+      do: descend(elastic, in_flight, {:memory, free_mb}),
+      else: elastic
+  end
+
+  @doc "A task finished without a wall: one slot back, with the toggle on."
+  @spec grow_on_task(elastic(), pos_integer(), boolean()) :: elastic()
+  def grow_on_task(%{limit: limit} = elastic, plan, true) when is_integer(limit),
+    do: step_up(elastic, plan, :task)
+
+  def grow_on_task(elastic, _plan, _grow?), do: elastic
+
+  @doc """
+  One heartbeat reading (`:reconcile`). Below the floor it descends as `memory_guard/5`; in the
+  cooldown it only counts the cooldown down; with the toggle on and room for one more session
+  (`room >= in_flight + 1`) the streak grows, and at `room_readings/0` it gives one slot back.
+  Any other reading zeroes the streak.
+  """
+  @spec memory_reading(elastic(), reading()) :: elastic()
+  def memory_reading(elastic, reading) do
+    guarded =
+      memory_guard(
+        elastic,
+        reading.plan,
+        reading.in_flight,
+        reading.free_mb,
+        reading.below_floor?
+      )
+
+    cond do
+      guarded != elastic -> guarded
+      elastic.cooldown > 0 -> %{elastic | cooldown: elastic.cooldown - 1, streak: 0}
+      not reading.grow? or is_nil(elastic.limit) -> %{elastic | streak: 0}
+      reading.room >= reading.in_flight + 1 -> count_room(elastic, reading.plan)
+      true -> %{elastic | streak: 0}
+    end
+  end
+
+  @doc """
+  What the panel says about the limit, `nil` without one.
+
+  ## Examples
+
+      iex> alias Factory.Autopilot.Decision
+      iex> Decision.capacity_message(%{Decision.elastic() | limit: 1, why: {:memory, 900}}, 7)
+      "capacity 1 of 7: free memory 900 MB"
+      iex> Decision.capacity_message(%{Decision.elastic() | limit: 3, why: {:walls, 2}}, 7)
+      "capacity 3 of 7 after 2 walls"
+      iex> Decision.capacity_message(%{Decision.elastic() | limit: 4, why: {:growing, :memory}}, 7)
+      "growing: 4 of 7, memory has room"
+      iex> Decision.capacity_message(Decision.elastic(), 7)
+      nil
+  """
+  @spec capacity_message(elastic(), pos_integer()) :: String.t() | nil
+  def capacity_message(%{limit: nil}, _plan), do: nil
+
+  def capacity_message(%{limit: limit, why: why}, plan) do
+    of = "#{limit} of #{plan}"
+
+    case why do
+      {:memory, free} -> "capacity #{of}: free memory #{free} MB"
+      {:walls, 1} -> "capacity #{of} after 1 wall"
+      {:walls, n} -> "capacity #{of} after #{n} walls"
+      {:growing, :memory} -> "growing: #{of}, memory has room"
+      {:growing, :task} -> "growing: #{of}, a task finished"
+      _unknown -> "capacity #{of}"
+    end
+  end
+
+  defp descend(elastic, limit, why),
+    do: %{elastic | limit: limit, cooldown: @cooldown_readings, streak: 0, why: why}
+
+  defp count_room(elastic, plan) do
+    streak = elastic.streak + 1
+
+    if streak >= @room_readings,
+      do: step_up(elastic, plan, :memory),
+      else: %{elastic | streak: streak}
+  end
+
+  defp step_up(elastic, plan, by) do
+    limit = elastic.limit + 1
+
+    if limit >= plan,
+      do: elastic(),
+      else: %{elastic | limit: limit, streak: 0, why: {:growing, by}}
+  end
 end

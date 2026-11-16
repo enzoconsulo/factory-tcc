@@ -119,9 +119,27 @@ defmodule Factory.Autopilot.Server do
   time, at most one session meets the wall, and the wall itself is what stops the launches
   (`{:sleep, reopens_at}`, with its reason).
 
-  After a quota wall (a `{:wall, _}` stop event, a round reported with `wall?: true`, or a
-  sleep) the slots fall to half the plan (`wall_slots`, at least 1) and grow by one per task
-  that finishes, back to the plan, where the limit lifts. `wall_slots` is persisted.
+  ## The elastic limit: down at once, up slowly (FAB-503.7)
+
+  `elastic` holds the ELASTIC LIMIT (`Decision.elastic/0`), between 1 and the boot plan (`nil` =
+  the whole plan; the file keeps it under the old `wall_slots` key; the
+  `:plan` option is the test seam of `Scheduler.default_max_builders/0`). The rules are pure, in
+  `Decision` (`shrink_on_wall/2`, `memory_guard/5`, `grow_on_task/3`, `memory_reading/2`); this
+  module only calls them at the decision points that already exist, reading `:memsup` once per
+  decision (the `:free_memory` seam), and never with the autopilot disabled.
+
+  Down, always on: each wall (a `{:wall, _}` stop event, a round reported with `wall?: true`, or
+  the first sleep of a quota hit nobody reported as a wall) halves the CURRENT limit (7 -> 3 ->
+  1); free memory below the `Factory.Capacity` floor with sessions in flight brings it down to
+  what is in flight. No session in flight is ever cut.
+
+  Up, with the "grow back" toggle (`set_grow_back/2`, on by default, persisted): one slot per
+  task that finishes, or one slot after `Decision.room_readings/0` heartbeats (`:reconcile`) in
+  a row with room for one more session; after a descent `Decision.cooldown_readings/0`
+  heartbeats count for nothing. Off, the limit stays where it fell; `restore_capacity/1` lifts it
+  at once. Free memory keeps barring launches (`memory_room`) whatever the toggle says. The
+  limit, its reason, the streaks and the toggle are persisted; the public state carries
+  `capacity` with the text the panel shows.
 
   ## Foundation only (FAB-704.7)
 
@@ -193,7 +211,13 @@ defmodule Factory.Autopilot.Server do
           sleeping_until: DateTime.t() | nil,
           stop_reason: atom() | nil,
           stop_detail: String.t() | nil,
-          foundation_only?: boolean()
+          foundation_only?: boolean(),
+          capacity: %{
+            limit: pos_integer() | nil,
+            plan: pos_integer(),
+            grow_back?: boolean(),
+            text: String.t() | nil
+          }
         }
 
   defstruct project_id: nil,
@@ -216,7 +240,12 @@ defmodule Factory.Autopilot.Server do
             build_errors: 0,
             reconcile_timer: nil,
             refill_pending?: false,
-            wall_slots: nil,
+            # The elastic limit (`Decision.elastic/0`): limit, cooldown, streak and why.
+            elastic: %{limit: nil, cooldown: 0, streak: 0, why: nil},
+            grow_back?: true,
+            plan: &Scheduler.default_max_builders/0,
+            # The `:memsup` reading of the message being handled (one per decision), never persisted.
+            reading: nil,
             quota: Quota,
             free_memory: :unknown,
             # Test seams: the function that builds a round and the delays of `:retry`/`:reconcile`.
@@ -266,6 +295,18 @@ defmodule Factory.Autopilot.Server do
   @doc "Disables the autopilot. Does NOT cut the round in flight; its end finds `enabled?: false`."
   @spec disable(GenServer.server()) :: :ok
   def disable(server), do: GenServer.call(server, :disable)
+
+  @doc """
+  The "grow back" toggle of the elastic limit (see the moduledoc): on, the limit climbs back by
+  itself; off, it stays where it fell. Persisted.
+  """
+  @spec set_grow_back(GenServer.server(), boolean()) :: public_state()
+  def set_grow_back(server, on?) when is_boolean(on?),
+    do: GenServer.call(server, {:grow_back, on?})
+
+  @doc "Lifts the elastic limit at once (back to the plan) and launches what now fits."
+  @spec restore_capacity(GenServer.server()) :: public_state()
+  def restore_capacity(server), do: GenServer.call(server, :restore_capacity)
 
   @doc "The current public state — what the UI shows."
   @spec state(GenServer.server()) :: public_state()
@@ -448,6 +489,7 @@ defmodule Factory.Autopilot.Server do
         retry_ms: Keyword.get(opts, :retry_ms, @mutex_wait_ms),
         reconcile_ms: Keyword.get(opts, :reconcile_ms, @reconcile_ms),
         quota: Keyword.get(opts, :quota, Quota),
+        plan: Keyword.get(opts, :plan, &Scheduler.default_max_builders/0),
         free_memory: Keyword.get_lazy(opts, :free_memory, &default_free_memory/0)
       }
       |> load_persisted()
@@ -581,6 +623,22 @@ defmodule Factory.Autopilot.Server do
   @impl GenServer
   def handle_call(:state, _from, state), do: {:reply, public(state), state}
 
+  def handle_call({:grow_back, on?}, _from, state) do
+    new_state = persist(%{state | grow_back?: on?, elastic: %{state.elastic | streak: 0}})
+    {:reply, public(new_state), new_state}
+  end
+
+  def handle_call(:restore_capacity, _from, state) do
+    new_state = put_elastic(state, Decision.elastic())
+
+    new_state =
+      if new_state.enabled? and is_nil(new_state.sleeping_until),
+        do: evaluate_and_act(new_state),
+        else: persist(new_state)
+
+    {:reply, public(new_state), new_state}
+  end
+
   @impl GenServer
   def handle_call({:round_finished, result}, _from, state) do
     new_state = apply_round_finished(state, result)
@@ -658,7 +716,9 @@ defmodule Factory.Autopilot.Server do
     if MapSet.size(state.in_flight) == 0 do
       {:noreply, state}
     else
-      {:noreply, state |> reconcile() |> arm_reconcile()}
+      state = %{state | reading: {:read, read_free(state.free_memory)}}
+      state = state |> reconcile() |> heartbeat_reading() |> arm_reconcile()
+      {:noreply, %{state | reading: nil}}
     end
   end
 
@@ -801,17 +861,60 @@ defmodule Factory.Autopilot.Server do
     |> decide_if_enabled(result)
   end
 
-  # After a wall the slots fall to half the plan (at least 1); each finished task gives one
-  # back, and reaching the plan lifts the limit (see the moduledoc, FAB-503.4).
+  # The elastic limit (see the moduledoc): the rules live in `Decision`, these only apply them.
   defp shrink_after_wall(state),
-    do: %{state | wall_slots: max(div(Scheduler.default_max_builders(), 2), 1)}
+    do: put_elastic(state, Decision.shrink_on_wall(elastic(state), plan(state)))
 
-  defp grow_after_wall(%{wall_slots: nil} = state), do: state
+  defp grow_after_wall(state),
+    do: put_elastic(state, Decision.grow_on_task(elastic(state), plan(state), state.grow_back?))
 
-  defp grow_after_wall(state) do
-    slots = state.wall_slots + 1
-    %{state | wall_slots: if(slots >= Scheduler.default_max_builders(), do: nil, else: slots)}
+  defp guard_memory(%{enabled?: true} = state, free) when is_integer(free) do
+    elastic =
+      Decision.memory_guard(
+        elastic(state),
+        plan(state),
+        MapSet.size(state.in_flight),
+        free,
+        Capacity.below_floor?(free)
+      )
+
+    put_elastic(state, elastic)
   end
+
+  defp guard_memory(state, _unknown), do: state
+
+  # One heartbeat reading, only while enabled; a slot given back launches what now fits.
+  defp heartbeat_reading(%{enabled?: true, reading: {:read, free}} = state)
+       when is_integer(free) do
+    before = state.elastic.limit
+
+    reading = %{
+      plan: plan(state),
+      in_flight: MapSet.size(state.in_flight),
+      free_mb: free,
+      room: Capacity.memory_room(free),
+      below_floor?: Capacity.below_floor?(free),
+      grow?: state.grow_back?
+    }
+
+    state = put_elastic(state, Decision.memory_reading(elastic(state), reading))
+
+    if grew?(before, state.elastic.limit) and is_nil(state.sleeping_until),
+      do: evaluate_and_act(state),
+      else: persist(state)
+  end
+
+  defp heartbeat_reading(state), do: state
+
+  defp grew?(nil, _now), do: false
+  defp grew?(_before, nil), do: true
+  defp grew?(before, now), do: now > before
+
+  defp elastic(state), do: state.elastic
+  defp put_elastic(state, elastic), do: %{state | elastic: elastic}
+
+  defp plan(%{plan: plan}) when is_function(plan, 0), do: plan.()
+  defp plan(%{plan: plan}) when is_integer(plan) and plan > 0, do: plan
 
   # A stopped autopilot counts what ends but does not re-decide: the first reason stays, and a
   # user's disable (no reason yet) reads as `:disabled`, as the decision would have said.
@@ -831,13 +934,15 @@ defmodule Factory.Autopilot.Server do
 
   defp evaluate_and_act(state, result \\ %{}) do
     {state, pending?, tasks} = prepare(state)
-    situation = build_situation(state, result, pending?, tasks)
+    free = free_now(state)
+    state = guard_memory(state, free)
+    situation = build_situation(state, result, pending?, tasks, free)
 
     case Decision.decide(situation) do
       :continue -> start_round(state, Decision.batch_size(situation), situation)
       :hold -> persist(state)
       {:wait, ms} -> wait(state, ms)
-      {:sleep, time} -> sleep(state, time)
+      {:sleep, time} -> sleep(state, time, result)
       {:stop, reason} -> stop(state, reason, stop_detail(reason, state, situation, tasks))
     end
   end
@@ -940,7 +1045,7 @@ defmodule Factory.Autopilot.Server do
     0
   end
 
-  defp build_situation(state, result, pending?, tasks) do
+  defp build_situation(state, result, pending?, tasks, free) do
     quota = quota_now(state)
 
     %{
@@ -957,7 +1062,7 @@ defmodule Factory.Autopilot.Server do
       round_costs: History.done_costs_of(Map.to_list(state.task_spend)),
       history_costs: History.done_task_costs(state.project_id),
       in_flight: MapSet.size(state.in_flight),
-      capacity: capacity_now(state, quota),
+      capacity: capacity_now(state, quota, free),
       foundation_only?: state.foundation_only?,
       foundation: if(state.foundation_only?, do: Decision.foundation(tasks))
     }
@@ -971,24 +1076,28 @@ defmodule Factory.Autopilot.Server do
   end
 
   # The admission rooms (FAB-503.4); `nil` is "no limit known".
-  defp capacity_now(state, quota) do
+  defp capacity_now(state, quota, free) do
     in_flight = MapSet.size(state.in_flight)
 
     %{
-      memory_room: memory_room(state.free_memory),
+      memory_room: if(is_integer(free), do: Capacity.memory_room(free)),
       quota_room: quota_room(Map.get(quota, :utilization), in_flight),
-      wall_room: state.wall_slots && max(state.wall_slots - in_flight, 0)
+      wall_room: state.elastic.limit && max(state.elastic.limit - in_flight, 0)
     }
   end
 
-  defp memory_room(reader) when is_function(reader, 0) do
+  # The reading of the message being handled, else a new one: one `:memsup` read per decision.
+  defp free_now(%{reading: {:read, free}}), do: free
+  defp free_now(state), do: read_free(state.free_memory)
+
+  defp read_free(reader) when is_function(reader, 0) do
     case reader.() do
-      free when is_integer(free) -> Capacity.memory_room(free)
-      _unknown -> nil
+      free when is_integer(free) -> free
+      _unknown -> :unknown
     end
   end
 
-  defp memory_room(_unknown), do: nil
+  defp read_free(_unknown), do: :unknown
 
   # Above the hold: one at a time, never none (see the moduledoc).
   defp quota_room(utilization, in_flight) do
@@ -1060,9 +1169,16 @@ defmodule Factory.Autopilot.Server do
     persist(state)
   end
 
-  defp sleep(state, time) do
+  # A quota hit nobody reported as a wall (another project's session met it) is a wall too, once:
+  # the re-evaluations of the same sleep, and the decision right after a reported wall, do not
+  # shrink again.
+  defp sleep(state, time, result) do
     schedule_wake_up(state, time)
-    state = shrink_after_wall(state)
+
+    state =
+      if is_nil(state.sleeping_until) and not Map.get(result, :wall?, false),
+        do: shrink_after_wall(state),
+        else: state
 
     # Reset on the first sleep of this wall; count consecutive re-evaluations without a real
     # wake-up in between (the hot-loop symptom).
@@ -1119,7 +1235,13 @@ defmodule Factory.Autopilot.Server do
       sleeping_until: state.sleeping_until,
       stop_reason: state.stop_reason,
       stop_detail: state.stop_detail,
-      foundation_only?: state.foundation_only?
+      foundation_only?: state.foundation_only?,
+      capacity: %{
+        limit: state.elastic.limit,
+        plan: plan(state),
+        grow_back?: state.grow_back?,
+        text: Decision.capacity_message(elastic(state), plan(state))
+      }
     }
   end
 
@@ -1150,7 +1272,11 @@ defmodule Factory.Autopilot.Server do
       # Integer keys become strings in the JSON; `persisted_task_spend/1` converts them back.
       task_spend: state.task_spend,
       wall_attempts: state.wall_attempts,
-      wall_slots: state.wall_slots,
+      wall_slots: state.elastic.limit,
+      cooldown: state.elastic.cooldown,
+      room_streak: state.elastic.streak,
+      limit_why: serialize_why(state.elastic.why),
+      grow_back?: state.grow_back?,
       vm: System.pid()
     }
   end
@@ -1181,9 +1307,30 @@ defmodule Factory.Autopilot.Server do
         replanning: persisted_replanning(data),
         task_spend: persisted_task_spend(Map.get(data, "task_spend")),
         wall_attempts: persisted_count(Map.get(data, "wall_attempts")),
-        wall_slots: persisted_slots(Map.get(data, "wall_slots"))
+        elastic: %{
+          limit: persisted_slots(Map.get(data, "wall_slots")),
+          cooldown: persisted_count(Map.get(data, "cooldown")),
+          streak: persisted_count(Map.get(data, "room_streak")),
+          why: data |> Map.get("limit_why") |> parse_why()
+        },
+        # Absent (a file older than the toggle): on, the default.
+        grow_back?: Map.get(data, "grow_back?") != false
     }
   end
+
+  defp serialize_why({:walls, n}), do: %{kind: "walls", n: n}
+  defp serialize_why({:memory, free}), do: %{kind: "memory", free_mb: free}
+  defp serialize_why({:growing, by}), do: %{kind: "growing", by: by}
+  defp serialize_why(nil), do: nil
+
+  defp parse_why(%{"kind" => "walls", "n" => n}) when is_integer(n) and n > 0, do: {:walls, n}
+
+  defp parse_why(%{"kind" => "memory", "free_mb" => free}) when is_integer(free),
+    do: {:memory, free}
+
+  defp parse_why(%{"kind" => "growing", "by" => "memory"}), do: {:growing, :memory}
+  defp parse_why(%{"kind" => "growing", "by" => "task"}), do: {:growing, :task}
+  defp parse_why(_other), do: nil
 
   # A replan lives in a process of the VM: one written by another VM died with it (FAB-704.6).
   defp persisted_replanning(data) do

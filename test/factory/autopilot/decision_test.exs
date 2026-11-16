@@ -352,4 +352,107 @@ defmodule Factory.Autopilot.DecisionTest do
       assert Decision.decide(base()) == :continue
     end
   end
+
+  describe "the elastic limit: down in a ladder, up slowly (FAB-503.7)" do
+    # A heartbeat reading for plan 7, `in_flight` in flight and `free` MB free (floor 1000,
+    # 1200 per session, the defaults).
+    defp reading(in_flight, free, grow? \\ true) do
+      %{
+        plan: 7,
+        in_flight: in_flight,
+        free_mb: free,
+        room: Factory.Capacity.memory_room(free),
+        below_floor?: Factory.Capacity.below_floor?(free),
+        grow?: grow?
+      }
+    end
+
+    defp readings(elastic, list), do: Enum.reduce(list, elastic, &Decision.memory_reading(&2, &1))
+
+    @plenty 20_000
+
+    test "three walls in a row with plan 7: 3, 1, 1 (each wall halves the CURRENT limit)" do
+      limits =
+        Decision.elastic()
+        |> Stream.iterate(&Decision.shrink_on_wall(&1, 7))
+        |> Enum.take(4)
+        |> Enum.map(& &1.limit)
+
+      assert limits == [nil, 3, 1, 1]
+    end
+
+    test "then each finished task gives one slot back, until the limit lifts at the plan" do
+      floor = Enum.reduce(1..3, Decision.elastic(), fn _, e -> Decision.shrink_on_wall(e, 7) end)
+
+      limits =
+        floor
+        |> Stream.iterate(&Decision.grow_on_task(&1, 7, true))
+        |> Enum.take(7)
+        |> Enum.map(& &1.limit)
+
+      assert limits == [1, 2, 3, 4, 5, 6, nil]
+      assert Decision.grow_on_task(Decision.elastic(), 7, true) == Decision.elastic()
+    end
+
+    test "room in 3 heartbeats in a row gives one slot; 2 and then one without room does not" do
+      at_one = %{Decision.elastic() | limit: 1}
+
+      assert readings(at_one, List.duplicate(reading(1, @plenty), 3)).limit == 2
+
+      two_and_none = [reading(1, @plenty), reading(1, @plenty), reading(1, 2_000)]
+      assert readings(at_one, two_and_none).limit == 1
+      assert readings(at_one, two_and_none ++ [reading(1, @plenty)]).limit == 1
+      assert readings(at_one, two_and_none ++ List.duplicate(reading(1, @plenty), 3)).limit == 2
+    end
+
+    test "room means room for the sessions in flight plus one (memory_room >= in_flight + 1)" do
+      at_two = %{Decision.elastic() | limit: 2}
+      # 1000 + 2 x 1200 + change: room 2 with 2 in flight is not enough.
+      assert readings(at_two, List.duplicate(reading(2, 3_500), 3)).limit == 2
+      assert readings(at_two, List.duplicate(reading(2, 4_700), 3)).limit == 3
+    end
+
+    test "no sawtooth: after a descent two readings count for nothing, then three are needed" do
+      fallen = Decision.shrink_on_wall(%{Decision.elastic() | limit: 2}, 7)
+      assert fallen.limit == 1
+
+      for count <- 1..4 do
+        assert readings(fallen, List.duplicate(reading(1, @plenty), count)).limit == 1,
+               "grew after #{count} readings"
+      end
+
+      assert readings(fallen, List.duplicate(reading(1, @plenty), 5)).limit == 2
+    end
+
+    test "memory below the floor with sessions in flight: down to what is in flight, at once" do
+      e = Decision.memory_guard(Decision.elastic(), 7, 2, 900, true)
+      assert {e.limit, e.why, e.cooldown} == {2, {:memory, 900}, 2}
+
+      # Nothing in flight, or already at or below it: nothing changes.
+      assert Decision.memory_guard(Decision.elastic(), 7, 0, 900, true) == Decision.elastic()
+      assert Decision.memory_guard(e, 7, 2, 800, true) == e
+      assert Decision.memory_guard(Decision.elastic(), 7, 2, 5_000, false) == Decision.elastic()
+      assert Decision.memory_reading(Decision.elastic(), reading(3, 900)).limit == 3
+    end
+
+    test "with the toggle off neither a finished task nor room gives anything back" do
+      at_one = %{Decision.elastic() | limit: 1}
+
+      assert Decision.grow_on_task(at_one, 7, false) == at_one
+      assert readings(at_one, List.duplicate(reading(1, @plenty, false), 6)).limit == 1
+    end
+
+    test "never above the plan, and without a limit there is nothing to grow" do
+      assert Decision.grow_on_task(%{Decision.elastic() | limit: 6}, 7, true).limit == nil
+      assert readings(Decision.elastic(), List.duplicate(reading(1, @plenty), 6)).limit == nil
+    end
+
+    test "the panel text says the limit, the ceiling and why" do
+      e = %{Decision.elastic() | limit: 3, why: {:walls, 1}}
+      assert Decision.capacity_message(e, 7) == "capacity 3 of 7 after 1 wall"
+
+      assert Decision.capacity_message(%{e | why: {:growing, :task}}, 7) ==
+               "growing: 3 of 7, a task finished"
+    end
+  end
 end

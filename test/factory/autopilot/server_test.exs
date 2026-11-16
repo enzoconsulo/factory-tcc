@@ -2098,7 +2098,7 @@ defmodule Factory.Autopilot.ServerTest do
       for _ <- 1..3, do: Server.round_finished(pid, %{wall?: true})
       assert_receive {:limit, 1}
       refute_received {:limit, _}
-      assert :sys.get_state(pid).wall_slots == 1
+      assert :sys.get_state(pid).elastic.limit == 1
 
       persisted = directory |> Path.join("#{project.id}.json") |> File.read!() |> Jason.decode!()
       assert persisted["wall_slots"] == 1
@@ -2110,7 +2110,7 @@ defmodule Factory.Autopilot.ServerTest do
       [y | _] = MapSet.to_list(:sys.get_state(pid).in_flight)
       Factory.Events.dispatch_stop(%{task_id: y, outcome: :end_turn, turns: 1, spent_usd: 0.0})
       assert_receive {:limit, back} when back > 3
-      assert :sys.get_state(pid).wall_slots == nil
+      assert :sys.get_state(pid).elastic.limit == nil
     end
 
     test "a wall seen on the stop event halves the slots too, and the slots survive a restart",
@@ -2128,11 +2128,167 @@ defmodule Factory.Autopilot.ServerTest do
         spent_usd: 0.0
       })
 
-      assert :sys.get_state(pid).wall_slots == 1
+      assert :sys.get_state(pid).elastic.limit == 1
       GenServer.stop(pid)
 
       again = autopilot!(project, directory, quota: quota, reconcile_ms: 60_000)
-      assert :sys.get_state(again).wall_slots == 1
+      assert :sys.get_state(again).elastic.limit == 1
+    end
+  end
+
+  describe "the elastic limit: down in a ladder, up by task or by memory (FAB-503.7)" do
+    # The free memory the server reads, changed by the test between decisions.
+    defp memory!(free) do
+      memory = start_supervised!({Agent, fn -> free end}, id: :"memory_#{free}")
+      {memory, fn -> Agent.get(memory, & &1) end}
+    end
+
+    defp limited_file!(project, directory, slots) do
+      File.mkdir_p!(directory)
+
+      File.write!(
+        Path.join(directory, "#{project.id}.json"),
+        Jason.encode!(%{"wall_slots" => slots})
+      )
+    end
+
+    defp heartbeat(pid) do
+      send(pid, :reconcile)
+      :sys.get_state(pid)
+    end
+
+    @plenty 20_000
+
+    test "plan 7: three walls in a row give 3, 1, 1, and three finished tasks then 2, 3, 4",
+         %{project: project, directory: directory} do
+      ready!(project, 51)
+
+      build_fun = fn _id, opts ->
+        {:ok, for(_ <- 1..Keyword.fetch!(opts, :limit), do: %{id: System.unique_integer()})}
+      end
+
+      pid =
+        autopilot!(project, directory,
+          plan: 7,
+          build_fun: build_fun,
+          quota: quiet_quota!(),
+          retry_ms: 60_000,
+          reconcile_ms: 60_000
+        )
+
+      {:ok, _} = Server.enable(pid, 50.0, 1_000)
+
+      walls =
+        for _ <- 1..3 do
+          Server.round_finished(pid, %{wall?: true})
+          :sys.get_state(pid).elastic.limit
+        end
+
+      assert walls == [3, 1, 1]
+      assert Server.state(pid).capacity.text == "capacity 1 of 7 after 3 walls"
+
+      grown =
+        for _ <- 1..3 do
+          Server.round_finished(pid, %{finished?: true})
+          :sys.get_state(pid).elastic.limit
+        end
+
+      assert grown == [2, 3, 4]
+      assert Server.state(pid).capacity.text == "growing: 4 of 7, a task finished"
+    end
+
+    test "room in three heartbeats in a row launches the second task while the first still runs",
+         %{project: project, directory: directory} do
+      for n <- 52..53, do: ready!(project, n)
+      limited_file!(project, directory, 1)
+      {memory, free_memory} = memory!(@plenty)
+
+      pid =
+        autopilot!(project, directory,
+          free_memory: free_memory,
+          quota: quiet_quota!(),
+          retry_ms: 60_000,
+          reconcile_ms: 60_000
+        )
+
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      assert in_progress_count() == 1
+
+      # Two with room and one without: the streak starts again.
+      heartbeat(pid)
+      heartbeat(pid)
+      Agent.update(memory, fn _ -> 2_000 end)
+      heartbeat(pid)
+      Agent.update(memory, fn _ -> @plenty end)
+      heartbeat(pid)
+      heartbeat(pid)
+      assert :sys.get_state(pid).elastic.limit == 1
+      assert in_progress_count() == 1
+
+      heartbeat(pid)
+      assert in_progress_count() == 2, "the third reading in a row gives the slot back"
+      assert Repo.aggregate(from(t in Task, where: t.status == :done), :count) == 0
+      assert Server.state(pid).capacity.text == "growing: 2 of 3, memory has room"
+    end
+
+    test "memory below the floor with two in flight: nothing is cut, nothing new is launched",
+         %{project: project, directory: directory} do
+      for n <- 54..56, do: ready!(project, n)
+      {memory, free_memory} = memory!(3_500)
+
+      pid =
+        autopilot!(project, directory,
+          free_memory: free_memory,
+          quota: quiet_quota!(),
+          retry_ms: 60_000,
+          reconcile_ms: 60_000
+        )
+
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      assert in_progress_count() == 2
+
+      Agent.update(memory, fn _ -> 500 end)
+      send(pid, :retry)
+      state = heartbeat(pid)
+
+      assert in_progress_count() == 2
+      assert MapSet.size(state.in_flight) == 2
+      assert state.elastic.limit == 2
+      assert Server.state(pid).capacity.text == "capacity 2 of 3: free memory 500 MB"
+    end
+
+    test "toggle off: neither a finished task nor room grows; Restore lifts; it survives a restart",
+         %{project: project, directory: directory} do
+      for n <- 57..58, do: ready!(project, n)
+      limited_file!(project, directory, 1)
+      {_memory, free_memory} = memory!(@plenty)
+      opts = [free_memory: free_memory, quota: quiet_quota!(), reconcile_ms: 60_000]
+
+      pid = autopilot!(project, directory, [retry_ms: 60_000] ++ opts)
+      refute Server.set_grow_back(pid, false).capacity.grow_back?
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+
+      for _ <- 1..6, do: heartbeat(pid)
+      [running] = MapSet.to_list(:sys.get_state(pid).in_flight)
+
+      Factory.Events.dispatch_stop(%{
+        task_id: running,
+        outcome: :end_turn,
+        turns: 1,
+        spent_usd: 0
+      })
+
+      assert :sys.get_state(pid).elastic.limit == 1
+
+      GenServer.stop(pid)
+      again = autopilot!(project, directory, opts)
+      public = Server.state(again)
+      assert public.capacity.limit == 1
+      refute public.capacity.grow_back?
+
+      restored = Server.restore_capacity(again)
+      assert restored.capacity.limit == nil
+      assert restored.capacity.text == nil
     end
   end
 

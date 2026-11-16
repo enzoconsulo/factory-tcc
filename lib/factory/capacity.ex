@@ -40,6 +40,10 @@ defmodule Factory.Capacity do
 
   @scaled_queues [:builder, :reviewer]
 
+  # The slot of `heavy/2` this process holds, and how often a waiting caller looks again.
+  @heavy_key {__MODULE__, :heavy_slot}
+  @heavy_poll_ms 500
+
   @doc false
   def child_spec(opts) do
     %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}, restart: :transient}
@@ -108,6 +112,94 @@ defmodule Factory.Capacity do
   def memory_room(free_mb, opts \\ []) do
     config = config(opts)
     max(div(free_mb - config[:free_floor_mb], config[:session_mb]), 0)
+  end
+
+  @doc """
+  Is `free_mb` below `free_floor_mb` (default 1000)? The memory the machine keeps for itself is
+  already being eaten: what dies now may have died of it. `opts` as in `memory_room/2`.
+  """
+  @spec below_floor?(integer(), keyword()) :: boolean()
+  def below_floor?(free_mb, opts \\ []), do: free_mb < config(opts)[:free_floor_mb]
+
+  @doc """
+  The free memory now, as the commands of the machine read it: the `:free_memory` option (a
+  0-arity function), else `config :factory, :machine_free_memory` (a function, or `:unknown`,
+  which the suite sets so the host's memory never decides its tests), else `free_mb/0`.
+  """
+  @spec machine_free_mb(keyword()) :: integer() | :unknown
+  def machine_free_mb(opts \\ []) do
+    reader =
+      Keyword.get_lazy(opts, :free_memory, fn ->
+        Application.get_env(:factory, :machine_free_memory, &free_mb/0)
+      end)
+
+    with reader when is_function(reader, 0) <- reader,
+         free when is_integer(free) <- reader.() do
+      free
+    else
+      _unknown -> :unknown
+    end
+  end
+
+  @doc """
+  Runs `fun` under the machine's gate for HEAVY commands (FAB-503.7): the project suite and the
+  criteria (`Factory.Criteria`), the verifier's install (`Factory.Queue.Setup`), an agent's
+  installer (`Factory.Queue.ManagedInstall`) and the verification's app server
+  (`Factory.Milestone.Server`).
+
+  The width is `max(memory_room(free), 1)`, read when entering: with room they run side by
+  side as before, with the memory tight one at a time. Never 0, so someone always runs; whoever
+  waits neither fails nor spends an attempt, it only starts later (it looks again every
+  `:poll_ms`, default 500). Free memory unknown (`machine_free_mb/1`): no gate. A process that
+  already holds a slot enters again without waiting (the app server's criteria). The slots are
+  `:global` locks of this VM, released when their holder dies; a width that shrank while slots
+  were held lets the holders finish, it never cuts them.
+
+  `opts`: `:free_memory` (see `machine_free_mb/1`), `:poll_ms`, and those of `memory_room/2`.
+  """
+  @spec heavy((-> result), keyword()) :: result when result: term()
+  def heavy(fun, opts \\ []) do
+    if Process.get(@heavy_key) do
+      fun.()
+    else
+      case machine_free_mb(opts) do
+        :unknown -> fun.()
+        _known -> hold_slot(fun, opts)
+      end
+    end
+  end
+
+  defp hold_slot(fun, opts) do
+    slot = take_slot(opts)
+    Process.put(@heavy_key, slot)
+
+    try do
+      fun.()
+    after
+      Process.delete(@heavy_key)
+      :global.del_lock(slot, [node()])
+    end
+  end
+
+  defp take_slot(opts) do
+    width =
+      case machine_free_mb(opts) do
+        :unknown -> 1
+        free -> max(memory_room(free, opts), 1)
+      end
+
+    taken =
+      Enum.find_value(0..(width - 1), fn index ->
+        slot = {{__MODULE__, :heavy, index}, self()}
+        if :global.set_lock(slot, [node()], 0), do: slot
+      end)
+
+    if taken do
+      taken
+    else
+      Process.sleep(Keyword.get(opts, :poll_ms, @heavy_poll_ms))
+      take_slot(opts)
+    end
   end
 
   @doc """
