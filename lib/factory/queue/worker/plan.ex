@@ -25,6 +25,7 @@ defmodule Factory.Queue.Worker.Plan do
   alias Factory.Rework.Policy
   alias Factory.Rework.Rejection
   alias Factory.Tasks.Cycle
+  alias Factory.Tasks.Dependency
   alias Factory.Tasks.Dispatch, as: DispatchRow
   alias Factory.Tasks.Task
   alias Factory.Tasks.Transition
@@ -135,16 +136,20 @@ defmodule Factory.Queue.Worker.Plan do
   # The visual foundation (FAB-405.7): the look is DECIDED once, in the task that lays the tokens,
   # the page shell and the base components, and the other screens copy it, so that first run goes
   # on the builder's reinforced model. Read from the code, with no field the planner marks: in a
-  # project with `DESIGN.md`, the task of LOWEST code among the not-finished ones whose areas
-  # match `:visual_foundation_globs`, while no earlier task with such areas is `done`. Only the
-  # first run: the rework stays the ladder's (`attempts` is not touched).
+  # project with `DESIGN.md`, a CANDIDATE is a task whose areas match `:visual_foundation_globs`
+  # and that has at least one dependency (FAB-405.8): the scaffold depends on nothing and also
+  # carries `globals.css` and `layout.tsx`, but it is mechanical, and the doctrine has the first
+  # screen task depend on it. The foundation is the candidate of LOWEST code among the
+  # not-finished ones, while no lower candidate is `done`. A project whose only screen-area task
+  # is the root stays on base. Only the first run: the rework stays the ladder's (`attempts` is
+  # not touched).
   @doc false
   @spec visual_foundation?(Task.t()) :: boolean()
   def visual_foundation?(%Task{} = task) do
     enabled = Keyword.get(Application.get_env(:factory, :visual_foundation, []), :enabled, true)
 
     enabled != false and design_file?(task.project) and foundation_matches?(task) and
-      foundation_of_project?(task)
+      depends_on_something?(task) and foundation_of_project?(task)
   end
 
   defp design_file?(%{path: root}) when is_binary(root),
@@ -155,9 +160,13 @@ defmodule Factory.Queue.Worker.Plan do
   defp foundation_matches?(task),
     do: task |> Repo.preload(:areas) |> Map.get(:areas) |> Enum.any?(&foundation_path?(&1.path))
 
-  # Among the project's earlier tasks (lower code) touching the foundation globs: none is done
-  # (the foundation was already laid) and none is still open (that one is the foundation). A
-  # cancelled one is gone: its replacements take its place.
+  defp depends_on_something?(task),
+    do: Repo.exists?(from d in Dependency, where: d.task_id == ^task.id)
+
+  # Among the project's earlier candidates (lower code, touching the foundation globs, with a
+  # dependency): none is done (the foundation was already laid) and none is still open (that one
+  # is the foundation). A cancelled one is gone: its replacements take its place. The root, with
+  # no dependency, is never among them, done or not.
   defp foundation_of_project?(task) do
     mine = code_number(task.code)
 
@@ -165,7 +174,10 @@ defmodule Factory.Queue.Worker.Plan do
       Repo.all(
         from t in Task,
           join: a in assoc(t, :areas),
+          join: d in Dependency,
+          on: d.task_id == t.id,
           where: t.project_id == ^task.project_id and t.id != ^task.id,
+          distinct: true,
           select: {t.code, t.status, a.path}
       )
       |> Enum.filter(fn {code, _status, path} ->
