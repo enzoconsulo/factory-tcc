@@ -64,6 +64,18 @@ with value when is_binary(value) <- System.get_env("FACTORY_ISOLATION") do
   end
 end
 
+# `FACTORY_QUIET=1` (FAB-505.2): the mode of the command-line tasks (`Factory.Quiet`) for
+# `mix run` and `iex -S mix`. No boot recovery (no orphaned job given back, no task given a job,
+# no autopilot restarted, no sweep) and Oban with no queue and no plugin: a job inserted here
+# stays `available` for a running factory. `false` replaces the lists (`[]` would deep-merge into
+# them and keep them). Last of the Oban settings, so it also wins over `FACTORY_MAX_BUILDERS`.
+# Without the variable a server boots as before.
+if System.get_env("FACTORY_QUIET") == "1" do
+  config :factory, :quiet, true
+  config :factory, :boot_recovery, false
+  config :factory, Oban, queues: false, plugins: false
+end
+
 # `FACTORY_NO_RELOAD=1` (see `dev.exs`): no request goes through `Phoenix.CodeReloader`
 # (`FactoryWeb.CodeReloaderSwitch` reads `:reload_requests` on every request), and no live reload
 # either. Both are runtime, so alternating the variable needs no recompile.

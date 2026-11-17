@@ -18,9 +18,9 @@ defmodule Factory.Capacity do
   `apply/1` runs once at boot (this module is a child of `Factory.Application`, right after
   Oban): it reads the machine through `:memsup`, stores the plan (read by
   `Factory.Tasks.Scheduler.default_max_builders/0` through `current/0`) and scales the Oban
-  `builder` and `reviewer` queues. The `verifier` queue is never scaled: the lot's integration
-  bench is one per project, without a lock of its own, and two verifier jobs of the same project
-  would share it.
+  `builder` and `reviewer` queues (not in the quiet mode of `Factory.Quiet`: there is no queue).
+  The `verifier` queue is never scaled: the lot's integration bench is one per project, without
+  a lock of its own, and two verifier jobs of the same project would share it.
 
   `config :factory, :max_builders` is `:auto` (the plan above) or an integer — which is what
   `FACTORY_MAX_BUILDERS` sets in `config/runtime.exs` — and an integer still rules: builders and
@@ -98,8 +98,15 @@ defmodule Factory.Capacity do
       end
 
     Application.put_env(:factory, :capacity_plan, plan)
-    scale = Keyword.get_lazy(opts, :scale, fn -> oban_scaler(Keyword.get(opts, :oban, Oban)) end)
-    Enum.each(@scaled_queues, &safe_scale(scale, &1, Map.fetch!(plan, plural(&1))))
+
+    # The quiet mode (`Factory.Quiet`, a command line) starts Oban with no queue: nothing to scale.
+    if not Factory.Quiet.enabled?() do
+      scale =
+        Keyword.get_lazy(opts, :scale, fn -> oban_scaler(Keyword.get(opts, :oban, Oban)) end)
+
+      Enum.each(@scaled_queues, &safe_scale(scale, &1, Map.fetch!(plan, plural(&1))))
+    end
+
     plan
   end
 

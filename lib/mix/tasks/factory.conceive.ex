@@ -24,7 +24,7 @@ defmodule Mix.Tasks.Factory.Conceive do
 
   @impl Mix.Task
   def run(args) do
-    Mix.Task.run("app.start")
+    Factory.Quiet.start!()
 
     {opts, rest} =
       OptionParser.parse!(args,

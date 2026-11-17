@@ -89,7 +89,7 @@ defmodule Mix.Tasks.Factory.Plan do
 
   @impl Mix.Task
   def run(args) do
-    Mix.Task.run("app.start")
+    Factory.Quiet.start!()
 
     {opts, rest} =
       OptionParser.parse!(args, strict: [project: :string, domain: :string, defect: :boolean])

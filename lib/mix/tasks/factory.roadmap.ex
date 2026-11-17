@@ -24,7 +24,7 @@ defmodule Mix.Tasks.Factory.Roadmap do
 
   @impl Mix.Task
   def run(args) do
-    Mix.Task.run("app.start")
+    Factory.Quiet.start!()
 
     {opts, _rest} =
       OptionParser.parse!(args,

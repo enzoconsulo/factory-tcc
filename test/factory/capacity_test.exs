@@ -78,6 +78,25 @@ defmodule Factory.CapacityTest do
       assert Scheduler.default_max_builders() == 7
     end
 
+    test "in the quiet mode (FAB-505.2) there is no queue to scale: the scaler is never called" do
+      previous_quiet = Application.fetch_env(:factory, :quiet)
+
+      on_exit(fn ->
+        case previous_quiet do
+          {:ok, value} -> Application.put_env(:factory, :quiet, value)
+          :error -> Application.delete_env(:factory, :quiet)
+        end
+      end)
+
+      Application.put_env(:factory, :max_builders, :auto)
+      Application.put_env(:factory, :quiet, true)
+
+      assert %{builders: 7, reviewers: 3} =
+               Capacity.apply(machine: %{ram_mb: 16 * @gb, cores: 16}, scale: recorder())
+
+      assert scaled() == []
+    end
+
     test "the verifier queue is never scaled (the integration bench is one per project)" do
       Application.put_env(:factory, :max_builders, :auto)
       Capacity.apply(machine: %{ram_mb: 32 * @gb, cores: 16}, scale: recorder())

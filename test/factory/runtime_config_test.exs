@@ -160,4 +160,51 @@ defmodule Factory.RuntimeConfigTest do
   test "FACTORY_NO_RELOAD with any other value changes nothing" do
     assert {true, true, [_ | _], [_ | _]} = endpoint_with_no_reload("0")
   end
+
+  # FAB-505.2: `FACTORY_QUIET=1` gives `mix run` and `iex -S mix` the mode of the command-line
+  # tasks (`Factory.Quiet`): no boot recovery, Oban with no queue and no plugin.
+  defp quiet_with(env) do
+    keys = Map.keys(env)
+    previous = Map.new(keys, &{&1, System.get_env(&1)})
+
+    Enum.each(env, fn
+      {key, nil} -> System.delete_env(key)
+      {key, value} -> System.put_env(key, value)
+    end)
+
+    try do
+      @runtime |> Config.Reader.read!(env: :dev, target: :host) |> Keyword.get(:factory, [])
+    after
+      Enum.each(previous, fn
+        {key, nil} -> System.delete_env(key)
+        {key, value} -> System.put_env(key, value)
+      end)
+    end
+  end
+
+  test "FACTORY_QUIET=1 reads the quiet configuration" do
+    factory = quiet_with(%{"FACTORY_QUIET" => "1", "FACTORY_MAX_BUILDERS" => nil})
+
+    assert factory[:quiet] == true
+    assert factory[:boot_recovery] == false
+    assert factory[Oban][:queues] == false
+    assert factory[Oban][:plugins] == false
+  end
+
+  test "FACTORY_QUIET=1 wins over FACTORY_MAX_BUILDERS: still no queue" do
+    factory = quiet_with(%{"FACTORY_QUIET" => "1", "FACTORY_MAX_BUILDERS" => "6"})
+
+    assert factory[:max_builders] == 6
+    assert factory[Oban][:queues] == false
+  end
+
+  test "without FACTORY_QUIET (or with another value) runtime.exs leaves boot and queues alone" do
+    for value <- [nil, "0"] do
+      factory = quiet_with(%{"FACTORY_QUIET" => value, "FACTORY_MAX_BUILDERS" => nil})
+
+      refute Keyword.has_key?(factory, :quiet)
+      refute Keyword.has_key?(factory, :boot_recovery)
+      refute Keyword.has_key?(factory, Oban)
+    end
+  end
 end

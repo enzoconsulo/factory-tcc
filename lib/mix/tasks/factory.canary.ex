@@ -52,7 +52,7 @@ defmodule Mix.Tasks.Factory.Canary do
     if Catalog.get(entry) == nil, do: Mix.raise("no catalog entry named #{entry}")
     if n < 1, do: Mix.raise("--n must be at least 1")
 
-    Mix.Task.run("app.start")
+    Factory.Quiet.start!()
 
     cond do
       Keyword.get(opts, :calibrate, false) ->

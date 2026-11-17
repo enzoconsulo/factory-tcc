@@ -46,6 +46,11 @@ defmodule Factory.Application do
       FactoryWeb.Endpoint
     ]
 
+    # FAB-505.2: a quiet process (a command line, `Factory.Quiet`) counts, right after the Repo,
+    # the jobs it will leave in the database, and says so when it exits. A server has no such child.
+    children =
+      if Factory.Quiet.enabled?(), do: List.insert_at(children, 2, Factory.Quiet), else: children
+
     # See https://elixir.hexdocs.pm/Supervisor.html
     # for other strategies and supported options
     opts = [strategy: :one_for_one, name: Factory.Supervisor]
