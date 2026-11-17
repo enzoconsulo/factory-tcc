@@ -508,6 +508,130 @@ defmodule Factory.Queue.VerifyBatchTest do
     end
   end
 
+  # FAB-404.12: a screen task meets the interface gate inside a lot too. The detector is a double
+  # that records every call and reports `script-error` (a blocking rule) on the files in `bad`.
+  describe "the interface gate inside a lot" do
+    setup %{base: base} do
+      before = Application.get_env(:factory, :interface_gate)
+
+      on_exit(fn ->
+        case before do
+          nil -> Application.delete_env(:factory, :interface_gate)
+          value -> Application.put_env(:factory, :interface_gate, value)
+        end
+      end)
+
+      %{calls: Path.join(base, "detector-calls.txt")}
+    end
+
+    defp gate!(ctx, bad) do
+      script = Path.join(ctx.base, "fake-detector.js")
+
+      File.write!(script, """
+      const fs = require('fs');
+      fs.appendFileSync(#{Jason.encode!(ctx.calls)}, process.argv.slice(2).join(' ') + '\\n');
+      const bad = #{Jason.encode!(bad)};
+      const found = process.argv.slice(4).filter((t) => bad.includes(t)).map((t) => ({
+        antipattern: 'script-error', name: 'Uncaught script error on load', severity: 'error',
+        file: t, line: 3, snippet: 'ReferenceError: cart is not defined'
+      }));
+      process.stdout.write(JSON.stringify(found));
+      process.exitCode = found.length ? 2 : 0;
+      """)
+
+      configure_gate!(enabled: true, detector: {"node", [script]})
+    end
+
+    defp configure_gate!(changes) do
+      config = Application.get_env(:factory, :interface_gate, [])
+      Application.put_env(:factory, :interface_gate, Keyword.merge(config, changes))
+    end
+
+    defp detector_calls(calls) do
+      if File.exists?(calls),
+        do: calls |> File.read!() |> String.split("\n", trim: true) |> length(),
+        else: 0
+    end
+
+    test "a blocking finding in A's screen: A leaves the lot and is rejected with the gate, B is integrated",
+         %{root: root, opts: opts} = ctx do
+      gate!(ctx, ["a.html"])
+      a = built_task!(ctx, "T-621", "a.html", "a")
+      b = built_task!(ctx, "T-622", "b.html", "b")
+
+      assert :ok = Worker.execute(a.id, :verifier, opts)
+
+      assert [status(a), status(b)] == [:in_progress, :in_review]
+      assert [cycle] = cycles(a)
+      assert cycle.outcome != "approved"
+      assert cycle.report =~ "interface gate"
+      assert cycle.report =~ "script-error"
+      assert cycle.report =~ "a.html:3"
+      refute ancestor?(root, "T-621")
+      assert subjects(root) == ["T-622: write b.html", "initial"]
+      assert [b_cycle] = cycles(b)
+      assert b_cycle.outcome == "approved"
+    end
+
+    test "no blocking finding: ONE battery, both integrated, each cycle carries the gate",
+         %{root: root, opts: opts, counter: counter} = ctx do
+      gate!(ctx, [])
+      a = built_task!(ctx, "T-623", "a.html", "a")
+      b = built_task!(ctx, "T-624", "b.html", "b")
+
+      assert :ok = Worker.execute(a.id, :verifier, opts)
+
+      assert [status(a), status(b)] == [:in_review, :in_review]
+      assert batteries(counter) == 1
+      assert Enum.all?(~w(T-623 T-624), &ancestor?(root, &1))
+
+      for task <- [a, b] do
+        assert [cycle] = cycles(task)
+        assert cycle.outcome == "approved"
+        assert cycle.report =~ "(batch of 2)"
+        assert cycle.report =~ "the screens pass the interface gate"
+      end
+    end
+
+    test "an unavailable detector: both integrated, the note in each cycle, no rejection",
+         %{root: root, opts: opts, counter: counter} = ctx do
+      configure_gate!(enabled: true, detector: {"no-such-npx-#{unique()}", []})
+      a = built_task!(ctx, "T-625", "a.html", "a")
+      b = built_task!(ctx, "T-626", "b.html", "b")
+
+      assert :ok = Worker.execute(a.id, :verifier, opts)
+
+      assert [status(a), status(b)] == [:in_review, :in_review]
+      assert batteries(counter) == 1
+      assert Enum.all?(~w(T-625 T-626), &ancestor?(root, &1))
+
+      for task <- [a, b] do
+        assert [cycle] = cycles(task)
+        assert cycle.outcome == "approved"
+        assert cycle.report =~ "Interface gate: unavailable"
+      end
+    end
+
+    test "a lot with no screen area never calls the detector",
+         %{root: root, opts: opts, counter: counter, calls: calls} = ctx do
+      gate!(ctx, ["a.txt", "b.txt"])
+      a = built_task!(ctx, "T-627", "a.txt", "a")
+      b = built_task!(ctx, "T-628", "b.txt", "b")
+
+      assert :ok = Worker.execute(a.id, :verifier, opts)
+
+      assert detector_calls(calls) == 0
+      assert [status(a), status(b)] == [:in_review, :in_review]
+      assert batteries(counter) == 1
+      assert subjects(root) == ["T-628: write b.txt", "T-627: write a.txt", "initial"]
+
+      for task <- [a, b] do
+        assert [cycle] = cycles(task)
+        refute cycle.report =~ "interface gate"
+      end
+    end
+  end
+
   describe "the integration bench" do
     test "is not a task worktree and goes away with the last non-terminal task",
          %{root: root, project: project, opts: opts, base: base} = ctx do

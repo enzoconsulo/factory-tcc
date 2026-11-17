@@ -3,7 +3,8 @@ defmodule Factory.Queue.Worker.Lots do
   The verification lot (`Factory.Queue.Integration`): in `:worktree` the verifier of one task
   also verifies, with one battery, the other mechanical tasks waiting in `in_testing`. Their
   commits are chained on the integration bench, proven once on the top and fast-forwarded into
-  the main together; a red top is split in halves.
+  the main together; a red top is split in halves. A screen task meets the interface gate here
+  too (FAB-404.12), before the chain: a blocking finding takes it out of the lot.
 
   Part of `Factory.Queue.Worker`, which holds the job and the orchestration; the functions here
   are called by it and by its other parts, never from outside the queue.
@@ -12,6 +13,7 @@ defmodule Factory.Queue.Worker.Lots do
   require Logger
 
   alias Factory.Events
+  alias Factory.InterfaceGate
   alias Factory.Publishing.Git
   alias Factory.Publishing.Worktree
   alias Factory.Queue.Integration
@@ -109,7 +111,44 @@ defmodule Factory.Queue.Worker.Lots do
 
   defp run_group([], _opts), do: :ok
   defp run_group([member], opts), do: single(member, opts)
-  defp run_group(members, opts), do: run_lot(members, opts)
+  defp run_group(members, opts), do: gate_lot(members, opts)
+
+  # The interface gate of each screen member (FAB-404.12), BEFORE the chain: it is the detector
+  # alone over the member's own tree, static, so it needs neither the battery slot nor the
+  # exclusive gate. A member with a blocking finding leaves the lot and is verified alone by the
+  # plain path (`single/2`: criteria, suite and gate, one full cycle); the others go on as a lot,
+  # carrying the gate's result and note to their own cycle. A member is gated once: the halves of
+  # a red top keep what they carry.
+  defp gate_lot(members, opts) do
+    {blocked, kept} = members |> Enum.map(&gated/1) |> Enum.split_with(&gate_blocked?/1)
+
+    case one_by_one(blocked, opts) do
+      :ok when length(kept) > 1 -> run_lot(kept, opts)
+      :ok -> run_group(kept, opts)
+      wall -> wall
+    end
+  end
+
+  defp gated(%{gate: _} = member), do: member
+
+  defp gated(member) do
+    case InterfaceGate.verify(member.work) do
+      :skip -> Map.merge(member, %{gate: [], gate_note: nil})
+      {results, note} -> Map.merge(member, %{gate: results, gate_note: note})
+    end
+  end
+
+  defp gate_blocked?(member), do: Enum.any?(member.gate, &(&1.state == :failed))
+
+  # A wall one of them returns stops and is returned, as in `without_lot/4`.
+  defp one_by_one(members, opts) do
+    Enum.reduce_while(members, :ok, fn member, :ok ->
+      case single(member, opts) do
+        :ok -> {:cont, :ok}
+        wall -> {:halt, wall}
+      end
+    end)
+  end
 
   # Integrating is idempotent: a task whose commits are already on the main (the verifier died
   # between the fast-forward and the transition) is approved without a new battery.
@@ -161,7 +200,8 @@ defmodule Factory.Queue.Worker.Lots do
   end
 
   # The verdict of a member is recorded exactly as the plain path does: its own cycle, its own
-  # dispatch (model "none"), its own start and stop events.
+  # dispatch (model "none"), its own start and stop events. What the interface gate could not
+  # check rides the cycle's note through the same `:commit_retry_note` as the plain path.
   defp settle_member(member, results, integrated_note, opts) do
     Events.dispatch_start(%{task_id: member.task.id, role: :verifier, model: "none"})
 
@@ -169,6 +209,12 @@ defmodule Factory.Queue.Worker.Lots do
       if integrated_note,
         do: Keyword.put(opts, :pre_integrated, integrated_note),
         else: opts
+
+    opts =
+      case Map.get(member, :gate_note) do
+        nil -> opts
+        note -> Keyword.put(opts, :commit_retry_note, note)
+      end
 
     Settle.finish(
       member.work,
@@ -217,13 +263,7 @@ defmodule Factory.Queue.Worker.Lots do
   defp without_lot(members, motive, reason, opts) do
     Logger.warning("queue: #{motive}; the group is verified without a lot: #{inspect(reason)}")
     set_bench_aside(hd(members).task.project_id, opts)
-
-    Enum.reduce_while(members, :ok, fn member, :ok ->
-      case single(member, opts) do
-        :ok -> {:cont, :ok}
-        wall -> {:halt, wall}
-      end
-    end)
+    one_by_one(members, opts)
   end
 
   defp set_bench_aside(project_id, opts) do
@@ -294,7 +334,10 @@ defmodule Factory.Queue.Worker.Lots do
         lot_wall(seconds, opts)
 
       per_task ->
-        proven = Enum.zip(survivors, per_task)
+        proven =
+          survivors
+          |> Enum.zip(per_task)
+          |> Enum.map(fn {member, results} -> {member, results ++ Map.get(member, :gate, [])} end)
 
         if Enum.all?(proven, &green?/1),
           do: integrate_lot(proven, built, opts),
