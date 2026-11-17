@@ -1778,14 +1778,19 @@ defmodule Factory.Conception do
     end
   end
 
+  # Every request names its vocabulary, never `report_result` (FAB-407.22): the conception opens
+  # no tool server and reads nobody's report, and the CLI adapter would teach the model to end
+  # its answer with a fenced `report_result` block (refused in a tile, written into every file).
   defp chat(ctx, config, role, prefix, text, vocabulary \\ nil) do
+    tools = role_tools(role) -- ["report_result"]
+
     request = %Request{
-      vocabulary: vocabulary,
+      vocabulary: (vocabulary || tools) -- ["report_result"],
       model: config.model,
       role: role,
       prefix: prefix,
       messages: [%{role: :user, content: text}],
-      tools: role_tools(role),
+      tools: tools,
       max_turns: config.max_turns
     }
 

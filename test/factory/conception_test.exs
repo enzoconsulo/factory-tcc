@@ -418,7 +418,10 @@ defmodule Factory.ConceptionTest do
       {research, others} = needle |> seen() |> Enum.split_with(&(&1.role == "researcher"))
 
       assert length(research) == 3
-      assert Enum.all?(others, &is_nil(&1.vocabulary))
+
+      for request <- others do
+        refute "WebSearch" in ClaudeCLI.cli_tools_for_vocabulary(request.vocabulary)
+      end
 
       for request <- research do
         tools = ClaudeCLI.cli_tools_for_vocabulary(request.vocabulary)
@@ -1514,6 +1517,95 @@ alert(1)
       for section <- ~w(Overview Colors Typography Layout Components), do: assert(text =~ section)
       assert text =~ "Do's and Don'ts"
       refute text =~ "Step G - VISUAL DIRECTION"
+    end
+  end
+
+  # --- FAB-407.22: the conception never asks for report_result -----------------------------
+
+  describe "no conception request offers report_result (FAB-407.22)" do
+    # What each role gives the conception, minus `report_result` (nobody reads its report and no
+    # tool server is open). Research keeps its own vocabulary, with the web.
+    @planner_tools ~w[catalog list read search]
+    @research_tools ~w[read list search web_search web_fetch]
+
+    defp gallery_preset(project), do: project |> unused_presets() |> hd()
+
+    test "A to G, add_direction/3 and choose_direction/2: report_result is in no request", %{
+      root: root,
+      name: name
+    } do
+      conceiving = script(full_script())
+      {:ok, %{project: project}} = conceive(name, root, conceiving)
+      adding = script([])
+
+      {:ok, _tile} =
+        Conception.add_direction(project, gallery_preset(project),
+          needle: adding,
+          capture: &stub_capture/2
+        )
+
+      choosing = script([refine_answer()])
+      assert {:ok, %{refined: true}} = choose(project, 2, choosing)
+
+      requests = Enum.flat_map([conceiving, adding, choosing], &Fake.seen/1)
+      assert length(requests) == 1 + 3 + 3 + 6 + 1 + 1
+
+      for request <- requests do
+        refute "report_result" in request.tools
+        refute "report_result" in (request.vocabulary || [])
+        refute ClaudeCLI.system_prompt(request) =~ "report_result"
+      end
+    end
+
+    test "each step keeps the reading tools it had; research keeps the web", %{
+      root: root,
+      name: name
+    } do
+      needle = script(full_script())
+      {:ok, _} = conceive(name, root, needle)
+
+      {research, others} = needle |> Fake.seen() |> Enum.split_with(&(&1.role == "researcher"))
+      assert length(research) == 3 and length(others) == 4 + 6
+
+      for request <- others do
+        assert request.role == "planner"
+        assert request.tools == @planner_tools
+        assert Enum.sort(request.vocabulary) == @planner_tools
+        assert ClaudeCLI.cli_tools_for_vocabulary(request.vocabulary) == ~w[Glob Grep Read]
+      end
+
+      for request <- research do
+        assert request.tools == @planner_tools
+        assert request.vocabulary == @research_tools
+
+        assert ClaudeCLI.cli_tools_for_vocabulary(request.vocabulary) ==
+                 ~w[Glob Grep Read WebFetch WebSearch]
+      end
+    end
+
+    test "the reader does not loosen: a report_result block after the html is refused" do
+      report = "```report_result
+{\"summary\": \"drew the tile\"}
+```
+"
+      tile = "```html
+#{tile_html(1)}
+```
+
+" <> report
+
+      assert {:error, :fence_inside} = Conception.tile_html(tile)
+
+      assert {:error, {:html, :fence_inside}} =
+               Conception.refined_answer("```html
+#{final_html()}
+```
+
+```design
+#{design_md()}
+```
+
+" <> report)
     end
   end
 end

@@ -211,11 +211,12 @@ config :factory, :visual_foundation, enabled: true
 config :factory, :visual_foundation_globs, ~w(**/tokens/** tokens/** **/tailwind* tailwind*
                                               **/theme* **/*.css **/layout* **/components/ui/**)
 
-# Mechanical interface gate of the verifier (FAB-404.10, `Factory.InterfaceGate`): pattern
-# detector (`npx impeccable@4.9.2 detect`) over a screen task's files, plus the rendered page
-# (overflow-x, overlap, empty-area) when the project declares a `serve` stage. `blocking` lists
-# the rule ids that fail the task (`priv/interface_gate/rules.md`); the rest is a warning. Off in
-# the test environment: the real detector downloads a package.
+# Mechanical interface gate of the verifier (FAB-404.10, `Factory.InterfaceGate`). On a screen
+# task only the pattern detector (`npx impeccable@4.9.2 detect`) runs over the task's files;
+# the rendered page (overflow-x, overlap, empty-area) belongs to the conception, the milestone
+# and the milestone's corrective task. `blocking` lists the rule ids that fail the task
+# (`priv/interface_gate/rules.md`); the rest is a warning. Off in the test environment: the real
+# detector downloads a package.
 config :factory, :interface_gate,
   enabled: config_env() != :test,
   blocking: ~w(overflow-x overlap empty-area script-error content-hidden-at-rest)
