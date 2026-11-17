@@ -648,6 +648,8 @@ defmodule Factory.Conception do
   defp execute(ctx, %Step{key: key} = row, atom) do
     case perform(atom, ctx) do
       {:ok, result} ->
+        {footer, result} = Map.pop(result, :footer)
+
         save(
           row,
           %{status: "done", error: nil, finished_at: DateTime.utc_now()}
@@ -655,6 +657,8 @@ defmodule Factory.Conception do
           |> carry_previous_spend(row)
         )
 
+        # G's tiles section goes on SUMMARY.md only now: its spend line counts G itself.
+        _ = if footer, do: write_tiles_footer(ctx, footer)
         {:cont, :ok}
 
       {:error, reason} ->
@@ -885,10 +889,13 @@ defmodule Factory.Conception do
         |> Enum.zip(plan)
         |> Enum.map(fn {result, tile} -> tile_line(ctx, config, result, tile) end)
 
-      _ = write_tiles_footer(ctx, Enum.map(lines, &elem(&1, 0)))
       notes = for {_line, note} <- lines, note, do: note
       error = if notes == [], do: nil, else: Enum.join(notes, "; ")
-      {:ok, config |> output(tiles_dir, spent) |> Map.put(:error, error)}
+
+      {:ok,
+       config
+       |> output(tiles_dir, spent)
+       |> Map.merge(%{error: error, footer: Enum.map(lines, &elem(&1, 0))})}
     end
   end
 
@@ -1111,7 +1118,8 @@ defmodule Factory.Conception do
     end
   end
 
-  # SUMMARY.md is F's prose; G puts the tiles section at its end, replaced on every G.
+  # SUMMARY.md is F's prose; G puts the tiles section at its end, replaced on every G. Written
+  # after the spend is recorded: the spend line sums the rows as they stand.
   defp write_tiles_footer(ctx, lines) do
     prose =
       case File.read(Path.join(ctx.dir, "SUMMARY.md")) do
@@ -1335,6 +1343,7 @@ defmodule Factory.Conception do
 
     {outcome, spend} = ask_refine(ctx, config, refine_prefix(ctx, tile), text, 1)
     charge_direction(project, spend)
+    _ = write_tiles_footer(ctx, footer_lines(ctx))
     record = settle_choice(ctx, tiles_dir, tile, outcome)
 
     File.write!(Path.join(tiles_dir, @choice), Jason.encode_to_iodata!(record, pretty: true))

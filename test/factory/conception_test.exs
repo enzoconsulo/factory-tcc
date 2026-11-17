@@ -1528,6 +1528,41 @@ alert(1)
     @planner_tools ~w[catalog list read search]
     @research_tools ~w[read list search web_search web_fetch]
 
+    # A paid answer: the fake's default usage rounds to cents that a test cannot see move.
+    defp paid(body),
+      do: Fake.response(blocks: [%{type: :text, text: body}], output_tokens: 100_000)
+
+    defp paid_tile(n, _request), do: {:ok, paid("```html
+#{tile_html(n)}
+```")}
+
+    defp paid_refine,
+      do: paid("```html
+#{final_html()}
+```
+
+```design
+#{design_md()}
+```
+")
+
+    defp footer_spent(project) do
+      [_all, value] =
+        Regex.run(
+          ~r/Spent on the conception so far: US\$ (-?[\d.]+)/,
+          Conception.summary(project)
+        )
+
+      Decimal.new(value)
+    end
+
+    defp steps_spent(project) do
+      project
+      |> Conception.list_steps()
+      |> Enum.reduce(Decimal.new(0), &Decimal.add(&2, &1.cost_usd))
+      |> Decimal.round(2)
+    end
+
     defp gallery_preset(project), do: project |> unused_presets() |> hd()
 
     test "A to G, add_direction/3 and choose_direction/2: report_result is in no request", %{
@@ -1581,6 +1616,35 @@ alert(1)
         assert ClaudeCLI.cli_tools_for_vocabulary(request.vocabulary) ==
                  ~w[Glob Grep Read WebFetch WebSearch]
       end
+    end
+
+    test "the summary footer is the spend of the steps once each one is recorded", %{
+      root: root,
+      name: name
+    } do
+      {:ok, %{project: project}} =
+        conceive(name, root, script(full_script(), &paid_tile/2))
+
+      after_g = footer_spent(project)
+      assert Decimal.compare(after_g, 0) == :gt
+      assert Decimal.equal?(after_g, steps_spent(project))
+
+      {:ok, _tile} =
+        Conception.add_direction(project, gallery_preset(project),
+          needle: script([], &paid_tile/2),
+          capture: &stub_capture/2
+        )
+
+      after_add = footer_spent(project)
+      assert Decimal.compare(after_add, after_g) == :gt
+      assert Decimal.equal?(after_add, steps_spent(project))
+
+      assert {:ok, %{refined: true}} = choose(project, 2, script([paid_refine()]))
+
+      after_choice = footer_spent(project)
+      assert Decimal.compare(after_choice, after_add) == :gt
+      assert Decimal.equal?(after_choice, steps_spent(project))
+      assert Conception.summary(project) =~ "- Tile 7:"
     end
 
     test "the reader does not loosen: a report_result block after the html is refused" do
