@@ -140,8 +140,8 @@ defmodule Factory.Milestone.ReviewTest do
          ctx do
       needle = script([answer("approved", []), plan_answer("P2")])
 
-      assert {:ok, :planned, %{phase: "P2"}} =
-               Phases.close_phase(ctx.project, ctx.phase, close_opts(needle))
+      outcome = Phases.close_phase(ctx.project, ctx.phase, close_opts(needle))
+      assert match?({:ok, :planned, %{phase: "P2"}}, outcome), failure_of(ctx.project)
 
       shots = captured()
       assert Enum.map(shots, & &1.viewport) == [{375, 900}, {768, 900}, {1280, 900}]
@@ -192,6 +192,8 @@ defmodule Factory.Milestone.ReviewTest do
                Phases.close_phase(ctx.project, ctx.phase, close_opts(needle))
 
       assert [fix] = fixes(ctx.project)
+
+      assert Enum.map(fix.criteria, & &1.level) == [:judged], failure_of(ctx.project)
       assert [%{level: :judged, command: nil, text: text}] = fix.criteria
       assert text =~ "the hero title overflows its card"
       assert text =~ "let the title wrap below 400 px"
