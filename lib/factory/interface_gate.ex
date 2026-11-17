@@ -26,17 +26,18 @@ defmodule Factory.InterfaceGate do
 
   ## In the verifier (`verify/1`)
 
-  A task whose areas match a screen glob (`screen_paths/1`) gets the detector over those files;
-  when the project declares how to put the app up (the `serve` stage the milestone already uses,
-  `Factory.Milestone.Server`), the rendered page is checked too, at the app's URL. A blocking
-  finding is ONE failed implicit criterion with `file:line` and the rule; what was unavailable
-  goes to the cycle's note. `enabled: false` turns it off (the test environment's default: the
-  real detector downloads a package).
+  A task whose areas match a screen glob (`screen_paths/1`) gets ONLY the detector over those
+  files present in the tree: no app is put up and no page is opened (FAB-404.11), because a
+  finding of the whole page has no owner at the task level (the cart task cannot fix an overlap
+  on the home page within its areas). The rendered page is checked where it has one: the
+  conception's models and the phase milestone (`Factory.Milestone.Review`), through `check/2`.
+  A blocking finding is ONE failed implicit criterion with `file:line` and the rule; what was
+  unavailable goes to the cycle's note. `enabled: false` turns it off (the test environment's
+  default: the real detector downloads a package).
   """
 
   alias Factory.InterfaceGate.Detector
   alias Factory.InterfaceGate.Page
-  alias Factory.Milestone.Server
 
   @page_rules ~w(overflow-x overlap empty-area)
   @default_blocking @page_rules ++ ~w(script-error content-hidden-at-rest)
@@ -237,8 +238,9 @@ defmodule Factory.InterfaceGate do
   @doc """
   The gate of a task in the verifier's mechanical pass (see the moduledoc). `:skip` when the gate
   is off or the task has no screen area; otherwise `{results, note}`: at most ONE implicit
-  criterion result (`:failed` with a blocking finding, `:passed` listing the warnings; none when
-  no half answered) and the cycle's note with what was unavailable (`nil` when nothing was).
+  criterion result from the detector alone (`:failed` with a blocking finding, `:passed` listing
+  the warnings; none when the detector did not answer) and the cycle's note with what was
+  unavailable (`nil` when nothing was). It never puts the app up nor opens a page.
   """
   @spec verify(map()) :: :skip | {[map()], String.t() | nil}
   def verify(task) do
@@ -247,39 +249,12 @@ defmodule Factory.InterfaceGate do
     if enabled?() and screens != [] do
       root = task.project.path
       present = Enum.filter(screens, &File.exists?(Path.join(root, &1)))
-      report = with_app(root, present)
+      report = report!(present, root: root, pages: [])
       {result(report), note(report.unavailable)}
     else
       :skip
     end
   end
-
-  # The project's `serve` stage puts the app up for the rendered page; without one only the
-  # detector runs. An app that does not come up leaves the page unavailable: the criteria that
-  # need the app are the ones that fail for it.
-  defp with_app(root, present) do
-    run = fn server ->
-      pages = if server, do: [server.url <> "/"], else: []
-      {:gate, report!(present, root: root, pages: pages)}
-    end
-
-    case Server.with_server(root, run) do
-      {:gate, report} ->
-        report
-
-      {_failed_or_inconclusive, result} ->
-        report = report!(present, root: root, pages: [])
-
-        why =
-          "the rendered page was not checked: the app did not come up (#{result_reason(result)})"
-
-        %{report | unavailable: report.unavailable ++ [why]}
-    end
-  end
-
-  defp result_reason(%{reason: reason}) when is_atom(reason), do: Atom.to_string(reason)
-  defp result_reason(%{reason: reason}), do: inspect(reason)
-  defp result_reason(_result), do: "unknown"
 
   defp report!(present, opts) do
     opts = if present == [], do: Keyword.put(opts, :detector, false), else: opts

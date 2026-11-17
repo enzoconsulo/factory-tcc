@@ -93,6 +93,54 @@ defmodule Factory.InterfaceGate.MechanicalPassTest do
     refute File.read!(ran) =~ "lib/server.ex"
   end
 
+  # FAB-404.11: a finding of the whole page has no owner at the task level (the cart task cannot
+  # fix an overlap on the home page), so the task runs only the detector; the rendered page is
+  # the conception's and the milestone's.
+  test "a project WITH a serve stage: the task's gate never starts the app", %{dir: dir} do
+    root = git_root!()
+    write(root, "src/index.html", "<!doctype html><title>x</title>")
+    started = Path.join(dir, "started.txt")
+    port = free_port()
+
+    write(
+      root,
+      "serve.js",
+      "require('fs').writeFileSync(#{Jason.encode!(started)}, 'up');" <>
+        "require('http').createServer((q, s) => s.end('ok')).listen(#{port}, '127.0.0.1');\n"
+    )
+
+    write(
+      root,
+      "_management/ci.json",
+      Jason.encode!(%{
+        "stages" => [
+          %{"name" => "tests", "command" => "mix test"},
+          %{"name" => "serve", "command" => "node serve.js", "port" => port}
+        ]
+      })
+    )
+
+    {detector, ran} = detector!(dir, [script_error()])
+    configure!(enabled: true, detector: detector)
+
+    task = screen_task!(root, ["src/index.html"])
+    results = MechanicalPass.mechanical_pass(task, :verifier, [])
+
+    refute File.exists?(started), "the task's gate started the project's app"
+    # The detector's answer, and nothing unavailable: no page was asked for.
+    assert is_list(results)
+    assert [%{state: :failed} = gate] = gate_results(results)
+    assert gate.output =~ "script-error — src/index.html:7"
+    assert File.read!(ran) =~ "detect --json src/index.html"
+  end
+
+  defp free_port do
+    {:ok, socket} = :gen_tcp.listen(0, ip: {127, 0, 0, 1})
+    {:ok, port} = :inet.port(socket)
+    :gen_tcp.close(socket)
+    port
+  end
+
   test "warnings only: the gate passes and lists them", %{dir: dir} do
     root = git_root!()
     write(root, "src/App.tsx", "export const App = () => null;")

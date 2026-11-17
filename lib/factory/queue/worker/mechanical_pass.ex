@@ -128,9 +128,12 @@ defmodule Factory.Queue.Worker.MechanicalPass do
     do: with_battery(task, opts, fn -> task |> run_criteria() |> interface_gate(task, opts) end)
 
   # A screen task also passes the interface gate (FAB-404.10): a blocking finding is one more
-  # failed implicit criterion. What the gate could not check rides the cycle's note through the
-  # same `{:retried, note, results, opts}` the commit retry uses (the worker only joins the note
-  # to the report); a task with no screen area, or the gate off, is untouched.
+  # failed implicit criterion. Only the pattern detector runs here, over the task's screen files
+  # (FAB-404.11): a finding of the whole rendered page has no owner at the task level, so the
+  # page is the conception's and the milestone's. What the gate could not check rides the
+  # cycle's note through the same `{:retried, note, results, opts}` the commit retry uses (the
+  # worker only joins the note to the report); a task with no screen area, or the gate off, is
+  # untouched.
   defp interface_gate(results, task, opts) do
     case InterfaceGate.verify(task) do
       :skip -> results
