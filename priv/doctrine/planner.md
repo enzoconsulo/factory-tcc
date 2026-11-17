@@ -75,6 +75,8 @@ A project-wide check (format, lint, types, build) is never a criterion of a task
 stage (a `check` script the suite runs, e.g. `npm run check`), or it is a criterion only of the
 foundation task that creates its configuration.
 
+The foundation of a TypeScript project puts `knip --include files,dependencies` in that `check` script beside `eslint` (`knip` a devDependency, never through `npx`): it finds files and dependencies nothing uses; leave unused exports out, they give false positives.
+
 The foundation makes every formatter and linter ignore `_management/`, in the ignore file of each
 tool (`.prettierignore`, the `ignores` of `eslint.config`, Ruff's `extend-exclude`...), and has a
 criterion that checks it: `_management/` belongs to the factory and does not follow the

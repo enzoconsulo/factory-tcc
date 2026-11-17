@@ -63,4 +63,37 @@ defmodule Factory.Criteria.AllowlistTest do
       assert {:ok, _argv} = Allowlist.check(command), "#{command} should be allowed"
     end
   end
+
+  describe "knip (FAB-707.31)" do
+    test "enters like eslint: the project's own binary, never through npx" do
+      assert {:ok, ["knip", "--include", "files,dependencies"]} =
+               Allowlist.check("knip --include files,dependencies")
+
+      assert {:ok, ["eslint", "."]} = Allowlist.check("eslint .")
+      assert "knip" in Allowlist.binaries()
+
+      for command <- ["npx knip --include files,dependencies", "npx eslint ."] do
+        assert {:refused, :binary_not_allowed} = Allowlist.check(command)
+      end
+    end
+
+    test "a chained knip is refused as before" do
+      for command <- ["npx knip && rm -rf x", "knip && rm -rf x"] do
+        assert {:refused, :chaining_forbidden} = Allowlist.check(command)
+      end
+    end
+
+    test "the planner's TypeScript foundation runs knip on files and dependencies beside eslint" do
+      doctrine = File.read!(Application.app_dir(:factory, "priv/doctrine/planner.md"))
+
+      rule =
+        doctrine
+        |> String.split(~r/\n\s*\n/)
+        |> Enum.find("", &String.contains?(&1, "knip"))
+
+      assert rule =~ "TypeScript"
+      assert rule =~ "eslint"
+      assert rule =~ "knip --include files,dependencies"
+    end
+  end
 end

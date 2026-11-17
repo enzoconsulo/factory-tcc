@@ -42,7 +42,7 @@ defmodule Factory.Criteria.Allowlist do
     npm pnpm yarn node
     python python3 pytest ruff mypy uv
     go cargo dotnet mvn gradle
-    tsc eslint prettier vitest jest
+    tsc eslint prettier vitest jest knip
     ls cat grep rg find test
     git
   ]
