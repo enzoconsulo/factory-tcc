@@ -74,6 +74,14 @@ defmodule Factory.Milestone.ServerTest do
       "silent" ->
         IO.puts("starting, but never listening")
 
+      "taken" ->
+        IO.puts("Error: listen EADDRINUSE: address already in use 127.0.0.1:" <> port)
+        System.halt(1)
+
+      "typeerror" ->
+        IO.puts("TypeError: x is not a function")
+        System.halt(1)
+
       _listen ->
         {:ok, _socket} = :gen_tcp.listen(String.to_integer(port), [:binary, ip: {127, 0, 0, 1}])
         IO.puts("listening on " <> port)
@@ -387,6 +395,50 @@ defmodule Factory.Milestone.ServerTest do
     assert {:ok, ^port} = :inet.port(socket)
     assert answers?(port)
     :gen_tcp.close(socket)
+  end
+
+  # --- 7b. a port someone else took after the check (FAB-503.8) -------------------------------
+
+  describe "an app that exits before answering" do
+    test "with EADDRINUSE in its log is inconclusive: the port was taken", %{root: root} do
+      port = free_port()
+      ci_json(root, serve_stage(port, "taken"))
+
+      assert {:inconclusive, %{reason: :port_in_use, exit_status: 1} = result} =
+               Server.with_server(root, fn _ -> flunk("fun ran") end)
+
+      assert result.output =~ "EADDRINUSE"
+      assert %{command: "elixir serve.exs " <> _, refusal: nil} = result
+    end
+
+    test "with any other message still fails the delivery", %{root: root} do
+      port = free_port()
+      ci_json(root, serve_stage(port, "typeerror"))
+
+      assert {:failed, %{reason: :exited, exit_status: 1} = result} =
+               Server.with_server(root, fn _ -> flunk("fun ran") end)
+
+      assert result.output =~ "TypeError: x is not a function"
+    end
+
+    test "with EADDRINUSE: the needs_app criteria are inconclusive, :environment", %{root: root} do
+      port = free_port()
+      ci_json(root, serve_stage(port, "taken"))
+
+      criteria = [
+        %{text: "the app answers", command: "elixir -e \"IO.puts(1)\"", needs_app: true},
+        %{text: "the page loads", command: "elixir -e \"IO.puts(2)\"", needs_app: true}
+      ]
+
+      results = Server.run_criteria(criteria, root, probe_ms: 50, stop_wait_ms: 500)
+
+      assert Enum.map(results, &{&1.state, &1.class}) == [
+               {:inconclusive, :environment},
+               {:inconclusive, :environment}
+             ]
+
+      assert Enum.all?(results, &(&1.output =~ "EADDRINUSE"))
+    end
   end
 
   # --- 8. the owner dies in the middle of fun -------------------------------------------------

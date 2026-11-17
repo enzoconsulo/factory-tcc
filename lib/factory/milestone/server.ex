@@ -15,7 +15,8 @@ defmodule Factory.Milestone.Server do
   | no `ci.json`, no `serve` stage, or a `ci.json` that breaks the schema of `Factory.Management.CiFile` (logged) | `fun.(nil)`: nothing starts (the behaviour before this module) |
   | refused command, port above 65535 | `{:inconclusive, result}`: the criterion is broken, not the delivery |
   | the port ALREADY answers | `{:inconclusive, result}` with `reason: :port_in_use`; nothing starts, nothing is killed |
-  | the app exits before the port opens | `{:failed, result}`: the app does not start, which is the delivery's fault |
+  | the app exits before the port opens, and its log says the port was taken (`EADDRINUSE`, read by `Factory.Criteria.FailureClass.port_in_use?/1`) | `{:inconclusive, result}` with `reason: :port_in_use`: someone else took the port between the check and the app's `listen` (FAB-503.8) |
+  | the app exits before the port opens, for any other reason | `{:failed, result}`: the app does not start, which is the delivery's fault |
   | `ready_timeout_ms` runs out with the app alive | `{:failed, result}` |
   | the port answers | whatever `fun.(%{url: "http://127.0.0.1:N", port: N})` returns |
 
@@ -29,7 +30,10 @@ defmodule Factory.Milestone.Server do
   `Factory.Tools.Command` kills the tree then.
 
   A process the factory did not launch is never killed (the rule of `Factory.Tools.Guards`):
-  that is why a busy port is checked BEFORE starting anything.
+  that is why a busy port is checked BEFORE starting anything. The check does not see a port
+  held by a process that does not answer, nor two projects that declare the same port (3000,
+  4173 and 5173 are everybody's defaults) starting together: the app that loses the race says
+  so in its log, and that reads as the busy port it is.
 
   ## A task's criteria (R-E3e)
 
@@ -43,6 +47,7 @@ defmodule Factory.Milestone.Server do
   alias Factory.Capacity
   alias Factory.Criteria
   alias Factory.Criteria.Allowlist
+  alias Factory.Criteria.FailureClass
   alias Factory.Management.CiFile
   alias Factory.Tools.Command
 
@@ -151,7 +156,7 @@ defmodule Factory.Milestone.Server do
   |---|---|
   | no `serve` stage | `:failed` (`:delivery`): it needs the app, and the project declares none |
   | the app exits or does not answer in time | `:failed` (`:delivery`), with the app's log |
-  | busy port | `:inconclusive` (`:environment`) |
+  | busy port, before the start or in the log of the app that exited | `:inconclusive` (`:environment`) |
   | refused or invalid declaration | `:inconclusive` (`:broken_tool`): the declaration needs fixing |
 
   `opts` goes to `Factory.Criteria.run/3`; `:probe_ms` and `:stop_wait_ms` also to
@@ -247,6 +252,7 @@ defmodule Factory.Milestone.Server do
           case await(handle, spec, deadline(spec), opts) do
             :ready -> fun.(%{url: "http://127.0.0.1:#{spec.port}", port: spec.port})
             {:failed, _result} = failed -> failed
+            {:inconclusive, _result} = inconclusive -> inconclusive
           end
         after
           teardown(handle, spec.port, opts)
@@ -270,8 +276,7 @@ defmodule Factory.Milestone.Server do
   defp await(handle, spec, deadline, opts) do
     case Command.status(handle) do
       {:exited, code} ->
-        line = "the app exited with status #{inspect(code)} before answering on port #{spec.port}"
-        {:failed, result(spec.command, code, with_tail(handle, line), :exited)}
+        exited(handle, spec, code)
 
       :running ->
         cond do
@@ -288,6 +293,20 @@ defmodule Factory.Milestone.Server do
             Process.sleep(Keyword.get(opts, :probe_ms, @probe_ms))
             await(handle, spec, deadline, opts)
         end
+    end
+  end
+
+  # An app that lost its port to someone else (the log says `EADDRINUSE`) is the machine's
+  # problem, like a port that already answered; any other early exit is the delivery's.
+  defp exited(handle, spec, code) do
+    line = "the app exited with status #{inspect(code)} before answering on port #{spec.port}"
+    output = with_tail(handle, line)
+
+    if FailureClass.port_in_use?(log_tail(handle.log)) do
+      busy = output <> "; its log says someone else took the port"
+      {:inconclusive, result(spec.command, code, busy, :port_in_use)}
+    else
+      {:failed, result(spec.command, code, output, :exited)}
     end
   end
 

@@ -266,6 +266,24 @@ defmodule Factory.Milestone.ReviewTest do
       assert fixes(ctx.project) == []
     end
 
+    # FAB-503.8: the port was free at the check and someone took it before the app's `listen`.
+    test "an app that loses its port is inconclusive: no {:server, _} corrective", ctx do
+      File.write!(Path.join([ctx.project.path, "gates", "serve.js"]), """
+      console.error("Error: listen EADDRINUSE: address already in use 127.0.0.1:" + process.env.PORT);
+      process.exit(1);
+      """)
+
+      needle = script([answer("approved", [])])
+      outcome = Phases.close_phase(ctx.project, ctx.phase, close_opts(needle))
+      assert outcome == {:ok, :milestone_inconclusive}, failure_of(ctx.project)
+
+      state = Phases.state(ctx.project)["phases"]["P1"]
+      assert state["milestone_failures"] in [nil, 0]
+      assert state["status"] == "planned"
+      assert fixes(ctx.project) == []
+      assert Fake.seen(needle) == []
+    end
+
     test "a capture that fails leaves the milestone inconclusive and calls no reviewer", ctx do
       needle = script([answer("approved", [])])
       capture = fn _url, _png, _opts -> {:error, :browser_unavailable} end

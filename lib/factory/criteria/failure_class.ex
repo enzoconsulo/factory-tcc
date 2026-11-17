@@ -87,10 +87,11 @@ defmodule Factory.Criteria.FailureClass do
     ~r/\bEPERM\b/
   ]
 
+  # Each captures the code, which `port_in_use?/1` reads.
   @system_error_signals [
-    ~r/\bError: (?:\w+ )?E(?:ADDRINUSE|CONNRESET|TIMEDOUT|AGAIN|BUSY|PERM)\b/,
-    ~r/\bE(?:ADDRINUSE|CONNRESET|TIMEDOUT|AGAIN|BUSY|PERM): [a-z]/,
-    ~r/\bcode: ['"]E(?:ADDRINUSE|CONNRESET|TIMEDOUT|AGAIN|BUSY|PERM)['"]/
+    ~r/\bError: (?:\w+ )?(E(?:ADDRINUSE|CONNRESET|TIMEDOUT|AGAIN|BUSY|PERM))\b/,
+    ~r/\b(E(?:ADDRINUSE|CONNRESET|TIMEDOUT|AGAIN|BUSY|PERM)): [a-z]/,
+    ~r/\bcode: ['"](E(?:ADDRINUSE|CONNRESET|TIMEDOUT|AGAIN|BUSY|PERM))['"]/
   ]
 
   # The binary does not exist. These are SHELL messages (English and Portuguese Windows, and
@@ -304,6 +305,34 @@ defmodule Factory.Criteria.FailureClass do
   defp machine_error?(context) do
     matches_any?(tail(context.output), @exhaustion_signals ++ @system_error_words) or
       matches_any?(context.output, @system_error_signals)
+  end
+
+  @doc """
+  Does the output say a port was held by someone else (`EADDRINUSE`)? The same reading
+  `classify/1` makes of a system error: in the runtime's error format on any line, as a bare
+  word only at the tail. `Factory.Milestone.Server` asks it about the log of an app that exited
+  before answering (FAB-503.8).
+
+  ## Examples
+
+      iex> Factory.Criteria.FailureClass.port_in_use?("Error: listen EADDRINUSE: address already in use")
+      true
+
+      iex> Factory.Criteria.FailureClass.port_in_use?("TypeError: x is not a function")
+      false
+  """
+  @spec port_in_use?(String.t() | nil) :: boolean()
+  def port_in_use?(output), do: "EADDRINUSE" in system_errors(output)
+
+  # The codes the output reports. A pattern without a group yields the whole match (the word).
+  defp system_errors(output) do
+    scan(output, @system_error_signals) ++ scan(tail(output), @system_error_words)
+  end
+
+  defp scan(output, patterns) do
+    Enum.flat_map(patterns, fn pattern ->
+      pattern |> Regex.scan(output || "") |> Enum.map(&List.last/1)
+    end)
   end
 
   defp target_exists_but_fails_to_load?(context) do
