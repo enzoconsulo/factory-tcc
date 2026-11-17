@@ -10,6 +10,7 @@ defmodule FactoryWeb.ConceptionLiveTest do
   import Phoenix.LiveViewTest
 
   alias Factory.Conception
+  alias Factory.DesignLibrary
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
   alias Factory.Repo
@@ -30,6 +31,41 @@ defmodule FactoryWeb.ConceptionLiveTest do
          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
        )
 
+  defmodule ForwardingProvider do
+    @moduledoc false
+    @behaviour Factory.Provider
+
+    @impl Factory.Provider
+    def chat(request, opts) do
+      needle = Application.fetch_env!(:factory, :conception_live_needle)
+      Fake.chat(request, Keyword.put(opts, :needle, needle))
+    end
+  end
+
+  # The provider of the whole app answers from `needle`, and the capture finds no browser.
+  defp forward_to(needle) do
+    provider_before = Application.get_env(:factory, :provider)
+    browser_before = Application.get_env(:factory, :conception_browser)
+    Application.put_env(:factory, :provider, ForwardingProvider)
+    Application.put_env(:factory, :conception_browser, "/nonexistent/browser")
+    Application.put_env(:factory, :conception_live_needle, needle)
+
+    on_exit(fn ->
+      restore(:provider, provider_before)
+      restore(:conception_browser, browser_before)
+      Application.delete_env(:factory, :conception_live_needle)
+    end)
+  end
+
+  defp restore(key, nil), do: Application.delete_env(:factory, key)
+  defp restore(key, value), do: Application.put_env(:factory, key, value)
+
+  defp tile_answer,
+    do: Fake.response(blocks: [%{type: :text, text: "```html\n<html>tile</html>\n```"}])
+
+  # The presets of tiles 4 to 6 in the fixture.
+  defp fixture_presets, do: DesignLibrary.presets_for("a habit tracker", 3)
+
   setup do
     root = Path.join(System.tmp_dir!(), "conception-live-#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm_rf(root) end)
@@ -49,8 +85,24 @@ defmodule FactoryWeb.ConceptionLiveTest do
     dir = Conception.directory(project)
     File.mkdir_p!(Path.join(dir, "style-tiles"))
     File.write!(Path.join(dir, "SUMMARY.md"), "## Problem\nhabits slip away\n")
+    File.write!(Path.join(dir, "request.md"), "a habit tracker")
+    File.write!(Path.join(dir, "CONCEPCAO.md"), "## MVP\nsmall\n")
+    count = Keyword.get(opts, :tiles, 6)
 
-    for n <- 1..Keyword.get(opts, :tiles, 3) do
+    records =
+      for n <- 1..count do
+        case Enum.at(fixture_presets(), n - 4) do
+          preset when n >= 4 ->
+            %{"number" => n, "kind" => "preset", "preset" => preset.id, "name" => preset.name}
+
+          _authored ->
+            %{"number" => n, "kind" => "authored", "preset" => nil, "name" => "Authored #{n}"}
+        end
+      end
+
+    File.write!(Path.join(dir, "style-tiles/tiles.json"), Jason.encode!(records))
+
+    for n <- 1..count do
       File.write!(Path.join(dir, "style-tiles/tile-#{n}.html"), "<html>#{n}</html>")
       # Tile 2 has no preview: the page must cope with the PNG being absent.
       if n != 2, do: File.write!(Path.join(dir, "style-tiles/tile-#{n}.png"), @png)
@@ -77,6 +129,76 @@ defmodule FactoryWeb.ConceptionLiveTest do
       for n <- 1..3, do: assert(has_element?(view, "#conception-#{project.id}-approve-#{n}"))
     end
 
+    test "six previews, each with its badge: authored or inspired by the preset", %{
+      conn: conn,
+      root: root
+    } do
+      project = awaiting_project!(root)
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+
+      for n <- 1..6, do: assert(has_element?(view, "#conception-#{project.id}-tile-#{n}"))
+
+      for n <- 1..3 do
+        assert view
+               |> element("#conception-#{project.id}-badge-#{n}")
+               |> render() =~ "authored"
+      end
+
+      for {preset, n} <- Enum.zip(fixture_presets(), 4..6) do
+        assert view
+               |> element("#conception-#{project.id}-badge-#{n}")
+               |> render() =~ "inspired by #{preset.name}"
+      end
+    end
+
+    test "choosing a style in the selector and clicking adds its preview", %{
+      conn: conn,
+      root: root
+    } do
+      used = Enum.map(fixture_presets(), & &1.id)
+      {id, name, _kind} = Enum.find(DesignLibrary.catalog(), &(elem(&1, 0) not in used))
+
+      {:ok, needle} =
+        Fake.start(script: [], responder: fn _request -> {:ok, tile_answer()} end)
+
+      forward_to(needle)
+      project = awaiting_project!(root)
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+
+      assert has_element?(view, "#conception-#{project.id}-preset option[value='#{id}']")
+
+      waiting =
+        view
+        |> form("#conception-#{project.id}-add", %{"preset" => id})
+        |> render_submit()
+
+      assert waiting =~ "Drawing"
+      render_async(view, 30_000)
+
+      assert has_element?(view, "#conception-#{project.id}-tile-7")
+
+      assert view
+             |> element("#conception-#{project.id}-badge-7")
+             |> render() =~ "inspired by #{name}"
+
+      assert length(Conception.tiles(project)) == 7
+    end
+
+    test "a refused direction shows its sentence", %{conn: conn, root: root} do
+      {:ok, needle} = Fake.start(script: [])
+      forward_to(needle)
+      project = awaiting_project!(root)
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+
+      view
+      |> form("#conception-#{project.id}-add", %{"preset" => hd(fixture_presets()).id})
+      |> render_submit()
+
+      render_async(view, 30_000)
+      assert view |> element("#conception-#{project.id}-add-error") |> render() =~ "already"
+      refute has_element?(view, "#conception-#{project.id}-tile-7")
+    end
+
     test "Approve on a tile releases the plan and records the choice", %{conn: conn, root: root} do
       project = awaiting_project!(root)
       {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
@@ -100,17 +222,6 @@ defmodule FactoryWeb.ConceptionLiveTest do
   end
 
   describe "starting a conception from the new-project form" do
-    defmodule ForwardingProvider do
-      @moduledoc false
-      @behaviour Factory.Provider
-
-      @impl Factory.Provider
-      def chat(request, opts) do
-        needle = Application.fetch_env!(:factory, :conception_live_needle)
-        Fake.chat(request, Keyword.put(opts, :needle, needle))
-      end
-    end
-
     defp text(body), do: Fake.response(blocks: [%{type: :text, text: body}])
 
     defp research(front) do
@@ -139,17 +250,6 @@ defmodule FactoryWeb.ConceptionLiveTest do
     test "runs Conception.run in the background and lands on the project awaiting approval", %{
       conn: conn
     } do
-      provider_before = Application.get_env(:factory, :provider)
-      browser_before = Application.get_env(:factory, :conception_browser)
-      Application.put_env(:factory, :provider, ForwardingProvider)
-      Application.put_env(:factory, :conception_browser, "/nonexistent/browser")
-
-      on_exit(fn ->
-        restore(:provider, provider_before)
-        restore(:conception_browser, browser_before)
-        Application.delete_env(:factory, :conception_live_needle)
-      end)
-
       critic =
         text(
           "## Critique\n- x\n\n## Revised conception\nrevised\n\n```json\n#{roadmap_json()}\n```"
@@ -171,15 +271,10 @@ defmodule FactoryWeb.ConceptionLiveTest do
               summary
               # step G (FAB-407.19): one call per style tile, any order
             ] ++
-              List.duplicate(
-                text("```html
-<html>tile</html>
-```"),
-                3
-              )
+              List.duplicate(tile_answer(), 6)
         )
 
-      Application.put_env(:factory, :conception_live_needle, needle)
+      forward_to(needle)
       name = "conceived-#{System.unique_integer([:positive])}"
       on_exit(fn -> File.rm_rf(Path.join(File.cwd!(), "generated-projects/#{name}")) end)
 
@@ -197,11 +292,8 @@ defmodule FactoryWeb.ConceptionLiveTest do
 
       assert path == ~p"/board?project_id=#{project.id}"
       assert project.conception_state == "awaiting_approval"
-      assert [_, _, _] = Conception.tiles(project)
+      assert length(Conception.tiles(project)) == 6
       assert Conception.summary(project) =~ "PREVIEW NOT CAPTURED"
     end
-
-    defp restore(key, nil), do: Application.delete_env(:factory, key)
-    defp restore(key, value), do: Application.put_env(:factory, key, value)
   end
 end
