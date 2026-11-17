@@ -203,7 +203,7 @@ defmodule Factory.Foundation do
   # role, a cross-cutting practice (accessibility, security, design, logs, CI).
   @no_ecosystem ~w(
     sqlite postgres postgres-performance docker markdown
-    a11y api-design ci-github-actions cli design-system interface observability-logs owasp
+    a11y api-design ci-github-actions cli design-system interface motion-ui observability-logs owasp
     role-builder role-planner security web-performance
   )
 

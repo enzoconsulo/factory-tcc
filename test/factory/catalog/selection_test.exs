@@ -387,6 +387,55 @@ defmodule Factory.Catalog.SelectionTest do
     end
   end
 
+  # `motion-ui` is the LAST screen rule: the first one the ceiling of 4 cuts.
+  describe "motion-ui, the last screen rule (FAB-707.30)" do
+    setup %{directory: directory} do
+      for {id, label} <- [
+            {"interface", "interface"},
+            {"a11y-wcag", "a11y"},
+            {"design-system", "design-system"},
+            {"web-performance", "perf"},
+            {"api-design", "api-design"},
+            {"web-security-owasp", "owasp"},
+            {"motion-ui", "motion-ui"}
+          ] do
+        put(directory, id, label)
+      end
+
+      :ok
+    end
+
+    test "a component gets interface, a11y-wcag and motion-ui; with tokens, design-system first",
+         %{opts: opts} do
+      assert Selection.for_task(["src/components/Menu.tsx"], [], opts) ==
+               ["interface", "a11y-wcag", "motion-ui"]
+
+      assert Selection.for_task(["src/components/Menu.tsx", "src/styles/tokens.css"], [], opts) ==
+               ["interface", "a11y-wcag", "design-system", "motion-ui"]
+    end
+
+    test "it is the first entry the ceiling of 4 cuts", %{opts: opts} do
+      areas = ["src/components/Menu.tsx", "src/styles/tokens.css", "index.html"]
+
+      assert Selection.for_task(areas, [], opts) ==
+               ["interface", "a11y-wcag", "design-system", "web-performance"]
+    end
+
+    test "jsx and css match too; html alone does not", %{opts: opts} do
+      assert "motion-ui" in Selection.for_task(["src/Menu.jsx"], [], opts)
+      assert "motion-ui" in Selection.for_task(["src/styles/menu.css"], [], opts)
+      refute "motion-ui" in Selection.for_task(["web/menu.html"], [], opts)
+    end
+
+    test "the shipped catalog selects it the same way" do
+      assert Selection.for_task(["src/components/Menu.tsx"], []) ==
+               ["interface", "a11y-wcag", "motion-ui"]
+
+      assert Selection.for_task(["src/components/Menu.tsx", "src/styles/tokens.css"], []) ==
+               ["interface", "a11y-wcag", "design-system", "motion-ui"]
+    end
+  end
+
   describe "for_role/2" do
     test "returns up to 2 active ids labelled role-<role>, ordered by id", %{
       opts: opts,

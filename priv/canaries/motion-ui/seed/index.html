@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tool library</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="top">
+    <h1>Tool library</h1>
+    <div class="account">
+      <button type="button" class="btn menu-button" id="account-button"
+              aria-haspopup="true" aria-expanded="false" aria-controls="account-menu">Account</button>
+      <ul class="menu" id="account-menu" role="menu" aria-labelledby="account-button" hidden>
+        <li role="none"><a role="menuitem" class="menu-item" href="#loans">My loans</a></li>
+        <li role="none"><a role="menuitem" class="menu-item" href="#holds">My holds</a></li>
+        <li role="none"><a role="menuitem" class="menu-item" href="#settings">Settings</a></li>
+        <li role="none"><a role="menuitem" class="menu-item" href="#sign-out">Sign out</a></li>
+      </ul>
+    </div>
+  </header>
+
+  <main>
+    <div class="toolbar">
+      <button type="button" class="btn" id="filters-button"
+              aria-expanded="false" aria-controls="filters-panel">Filters</button>
+      <span id="count"></span>
+    </div>
+    <ul class="tools" id="tools"></ul>
+  </main>
+
+  <aside class="panel" id="filters-panel" aria-labelledby="filters-title" hidden>
+    <div class="panel-head">
+      <h2 id="filters-title">Filters</h2>
+      <button type="button" class="btn" id="filters-close">Close</button>
+    </div>
+    <fieldset>
+      <legend>Category</legend>
+      <label><input type="checkbox" name="category" value="garden"> Garden</label>
+      <label><input type="checkbox" name="category" value="woodwork"> Woodwork</label>
+      <label><input type="checkbox" name="category" value="kitchen"> Kitchen</label>
+    </fieldset>
+    <label><input type="checkbox" id="available"> Available now</label>
+  </aside>
+
+  <script src="app.js"></script>
+</body>
+</html>

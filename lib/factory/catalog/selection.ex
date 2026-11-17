@@ -108,6 +108,9 @@ defmodule Factory.Catalog.Selection do
        "**/sw.js",
        "sw.js"
      ], "web-performance"},
+    # Interface motion: the LAST screen rule, so it is the first entry the ceiling of 4 cuts.
+    # Components and stylesheets only: an HTML document is not where transitions are written.
+    {["**/*.tsx", "**/*.jsx", "**/*.css"], "motion-ui"},
     {[".github/workflows/**", "**/.github/workflows/**"], "ci-github-actions"},
     # Where a command-line entry point lives: executables, `cmd/` mains, `cli/` packages and
     # Python `__main__` modules. Not `*cli*` file names: too many false hits.

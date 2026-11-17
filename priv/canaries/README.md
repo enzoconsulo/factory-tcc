@@ -11,6 +11,7 @@ same entry is chosen with `--dir`.
 | `playwright-e2e` | `playwright-e2e` | showcase page |
 | `playwright-e2e` | `playwright-e2e-2` (`--dir`) | storefront page |
 | `interface` | `interface` | shipments admin page |
+| `motion-ui` | `motion-ui` | tool library catalogue page in plain HTML, CSS and JavaScript (an account menu and a filters panel that pop in and out through the `hidden` attribute, hover rules outside any media query; asked only to give both motion as they open and close; seven hidden checks over the CSS the page loads and the Escape branch of the script: both fade, the exit leaves with ease-in and faster than the entry, one custom curve read through `var()` and no `linear`, reduced motion that drops the movement and keeps the fade, every `:hover` under `(hover: hover)`, Escape closes without the animation. Calibrated out because the arm without the entry passed them 3 of 3: no `transition: all`, no layout property, durations within 100-300 ms, `transform-origin` at the trigger, transitions rather than `@keyframes`) |
 | `react-typescript` | `react-typescript` | team activity feed |
 | `python-fastapi` | `python-fastapi` | members API |
 | `python-fastapi` | `python-fastapi-2` (`--dir`) | tool library API |
@@ -50,7 +51,7 @@ same entry is chosen with `--dir`.
 | `cli-design` | `cli-design` | nursery stock desk in plain Node (asked for `plant restock <id> --qty <n>` and `plant low [--below <n>]` beside a legacy CLI that prints errors to stdout and exits 0, mixes a `Loaded N plants` notice into the `--json` output, and has `--dry-run` only on `remove`; eight hidden checks that RUN `bin/nursery.js` on a temporary stock file and read the exit code and the stream: restock result on stdout, unknown id exits 1-125 with stdout empty, usage errors exit 2 or 64 and differ from the unknown-id code, `--dry-run` writes nothing, `low --json` is one JSON array, `low` prints only plant lines, legacy commands intact, `--help` lists both) |
 | `legacy-change-safety` | `legacy-change-safety` | nursery order desk in plain Node (asked to take a customer's first and last name separately beside a legacy that stores one name string and has side consumers that read it by string: a CSV export with a header and a config, a notify template and a bookkeeper's ledger script that must stay untouched; nine hidden checks that run the code on a temporary data file: the new fields, the CLI flags and the `list` format, old orders not rewritten, the export header keeping its first columns with new ones only after, the export values for old and new orders, the ledger totalling old and new orders of one person, the ready message for both shapes, no debug output, the tests) |
 
-Every seed has a neutral client request (`goal`), 1-2 visible checks and 8-11 hidden, static,
+Every seed has a neutral client request (`goal`), 1-2 visible checks and 7-11 hidden, static,
 deterministic checks under `hidden/_canary/`. Run a hidden check by hand from a copy of a seed
 with `hidden/_canary` copied next to it (`node _canary/check.mjs <name>` or
 `python _canary/check.py <name>`).

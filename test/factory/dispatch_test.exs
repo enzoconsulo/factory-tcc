@@ -373,7 +373,13 @@ defmodule Factory.DispatchTest do
 
       assert String.starts_with?(band.text, "<knowledge>")
       assert band.text =~ ~s(<entry id="interface">)
-      assert Dispatch.entries(task) == ["elixir-phoenix", "interface", "a11y-wcag"]
+
+      assert Dispatch.entries(task) == [
+               "elixir-phoenix",
+               "interface",
+               "a11y-wcag",
+               "motion-ui"
+             ]
     end
 
     test "no stack and no matching area: no block and no entries", %{project: project} do
