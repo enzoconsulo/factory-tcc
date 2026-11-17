@@ -11,6 +11,7 @@ defmodule Factory.ConceptionTest do
   alias Factory.Conception
   alias Factory.Conception.Capture
   alias Factory.Conception.Roadmap
+  alias Factory.DesignLibrary
   alias Factory.Planner
   alias Factory.Projects.Project
   alias Factory.Provider.ClaudeCLI
@@ -77,7 +78,7 @@ defmodule Factory.ConceptionTest do
     ]
   end
 
-  # Step G (FAB-407.19) runs its three calls together, so the script (consumed in arrival order)
+  # Step G (FAB-407.19, FAB-407.20) runs its six calls together, so the script (consumed in arrival order)
   # cannot answer them: a responder answers each direction request by its tile number, with a
   # valid tile unless `on_tile` says otherwise. Every other request goes to the script.
   defp script(list, on_tile \\ &valid_tile/2) do
@@ -96,7 +97,7 @@ defmodule Factory.ConceptionTest do
 
   defp tile_of(request),
     do:
-      Regex.run(~r/style tile (\d) of 3/, hd(request.messages).content)
+      Regex.run(~r/style tile (\d+)/, hd(request.messages).content)
       |> List.last()
       |> String.to_integer()
 
@@ -106,6 +107,8 @@ defmodule Factory.ConceptionTest do
   defp seen(needle), do: needle |> Fake.seen() |> Enum.reject(&direction?/1)
 
   defp directions(needle), do: needle |> Fake.seen() |> Enum.filter(&direction?/1)
+
+  defp preset?(request), do: hd(request.messages).content =~ "in a chosen design language"
 
   defp tile_html(n), do: "<html><body><h1>direction #{n}</h1></body></html>"
 
@@ -178,15 +181,15 @@ defmodule Factory.ConceptionTest do
       summary = File.read!(Path.join(dir, "SUMMARY.md"))
       assert summary =~ "habits slip"
       refute summary =~ "<html>"
-      assert summary =~ "tile-3.png"
+      assert summary =~ "tile-6.png"
 
-      for n <- 1..3 do
+      for n <- 1..6 do
         assert File.read!(Path.join(dir, "style-tiles/tile-#{n}.html")) == tile_html(n) <> "
 "
         assert File.exists?(Path.join(dir, "style-tiles/tile-#{n}.png"))
       end
 
-      assert [%{number: 1}, %{number: 2}, %{number: 3}] = Conception.tiles(project)
+      assert Enum.map(Conception.tiles(project), & &1.number) == [1, 2, 3, 4, 5, 6]
       assert Conception.summary(project) == summary
       assert Enum.all?(directions(needle), &(&1.model == "sonnet-5"))
     end
@@ -205,7 +208,7 @@ defmodule Factory.ConceptionTest do
       assert error =~ "png_missing" and error =~ "browser_unavailable"
       assert File.read!(Path.join(dir, "SUMMARY.md")) =~ "PREVIEW NOT CAPTURED"
       assert File.exists?(Path.join(dir, "style-tiles/tile-1.html"))
-      assert [%{png: nil}, %{png: nil}, %{png: nil}] = Conception.tiles(project)
+      assert [nil] = project |> Conception.tiles() |> Enum.map(& &1.png) |> Enum.uniq()
     end
 
     test "the real capture renders a tile, or reports the browser as unavailable", %{root: root} do
@@ -980,14 +983,17 @@ alert(1)
       assert File.read!(Path.join(Conception.directory(project), "SUMMARY.md")) =~ "habits slip"
     end
 
-    test "G makes three calls, each with its own variety constraint", %{root: root, name: name} do
+    test "the three authored calls each carry their own variety constraint", %{
+      root: root,
+      name: name
+    } do
       needle = script(full_script())
       {:ok, _} = conceive(name, root, needle)
 
       constraints = Conception.direction_constraints()
       assert length(Enum.uniq(constraints)) == 3
 
-      requests = directions(needle)
+      requests = needle |> directions() |> Enum.reject(&preset?/1)
       assert requests |> Enum.map(&tile_of/1) |> Enum.sort() == [1, 2, 3]
 
       for request <- requests do
@@ -1023,12 +1029,12 @@ alert(1)
                conceive(name, root, needle)
 
       requests = directions(needle)
-      assert length(requests) == 5
+      assert length(requests) == 8
       retries = Enum.filter(requests, &(hd(&1.messages).content =~ "REFUSED"))
       assert retries |> Enum.map(&tile_of/1) |> Enum.sort() == [2, 3]
       assert Enum.all?(retries, &(hd(&1.messages).content =~ "fence"))
 
-      assert [%{number: 1}, %{number: 3}] = Conception.tiles(project)
+      assert Enum.map(Conception.tiles(project), & &1.number) == [1, 3, 4, 5, 6]
       dir = Conception.directory(project)
       assert File.exists?(Path.join(dir, "G-raw-tile-2.txt"))
       assert steps(project)["G"].status == "done"
@@ -1036,31 +1042,98 @@ alert(1)
       assert File.read!(Path.join(dir, "SUMMARY.md")) =~ "Tile 2: not delivered"
     end
 
-    test "one valid tile fails G with a readable error and the rerun redoes only G", %{
+    test "G makes six calls: three authored constraints, three presets of distinct categories", %{
       root: root,
       name: name
     } do
-      only_first = fn
-        1, request -> valid_tile(1, request)
+      needle = script(full_script())
+      {:ok, %{project: project}} = conceive(name, root, needle)
+      dir = Conception.directory(project)
+
+      requests = directions(needle)
+      assert requests |> Enum.map(&tile_of/1) |> Enum.sort() == [1, 2, 3, 4, 5, 6]
+      {presets, authored} = Enum.split_with(requests, &preset?/1)
+      assert authored |> Enum.map(&tile_of/1) |> Enum.sort() == [1, 2, 3]
+
+      briefing = File.read!(Path.join(dir, "A-briefing.md"))
+
+      expected = DesignLibrary.presets_for("a habit tracker\n\n" <> briefing, 3)
+
+      assert length(expected) == 3
+      assert expected |> Enum.map(& &1.category) |> Enum.uniq() |> length() == 3
+
+      for {preset, number} <- Enum.zip(expected, 4..6) do
+        request = Enum.find(presets, &(tile_of(&1) == number))
+        content = hd(request.messages).content
+        assert content =~ preset.text
+        assert content =~ preset.name
+        for constraint <- Conception.direction_constraints(), do: refute(content =~ constraint)
+        assert Enum.any?(request.prefix, &(&1.text =~ "<conception>"))
+      end
+
+      fichas = dir |> Path.join("style-tiles/tiles.json") |> File.read!() |> Jason.decode!()
+      assert Enum.map(fichas, & &1["number"]) == [1, 2, 3, 4, 5, 6]
+
+      assert Enum.map(fichas, & &1["kind"]) ==
+               List.duplicate("authored", 3) ++ List.duplicate("preset", 3)
+
+      assert Enum.map(Enum.drop(fichas, 3), & &1["preset"]) == Enum.map(expected, & &1.id)
+      assert Enum.map(Enum.drop(fichas, 3), & &1["name"]) == Enum.map(expected, & &1.name)
+      assert Enum.all?(Enum.take(fichas, 3), &(is_nil(&1["preset"]) and &1["name"] != ""))
+
+      tiles = Conception.tiles(project)
+
+      assert Enum.map(tiles, & &1.kind) ==
+               List.duplicate(:authored, 3) ++ List.duplicate(:preset, 3)
+
+      assert tiles |> Enum.drop(3) |> Enum.map(& &1.preset) == Enum.map(expected, & &1.id)
+      assert Enum.all?(tiles, &(&1.html =~ "tile-#{&1.number}.html"))
+      assert File.read!(Path.join(dir, "SUMMARY.md")) =~ "inspired by #{hd(expected).name}"
+    end
+
+    test "two presets that fail leave four tiles and the conception goes on", %{
+      root: root,
+      name: name
+    } do
+      on_tile = fn
+        n, _request when n in [5, 6] -> fenced_inside(n)
+        n, request -> valid_tile(n, request)
+      end
+
+      assert {:ok, %{state: "awaiting_approval", project: project}} =
+               conceive(name, root, script(full_script(), on_tile))
+
+      assert Enum.map(Conception.tiles(project), & &1.number) == [1, 2, 3, 4]
+      assert steps(project)["G"].status == "done"
+      assert steps(project)["G"].error =~ "tile 5"
+    end
+
+    test "four that fail fail G with a readable error and the rerun redoes only those", %{
+      root: root,
+      name: name
+    } do
+      only_two = fn
+        n, request when n in [1, 2] -> valid_tile(n, request)
         n, _request -> fenced_inside(n)
       end
 
-      assert {:error, {"G", _reason}} = conceive(name, root, script(full_script(), only_first))
+      assert {:error, {"G", _reason}} = conceive(name, root, script(full_script(), only_two))
 
       project = project!(name)
       assert project.conception_state == "in_progress"
       g = steps(project)["G"]
       assert g.status == "failed"
-      assert g.error =~ "1 of 3"
+      assert g.error =~ "2 of 6"
+      assert g.error =~ "at least 3"
       refute g.error =~ "{"
       assert Decimal.compare(g.cost_usd, 0) == :gt
 
       needle = script([])
       assert {:ok, %{state: "awaiting_approval"}} = conceive(name, root, needle)
       assert seen(needle) == []
-      # tile 1 passed and is on disk: only the two that failed are asked again
-      assert needle |> directions() |> Enum.map(&tile_of/1) |> Enum.sort() == [2, 3]
-      assert [_, _, _] = Conception.tiles(project!(name))
+      # tiles 1 and 2 passed and are on disk: only the four that failed are asked again
+      assert needle |> directions() |> Enum.map(&tile_of/1) |> Enum.sort() == [3, 4, 5, 6]
+      assert length(Conception.tiles(project!(name))) == 6
     end
 
     test "a conception from before step G (tiles on disk, no G row) is still approvable", %{
@@ -1110,10 +1183,108 @@ alert(1)
     test "the direction step has its own room: long answers and a long session" do
       config = Conception.step_config(:direction)
       assert config.model == "sonnet-5"
+      assert config.effort == "medium"
       assert config.max_turns == 6
       assert config.max_tokens >= 51_000
       assert config.timeout > :timer.seconds(489)
       assert config.font_wait_ms > 0
+    end
+  end
+
+  # --- FAB-407.20: one more direction in a chosen style --------------------------------------
+
+  describe "add_direction/3 (FAB-407.20)" do
+    defp unused_presets(project) do
+      used = project |> Conception.tiles() |> Enum.map(& &1.preset)
+      for {id, _name, _kind} <- DesignLibrary.catalog(), id not in used, do: id
+    end
+
+    test "adds a seventh tile, refuses a repeated preset and an eleventh tile", %{
+      root: root,
+      name: name
+    } do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      before = steps(project)["G"].cost_usd
+      [first, second, third, fourth, fifth | _] = unused_presets(project)
+      needle = script([])
+      opts = [needle: needle, capture: &stub_capture/2]
+
+      assert {:ok, %{number: 7, kind: :preset, preset: ^first} = tile} =
+               Conception.add_direction(project, first, opts)
+
+      {:ok, preset} = DesignLibrary.preset(first)
+      assert tile.name == preset.name
+      assert File.exists?(tile.html) and tile.png
+      assert [request] = directions(needle)
+      assert preset?(request) and tile_of(request) == 7
+      assert hd(request.messages).content =~ preset.text
+      assert Decimal.compare(steps(project)["G"].cost_usd, before) == :gt
+
+      fichas =
+        project
+        |> Conception.directory()
+        |> Path.join("style-tiles/tiles.json")
+        |> File.read!()
+        |> Jason.decode!()
+
+      assert %{"kind" => "preset", "preset" => ^first} = Enum.find(fichas, &(&1["number"] == 7))
+      assert Conception.summary(project) =~ "Tile 7"
+
+      assert {:error, repeated} = Conception.add_direction(project, first, opts)
+      assert repeated =~ "already"
+      assert {:error, unknown} = Conception.add_direction(project, "no-such-preset", opts)
+      assert unknown =~ "no-such-preset"
+
+      for id <- [second, third, fourth],
+          do: assert({:ok, _tile} = Conception.add_direction(project, id, opts))
+
+      assert length(Conception.tiles(project)) == 10
+      assert {:error, full} = Conception.add_direction(project, fifth, opts)
+      assert full =~ "10"
+      assert length(directions(needle)) == 4
+      assert length(Conception.tiles(project)) == 10
+    end
+
+    test "is refused once the conception is approved, or before it awaits approval", %{
+      root: root,
+      name: name
+    } do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      [id | _] = unused_presets(project)
+      {:ok, _} = Conception.approve(name, tile: 4)
+
+      needle = script([])
+      assert {:error, sentence} = Conception.add_direction(project, id, needle: needle)
+      assert sentence =~ "awaiting approval"
+      assert directions(needle) == []
+    end
+
+    test "a tile that never comes is an error in a sentence and adds nothing", %{
+      root: root,
+      name: name
+    } do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      [id | _] = unused_presets(project)
+      needle = script([], fn n, _request -> fenced_inside(n) end)
+
+      assert {:error, sentence} =
+               Conception.add_direction(project, id, needle: needle, capture: &stub_capture/2)
+
+      assert sentence =~ "tile 7"
+      refute sentence =~ "{"
+      assert length(Conception.tiles(project)) == 6
+    end
+
+    test "the doctrine: direction-preset.md forbids the logo and the proprietary font" do
+      text =
+        File.read!(Application.app_dir(:factory, "priv/doctrine/conception/direction-preset.md"))
+
+      assert text =~ ~r/never[^.]*logo/i
+      assert text =~ ~r/never[^.]*proprietary font/i
+      assert text =~ "Google Fonts"
+      assert text =~ "Inspirado em"
+      assert text =~ "inline SVG"
+      assert text =~ "{{preset}}"
     end
   end
 end

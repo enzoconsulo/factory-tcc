@@ -1,4 +1,4 @@
-Step G - VISUAL DIRECTION: style tile {{tile}} of 3.
+Step G - VISUAL DIRECTION: style tile {{tile}}, authored.
 
 You are drawing one visual direction of the product in the request above (its conception and
 the visual front of its research are there too), for a client who is not technical. The
@@ -7,8 +7,8 @@ and component style from it, so it has to look like a finished professional prod
 sample board.
 
 **Variety constraint of this tile:** {{constraint}}
-The two other tiles are drawn at the same time under other constraints. Keep to yours: it is
-what makes the three differ.
+Two other authored tiles are drawn at the same time under other constraints, beside three
+in ready-made design languages. Keep to yours: it is what makes the gallery differ.
 
 ## 1. Choose the direction before drawing
 
