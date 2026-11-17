@@ -141,6 +141,37 @@ defmodule Factory.Conception.Phases do
     end
   end
 
+  @interface_fix "fix: interface gate"
+
+  @doc """
+  Whether `task` is the corrective of a milestone the interface gate failed (FAB-705.6): a
+  milestone row of its project, titled `fix: interface gate`, cites it (`fix/3`). Read by that
+  structure, never by the task's title. `{:corrective, quality}` with the roadmap's `quality`
+  (`nil` when the roadmap has none, or there is no roadmap); `:none` otherwise.
+  """
+  @spec interface_corrective(Task.t()) :: {:corrective, map() | nil} | :none
+  def interface_corrective(%Task{} = task) do
+    cited? =
+      Repo.exists?(
+        from(m in Milestone,
+          join: p in Phase,
+          on: p.id == m.phase_id,
+          where:
+            p.project_id == ^task.project_id and m.task_code == ^task.code and
+              m.title == @interface_fix
+        )
+      )
+
+    if cited?, do: {:corrective, quality(task.project)}, else: :none
+  end
+
+  defp quality(project) do
+    case roadmap(project) do
+      {:ok, %{"quality" => %{} = quality}} -> quality
+      _none -> nil
+    end
+  end
+
   @doc "The state of the roadmap (`%{\"phases\" => %{}}` when nothing happened yet)."
   @spec state(Project.t()) :: map()
   def state(%Project{} = project) do
@@ -935,12 +966,16 @@ defmodule Factory.Conception.Phases do
     }
   end
 
-  # The interface gate's findings (rule, page, width) were the code's verdict; the corrective's
-  # screen areas meet the same gate again in its own verifier (`Factory.InterfaceGate.verify/1`).
+  # The interface gate's findings (rule, page, width) were the code's verdict, and so is the
+  # corrective's: the milestone row titled `fix: interface gate` makes it the owner of those
+  # findings (`interface_corrective/1`), and its verifier's mechanical pass puts the app up and
+  # runs the same `Factory.Milestone.Review.page_gate/4` on the same pages and widths, one
+  # implicit criterion (`Factory.Queue.Worker.MechanicalPass`). The `:judged` criteria only tell
+  # the builder what to fix.
   defp fix(entry, {:review, "interface", findings, screens}, _record) do
     %{
       title: "#{entry["id"]} fix: interface gate",
-      milestone_title: "fix: interface gate",
+      milestone_title: @interface_fix,
       goal: "Make the pages of phase #{entry["id"]}'s milestone pass the interface gate.",
       context: """
       The interface gate (`Factory.InterfaceGate`, rendered page at every page and width of the

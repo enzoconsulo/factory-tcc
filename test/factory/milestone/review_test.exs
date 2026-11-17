@@ -23,6 +23,7 @@ defmodule Factory.Milestone.ReviewTest do
   alias Factory.Projects.PlanningRun
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
+  alias Factory.Queue.Worker.MechanicalPass
   alias Factory.Tasks.Task
   alias Factory.Tools.ProcessTree
 
@@ -345,6 +346,39 @@ defmodule Factory.Milestone.ReviewTest do
       assert File.read!(review_path(ctx.project)) =~ "interface gate"
     end
 
+    # FAB-705.6 (R-Z8): the corrective the interface gate gave birth to owns the rendered page's
+    # findings, so its verifier runs the milestone's same check with the app up, in code.
+    test "the interface corrective fails mechanically while the page still has the finding",
+         ctx do
+      interface_gate_on()
+      fix = interface_corrective!(ctx, &overlap_at_375/3)
+      ups = starts(ctx.project.path)
+
+      results = MechanicalPass.mechanical_pass(fix, :verifier, corrective_opts(&overlap_at_375/3))
+
+      assert starts(ctx.project.path) == ups + 1, "the app went up more than once"
+
+      assert [%{state: :failed, class: :delivery, implicit: true, output: output}] =
+               page_results(results)
+
+      assert output =~ "overlap"
+      assert output =~ "`/`"
+      assert output =~ "375 px"
+      assert output =~ "the button covers the total"
+      refute output =~ "768 px"
+    end
+
+    test "the same corrective with the page fixed passes the implicit criterion", ctx do
+      interface_gate_on()
+      fix = interface_corrective!(ctx, &overlap_at_375/3)
+      clean = fn _pages, _root, _opts -> {:ok, [], []} end
+
+      results = MechanicalPass.mechanical_pass(fix, :verifier, corrective_opts(clean))
+
+      assert [%{state: :passed, implicit: true}] = page_results(results)
+      assert Enum.all?(listed(results), &(&1.state != :failed))
+    end
+
     test "an ignored rule with a reason and the overflow (already a gate) do not fail it", ctx do
       interface_gate_on()
 
@@ -423,6 +457,39 @@ defmodule Factory.Milestone.ReviewTest do
   end
 
   defp passed(_project, _entry), do: :passed
+
+  defp overlap_at_375(_pages, _root, opts) do
+    case opts[:widths] do
+      [375] -> {:ok, [page_finding("overlap", "error", "the button covers the total")], []}
+      _other -> {:ok, [], []}
+    end
+  end
+
+  # The milestone fails on `page` and gives birth to the interface corrective, loaded as the
+  # worker loads a task.
+  defp interface_corrective!(ctx, page) do
+    needle = script([answer("approved", [])])
+    opts = Keyword.put(close_opts(needle), :interface_page, page)
+
+    assert {:ok, :milestone_failed} = Phases.close_phase(ctx.project, ctx.phase, opts)
+    assert [fix] = fixes(ctx.project)
+    Repo.preload(fix, :project)
+  end
+
+  defp corrective_opts(page), do: [interface_page: page, probe_ms: 50, stop_wait_ms: 500]
+
+  defp listed({:retried, _note, results, _opts}), do: results
+  defp listed(results) when is_list(results), do: results
+
+  defp page_results(results),
+    do: results |> listed() |> Enum.filter(&(&1.command == "interface gate: rendered page"))
+
+  defp starts(root) do
+    case File.read(Path.join([root, "gates", "starts.txt"])) do
+      {:ok, text} -> text |> String.split("\n", trim: true) |> length()
+      {:error, _} -> 0
+    end
+  end
 
   # The gate is off in the test environment (its detector downloads a package); the milestone
   # only uses the rendered-page half, which the tests replace with `:interface_page`.
@@ -559,6 +626,7 @@ defmodule Factory.Milestone.ReviewTest do
     const fs = require("fs");
     const path = require("path");
     fs.writeFileSync(path.join(__dirname, "server.pid"), String(process.pid));
+    fs.appendFileSync(path.join(__dirname, "starts.txt"), "up\\n");
     require("net")
       .createServer((socket) => socket.end())
       .listen(Number(process.env.PORT), "127.0.0.1", () => console.log("listening"));

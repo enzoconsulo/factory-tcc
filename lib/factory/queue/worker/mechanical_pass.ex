@@ -10,8 +10,11 @@ defmodule Factory.Queue.Worker.MechanicalPass do
 
   require Logger
 
+  alias Factory.Conception.Phases
   alias Factory.Criteria.Suite
   alias Factory.InterfaceGate
+  alias Factory.InterfaceGate.Page
+  alias Factory.Milestone.Review
   alias Factory.Milestone.Server
   alias Factory.Publishing.Git
   alias Factory.Queue.Battery
@@ -134,13 +137,79 @@ defmodule Factory.Queue.Worker.MechanicalPass do
   # cycle's note through the same `{:retried, note, results, opts}` the commit retry uses (the
   # worker only joins the note to the report); a task with no screen area, or the gate off, is
   # untouched.
+  #
+  # The exception is the corrective the milestone's interface gate gave birth to (FAB-705.6): it
+  # IS the owner of the rendered page's findings, so it meets the rendered page too
+  # (`corrective_page/2`). Any other task puts no app up because of the gate.
   defp interface_gate(results, task, opts) do
-    case InterfaceGate.verify(task) do
-      :skip -> results
-      {gate, nil} -> results ++ gate
-      {gate, note} -> {:retried, note, results ++ gate, opts}
+    [InterfaceGate.verify(task), corrective_page(task, opts)]
+    |> Enum.reject(&(&1 == :skip))
+    |> Enum.reduce({results, []}, fn {gate, note}, {all, notes} ->
+      {all ++ gate, notes ++ List.wrap(note)}
+    end)
+    |> case do
+      {all, []} -> all
+      {all, notes} -> {:retried, Enum.join(notes, "\n\n"), all, opts}
     end
   end
+
+  # The milestone's same check (`Review.page_gate/4`) on the pages and widths of the roadmap's
+  # `quality`, with the app of the `serve` stage up in the task's tree through the same
+  # `Server.with_server/3` the `needs_app` criteria use, inside the battery slot already held.
+  # No `serve` stage, a busy port, no browser or no `quality` is a note (the milestone checks
+  # again); an app that does not start fails the criterion, as for a criterion that needs it.
+  # Option `:interface_page` replaces the rendered-page half, as in the milestone (tests).
+  defp corrective_page(task, opts) do
+    with true <- InterfaceGate.enabled?(),
+         {:corrective, quality} <- Phases.interface_corrective(task) do
+      page_on_app(task, quality, opts)
+    else
+      _ -> :skip
+    end
+  end
+
+  defp page_on_app(_task, nil, _opts),
+    do: {[], InterfaceGate.page_note("the roadmap has no `quality` (pages and widths)")}
+
+  defp page_on_app(task, quality, opts) do
+    answered = :counters.new(1, [])
+    page = Keyword.get(opts, :interface_page, &Page.run/3)
+
+    counted = fn pages, root, page_opts ->
+      answer = page.(pages, root, page_opts)
+      if match?({:ok, _, _}, answer), do: :counters.add(answered, 1, 1)
+      answer
+    end
+
+    run = fn
+      nil -> :no_server
+      server -> {:gate, Review.page_gate(task.project, server.url, quality, page: counted)}
+    end
+
+    case Server.with_server(
+           task.project.path,
+           run,
+           Keyword.take(opts, [:probe_ms, :stop_wait_ms])
+         ) do
+      {:gate, gate} ->
+        InterfaceGate.page_verdict(gate, :counters.get(answered, 1) > 0)
+
+      :no_server ->
+        {[],
+         InterfaceGate.page_note("the project declares no serve stage in _management/ci.json")}
+
+      {:failed, result} ->
+        {[InterfaceGate.page_unstarted(result.output)], nil}
+
+      {:inconclusive, result} ->
+        {[], InterfaceGate.page_note(inconclusive_text(result))}
+    end
+  end
+
+  defp inconclusive_text(%{refusal: refusal, command: command}) when not is_nil(refusal),
+    do: "the serve command `#{command}` was refused: #{refusal}"
+
+  defp inconclusive_text(result), do: result.output
 
   # Runs `fun` holding the project's battery slot (`:worktree` only; `:shared` runs it bare).
   @doc false

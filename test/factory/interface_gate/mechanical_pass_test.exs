@@ -9,6 +9,8 @@ defmodule Factory.InterfaceGate.MechanicalPassTest do
   # async: false: the gate's switch is global application env.
   use Factory.QueueWorkerCase, async: false
 
+  alias Factory.Projects.Milestone
+  alias Factory.Projects.Phase
   alias Factory.Queue.Worker.MechanicalPass
   alias Factory.Tasks.Task, as: TaskSchema
 
@@ -139,6 +141,170 @@ defmodule Factory.InterfaceGate.MechanicalPassTest do
     {:ok, port} = :inet.port(socket)
     :gen_tcp.close(socket)
     port
+  end
+
+  # --- the interface corrective (FAB-705.6) ------------------------------------------------
+
+  @quality %{"pages" => ["/"], "widths" => [375, 1280]}
+
+  # A `serve` stage whose app appends a line to `starts.txt` each time it goes up.
+  defp serve!(root, dir, port \\ nil) do
+    starts = Path.join(dir, "starts.txt")
+    port = port || free_port()
+
+    write(
+      root,
+      "serve.js",
+      "require('fs').appendFileSync(#{Jason.encode!(starts)}, 'up\\n');" <>
+        "require('http').createServer((q, s) => s.end('ok')).listen(#{port}, '127.0.0.1');\n"
+    )
+
+    write(
+      root,
+      "_management/ci.json",
+      Jason.encode!(%{
+        "stages" => [%{"name" => "serve", "command" => "node serve.js", "port" => port}]
+      })
+    )
+
+    starts
+  end
+
+  defp starts(path) do
+    case File.read(path) do
+      {:ok, text} -> text |> String.split("\n", trim: true) |> length()
+      {:error, _} -> 0
+    end
+  end
+
+  # A task of `root` cited by a milestone row titled `title` (the corrective the interface gate
+  # gives birth to is cited as `fix: interface gate`), with the roadmap's `quality`.
+  defp cited_task!(root, areas, title, quality \\ @quality) do
+    project = project_at!(root)
+    task = task!(project, %{status: :in_testing, attempts: 0, title: "P1 fix: whatever"})
+    Enum.each(areas, &area!(task, &1))
+
+    roadmap = %{"phases" => [%{"id" => "P1", "interface" => true}]}
+    roadmap = if quality, do: Map.put(roadmap, "quality", quality), else: roadmap
+    write(root, "_management/conception/roadmap.json", Jason.encode!(roadmap))
+
+    phase =
+      Repo.insert!(
+        Phase.changeset(%Phase{}, %{project_id: project.id, version: "P1", position: 1})
+      )
+
+    Repo.insert!(
+      Milestone.changeset(%Milestone{}, %{
+        phase_id: phase.id,
+        title: title,
+        task_code: task.code,
+        position: 1
+      })
+    )
+
+    loaded(task)
+  end
+
+  defp interface_on!, do: configure!(enabled: true, detector: false)
+
+  defp page_finding(rule, detail),
+    do: %{rule: rule, severity: "error", file: "page", line: 0, detail: detail}
+
+  defp listed({:retried, _note, results, _opts}), do: results
+  defp listed(results) when is_list(results), do: results
+
+  defp page_results(results),
+    do: results |> listed() |> Enum.filter(&(&1.command == "interface gate: rendered page"))
+
+  test "the interface corrective without a serve stage: a note, nothing failed" do
+    root = git_root!()
+    interface_on!()
+    task = cited_task!(root, ["lib/p1.ex"], "fix: interface gate")
+    page = fn _pages, _root, _opts -> {:ok, [page_finding("overlap", "covers")], []} end
+
+    assert {:retried, note, results, _opts} =
+             MechanicalPass.mechanical_pass(task, :verifier, interface_page: page)
+
+    assert note =~ "Interface gate"
+    assert note =~ "serve"
+    assert page_results(results) == []
+    refute Enum.any?(results, &(&1.state == :failed))
+  end
+
+  test "the interface corrective on a busy port: a note, nothing failed", %{dir: dir} do
+    root = git_root!()
+    interface_on!()
+    {:ok, busy} = :gen_tcp.listen(0, ip: {127, 0, 0, 1}, reuseaddr: true)
+    {:ok, port} = :inet.port(busy)
+    on_exit(fn -> :gen_tcp.close(busy) end)
+    starts = serve!(root, dir, port)
+    task = cited_task!(root, ["lib/p1.ex"], "fix: interface gate")
+    page = fn _pages, _root, _opts -> {:ok, [page_finding("overlap", "covers")], []} end
+
+    assert {:retried, note, results, _opts} =
+             MechanicalPass.mechanical_pass(task, :verifier, interface_page: page)
+
+    assert note =~ "port #{port}"
+    assert page_results(results) == []
+    assert starts(starts) == 0
+  end
+
+  test "the interface corrective of a roadmap with no quality: a note, the app never goes up",
+       %{dir: dir} do
+    root = git_root!()
+    interface_on!()
+    starts = serve!(root, dir)
+    task = cited_task!(root, ["lib/p1.ex"], "fix: interface gate", nil)
+
+    assert {:retried, note, results, _opts} = MechanicalPass.mechanical_pass(task, :verifier, [])
+    assert note =~ "quality"
+    assert page_results(results) == []
+    assert starts(starts) == 0
+  end
+
+  test "a screen task that is not the interface corrective never puts the app up", %{dir: dir} do
+    root = git_root!()
+    write(root, "src/index.html", "<!doctype html><title>x</title>")
+    starts = serve!(root, dir)
+    {detector, _ran} = detector!(dir, [script_error()])
+    configure!(enabled: true, detector: detector)
+    test = self()
+    page = fn pages, _root, _opts -> send(test, {:page, pages}) && {:ok, [], []} end
+
+    # Cited by a milestone row of another kind: read by the structure, not by the title.
+    task = cited_task!(root, ["src/index.html"], "fix: visual review")
+    results = MechanicalPass.mechanical_pass(task, :verifier, interface_page: page)
+
+    assert starts(starts) == 0, "a screen task that is not the corrective put the app up"
+    refute_received {:page, _}
+    assert is_list(results)
+    assert page_results(results) == []
+    assert [%{state: :failed}] = gate_results(results)
+  end
+
+  test "a rule ignored with a reason does not block the interface corrective", %{dir: dir} do
+    root = git_root!()
+    interface_on!()
+    starts = serve!(root, dir)
+
+    write(
+      root,
+      "_management/interface-gate.json",
+      Jason.encode!(%{"ignore" => [%{"rule" => "overlap", "reason" => "a sticky bar"}]})
+    )
+
+    task = cited_task!(root, ["lib/p1.ex"], "fix: interface gate")
+    page = fn _pages, _root, _opts -> {:ok, [page_finding("overlap", "the bar covers")], []} end
+
+    results =
+      MechanicalPass.mechanical_pass(task, :verifier,
+        interface_page: page,
+        probe_ms: 50,
+        stop_wait_ms: 500
+      )
+
+    assert [%{state: :passed, implicit: true}] = page_results(results)
+    assert starts(starts) == 1
   end
 
   test "warnings only: the gate passes and lists them", %{dir: dir} do

@@ -31,6 +31,9 @@ defmodule Factory.InterfaceGate do
   finding of the whole page has no owner at the task level (the cart task cannot fix an overlap
   on the home page within its areas). The rendered page is checked where it has one: the
   conception's models and the phase milestone (`Factory.Milestone.Review`), through `check/2`.
+  The one task that owns those findings is the corrective the milestone's interface gate gives
+  birth to (`Factory.Conception.Phases.interface_corrective/1`, FAB-705.6): its mechanical pass
+  puts the app up and runs the milestone's own `page_gate/4`, read here by `page_verdict/2`.
   A blocking finding is ONE failed implicit criterion with `file:line` and the rule; what was
   unavailable goes to the cycle's note. `enabled: false` turns it off (the test environment's
   default: the real detector downloads a package).
@@ -281,6 +284,55 @@ defmodule Factory.InterfaceGate do
         mirror: false
       }
     ]
+  end
+
+  @doc """
+  The rendered page of the interface corrective in its verifier (FAB-705.6): `gate` is what
+  `Factory.Milestone.Review.page_gate/4` said with the app up, `answered?` whether the page half
+  answered at least once. `{results, note}` like `verify/1`: ONE implicit criterion, `:failed`
+  (`:delivery`) listing the rule, the page and the width of every blocking finding, or `:passed`
+  listing the warnings; none when the page never answered. What was unavailable is the note.
+  """
+  @spec page_verdict(map() | nil, boolean()) :: {[map()], String.t() | nil}
+  def page_verdict(nil, _answered?), do: {[], nil}
+  def page_verdict(%{notes: notes}, false), do: {[], unavailable(notes, "no page was checked")}
+
+  def page_verdict(%{blocking: blocking, warnings: warnings, notes: notes}, true) do
+    lines = Enum.map(blocking, &"BLOCKS #{&1.what}") ++ Enum.map(warnings, &"warning #{&1.what}")
+
+    result =
+      page_result(blocking == [], if(lines == [], do: "no finding", else: Enum.join(lines, "\n")))
+
+    {[result], note(notes)}
+  end
+
+  @doc """
+  The interface corrective's rendered-page criterion when the app did not start (it exits or
+  does not answer in time): failed, as a criterion that needs the app.
+  """
+  @spec page_unstarted(String.t()) :: map()
+  def page_unstarted(output), do: page_result(false, "needs the app up — " <> output)
+
+  @doc "The cycle's note of a rendered page that could not be checked (never a failure)."
+  @spec page_note(String.t()) :: String.t()
+  def page_note(reason), do: note(["rendered page: " <> reason])
+
+  defp unavailable([], fallback), do: page_note(fallback)
+  defp unavailable(notes, _fallback), do: note(notes)
+
+  defp page_result(passed?, output) do
+    %{
+      text: "the rendered pages pass the interface gate of the milestone (no blocking finding)",
+      command: "interface gate: rendered page",
+      state: if(passed?, do: :passed, else: :failed),
+      refusal: nil,
+      class: if(passed?, do: nil, else: :delivery),
+      rerun: false,
+      implicit: true,
+      output: output,
+      exit_status: if(passed?, do: 0, else: 1),
+      mirror: false
+    }
   end
 
   defp listing([], []), do: "no finding"
