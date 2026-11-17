@@ -9,6 +9,8 @@ defmodule Factory.CanaryTest do
   @moduletag :capture_log
 
   alias Factory.Canary
+  alias Factory.Canary.Verdict
+  alias Factory.Catalog.Selection
   alias Factory.Provider.Fake
 
   # Delegates to the fake, but records the root's listing at the moment the agent is called.
@@ -181,5 +183,97 @@ defmodule Factory.CanaryTest do
     assert text =~ "crit sometimes: 2/3 -> keep"
     assert text =~ "crit never: 0/3 -> keep"
     assert text =~ "swap 1 of 3 criteria"
+  end
+
+  describe "--set (FAB-707.34)" do
+    # A throwaway mini-project: `areas` decide what the real selection delivers.
+    defp set_seed(areas) do
+      dir = tmp_dir()
+      File.mkdir_p!(Path.join(dir, "seed"))
+      File.mkdir_p!(Path.join(dir, "hidden"))
+      File.write!(Path.join([dir, "seed", "README.md"]), "seed
+")
+
+      spec = %{
+        "title" => "A set canary",
+        "goal" => "Touch the menu.",
+        "areas" => areas,
+        "visible" => [%{"text" => "node runs (visible)", "command" => "node --version"}],
+        "hidden" => []
+      }
+
+      File.write!(Path.join(dir, "canary.json"), Jason.encode!(spec))
+      dir
+    end
+
+    defp entry_ids(request) do
+      text = inspect(request, printable_limit: :infinity, limit: :infinity)
+      ~r/<entry id=\\"([^\\"]+)\\">/ |> Regex.scan(text) |> Enum.map(&List.last/1)
+    end
+
+    @screen ~w(src/components/Menu.tsx src/styles/tokens.css)
+
+    test "the set arm gets what the real selection gives the areas; the alone arm only the entry" do
+      dir = set_seed(@screen)
+      expected = Selection.for_task(@screen, [], directory: "priv/specialists")
+      assert "a11y-wcag" in expected and length(expected) > 1
+
+      {:ok, needle} = Fake.start(script: [Fake.response(), Fake.response()])
+      assert {:ok, report} = Canary.run_set("a11y-wcag", 1, dir: dir, needle: needle)
+
+      assert [set_request, alone_request] = Fake.seen(needle)
+      assert entry_ids(set_request) == expected
+      assert entry_ids(alone_request) == ["a11y-wcag"]
+      assert report.set == expected
+      assert report.verdict == Verdict.decide(report.arms.set, report.arms.alone)
+    end
+
+    test "areas that do not select the entry: refused, zero provider calls" do
+      dir = set_seed(["lib/thing.ex"])
+      {:ok, needle} = Fake.start(script: [Fake.response(), Fake.response()])
+
+      assert {:error, reason} = Canary.run_set("a11y-wcag", 1, dir: dir, needle: needle)
+      assert reason =~ "a11y-wcag"
+      assert Fake.seen(needle) == []
+    end
+
+    test "areas that select only the entry: refused, zero provider calls" do
+      catalog = tmp_dir()
+      File.cp!("priv/specialists/a11y-wcag.md", Path.join(catalog, "a11y-wcag.md"))
+      dir = set_seed(["src/components/Menu.tsx"])
+      {:ok, needle} = Fake.start(script: [Fake.response(), Fake.response()])
+
+      assert {:error, reason} =
+               Canary.run_set("a11y-wcag", 1, dir: dir, needle: needle, catalog: catalog)
+
+      assert reason =~ "alone"
+      assert Fake.seen(needle) == []
+    end
+
+    test "a planner seed is refused" do
+      {:ok, needle} = Fake.start(script: [Fake.response()])
+
+      assert {:error, reason} =
+               Canary.run_set("a11y-wcag", 1,
+                 dir: "priv/canaries/planner-scheduling",
+                 needle: needle
+               )
+
+      assert reason =~ "planner"
+      assert Fake.seen(needle) == []
+    end
+
+    test "the report of --set carries the set: line with the ids and the two arms" do
+      dir = set_seed(@screen)
+      {:ok, needle} = Fake.start(script: [Fake.response(), Fake.response()])
+      {:ok, report} = Canary.run_set("a11y-wcag", 1, dir: dir, needle: needle)
+      text = Canary.render_set(report)
+
+      assert text =~ "canary: a11y-wcag --set (n=1 per arm)"
+      assert text =~ "\nset: " <> Enum.join(report.set, " ") <> "\n"
+      assert text =~ "node runs (visible) | SET 1/1 | ALONE 1/1"
+      assert text =~ "mean score | SET 1.00 | ALONE 1.00"
+      assert text =~ "verdict: keep - tie"
+    end
   end
 end

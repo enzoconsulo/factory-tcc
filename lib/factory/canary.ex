@@ -23,6 +23,12 @@ defmodule Factory.Canary do
   `Factory.Canary.Planner`. It needs the database. `mix factory.canary <entry> --dir
   priv/canaries/planner-scheduling --n 3`.
 
+  Set mode (FAB-707.34): `run_set/3` measures the entry beside the neighbours the REAL selection
+  delivers to the seed's areas (arm `set`, `Factory.Dispatch` with `entries: :default`) against
+  the entry alone (arm `alone`, `entries: [entry]`, the form that already had proof). It refuses,
+  before any run, when the selection does not contain the entry or contains only it.
+  `mix factory.canary a11y-wcag --set --dir <seed> --n 3`.
+
   The score of a run is the fraction of criteria that passed; `summarize/1` averages it per arm
   and `Factory.Canary.Verdict.decide/2` turns the two arms into keep/retire. Tests use the
   fake provider and spend no quota.
@@ -75,6 +81,83 @@ defmodule Factory.Canary do
       verdict: Verdict.decide(summary.with, summary.without)
     }
   end
+
+  @doc """
+  The set canary (FAB-707.34): `n` runs of arm `set` (the catalog selection the builder REALLY
+  gets for the seed's areas and stack: `Factory.Dispatch` with `entries: :default`) and `n` of
+  arm `alone` (`entries: [entry]`). Returns `{:error, sentence}` WITHOUT running anything when the
+  seed is a planner canary, or when the selection (`selection/2`) does not contain `entry` or
+  contains only it (then `set` would be the `alone` arm). `Verdict.decide/2` gets `set` as WITH
+  and `alone` as WITHOUT: `retire` means "the set makes this entry worse". Same options as
+  `run/3`; SPENDS quota (2 x N builder runs).
+  """
+  @spec run_set(String.t(), pos_integer(), keyword()) :: {:ok, map()} | {:error, String.t()}
+  def run_set(entry, n, opts \\ []) do
+    spec = load(dir(entry, opts))
+
+    with :ok <- builder_seed(spec),
+         {:ok, set} <- set_with(spec, entry, opts) do
+      opts = QuotaWait.with_budget(opts)
+      _ = reset_failures(spec, opts)
+
+      arms =
+        Map.new([set: :default, alone: [entry]], fn {arm, entries} ->
+          {arm, Enum.map(1..n, &execute(spec, entries, arm_opts(opts, arm, &1)))}
+        end)
+
+      summary = Map.new(arms, fn {arm, runs} -> {arm, summarize(runs)} end)
+
+      {:ok,
+       %{
+         entry: entry,
+         n: n,
+         set: set,
+         runs: arms,
+         arms: summary,
+         verdict: Verdict.decide(summary.set, summary.alone)
+       }}
+    end
+  end
+
+  @doc """
+  The catalog ids the real selection delivers to the builder for the mini-project `spec` (its
+  `areas` and `stack`), in the order they go in: project band, then task band. No gap is
+  registered and no provider is called.
+  """
+  @spec selection(map(), keyword()) :: [String.t()]
+  def selection(spec, opts \\ []) do
+    task = canary_task(spec, Path.join(spec["dir"], "seed"))
+    %{project: project, task: by_task} = plan(task, dispatch_opts(:default, opts))
+    project ++ by_task
+  end
+
+  defp builder_seed(%{"role" => "planner", "dir" => dir}),
+    do: {:error, "--set measures the builder; #{dir} is a planner canary (\"role\": \"planner\")"}
+
+  defp builder_seed(_spec), do: :ok
+
+  defp set_with(spec, entry, opts) do
+    set = selection(spec, opts)
+    areas = Enum.join(spec["areas"], ", ")
+
+    cond do
+      entry not in set ->
+        {:error,
+         "--set refused, no run made: the real selection for the areas (#{areas}) does not " <>
+           "include #{entry} (it delivers: #{delivered(set)})"}
+
+      set == [entry] ->
+        {:error,
+         "--set refused, no run made: the real selection for the areas (#{areas}) delivers " <>
+           "only #{entry}, which is the alone arm"}
+
+      true ->
+        {:ok, set}
+    end
+  end
+
+  defp delivered([]), do: "nothing"
+  defp delivered(ids), do: Enum.join(ids, " ")
 
   @doc """
   Calibration mode: runs ONLY the WITHOUT arm (`entries: :none`) `n` times and reports, per
@@ -188,17 +271,43 @@ defmodule Factory.Canary do
 
   @doc "The table `criterion | WITH x/n | WITHOUT y/n`, the mean scores and the verdict."
   @spec render(map()) :: String.t()
-  def render(%{entry: entry, n: n, arms: arms, verdict: {kind, reason}}) do
+  def render(%{entry: entry, n: n, arms: arms, verdict: verdict}) do
+    table(
+      ["canary: #{entry} (n=#{n} per arm)"],
+      {"WITH", arms.with},
+      {"WITHOUT", arms.without},
+      n,
+      verdict
+    )
+  end
+
+  @doc """
+  The report of `run_set/3`: the line `set: <ids in delivery order>`, the table
+  `criterion | SET x/n | ALONE y/n`, the mean scores and the verdict.
+  """
+  @spec render_set(map()) :: String.t()
+  def render_set(%{entry: entry, n: n, set: set, arms: arms, verdict: verdict}) do
+    table(
+      ["canary: #{entry} --set (n=#{n} per arm)", "set: #{Enum.join(set, " ")}"],
+      {"SET", arms.set},
+      {"ALONE", arms.alone},
+      n,
+      verdict
+    )
+  end
+
+  defp table(head, {label_a, a}, {label_b, b}, n, {kind, reason}) do
     rows =
-      Enum.map(arms.with.criteria, fn %{text: text, passed: passed} ->
-        without = Enum.find(arms.without.criteria, &(&1.text == text))
-        "#{text} | WITH #{passed}/#{n} | WITHOUT #{(without && without.passed) || 0}/#{n}"
+      Enum.map(a.criteria, fn %{text: text, passed: passed} ->
+        other = Enum.find(b.criteria, &(&1.text == text))
+        "#{text} | #{label_a} #{passed}/#{n} | #{label_b} #{(other && other.passed) || 0}/#{n}"
       end)
 
     Enum.join(
-      ["canary: #{entry} (n=#{n} per arm)" | rows] ++
+      head ++
+        rows ++
         [
-          "mean score | WITH #{fmt(arms.with.mean_score)} | WITHOUT #{fmt(arms.without.mean_score)}",
+          "mean score | #{label_a} #{fmt(a.mean_score)} | #{label_b} #{fmt(b.mean_score)}",
           "verdict: #{kind} - #{reason}"
         ],
       "\n"
@@ -275,30 +384,23 @@ defmodule Factory.Canary do
   defp build(spec, root, entries, opts) do
     levers = Keyword.get(opts, :levers, [])
     stack = Map.get(spec, "stack", [])
+    task = canary_task(spec, root)
+    dispatch_opts = dispatch_opts(entries, opts)
 
-    task = %Task{
-      code: "CANARY",
-      title: spec["title"],
-      goal: spec["goal"],
-      context: "",
-      project: %Project{path: root, stack: stack},
-      specialist: nil,
-      areas: Enum.map(spec["areas"], &%Area{path: &1}),
-      criteria:
-        spec["visible"]
-        |> Enum.with_index(1)
-        |> Enum.map(fn {c, i} -> %Criterion{id: i, text: c["text"], command: c["command"]} end)
-    }
+    # `:default` is the real selection (the set arm): computed once, handed to the dispatch and
+    # used as the injected list of the hints, so what is hinted is what went in.
+    {dispatch_opts, injected} =
+      case entries do
+        :default ->
+          planned = plan(task, dispatch_opts)
+          {Keyword.put(dispatch_opts, :planned, planned), planned.project ++ planned.task}
 
-    dispatch_opts = [
-      entries: entries,
-      memory: false,
-      profile: :none,
-      gap: :none,
-      index: Keyword.get(opts, :index, :none),
-      levers: levers,
-      directory: Keyword.get(opts, :catalog, "priv/specialists")
-    ]
+        ids when is_list(ids) ->
+          {dispatch_opts, ids}
+
+        _none ->
+          {dispatch_opts, []}
+      end
 
     {:ok, prefix} =
       Dispatch.build(
@@ -315,13 +417,48 @@ defmodule Factory.Canary do
       AgentTools.build("builder", root, task.areas, collector,
         catalog_log: log,
         levers: levers,
-        hints: %{injected: if(is_list(entries), do: entries, else: []), stack: stack},
+        hints: %{injected: injected, stack: stack},
         directory: Keyword.get(opts, :catalog, "priv/specialists")
       )
 
     # Without the index the agent is not told the tool exists: it is not offered either.
     tools = if dispatch_opts[:index] == :none, do: Map.delete(tools, "catalog"), else: tools
 
+    run_loop(root, prefix, tools, log, opts)
+  end
+
+  defp plan(task, dispatch_opts),
+    do: Dispatch.plan_entries(task, Keyword.put(dispatch_opts, :role, :builder))
+
+  defp canary_task(spec, root) do
+    %Task{
+      code: "CANARY",
+      title: spec["title"],
+      goal: spec["goal"],
+      context: "",
+      project: %Project{path: root, stack: Map.get(spec, "stack", [])},
+      specialist: nil,
+      areas: Enum.map(spec["areas"], &%Area{path: &1}),
+      criteria:
+        spec["visible"]
+        |> Enum.with_index(1)
+        |> Enum.map(fn {c, i} -> %Criterion{id: i, text: c["text"], command: c["command"]} end)
+    }
+  end
+
+  defp dispatch_opts(entries, opts) do
+    [
+      entries: entries,
+      memory: false,
+      profile: :none,
+      gap: :none,
+      index: Keyword.get(opts, :index, :none),
+      levers: Keyword.get(opts, :levers, []),
+      directory: Keyword.get(opts, :catalog, "priv/specialists")
+    ]
+  end
+
+  defp run_loop(root, prefix, tools, log, opts) do
     {:ok, summary} =
       Loop.run(
         [

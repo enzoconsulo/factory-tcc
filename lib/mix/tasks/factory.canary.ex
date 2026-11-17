@@ -11,7 +11,11 @@ defmodule Mix.Tasks.Factory.Canary do
   `role-planner` entry on the generated plan; needs the database). The first argument is the
   catalog entry id. `--calibrate` runs only the arm WITHOUT the entry and prints, per criterion,
   how many of the n runs passed it (`crit X: 3/3 -> swap`): a criterion the model already passes
-  every time measures nothing and must be replaced (FAB-707.17). Prints the table per criterion, the mean score of
+  every time measures nothing and must be replaced (FAB-707.17). `--set` (FAB-707.34) measures
+  the entry beside the neighbours the real selection gives the seed's areas (arm SET) against
+  the entry alone (arm ALONE) and prints the line `set: <ids>`; it refuses, before any run, a
+  seed whose selection lacks the entry or holds only it, a planner seed, and `--calibrate` or
+  `--index` alongside it. Prints the table per criterion, the mean score of
   each arm and the verdict. The measured result for the 7 catalog entries (n=10 per arm) is in
   the E7 report. The rules live in `Factory.Canary`; this task is only the shell.
   """
@@ -33,6 +37,7 @@ defmodule Mix.Tasks.Factory.Canary do
           arms: :string,
           dir: :string,
           calibrate: :boolean,
+          set: :boolean,
           keep: :boolean,
           max_waits: :integer,
           max_wait_hours: :integer
@@ -40,6 +45,7 @@ defmodule Mix.Tasks.Factory.Canary do
       )
 
     opts = wait_limit(opts)
+    set_alone!(opts)
 
     n = Keyword.get(opts, :n, 1)
 
@@ -63,9 +69,27 @@ defmodule Mix.Tasks.Factory.Canary do
       Keyword.get(opts, :index, false) ->
         Mix.shell().info(render_index(entry, n, Keyword.get(opts, :arms), opts))
 
+      Keyword.get(opts, :set, false) ->
+        Mix.shell().info(render_set(entry, n, opts))
+
       true ->
         Mix.shell().info(Canary.render(Canary.run(entry, n, Keyword.take(opts, @passed))))
     end
+  end
+
+  # The refusal sentence of `Canary.run_set/3` stops the command: nothing ran.
+  defp render_set(entry, n, opts) do
+    case Canary.run_set(entry, n, Keyword.take(opts, @passed)) do
+      {:ok, report} -> Canary.render_set(report)
+      {:error, sentence} -> Mix.raise(sentence)
+    end
+  end
+
+  # FAB-707.34: `--set` is its own pair of arms; with another mode it would measure neither.
+  defp set_alone!(opts) do
+    if Keyword.get(opts, :set, false) and
+         (Keyword.get(opts, :calibrate, false) or Keyword.get(opts, :index, false)),
+       do: Mix.raise("--set cannot be combined with --calibrate or --index: run them apart")
   end
 
   defp wait_limit(opts) do
