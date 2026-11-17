@@ -587,4 +587,34 @@ defmodule Factory.Catalog.SelectionTest do
       end
     end
   end
+
+  describe "one definition of a screen file (FAB-707.36)" do
+    test "screen_path?/1: screen sources in a subdirectory, at the root, in any case" do
+      for path <- ~w(src/a.tsx a.css index.html x/y.vue x.svelte x.jsx A.HTML) do
+        assert Selection.screen_path?(path), path
+      end
+
+      for path <- ~w(lib/a.ex a.md x.astro src/server/routes.ts README) do
+        refute Selection.screen_path?(path), path
+      end
+    end
+
+    # Another concept, with its own list: the source files `Factory.Delivery` scans for
+    # environment variables, not the screen files.
+    @other_concepts ["lib/factory/delivery.ex"]
+    @owner "lib/factory/catalog/selection.ex"
+    @literal_list ~r/(?:~w[(\[]|\[)[^\])]*?(?:\.tsx[^\])]*\.svelte|\.svelte[^\])]*\.tsx)/s
+
+    test "no other module of lib/factory declares its own list of screen files" do
+      files = Path.wildcard("lib/factory/**/*.ex") -- [@owner | @other_concepts]
+      assert files != []
+
+      for file <- files do
+        refute Regex.match?(@literal_list, Factory.Source.code_only(file)),
+               "#{file} declares a list with .tsx and .svelte; read Selection.screen_path?/1"
+      end
+
+      assert Regex.match?(@literal_list, Factory.Source.code_only(@owner))
+    end
+  end
 end

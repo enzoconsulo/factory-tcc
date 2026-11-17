@@ -90,7 +90,6 @@ defmodule Factory.Dispatch do
   @design_id "DESIGN.md"
   @design_limit 12_000
   @design_roles [:builder, :reviewer]
-  @screen_extensions ~w(.tsx .css .html .jsx .vue .svelte)
 
   @doc """
   Builds the prefix ready for `Factory.Agents.State.new/1`.
@@ -245,9 +244,9 @@ defmodule Factory.Dispatch do
     end
   end
 
-  defp screen_task?(areas), do: Enum.any?(areas, &screen_path?(&1.path))
-
-  defp screen_path?(path), do: String.downcase(Path.extname(path)) in @screen_extensions
+  # A screen file is what `Selection.screen_path?/1` says: one definition for the ceiling,
+  # this injection and the interface gate.
+  defp screen_task?(areas), do: Enum.any?(areas, &Selection.screen_path?(&1.path))
 
   defp design_for(_task, []), do: nil
   defp design_for(task, [@design_id]), do: design_block(task.project.path)

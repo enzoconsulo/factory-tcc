@@ -11,8 +11,10 @@ defmodule Factory.DispatchTest do
   import ExUnit.CaptureLog
 
   alias Ecto.Adapters.SQL
+  alias Factory.Catalog.Selection
   alias Factory.Dispatch
   alias Factory.Embedder.Fake
+  alias Factory.InterfaceGate
   alias Factory.Memory.Chunk
   alias Factory.Memory.Context
   alias Factory.Projects.Project
@@ -553,6 +555,41 @@ stack: elixir"
       refute builder.text =~ "<design>"
       refute "DESIGN.md" in Dispatch.entries(screen, role: :verifier)
       refute "DESIGN.md" in Dispatch.entries(server, role: :builder)
+    end
+
+    # FAB-707.36: one definition of a screen file. The ceiling, the `interface` rule, the
+    # `DESIGN.md` injection and the interface gate answer the same for every path.
+    @screen_table [
+      {"src/a.tsx", true},
+      {"a.css", true},
+      {"index.html", true},
+      {"x/y.vue", true},
+      {"x.svelte", true},
+      {"x.jsx", true},
+      {"A.HTML", true},
+      {"lib/a.ex", false},
+      {"a.md", false},
+      {"x.astro", false}
+    ]
+
+    test "the ceiling, the interface rule, DESIGN.md and the gate agree on every path", %{
+      project: project
+    } do
+      design!(project, @design)
+
+      for {path, screen?} <- @screen_table do
+        task = screen_task!(project, path, "task for #{path}")
+
+        answers = %{
+          ceiling: Selection.area_limit([path]) == 4,
+          interface: "interface" in Selection.for_task([path], []),
+          design: "DESIGN.md" in Dispatch.entries(task, role: :builder),
+          gate: InterfaceGate.screen_paths([path]) == [path]
+        }
+
+        assert answers == %{ceiling: screen?, interface: screen?, design: screen?, gate: screen?},
+               "#{path}: #{inspect(answers)}"
+      end
     end
 
     test "without the file the prompt is what it was before the card", %{project: project} do

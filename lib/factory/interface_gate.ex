@@ -26,7 +26,7 @@ defmodule Factory.InterfaceGate do
 
   ## In the verifier (`verify/1`)
 
-  A task whose areas match a screen glob (`screen_paths/1`) gets ONLY the detector over those
+  A task whose areas are screen files (`screen_paths/1`) gets ONLY the detector over those
   files present in the tree: no app is put up and no page is opened (FAB-404.11), because a
   finding of the whole page has no owner at the task level (the cart task cannot fix an overlap
   on the home page within its areas). The rendered page is checked where it has one: the
@@ -39,15 +39,13 @@ defmodule Factory.InterfaceGate do
   default: the real detector downloads a package).
   """
 
+  alias Factory.Catalog.Selection
   alias Factory.InterfaceGate.Detector
   alias Factory.InterfaceGate.Page
 
   @page_rules ~w(overflow-x overlap empty-area)
   @default_blocking @page_rules ++ ~w(script-error content-hidden-at-rest)
 
-  # The `interface` rule of `Factory.Catalog.Selection` plus the other screen sources (the same
-  # list as R-V5's `DESIGN.md` injection).
-  @screen_globs ~w(**/*.tsx **/*.css **/*.html **/*.jsx **/*.vue **/*.svelte)
   @exception_file "_management/interface-gate.json"
   @listed_findings 30
 
@@ -93,23 +91,12 @@ defmodule Factory.InterfaceGate do
 
   def blocking?(%{rule: rule}, rules), do: rule in rules
 
-  @doc "The paths among `paths` that are screen sources."
+  @doc """
+  The paths among `paths` that are screen sources: `Factory.Catalog.Selection.screen_path?/1`,
+  the same definition that lifts the selection ceiling and injects the `DESIGN.md`.
+  """
   @spec screen_paths([String.t()]) :: [String.t()]
-  def screen_paths(paths) do
-    regexes = Enum.map(@screen_globs, &compile/1)
-    Enum.filter(paths, fn path -> Enum.any?(regexes, &Regex.match?(&1, path)) end)
-  end
-
-  # `**/` is zero or more directories, so `**/*.html` also takes `index.html` at the root.
-  defp compile(glob) do
-    body =
-      glob
-      |> Regex.escape()
-      |> String.replace("\\*\\*/", "(?:.*/)?")
-      |> String.replace("\\*", "[^/]*")
-
-    Regex.compile!("\\A#{body}\\z")
-  end
+  def screen_paths(paths), do: Enum.filter(paths, &Selection.screen_path?/1)
 
   @doc """
   Checks `target` (a file, a folder or a local URL; or a list of them). Options:

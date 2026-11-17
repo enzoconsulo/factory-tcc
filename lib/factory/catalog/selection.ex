@@ -9,10 +9,12 @@ defmodule Factory.Catalog.Selection do
       code (every rule that matches, in table order). No rule matching means `[]`. A task with
       a screen area (`.tsx`, `.jsx`, `.css`, `.html`, `.vue`, `.svelte`) takes up to 4: it
       already spends two on `interface` and `a11y-wcag`, and `design-system` or any other
-      screen entry would never reach the builder. The list of screen files is ONE
-      (`@screen_globs`): the same globs lift the ceiling and select `interface` and
-      `a11y-wcag`, so a screen task never gets the four slots without the entries that
-      justify them.
+      screen entry would never reach the builder. What a screen file is has ONE definition
+      in the system (`screen_path?/1`): it lifts the ceiling, selects `interface` and
+      `a11y-wcag`, decides who gets the project's `DESIGN.md` (`Factory.Dispatch`) and which
+      paths meet the interface gate (`Factory.InterfaceGate.screen_paths/1`), so a screen
+      task never gets the four slots without the entries, the contract and the gate that go
+      with them.
     * `for_role/2` - up to 2 entries labelled `role-<role>` (`role-planner`,
       `role-documenter`), for roles that work on no task of their own. A `role-*` label is
       never a stack: it does not match in `for_project/2` nor in `for_path/3`.
@@ -30,26 +32,17 @@ defmodule Factory.Catalog.Selection do
   @project_limit 2
   @area_limit 2
   @screen_area_limit 4
-  # The screen files, in a subdirectory or at the root (`**/` does not match an empty
-  # directory). One list: the ceiling (`area_limit/1`) and the `interface` and `a11y-wcag`
-  # rules all read it.
-  @screen_globs [
-    "**/*.tsx",
-    "**/*.jsx",
-    "**/*.css",
-    "*.css",
-    "**/*.html",
-    "*.html",
-    "**/*.vue",
-    "**/*.svelte"
-  ]
+  # The extensions of a screen file, in any directory and in any case. The only list of the
+  # system: everyone asks `screen_path?/1`.
+  @screen_extensions ~w(.tsx .jsx .css .html .vue .svelte)
   @role_limit 2
   @role_prefix "role-"
 
-  # Glob -> entry id. Every rule that matches contributes; the cut is `area_limit/1`.
+  # Globs (or `:screen`, a screen file per `screen_path?/1`) -> entry id. Every rule that
+  # matches contributes; the cut is `area_limit/1`.
   @area_rules [
-    {@screen_globs, "interface"},
-    {@screen_globs, "a11y-wcag"},
+    {:screen, "interface"},
+    {:screen, "a11y-wcag"},
     {["priv/repo/migrations/**", "**/schema*.ex"], "sql-ecto"},
     {["**/migrations/**", "migrations/**", "**/*.sql", "priv/repo/**"], "postgres-performance"},
     {[
@@ -205,7 +198,7 @@ defmodule Factory.Catalog.Selection do
 
     @area_rules
     |> Enum.filter(fn {globs, id} ->
-      id not in already_used and Enum.any?(globs, &any_path_matches?(paths, &1)) and
+      id not in already_used and rule_matches?(globs, paths) and
         active?(id, opts)
     end)
     |> Enum.map(fn {_globs, id} -> id end)
@@ -215,16 +208,25 @@ defmodule Factory.Catalog.Selection do
 
   @doc """
   The ceiling of area entries for a task with these `areas`: 4 when any area is a screen file
-  (`.tsx`, `.jsx`, `.css`, `.html`, `.vue`, `.svelte`), 2 otherwise.
+  (`screen_path?/1`), 2 otherwise.
   """
   @spec area_limit([map() | String.t()]) :: pos_integer()
   def area_limit(areas) do
-    paths = Enum.map(areas, &path/1)
-
-    if Enum.any?(@screen_globs, &any_path_matches?(paths, &1)),
+    if areas |> Enum.map(&path/1) |> Enum.any?(&screen_path?/1),
       do: @screen_area_limit,
       else: @area_limit
   end
+
+  @doc """
+  Whether `path` is a screen file: its extension, in any case, is `.tsx`, `.jsx`, `.css`,
+  `.html`, `.vue` or `.svelte`, in a subdirectory or at the root (`index.html`, `app.css`).
+  The one definition: the ceiling (`area_limit/1`), the `interface` and `a11y-wcag` rules,
+  the `DESIGN.md` injection (`Factory.Dispatch`) and the interface gate
+  (`Factory.InterfaceGate.screen_paths/1`) all ask it.
+  """
+  @spec screen_path?(String.t()) :: boolean()
+  def screen_path?(path) when is_binary(path),
+    do: String.downcase(Path.extname(path)) in @screen_extensions
 
   @doc """
   Up to 2 ids of active entries labelled `role-<role>` (`:planner`, `:documenter`), ordered by
@@ -290,7 +292,7 @@ defmodule Factory.Catalog.Selection do
 
     by_area =
       for {globs, id} <- @area_rules,
-          Enum.any?(globs, &any_path_matches?([path], &1)),
+          rule_matches?(globs, [path]),
           active?(id, opts),
           do: id
 
@@ -327,6 +329,9 @@ defmodule Factory.Catalog.Selection do
 
   defp path(%{path: path}), do: path
   defp path(path) when is_binary(path), do: path
+
+  defp rule_matches?(:screen, paths), do: Enum.any?(paths, &screen_path?/1)
+  defp rule_matches?(globs, paths), do: Enum.any?(globs, &any_path_matches?(paths, &1))
 
   defp any_path_matches?(paths, glob) do
     regex = compile(glob)
