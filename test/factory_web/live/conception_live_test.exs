@@ -90,7 +90,7 @@ defmodule FactoryWeb.ConceptionLiveTest do
     count = Keyword.get(opts, :tiles, 6)
 
     records =
-      for n <- 1..count do
+      for n <- 1..count//1 do
         case Enum.at(fixture_presets(), n - 4) do
           preset when n >= 4 ->
             %{"number" => n, "kind" => "preset", "preset" => preset.id, "name" => preset.name}
@@ -102,7 +102,7 @@ defmodule FactoryWeb.ConceptionLiveTest do
 
     File.write!(Path.join(dir, "style-tiles/tiles.json"), Jason.encode!(records))
 
-    for n <- 1..count do
+    for n <- 1..count//1 do
       File.write!(Path.join(dir, "style-tiles/tile-#{n}.html"), "<html>#{n}</html>")
       # Tile 2 has no preview: the page must cope with the PNG being absent.
       if n != 2, do: File.write!(Path.join(dir, "style-tiles/tile-#{n}.png"), @png)
@@ -126,7 +126,8 @@ defmodule FactoryWeb.ConceptionLiveTest do
       assert html =~ "Preview not captured"
       assert html =~ "data:image/png;base64,"
 
-      for n <- 1..3, do: assert(has_element?(view, "#conception-#{project.id}-approve-#{n}"))
+      for n <- 1..3, do: assert(has_element?(view, "#conception-#{project.id}-choose-#{n}"))
+      refute has_element?(view, "#conception-#{project.id}-approve-1")
     end
 
     test "six previews, each with its badge: authored or inspired by the preset", %{
@@ -199,19 +200,104 @@ defmodule FactoryWeb.ConceptionLiveTest do
       refute has_element?(view, "#conception-#{project.id}-tile-7")
     end
 
-    test "Approve on a tile releases the plan and records the choice", %{conn: conn, root: root} do
+    # FAB-407.21: the refined screen and its DESIGN.md, every colour of the header in the HTML.
+    defp refine_answer do
+      design =
+        ~s(---\nname: Ledger\ncolors:\n  paper: "#fafaf7"\n  ink: "#1a2b3c"\ntypography:\n) <>
+          "  display:\n    fontFamily: Fraunces\nrounded:\n  md: 6px\nspacing:\n  base: 8px\n---\n\n" <>
+          Enum.map_join(
+            ~w(Overview Colors Typography Layout Components) ++ ["Do's and Don'ts"],
+            "\n\n",
+            &"## #{&1}\n\nAbout #{&1}."
+          )
+
+      html = "<html><style>body{background:#fafaf7;color:#1a2b3c}</style>final screen</html>"
+
+      Fake.response(
+        blocks: [%{type: :text, text: "```html\n#{html}\n```\n\n```design\n#{design}\n```\n"}]
+      )
+    end
+
+    test "Choose refines the tile, the final screen shows beside the original, Approve releases",
+         %{conn: conn, root: root} do
+      {:ok, needle} = Fake.start(script: [], responder: fn _request -> {:ok, refine_answer()} end)
+      forward_to(needle)
       project = awaiting_project!(root)
+      id = "#conception-#{project.id}"
       {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
 
-      view |> element("#conception-#{project.id}-approve-3") |> render_click()
+      waiting = view |> element("#{id}-choose-3") |> render_click()
+      assert waiting =~ "refining…"
+      render_async(view, 30_000)
+
+      assert has_element?(view, "#{id}-final")
+      assert has_element?(view, "#{id}-final img[alt='Style tile 3']")
+      assert has_element?(view, "#{id}-final-screen")
+      assert has_element?(view, "#{id}-choose-another")
+      refute has_element?(view, "#{id}-choose-1")
+      assert Repo.get!(Project, project.id).conception_state == "awaiting_approval"
+      assert File.exists?(Path.join(root, "_management/DESIGN.md"))
+
+      view |> element("#{id}-approve-chosen") |> render_click()
 
       assert %Project{conception_state: "approved", conception_tile: 3} =
                Repo.get!(Project, project.id)
 
       assert Conception.ensure_plannable(project.id) == :ok
-      assert File.read!(Path.join(Conception.directory(project), "APPROVAL.md")) =~ "tile 3"
-      refute has_element?(view, "#conception-#{project.id}")
+
+      assert File.read!(Path.join(Conception.directory(project), "APPROVAL.md")) =~
+               "_management/DESIGN.md"
+
+      refute has_element?(view, id)
       assert render(view) =~ "Conception approved"
+    end
+
+    test "a refine that fails says so in a sentence and still approves the original", %{
+      conn: conn,
+      root: root
+    } do
+      {:ok, needle} = Fake.start(script: [], responder: fn _request -> {:ok, tile_answer()} end)
+      forward_to(needle)
+      project = awaiting_project!(root)
+      id = "#conception-#{project.id}"
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+
+      view |> element("#{id}-choose-2") |> render_click()
+      render_async(view, 30_000)
+
+      error = view |> element("#{id}-refine-error") |> render()
+      assert error =~ "refine"
+      refute error =~ "{"
+      refute has_element?(view, "#{id}-final-screen")
+
+      view |> element("#{id}-choose-another") |> render_click()
+      assert has_element?(view, "#{id}-choose-1")
+      refute has_element?(view, "#{id}-final")
+
+      # The choice still stands on disk: reopening the page shows it again.
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      view |> element("#{id}-approve-chosen") |> render_click()
+
+      assert %Project{conception_state: "approved", conception_tile: 2} =
+               Repo.get!(Project, project.id)
+
+      assert File.read!(Path.join(Conception.directory(project), "APPROVAL.md")) =~
+               "no DESIGN.md: refine failed"
+    end
+
+    test "a conception with no tiles approves with the single button, as before", %{
+      conn: conn,
+      root: root
+    } do
+      project = awaiting_project!(root, tiles: 0)
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+
+      view |> element("#conception-#{project.id}-approve-default") |> render_click()
+
+      assert %Project{conception_state: "approved", conception_tile: 1} =
+               Repo.get!(Project, project.id)
+
+      assert File.read!(Path.join(Conception.directory(project), "APPROVAL.md")) =~ "tile 1"
     end
 
     test "a project already approved or never conceived shows no gate", %{conn: conn, root: root} do

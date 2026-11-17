@@ -1,18 +1,28 @@
 defmodule FactoryWeb.Components.Conception do
   @moduledoc """
   The approval gate of the conception flow (FAB-407.4) on the project page: while the project is
-  `awaiting_approval` it shows `SUMMARY.md`, a thumbnail per style tile with its badge
-  ("authored" or "inspired by <name>", FAB-407.20) and one "Approve" button per tile. The button calls `Factory.Conception.approve/2` with that tile and tells the
-  page (`{:conception_approved, project}`) so it can drop the panel. The component decides
-  nothing: the gate lives in `Factory.Conception`.
+  `awaiting_approval` it shows `SUMMARY.md` and a thumbnail per style tile with its badge
+  ("authored" or "inspired by <name>", FAB-407.20). The component decides nothing: the gate
+  lives in `Factory.Conception`.
+
+  ## Choose, see the refined screen, then approve (FAB-407.21)
+
+  Each preview has a "Choose" button: `Factory.Conception.choose_direction/2` refines that tile
+  once in the strong model, in `start_async/3` (a real call takes minutes), while the panel says
+  "refining…" and the buttons wait disabled. Then the final screen shows beside the original,
+  with "Approve" (`Factory.Conception.approve/2` on the choice, then
+  `{:conception_approved, project}` to the page so it drops the panel) and "Choose another"
+  (back to the gallery). A refine that failed shows its sentence and the original alone, and
+  "Approve" still approves it. A choice on disk (`Factory.Conception.chosen/1`) opens the panel
+  on the final screen. A conception with no tiles keeps the single "Approve" button.
 
   The thumbnails are read from disk and inlined as data URIs, so no route has to serve files
   from the project directory. A tile whose preview could not be rendered (no browser on the
-  machine) shows a placeholder, and the button still works.
+  machine) shows a placeholder, and the buttons still work.
 
   Below the gallery, a selector with `Factory.DesignLibrary.catalog/0` asks for one more
-  direction in the chosen style: `Factory.Conception.add_direction/3` runs in `start_async/3`
-  (a real call takes minutes), the form waits disabled, and a refusal shows its sentence.
+  direction in the chosen style: `Factory.Conception.add_direction/3` runs in `start_async/3`,
+  the form waits disabled, and a refusal shows its sentence.
 
   Expects `:id` and `:project` in the `<.live_component>` assigns.
   """
@@ -30,8 +40,15 @@ defmodule FactoryWeb.Components.Conception do
      |> assign_new(:error, fn -> nil end)
      |> assign_new(:adding, fn -> nil end)
      |> assign_new(:add_error, fn -> nil end)
+     |> assign_new(:refining, fn -> nil end)
+     |> assign_new(:choose_error, fn -> nil end)
+     |> assign_new(:browsing, fn -> false end)
      |> assign_new(:catalog, &catalog/0)
-     |> assign(summary: Conception.summary(project), tiles: load_tiles(project))}
+     |> assign(
+       summary: Conception.summary(project),
+       tiles: load_tiles(project),
+       choice: load_choice(project)
+     )}
   end
 
   defp load_tiles(project) do
@@ -40,6 +57,22 @@ defmodule FactoryWeb.Components.Conception do
     |> Enum.map(fn tile ->
       %{number: tile.number, image: data_uri(tile.png), badge: badge(tile)}
     end)
+  end
+
+  # The choice on disk, with the original's thumbnail and the final screen's.
+  defp load_choice(project) do
+    case Conception.chosen(project) do
+      nil ->
+        nil
+
+      choice ->
+        original = Enum.find(Conception.tiles(project), &(&1.number == choice.tile))
+
+        Map.merge(choice, %{
+          original: data_uri(original && original.png),
+          final: data_uri(choice.png)
+        })
+    end
   end
 
   defp badge(%{kind: :preset, name: name}), do: "inspired by #{name}"
@@ -61,10 +94,30 @@ defmodule FactoryWeb.Components.Conception do
   @impl true
   def handle_event("approve", %{"tile" => tile}, socket) do
     case Integer.parse(tile) do
-      {number, ""} -> approve(socket, number)
-      _ -> {:noreply, assign(socket, error: "unknown tile")}
+      {number, ""} -> approve(socket, tile: number)
+      _ -> {:noreply, assign(socket, error: "that tile does not exist")}
     end
   end
+
+  def handle_event("approve_choice", _params, socket), do: approve(socket, [])
+
+  def handle_event("choose", %{"tile" => tile}, socket) do
+    case {socket.assigns.refining, Integer.parse(tile)} do
+      {nil, {number, ""}} ->
+        project = socket.assigns.project
+
+        {:noreply,
+         socket
+         |> assign(refining: number, choose_error: nil, error: nil)
+         |> start_async(:choose, fn -> Conception.choose_direction(project, tile: number) end)}
+
+      _busy_or_unknown ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_event("choose_another", _params, socket),
+    do: {:noreply, assign(socket, browsing: true, error: nil)}
 
   def handle_event("add_direction", %{"preset" => preset}, socket) do
     if socket.assigns.adding do
@@ -80,6 +133,27 @@ defmodule FactoryWeb.Components.Conception do
   end
 
   @impl true
+  def handle_async(:choose, {:ok, {:ok, _choice}}, socket) do
+    {:noreply,
+     assign(socket,
+       refining: nil,
+       browsing: false,
+       choice: load_choice(socket.assigns.project)
+     )}
+  end
+
+  def handle_async(:choose, {:ok, {:error, sentence}}, socket) do
+    {:noreply, assign(socket, refining: nil, choose_error: sentence)}
+  end
+
+  def handle_async(:choose, {:exit, _reason}, socket) do
+    {:noreply,
+     assign(socket,
+       refining: nil,
+       choose_error: "the refine stopped before it finished; choose the tile again"
+     )}
+  end
+
   def handle_async(:add_direction, {:ok, {:ok, _tile}}, socket) do
     {:noreply, assign(socket, adding: nil, tiles: load_tiles(socket.assigns.project))}
   end
@@ -93,16 +167,26 @@ defmodule FactoryWeb.Components.Conception do
      assign(socket, adding: nil, add_error: "the new direction stopped before it was drawn")}
   end
 
-  defp approve(socket, number) do
-    case Conception.approve(socket.assigns.project, tile: number) do
+  defp approve(socket, opts) do
+    case Conception.approve(socket.assigns.project, opts) do
       {:ok, project} ->
         send(self(), {:conception_approved, project})
         {:noreply, assign(socket, error: nil)}
 
       {:error, reason} ->
-        {:noreply, assign(socket, error: "approval refused: #{inspect(reason)}")}
+        {:noreply, assign(socket, error: "approval refused: " <> approval_problem(reason))}
     end
   end
+
+  defp approval_problem({:not_awaiting_approval, state}),
+    do: "the conception is no longer awaiting approval (it is #{state})"
+
+  defp approval_problem({:unknown_tile, number}), do: "there is no style tile #{number}"
+
+  defp approval_problem({:not_the_chosen_tile, number}),
+    do: "tile #{number} is the chosen one; choose another tile first"
+
+  defp approval_problem(_other), do: "the approval could not be recorded"
 
   @impl true
   def render(assigns) do
@@ -120,79 +204,149 @@ defmodule FactoryWeb.Components.Conception do
         No summary was written for this conception.
       </p>
 
-      <div id={"#{@id}-tiles"} class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
-        <div :for={tile <- @tiles} id={"#{@id}-tile-#{tile.number}"} class="flex flex-col gap-2">
-          <img
-            :if={tile.image}
-            src={tile.image}
-            alt={"Style tile #{tile.number}"}
-            class="rounded border border-base-300"
-          />
-          <div
-            :if={is_nil(tile.image)}
-            class="flex h-32 items-center justify-center rounded border border-dashed border-base-300 text-xs text-base-content/70"
-          >
-            Preview not captured
-          </div>
-          <span id={"#{@id}-badge-#{tile.number}"} class="badge badge-ghost badge-sm">
-            {tile.badge}
-          </span>
+      <div :if={@choice && !@browsing} id={"#{@id}-final"} class="mt-4 flex flex-col gap-3">
+        <span class="text-sm font-semibold">
+          Tile {@choice.tile}{if @choice.refined, do: ", refined", else: ""}
+        </span>
+        <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <figure class="flex flex-col gap-1">
+            <img
+              :if={@choice.original}
+              src={@choice.original}
+              alt={"Style tile #{@choice.tile}"}
+              class="rounded border border-base-300"
+            />
+            <div :if={is_nil(@choice.original)} class={placeholder()}>Preview not captured</div>
+            <figcaption class="text-xs text-base-content/70">The tile you chose</figcaption>
+          </figure>
+          <figure :if={@choice.refined} id={"#{@id}-final-screen"} class="flex flex-col gap-1">
+            <img
+              :if={@choice.final}
+              src={@choice.final}
+              alt="Final screen"
+              class="rounded border border-base-300"
+            />
+            <div :if={is_nil(@choice.final)} class={placeholder()}>Preview not captured</div>
+            <figcaption class="text-xs text-base-content/70">
+              The final screen; its design contract is in _management/DESIGN.md
+            </figcaption>
+          </figure>
+        </div>
+        <p
+          :if={@choice.refined && @choice.error}
+          id={"#{@id}-final-note"}
+          class="text-xs text-base-content/70"
+        >
+          {@choice.error}
+        </p>
+        <p :if={!@choice.refined} id={"#{@id}-refine-error"} class="text-sm text-error">
+          {@choice.error}
+        </p>
+        <div class="flex gap-2">
           <button
             type="button"
-            id={"#{@id}-approve-#{tile.number}"}
+            id={"#{@id}-approve-chosen"}
             class="btn btn-primary btn-sm"
-            phx-click="approve"
-            phx-value-tile={tile.number}
+            phx-click="approve_choice"
             phx-target={@myself}
           >
-            Approve tile {tile.number}
+            Approve
+          </button>
+          <button
+            type="button"
+            id={"#{@id}-choose-another"}
+            class="btn btn-sm"
+            phx-click="choose_another"
+            phx-target={@myself}
+          >
+            Choose another
           </button>
         </div>
       </div>
 
-      <div :if={@tiles == []} class="mt-4">
-        <button
-          type="button"
-          id={"#{@id}-approve-default"}
-          class="btn btn-primary btn-sm"
-          phx-click="approve"
-          phx-value-tile="1"
+      <div :if={is_nil(@choice) || @browsing}>
+        <p :if={@refining} id={"#{@id}-refining"} class="mt-4 text-sm">
+          Tile {@refining}: refining… the final screen and its design contract take a few minutes.
+        </p>
+        <p :if={@choose_error} id={"#{@id}-choose-error"} class="mt-4 text-sm text-error">
+          {@choose_error}
+        </p>
+
+        <div id={"#{@id}-tiles"} class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div :for={tile <- @tiles} id={"#{@id}-tile-#{tile.number}"} class="flex flex-col gap-2">
+            <img
+              :if={tile.image}
+              src={tile.image}
+              alt={"Style tile #{tile.number}"}
+              class="rounded border border-base-300"
+            />
+            <div :if={is_nil(tile.image)} class={placeholder()}>Preview not captured</div>
+            <span id={"#{@id}-badge-#{tile.number}"} class="badge badge-ghost badge-sm">
+              {tile.badge}
+            </span>
+            <button
+              type="button"
+              id={"#{@id}-choose-#{tile.number}"}
+              class="btn btn-primary btn-sm"
+              phx-click="choose"
+              phx-value-tile={tile.number}
+              phx-target={@myself}
+              disabled={@refining != nil}
+            >
+              {if @refining == tile.number, do: "Refining…", else: "Choose tile #{tile.number}"}
+            </button>
+          </div>
+        </div>
+
+        <div :if={@tiles == []} class="mt-4">
+          <button
+            type="button"
+            id={"#{@id}-approve-default"}
+            class="btn btn-primary btn-sm"
+            phx-click="approve"
+            phx-value-tile="1"
+            phx-target={@myself}
+          >
+            Approve
+          </button>
+        </div>
+
+        <form
+          id={"#{@id}-add"}
+          class="mt-4 flex flex-wrap items-end gap-2"
+          phx-submit="add_direction"
           phx-target={@myself}
         >
-          Approve
-        </button>
+          <label for={"#{@id}-preset"} class="text-sm">See it in the style of</label>
+          <select
+            id={"#{@id}-preset"}
+            name="preset"
+            class="select select-bordered select-sm"
+            disabled={@adding != nil}
+          >
+            <optgroup :for={{group, options} <- @catalog} label={group}>
+              <option :for={{name, id} <- options} value={id}>{name}</option>
+            </optgroup>
+          </select>
+          <button
+            type="submit"
+            id={"#{@id}-add-button"}
+            class="btn btn-sm"
+            disabled={@adding != nil}
+          >
+            {if @adding, do: "Drawing the new direction...", else: "Add this direction"}
+          </button>
+        </form>
+        <p :if={@add_error} id={"#{@id}-add-error"} class="mt-2 text-sm text-error">{@add_error}</p>
       </div>
-
-      <form
-        id={"#{@id}-add"}
-        class="mt-4 flex flex-wrap items-end gap-2"
-        phx-submit="add_direction"
-        phx-target={@myself}
-      >
-        <label for={"#{@id}-preset"} class="text-sm">See it in the style of</label>
-        <select
-          id={"#{@id}-preset"}
-          name="preset"
-          class="select select-bordered select-sm"
-          disabled={@adding != nil}
-        >
-          <optgroup :for={{group, options} <- @catalog} label={group}>
-            <option :for={{name, id} <- options} value={id}>{name}</option>
-          </optgroup>
-        </select>
-        <button
-          type="submit"
-          id={"#{@id}-add-button"}
-          class="btn btn-sm"
-          disabled={@adding != nil}
-        >
-          {if @adding, do: "Drawing the new direction...", else: "Add this direction"}
-        </button>
-      </form>
-      <p :if={@add_error} id={"#{@id}-add-error"} class="mt-2 text-sm text-error">{@add_error}</p>
 
       <p :if={@error} id={"#{@id}-error"} class="mt-3 text-sm text-error">{@error}</p>
     </div>
     """
   end
+
+  defp placeholder,
+    do:
+      "flex h-32 items-center justify-center rounded border border-dashed border-base-300 " <>
+        "text-xs text-base-content/70"
 end
