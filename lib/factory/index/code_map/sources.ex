@@ -93,16 +93,19 @@ defmodule Factory.Index.CodeMap.Sources do
 
   @doc """
   The project files the `focused` files import by RELATIVE path — `import … from "./x"`,
-  `require("./x")`, `from .x import y` — resolved against `files`, with no duplicates.
+  `require("./x")`, `from .x import y` — or, in JS/TS, by an alias the project declares in
+  `tsconfig.json`, `tsconfig.app.json` or `jsconfig.json` (`baseUrl` and `paths`), resolved
+  against `files`, with no duplicates (FAB-303.4).
   """
   @spec cited(String.t(), [String.t()], [String.t()]) :: [String.t()]
   def cited(root, focused, files) do
     known = MapSet.new(files)
+    aliases = aliases(root)
 
     focused
     |> Enum.flat_map(fn file ->
       case read(root, file) do
-        content when is_binary(content) -> file |> imports(content) |> resolved(known)
+        content when is_binary(content) -> file |> imports(content, aliases) |> resolved(known)
         _ -> []
       end
     end)
@@ -406,26 +409,188 @@ defmodule Factory.Index.CodeMap.Sources do
   # --- imports ----------------------------------------------------------------------------------
 
   # Each import as the list of candidate paths it may name, best first.
-  defp imports(file, content) do
+  defp imports(file, content, aliases) do
     dir = Path.dirname(file)
 
     case language(file) do
-      lang when lang in [:js, :ts] -> js_imports(dir, content)
+      lang when lang in [:js, :ts] -> js_imports(dir, content, aliases)
       :py -> py_imports(dir, content)
       _ -> []
     end
   end
 
-  defp js_imports(dir, content) do
+  # With no alias declared only the relative pattern runs, so the output stays what it was.
+  defp js_imports(dir, content, nil) do
     ~r/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](\.{1,2}\/[^'"]*)['"]/
     |> Regex.scan(content, capture: :all_but_first)
+    |> Enum.flat_map(fn [spec] -> relative_import(dir, spec) end)
+  end
+
+  defp js_imports(dir, content, aliases) do
+    ~r/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"](\.{1,2}\/[^'"]*|[^'"\s]+)['"]/
+    |> Regex.scan(content, capture: :all_but_first)
     |> Enum.flat_map(fn [spec] ->
-      case normalize(dir <> "/" <> spec) do
-        nil -> []
-        base -> [js_candidates(base)]
+      if Regex.match?(~r/^\.{1,2}\//, spec),
+        do: relative_import(dir, spec),
+        else: aliased_import(spec, aliases)
+    end)
+  end
+
+  defp relative_import(dir, spec) do
+    case normalize(dir <> "/" <> spec) do
+      nil -> []
+      base -> [js_candidates(base)]
+    end
+  end
+
+  # --- aliases: `baseUrl` and `paths` of the project's tsconfig/jsconfig ----------------------
+
+  @config_files ~w(tsconfig.json tsconfig.app.json jsconfig.json)
+
+  # A non-relative import through the aliases: the pattern that matches (an exact one first, then
+  # the `*` one with the longest prefix, as TypeScript does) gives its targets in order; no
+  # pattern matches and there is a `baseUrl`, the import is a path under it. Each target
+  # brings the R-V12 candidates (extensions, `index.*`), so the first target that exists wins.
+  defp aliased_import("." <> _, _aliases), do: []
+  defp aliased_import("/" <> _, _aliases), do: []
+
+  defp aliased_import(spec, %{base: base, paths: paths}) do
+    targets =
+      case matching(paths, spec) do
+        {targets, star} -> Enum.map(targets, &String.replace(&1, "*", star, global: false))
+        nil -> if base, do: [spec], else: []
+      end
+
+    case targets
+         |> Enum.map(&normalize((base || ".") <> "/" <> &1))
+         |> Enum.reject(&is_nil/1) do
+      [] -> []
+      bases -> [Enum.flat_map(bases, &js_candidates/1)]
+    end
+  end
+
+  defp matching(paths, spec) do
+    case Enum.find(paths, &(&1.star == nil and &1.prefix == spec)) do
+      %{targets: targets} ->
+        {targets, ""}
+
+      nil ->
+        paths
+        |> Enum.filter(&(&1.star != nil and wildcard_match?(&1, spec)))
+        |> Enum.max_by(&byte_size(&1.prefix), fn -> nil end)
+        |> case do
+          nil -> nil
+          pattern -> {pattern.targets, star(pattern, spec)}
+        end
+    end
+  end
+
+  defp wildcard_match?(%{prefix: prefix, star: suffix}, spec) do
+    byte_size(spec) >= byte_size(prefix) + byte_size(suffix) and
+      String.starts_with?(spec, prefix) and String.ends_with?(spec, suffix)
+  end
+
+  defp star(%{prefix: prefix, star: suffix}, spec) do
+    binary_part(spec, byte_size(prefix), byte_size(spec) - byte_size(prefix) - byte_size(suffix))
+  end
+
+  # The first config file that declares `compilerOptions.paths` wins; with none, the first that
+  # declares a `baseUrl`; with neither (or nothing legible), no alias at all — `@/` is never
+  # guessed. `extends` is not followed, and a bundler's config (code) is not read.
+  defp aliases(root) do
+    options =
+      @config_files
+      |> Enum.map(&compiler_options(root, &1))
+      |> Enum.reject(&is_nil/1)
+
+    Enum.find(options, &(&1.paths != [])) || Enum.find(options, &(&1.base != nil))
+  end
+
+  defp compiler_options(root, file) do
+    with content when is_binary(content) <- read(root, file),
+         {:ok, %{"compilerOptions" => %{} = options}} <- content |> jsonc() |> Jason.decode() do
+      base = base_url(options["baseUrl"])
+      paths = patterns(options["paths"])
+      if base != nil or paths != [], do: %{base: base, paths: paths}
+    else
+      _ -> nil
+    end
+  end
+
+  defp base_url(url) when is_binary(url) do
+    if Path.type(url) == :relative, do: url
+  end
+
+  defp base_url(_url), do: nil
+
+  defp patterns(paths) when is_map(paths) do
+    paths
+    |> Enum.sort()
+    |> Enum.flat_map(fn {pattern, targets} ->
+      with true <- is_list(targets),
+           [_ | _] = targets <- Enum.filter(targets, &is_binary/1),
+           {prefix, star} <- split_star(pattern) do
+        [%{prefix: prefix, star: star, targets: targets}]
+      else
+        _ -> []
       end
     end)
   end
+
+  defp patterns(_paths), do: []
+
+  # `@/*` → {"@/", ""}; `@lib` → {"@lib", nil}; more than one `*` is not a pattern.
+  defp split_star(pattern) do
+    case String.split(pattern, "*") do
+      [exact] -> {exact, nil}
+      [prefix, suffix] -> {prefix, suffix}
+      _ -> nil
+    end
+  end
+
+  # tsconfig is JSON with comments and trailing commas: both go before decoding, outside strings
+  # only (`"@/*"` holds a `/*`).
+  defp jsonc(text) do
+    text
+    |> String.trim_leading("﻿")
+    |> strip(:comments, [])
+    |> strip(:commas, [])
+  end
+
+  defp strip(<<?", rest::binary>>, mode, acc) do
+    {string, rest} = string_literal(rest, [?"])
+    strip(rest, mode, [acc, string])
+  end
+
+  defp strip(<<"//", rest::binary>>, :comments, acc) do
+    case :binary.split(rest, "\n") do
+      [_comment, rest] -> strip(rest, :comments, [acc, ?\n])
+      [_comment] -> IO.iodata_to_binary(acc)
+    end
+  end
+
+  defp strip(<<"/*", rest::binary>>, :comments, acc) do
+    case :binary.split(rest, "*/") do
+      [_comment, rest] -> strip(rest, :comments, [acc, ?\s])
+      [_unclosed] -> IO.iodata_to_binary(acc)
+    end
+  end
+
+  defp strip(<<?,, rest::binary>>, :commas, acc) do
+    if Regex.match?(~r/^\s*[}\]]/, rest),
+      do: strip(rest, :commas, acc),
+      else: strip(rest, :commas, [acc, ?,])
+  end
+
+  defp strip(<<char, rest::binary>>, mode, acc), do: strip(rest, mode, [acc, char])
+  defp strip(<<>>, _mode, acc), do: IO.iodata_to_binary(acc)
+
+  defp string_literal(<<?\\, char, rest::binary>>, acc),
+    do: string_literal(rest, [acc, ?\\, char])
+
+  defp string_literal(<<?", rest::binary>>, acc), do: {[acc, ?"], rest}
+  defp string_literal(<<char, rest::binary>>, acc), do: string_literal(rest, [acc, char])
+  defp string_literal(<<>>, acc), do: {acc, <<>>}
 
   @js_extensions ~w(.ts .tsx .js .jsx .mjs .cjs .mts .cts)
 

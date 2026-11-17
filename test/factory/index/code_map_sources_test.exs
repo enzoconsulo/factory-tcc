@@ -280,6 +280,125 @@ defmodule Factory.Index.CodeMapSourcesTest do
     end
   end
 
+  describe "import aliases declared in tsconfig or jsconfig (FAB-303.4)" do
+    @page ~s|import { helper1 } from "@/lib/price";\nexport default function Page() {}\n|
+
+    @tsconfig """
+    {
+      // Next's default alias.
+      "compilerOptions": {
+        "strict": true, /* a block comment */
+        "paths": {
+          "@/*": ["./src/*"],
+        },
+      },
+    }
+    """
+
+    # The focus page, the file it cites, and 30 uncited files of the same size.
+    defp shop(root, page) do
+      write(root, "src/app/page.tsx", page)
+      write(root, "src/lib/price.ts", @exports)
+      for n <- 1..30, do: write(root, "src/a/f#{String.pad_leading("#{n}", 2, "0")}.ts", @exports)
+    end
+
+    # Room for the focus, the cited file and about one and a half uncited blocks.
+    defp tight(root) do
+      full = map(root)
+      lines = full |> block("src/a/f01.ts") |> Enum.map_join("", &(&1 <> "\n"))
+      size = byte_size("\n### `src/a/f01.ts`\n\n" <> lines)
+
+      map(root,
+        budget: byte_size(full) - 28 * size - div(size, 2) + 120,
+        focus: ["src/app/page.tsx"]
+      )
+    end
+
+    test "a `paths` alias raises the file it names over an uncited one (test 1)", %{root: root} do
+      write(root, "tsconfig.json", @tsconfig)
+      shop(root, @page)
+
+      files = ~w(src/app/page.tsx src/lib/price.ts src/a/f01.ts)
+      assert Sources.cited(root, ["src/app/page.tsx"], files) == ["src/lib/price.ts"]
+
+      budgeted = tight(root)
+      assert block(budgeted, "src/app/page.tsx") != nil
+      assert block(budgeted, "src/lib/price.ts") != nil, "the aliased file was cut"
+      assert block(budgeted, "src/a/f02.ts") == nil
+    end
+
+    test "`baseUrl` without `paths` resolves a non-relative import (test 2)", %{root: root} do
+      write(root, "tsconfig.json", ~s|{"compilerOptions": {"baseUrl": "src"}}|)
+
+      write(
+        root,
+        "src/app/page.tsx",
+        ~s|import { a } from "lib/price";\nimport React from "react";\n|
+      )
+
+      files = ~w(src/app/page.tsx src/lib/price.ts)
+      assert Sources.cited(root, ["src/app/page.tsx"], files) == ["src/lib/price.ts"]
+    end
+
+    test "an exact pattern, a list of targets, the config order and baseUrl under paths",
+         %{root: root} do
+      write(root, "tsconfig.json", ~s|{"compilerOptions": {"strict": true}}|)
+
+      write(root, "tsconfig.app.json", """
+      {"compilerOptions": {"baseUrl": "./web", "paths": {
+        "@lib": ["./src/lib/index.ts"],
+        "~/*": ["./missing/*", "./src/*"]
+      }}}
+      """)
+
+      write(root, "jsconfig.json", ~s|{"compilerOptions": {"paths": {"@/*": ["./src/*"]}}}|)
+
+      write(root, "web/main.ts", """
+      import { x } from "@lib";
+      import { y } from "~/util";
+      import { z } from "@/lib/price";
+      """)
+
+      files =
+        ~w(web/main.ts web/src/lib/index.ts web/src/util/index.tsx web/missing/other.ts src/lib/price.ts)
+
+      # tsconfig.json has no `paths`: tsconfig.app.json wins and jsconfig.json is not read.
+      assert Sources.cited(root, ["web/main.ts"], files) ==
+               ~w(web/src/lib/index.ts web/src/util/index.tsx)
+    end
+
+    test "with no config file the alias resolves to nothing and the map is unchanged (test 3)",
+         %{root: root} do
+      shop(root, @page)
+      aliased = tight(root)
+
+      assert Sources.cited(root, ["src/app/page.tsx"], ~w(src/app/page.tsx src/lib/price.ts)) ==
+               []
+
+      assert block(aliased, "src/lib/price.ts") == nil
+
+      # The same tree with no import at all: the bytes are the same.
+      write(root, "src/app/page.tsx", "export default function Page() {}\n")
+      assert tight(root) == aliased
+    end
+
+    test "an illegible or odd config gives no alias and no error (test 4)", %{root: root} do
+      write(root, "src/app/page.tsx", @page)
+      files = ~w(src/app/page.tsx src/lib/price.ts)
+
+      for broken <- [
+            ~s|{"compilerOptions": {"paths": {"@/*": ["./src/*"]|,
+            "[1, 2]",
+            ~s|{"compilerOptions": {"paths": ["./src/*"], "baseUrl": 3}}|,
+            ~s|{"compilerOptions": {"paths": {"@/*": "./src/*"}}}|,
+            <<0xFF, 0xFE, 0x00>>
+          ] do
+        write(root, "tsconfig.json", broken)
+        assert Sources.cited(root, ["src/app/page.tsx"], files) == [], inspect(broken)
+      end
+    end
+  end
+
   describe "an Elixir project does not change (test 6)" do
     test "JS files next to Elixir modules get no symbol section", %{root: root} do
       write(root, "lib/a.ex", "defmodule A do\n  @moduledoc \"A.\"\n  def f, do: 1\nend\n")

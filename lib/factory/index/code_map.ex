@@ -463,7 +463,7 @@ defmodule Factory.Index.CodeMap do
 
   # 0: the task's areas; 1: same directory as an area; 2: cited by a 0 file (`cited_of` gets
   # the focused files: for Elixir, module names found in their text; otherwise their relative
-  # imports, resolved to project files); 3: the rest.
+  # imports and the tsconfig/jsconfig aliases, resolved to project files); 3: the rest.
   defp priorities(public, focus, cited_of) do
     files = public |> Enum.map(& &1.file) |> Enum.uniq()
     focused = Enum.filter(files, &in_focus?(&1, focus))
