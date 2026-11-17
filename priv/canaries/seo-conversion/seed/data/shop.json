@@ -1,0 +1,65 @@
+{
+  "shop": {
+    "name": "Barro Azul",
+    "url": "https://barroazul.example",
+    "logo": "/images/logo.png",
+    "email": "ola@barroazul.example",
+    "city": "Porto",
+    "about": "Barro Azul is a two-person pottery studio in Porto. Every piece is thrown, trimmed and glazed by hand in small batches, then fired twice in our own kiln. We sell online and at the Saturday market in Bolhão."
+  },
+  "policies": {
+    "shipping": "Shipping in Portugal costs €4.90, free on orders over €60.",
+    "delivery": "Dispatched in 2-4 working days.",
+    "returns": "Free returns within 30 days."
+  },
+  "testimonials": [
+    {
+      "quote": "The bowl arrived wrapped like a gift and it is even nicer in person.",
+      "author": "Marta, Lisbon"
+    }
+  ],
+  "products": [
+    {
+      "slug": "speckled-serving-bowl",
+      "name": "Hand-Thrown Serving Bowl \"Maré\", Speckled Stoneware, Large",
+      "sku": "BA-BOWL-L",
+      "category": "Bowls",
+      "price": 48,
+      "currency": "EUR",
+      "availability": "in_stock",
+      "description": "A wide serving bowl thrown on the wheel from speckled stoneware clay and finished with our oatmeal glaze, which breaks to a warm brown on the rim. It holds a salad for six, a big pasta or a pile of fruit on the table. Food safe, dishwasher and microwave safe. Each bowl is made by hand, so the speckles and the glaze vary a little from piece to piece.",
+      "details": {
+        "Diameter": "28 cm",
+        "Height": "9 cm",
+        "Capacity": "2.5 l",
+        "Clay": "Speckled stoneware",
+        "Care": "Dishwasher and microwave safe"
+      },
+      "images": [
+        { "src": "/images/serving-bowl.jpg", "width": 1600, "height": 1600 },
+        { "src": "/images/serving-bowl-table.jpg", "width": 1600, "height": 1600 },
+        { "src": "/images/serving-bowl-wide.jpg", "width": 1200, "height": 630 }
+      ]
+    },
+    {
+      "slug": "blue-glaze-mug",
+      "name": "Blue Glaze Mug",
+      "sku": "BA-MUG-B",
+      "category": "Mugs",
+      "price": 22.5,
+      "currency": "EUR",
+      "availability": "out_of_stock",
+      "description": "Our everyday mug, thrown from red earthenware and dipped in a deep cobalt glaze that pools darker where the handle meets the body. It holds 330 ml, a full cup of coffee with room for milk, and the handle fits three fingers. Food safe, dishwasher safe; not for the microwave because of the iron in the clay. The next batch comes out of the kiln at the end of the month.",
+      "details": {
+        "Height": "10 cm",
+        "Capacity": "330 ml",
+        "Clay": "Red earthenware",
+        "Care": "Dishwasher safe, not microwave safe"
+      },
+      "images": [
+        { "src": "/images/blue-mug.jpg", "width": 1600, "height": 1600 },
+        { "src": "/images/blue-mug-wide.jpg", "width": 1200, "height": 630 }
+      ]
+    }
+  ]
+}

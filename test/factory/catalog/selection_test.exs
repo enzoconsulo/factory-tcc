@@ -436,6 +436,48 @@ defmodule Factory.Catalog.SelectionTest do
     end
   end
 
+  # `seo-conversion` is a NARROW rule, after `design-system` and before `motion-ui`: public pages
+  # that have to be found and to sell, never every component.
+  describe "seo-conversion, the narrow public-page rule (FAB-707.32)" do
+    test "a product page gets interface, a11y-wcag, seo-conversion and motion-ui" do
+      assert Selection.for_task(["src/app/product/[id]/page.tsx"], []) ==
+               ["interface", "a11y-wcag", "seo-conversion", "motion-ui"]
+
+      assert Selection.for_path("src/app/product/[id]/page.tsx", []) ==
+               ["interface", "a11y-wcag", "seo-conversion", "motion-ui"]
+    end
+
+    test "a component that is not a public page does not get it" do
+      refute "seo-conversion" in Selection.for_task(["src/components/Sidebar.tsx"], [])
+      refute "seo-conversion" in Selection.for_task(["src/lib/cart.ts"], [])
+      refute "seo-conversion" in Selection.for_task(["web/menu.html"], [])
+    end
+
+    test "home, landing, checkout, the app router page and layout, sitemap and robots get it" do
+      for path <- [
+            "index.html",
+            "public/index.html",
+            "src/pages/index.tsx",
+            "src/app/page.tsx",
+            "app/layout.tsx",
+            "src/landing/Hero.tsx",
+            "src/app/checkout/page.tsx",
+            "products/bowl.html",
+            "public/sitemap.xml",
+            "app/sitemap.ts",
+            "robots.txt",
+            "public/robots.txt"
+          ] do
+        assert "seo-conversion" in Selection.for_task([path], []), path
+      end
+    end
+
+    test "after design-system: with tokens on a product page, the ceiling of 4 cuts motion-ui" do
+      assert Selection.for_task(["src/app/product/[id]/page.tsx", "src/styles/tokens.css"], []) ==
+               ["interface", "a11y-wcag", "design-system", "seo-conversion"]
+    end
+  end
+
   describe "for_role/2" do
     test "returns up to 2 active ids labelled role-<role>, ordered by id", %{
       opts: opts,

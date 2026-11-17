@@ -204,7 +204,7 @@ defmodule Factory.Foundation do
   @no_ecosystem ~w(
     sqlite postgres postgres-performance docker markdown
     a11y api-design ci-github-actions cli design-system interface motion-ui observability-logs owasp
-    role-builder role-planner security web-performance
+    role-builder role-planner security seo-conversion web-performance
   )
 
   @doc "The scenarios of the battery, in table order, with their title, file and scope."

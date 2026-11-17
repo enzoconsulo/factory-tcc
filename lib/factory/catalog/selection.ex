@@ -82,6 +82,31 @@ defmodule Factory.Catalog.Selection do
      ], "web-security-owasp"},
     {["**/*.css", "**/tokens/**", "tokens/**", "**/tailwind*", "tailwind*", "*.css"],
      "design-system"},
+    # Public pages that are found and that sell: the home page, landing, product and checkout
+    # pages, the app router page and layout, sitemap and robots. NARROW on purpose: it is worth a
+    # lot on a shop or a sales page and nothing on a component, so never `**/*.tsx`. Each glob
+    # also at the root (`**/` does not match an empty directory): `app/layout.tsx` is Next.js
+    # without `src/`.
+    {[
+       "index.html",
+       "**/index.html",
+       "pages/index.*",
+       "**/pages/index.*",
+       "app/page.*",
+       "**/app/page.*",
+       "app/layout.*",
+       "**/app/layout.*",
+       "landing*/**",
+       "**/landing*/**",
+       "product*/**",
+       "**/product*/**",
+       "checkout*/**",
+       "**/checkout*/**",
+       "sitemap*",
+       "**/sitemap*",
+       "robots.txt",
+       "**/robots.txt"
+     ], "seo-conversion"},
     # Build/bundler configs, HTML documents and public assets: where the LCP image, fonts, script
     # loading and cache headers are decided. NOT `*.tsx` or `*.css`: a component or a stylesheet
     # is not where those are decided, and matching them would push `web-performance` into
