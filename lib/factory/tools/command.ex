@@ -890,8 +890,9 @@ defmodule Factory.Tools.Command do
   # The search walks the PATH asking the disk for each entry and extension (measured: 14 stats
   # for `git` on the bash PATH, past 70 on cmd's; a missing program, all of them). The stats are
   # raw (`find_executable/2`), and the search on the INHERITED PATH is kept (`cached_find/2`).
-  # An activated PATH is the project's tool dirs followed by the inherited one: the dirs (one or two, different for every root) are searched
-  # each time, and only a miss there falls to the kept search.
+  # An activated PATH is the project's tool dirs followed by the inherited one: the dirs (one or
+  # two, different for every root) are searched each time, and only a miss there falls to the
+  # kept search.
   defp locate(program, path \\ nil)
 
   defp locate(program, nil), do: cached_find(program, inherited_path())
