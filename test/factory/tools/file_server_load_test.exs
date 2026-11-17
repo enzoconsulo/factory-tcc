@@ -70,6 +70,54 @@ defmodule Factory.Tools.FileServerLoadTest do
     assert calls == 0, "Command.temp_path made #{calls} file_server calls"
   end
 
+  # FAB-503.8: a program that does not exist walks the whole PATH (every entry times every
+  # PATHEXT extension), and through `file_server_2` that was one call per try, so a stalled disk
+  # held `Command.start/4` past the test's 60 s. The search reads the disk raw.
+  test "a missing program costs at most 2 server calls in start/4 and run/4", %{root: root} do
+    program = "no-such-binary-#{System.unique_integer([:positive])}"
+
+    {calls, result} = file_server_calls(fn -> Command.start(root, program, []) end)
+    assert {:error, {:executable_missing, ^program}} = result
+    assert calls <= 2, "Command.start of a missing program made #{calls} file_server calls"
+
+    {calls, result} = file_server_calls(fn -> Command.run(root, program, []) end)
+    assert {:error, {:executable_missing, ^program}} = result
+    assert calls <= 2, "Command.run of a missing program made #{calls} file_server calls"
+  end
+
+  test "the raw search answers what :os.find_executable/2 answers", %{root: root} do
+    bin = Path.join(root, "node_modules/.bin")
+    File.mkdir_p!(bin)
+    tool = "fsloadraw#{System.unique_integer([:positive])}"
+    write_tool!(bin, tool, "raw")
+    inherited = List.to_string(:os.getenv(~c"PATH", ~c""))
+    separator = if match?({:win32, _}, :os.type()), do: ";", else: ":"
+    activated = String.replace(bin, "/", if(separator == ";", do: "\\", else: "/"))
+    activated = activated <> separator <> inherited
+    extension = if separator == ";", do: ".exe", else: ""
+
+    cases = [
+      {"git", inherited},
+      {"node", inherited},
+      {"git" <> extension, inherited},
+      {tool, activated},
+      {"no-such-binary-xyz", inherited},
+      {Path.join(bin, tool), ""}
+    ]
+
+    for {program, search_path} <- cases do
+      expected =
+        case :os.find_executable(String.to_charlist(program), String.to_charlist(search_path)) do
+          false -> false
+          found -> List.to_string(found)
+        end
+
+      assert Command.find_executable(program, search_path) == expected, program
+    end
+
+    assert Command.find_executable(tool, activated) != false
+  end
+
   # The executable cache is one entry per program name: a root with its own tool dirs
   # (`activate: true`) searches them each time and never adds an entry of its own, so a run over
   # many temporary roots (tests, worktrees) does not grow it.

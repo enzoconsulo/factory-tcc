@@ -940,9 +940,87 @@ defmodule Factory.Tools.Command do
   end
 
   defp find(program, search_path) do
-    case :os.find_executable(String.to_charlist(program), String.to_charlist(search_path)) do
+    case find_executable(program, search_path) do
       false -> {:error, {:executable_missing, program}}
-      charlist -> {:ok, List.to_string(charlist)}
+      executable -> {:ok, executable}
+    end
+  end
+
+  # `:os.find_executable/2` asks `file_server_2` for every PATH entry times every extension (and
+  # for the current directory): a program that does not exist made ~150 calls, each one queued
+  # behind every other caller of the server, and with the disk stalled `start/4` outlived a 60 s
+  # test (FAB-503.8). This is the same search (same order, same answer) with raw stats.
+  #
+  # Public (but `@doc false`) only so it can be held against `:os.find_executable/2`.
+  @doc false
+  @spec find_executable(String.t(), String.t()) :: Path.t() | false
+  def find_executable(program, search_path) do
+    name = String.to_charlist(program)
+    extensions = executable_extensions()
+
+    found =
+      case :filename.pathtype(name) do
+        :relative ->
+          search_path
+          |> String.to_charlist()
+          |> search_dirs()
+          |> Enum.find_value(&verify_executable(:filename.join(&1, name), extensions))
+
+        _absolute_or_volume ->
+          verify_executable(name, extensions)
+      end
+
+    if found, do: List.to_string(found), else: false
+  end
+
+  defp executable_extensions,
+    do: if(windows?(), do: [~c".exe", ~c".com", ~c".cmd", ~c".bat"], else: [~c""])
+
+  defp verify_executable(name, extensions) do
+    case Enum.find(extensions, &executable_file?(name ++ &1)) do
+      nil -> as_named(name, extensions)
+      extension -> name ++ extension
+    end
+  end
+
+  # Windows only: a name that already ends in one of the extensions (`git.exe`) is tried as is.
+  defp as_named(_name, [~c""]), do: nil
+
+  defp as_named(name, extensions) do
+    lower = :string.lowercase(name)
+    if Enum.any?(extensions, &:lists.suffix(&1, lower)) and executable_file?(name), do: name
+  end
+
+  defp executable_file?(name) do
+    case :file.read_file_info(name, [:raw]) do
+      {:ok, info} ->
+        stat = File.Stat.from_record(info)
+        stat.type == :regular and Bitwise.band(stat.mode, 0o111) != 0
+
+      {:error, _reason} ->
+        false
+    end
+  end
+
+  # As `:os` splits it: on Windows the current directory comes first; an empty entry is `.`; an
+  # entry wrapped in quotes loses them.
+  defp search_dirs(path) do
+    if windows?() do
+      {:ok, cwd} = :prim_file.get_cwd()
+      [cwd | path |> :string.split(~c";", :all) |> Enum.map(&search_dir/1)]
+    else
+      path |> :string.split(~c":", :all) |> Enum.map(&search_dir/1)
+    end
+  end
+
+  defp search_dir([]), do: ~c"."
+
+  defp search_dir(entry) do
+    with [?" | rest] <- Enum.reverse(entry),
+         [?" | inner] <- Enum.reverse(rest) do
+      inner
+    else
+      _unquoted -> entry
     end
   end
 
