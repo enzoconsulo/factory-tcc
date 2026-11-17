@@ -71,6 +71,16 @@ defmodule Factory.Conception do
   awaits approval, `add_direction/3` draws one more tile in a preset the human chose (at most
   10 tiles, a preset only once), and charges its spend to G.
 
+  ## The chosen direction, refined (FAB-407.21)
+
+  Choosing is not approving. `choose_direction/2` refines the chosen tile ONCE in the strong
+  model (`:direction_refine`, Opus) into the final screen (`style-tiles/final.html` and `.png`)
+  and the project's design contract, `_management/DESIGN.md` in the Google Stitch format, which
+  goes into every screen task's prompt. Code checks the contract (`refined_answer/1`) and asks
+  once more with the refusal; a second refusal leaves the choice on the original tile. The
+  choice lives in `style-tiles/choice.json` (`chosen/1`) and `approve/2` approves it. The strong
+  model is paid only on what becomes the contract.
+
   ## The gate
 
   When F passes, `projects.conception_state` becomes `"awaiting_approval"`. Nothing plans a
@@ -82,7 +92,7 @@ defmodule Factory.Conception do
   `config :factory, :conception` maps `:briefing | :research | :concept | :critic` to
   `%{model:, effort:, max_turns:}`; `step_config/1` reads it (`:summary` and `:direction` too;
   `:direction` also carries `max_tokens`, `timeout` and `font_wait_ms`). Opus only in
-  `:concept` and `:critic`. `effort` is recorded on the step and passed to the provider, which
+  `:concept`, `:critic` and `:direction_refine` (the one call of `choose_direction/2`). `effort` is recorded on the step and passed to the provider, which
   the CLI adapter turns into `--effort <level>`.
 
   Running against the real `claude` CLI consumes subscription quota. Tests use
@@ -101,7 +111,9 @@ defmodule Factory.Conception do
   alias Factory.Criteria.Allowlist
   alias Factory.DesignLibrary
   alias Factory.Dispatch, as: PromptDispatch
+  alias Factory.InterfaceGate
   alias Factory.Management.Json
+  alias Factory.Management.Paths
   alias Factory.Projects.Project
   alias Factory.Provider
   alias Factory.Provider.Block
@@ -147,6 +159,15 @@ defmodule Factory.Conception do
       max_tokens: 64_000,
       timeout: :timer.minutes(20),
       font_wait_ms: 8_000
+    },
+    # FAB-407.21: one call refines the chosen tile into the final screen plus `DESIGN.md`; the
+    # answer is a whole HTML file and a contract, as long as a tile measured in Opus.
+    direction_refine: %{
+      model: "opus-5",
+      effort: "high",
+      max_turns: 6,
+      max_tokens: 64_000,
+      timeout: :timer.minutes(20)
     }
   }
 
@@ -224,6 +245,11 @@ defmodule Factory.Conception do
   `tile: n` is the visual direction chosen (default 1). It must be one of the tiles that exist
   (`{:error, {:unknown_tile, n}}` otherwise) and is recorded in `projects.conception_tile` and in
   `APPROVAL.md`, which the planners of the phases read later.
+
+  After `choose_direction/2` (FAB-407.21) it approves the CHOICE: the chosen tile is the one
+  recorded (`tile:` may be omitted, or must name it: `{:error, {:not_the_chosen_tile, n}}`),
+  and `APPROVAL.md` sends planners and builders to `_management/DESIGN.md`, or says "no
+  DESIGN.md: refine failed" and keeps the original tile when the refine failed.
   """
   @spec approve(Project.t() | String.t(), keyword()) :: {:ok, Project.t()} | {:error, term()}
   def approve(target, opts \\ [])
@@ -238,9 +264,9 @@ defmodule Factory.Conception do
   def approve(%Project{} = project, opts) do
     case Repo.get!(Project, project.id) do
       %Project{conception_state: "awaiting_approval"} = fresh ->
-        with {:ok, tile} <- choose_tile(fresh, Keyword.get(opts, :tile)),
-             :ok <- write_approval(fresh, tile),
-             _ = commit_artifacts(fresh, "approval"),
+        with {:ok, tile, choice} <- approved_tile(fresh, Keyword.get(opts, :tile)),
+             :ok <- write_approval(fresh, tile, choice),
+             _ = commit_with_design(fresh, "approval"),
              {:ok, approved} <-
                fresh
                |> Project.changeset(%{conception_state: "approved", conception_tile: tile})
@@ -282,11 +308,21 @@ defmodule Factory.Conception do
     error -> {:warn, error}
   end
 
-  defp commit_pending(root, message) do
-    with {:ok, [_ | _]} <- Git.uncommitted(root, [@relative_dir]),
+  # The conception directory plus `_management/DESIGN.md` (FAB-407.21): the contract written,
+  # or removed, by a choice must not be left behind for a builder commit to trip on.
+  defp commit_with_design(%Project{path: root} = project, what) do
+    if File.dir?(Path.join(root, ".git"), [:raw]),
+      do: commit_pending(root, "chore(conception): #{what}", [@relative_dir, Paths.design()]),
+      else: commit_artifacts(project, what)
+  rescue
+    error -> {:warn, error}
+  end
+
+  defp commit_pending(root, message, paths \\ [@relative_dir]) do
+    with {:ok, [_ | _]} <- Git.uncommitted(root, paths),
          # Unrelated work sharing the tree (a builder in flight) must not refuse this commit.
-         {:ok, outside} <- Git.changes_outside(root, [@relative_dir]),
-         {:ok, _} <- Git.commit(root, [@relative_dir], message, tolerate: outside) do
+         {:ok, outside} <- Git.changes_outside(root, paths),
+         {:ok, _} <- Git.commit(root, paths, message, tolerate: outside) do
       :ok
     else
       {:ok, []} ->
@@ -317,7 +353,21 @@ defmodule Factory.Conception do
 
   defp choose_tile(_project, other), do: {:error, {:unknown_tile, other}}
 
-  defp write_approval(project, tile) do
+  # With no choice on disk, the tile of `approve/2` as before; with one, the chosen tile.
+  defp approved_tile(project, tile) do
+    case chosen(project) do
+      nil ->
+        with {:ok, number} <- choose_tile(project, tile), do: {:ok, number, nil}
+
+      %{tile: number} = choice when tile in [nil, number] ->
+        {:ok, number, choice}
+
+      %{tile: number} ->
+        {:error, {:not_the_chosen_tile, number}}
+    end
+  end
+
+  defp write_approval(project, tile, choice) do
     dir = directory(project)
     File.mkdir_p!(dir)
     at = DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
@@ -326,14 +376,35 @@ defmodule Factory.Conception do
     # Approval
 
     - Approved at: #{at}
-    - Visual direction: tile #{tile} (`style-tiles/tile-#{tile}.html`)
-
-    Planners of the phases: take palette, typography and component style from that tile and keep
-    every screen consistent with it. The rest of the conception is in `CONCEPCAO.md` and
-    `roadmap.json`.
+    #{approval_body(tile, choice)}
     """)
 
     :ok
+  end
+
+  @rest_of_conception "The rest of the conception is in `CONCEPCAO.md` and `roadmap.json`."
+
+  defp approval_body(tile, %{refined: true}) do
+    design = Paths.design()
+
+    "- Visual direction: tile #{tile} (`style-tiles/tile-#{tile}.html`), refined into " <>
+      "`style-tiles/final.html`\n- Design contract: `#{design}`\n\n" <>
+      "Planners and builders of the phases: follow `#{design}` (palette, typography, radii,\n" <>
+      "spacing and components) on every screen and keep them consistent with it. It was " <>
+      "written\nfrom `style-tiles/final.html`, the final screen refined from tile #{tile}.\n" <>
+      @rest_of_conception
+  end
+
+  defp approval_body(tile, choice) do
+    failed =
+      case choice do
+        %{refined: false, error: error} -> "\n- no DESIGN.md: refine failed (#{error})"
+        nil -> ""
+      end
+
+    "- Visual direction: tile #{tile} (`style-tiles/tile-#{tile}.html`)#{failed}\n\n" <>
+      "Planners of the phases: take palette, typography and component style from that tile " <>
+      "and keep\nevery screen consistent with it. " <> @rest_of_conception
   end
 
   @doc "The text of `SUMMARY.md`, or `nil` while step F has not written it."
@@ -1087,7 +1158,7 @@ defmodule Factory.Conception do
     fresh = Repo.get!(Project, project.id)
     present = tiles(fresh)
 
-    with :ok <- awaiting_direction(fresh),
+    with :ok <- awaiting_direction(fresh, "added"),
          :ok <- room_for_direction(present),
          {:ok, preset} <- library_preset(preset_id),
          :ok <- unused_preset(present, preset) do
@@ -1096,11 +1167,11 @@ defmodule Factory.Conception do
     end
   end
 
-  defp awaiting_direction(%Project{conception_state: "awaiting_approval"}), do: :ok
+  defp awaiting_direction(%Project{conception_state: "awaiting_approval"}, _verb), do: :ok
 
-  defp awaiting_direction(%Project{conception_state: state}) do
+  defp awaiting_direction(%Project{conception_state: state}, verb) do
     {:error,
-     "a direction can only be added while the conception is awaiting approval " <>
+     "a direction can only be #{verb} while the conception is awaiting approval " <>
        "(it is #{state || "not started"})"}
   end
 
@@ -1172,6 +1243,353 @@ defmodule Factory.Conception do
       _other -> []
     end
   end
+
+  # --- the chosen direction, refined (FAB-407.21) -----------------------------------------
+
+  @typedoc """
+  The choice of `choose_direction/2`: the tile chosen and whether the refine delivered. `html`,
+  `png` and `design` are the final screen, its preview and `_management/DESIGN.md` (`nil` when
+  absent); `error` is a sentence for a human (`nil`: nothing to say).
+  """
+  @type choice :: %{
+          tile: pos_integer(),
+          refined: boolean(),
+          error: String.t() | nil,
+          html: Path.t() | nil,
+          png: Path.t() | nil,
+          design: Path.t() | nil
+        }
+
+  @choice "choice.json"
+  @design_keys ~w(colors typography rounded spacing)
+  @design_sections ["Overview", "Colors", "Typography", "Layout", "Components", "Do's and Don'ts"]
+  @design_words 1_500
+
+  @doc """
+  The human chooses a style tile (`tile: n`) and it is refined ONCE in the strong model
+  (`step_config(:direction_refine)`): the request, the tile's HTML, the findings of
+  `Factory.InterfaceGate` on it and the checklist of `direction.md` go in; the same direction
+  comes back as the final screen (`style-tiles/final.html` and `final.png`) and the project's
+  `_management/DESIGN.md`. Choosing is not approving: the conception stays
+  `awaiting_approval`, and `approve/2` approves the choice.
+
+  The answer is checked by code (`refined_answer/1`); a refusal is asked once more with the
+  refusal attached, and a second one (or a provider error) leaves the choice standing on the
+  original tile, with no `DESIGN.md` and the reason in `error`. Choosing again replaces the
+  previous result. The spend goes to step G.
+
+  Options as in `run/3` (`:needle`, `:capture`), plus `:gate`, a function `(html_path, root) ->
+  {:ok, report}` in place of `Factory.InterfaceGate.check/2` (tests). Returns `{:ok, choice}`,
+  or `{:error, sentence}` when nothing could be chosen.
+  """
+  @spec choose_direction(Project.t(), keyword()) :: {:ok, choice()} | {:error, String.t()}
+  def choose_direction(%Project{} = project, opts) do
+    fresh = Repo.get!(Project, project.id)
+
+    with :ok <- awaiting_direction(fresh, "chosen"),
+         {:ok, tile} <- gallery_tile(fresh, Keyword.get(opts, :tile)) do
+      {:ok, refine_direction(fresh, tile, opts)}
+    end
+  end
+
+  @doc "The choice recorded by `choose_direction/2` (as it returns it), or `nil` when none."
+  @spec chosen(Project.t()) :: choice() | nil
+  def chosen(%Project{} = project) do
+    tiles_dir = Path.join(directory(project), "style-tiles")
+
+    with {:ok, content} <- File.read(Path.join(tiles_dir, @choice)),
+         {:ok, %{"tile" => tile} = record} when is_integer(tile) <- Jason.decode(content) do
+      refined = record["refined"] == true
+
+      %{
+        tile: tile,
+        refined: refined,
+        error: record["error"],
+        html: refined_file(refined, Path.join(tiles_dir, "final.html")),
+        png: refined_file(refined, Path.join(tiles_dir, "final.png")),
+        design: refined_file(refined, design_file(project))
+      }
+    else
+      _none -> nil
+    end
+  end
+
+  defp refined_file(refined, path), do: if(refined and File.exists?(path), do: path)
+
+  defp gallery_tile(project, number) do
+    case Enum.find(tiles(project), &(&1.number == number)) do
+      nil -> {:error, "there is no style tile #{inspect(number)} in the gallery"}
+      tile -> {:ok, tile}
+    end
+  end
+
+  defp design_file(%Project{path: root}), do: Path.join(root, Paths.design())
+
+  defp refine_direction(project, tile, opts) do
+    dir = directory(project)
+    tiles_dir = Path.join(dir, "style-tiles")
+    clear_choice(project, tiles_dir)
+    ctx = %{project: project, dir: dir, request: optional(%{dir: dir}, "request.md"), opts: opts}
+    config = step_config(:direction_refine)
+    text = template("direction-refine", [{"tile", "#{tile.number}"}])
+
+    {outcome, spend} = ask_refine(ctx, config, refine_prefix(ctx, tile), text, 1)
+    charge_direction(project, spend)
+    record = settle_choice(ctx, tiles_dir, tile, outcome)
+
+    File.write!(Path.join(tiles_dir, @choice), Jason.encode_to_iodata!(record, pretty: true))
+    _ = commit_with_design(project, "direction #{tile.number} chosen")
+    chosen(project)
+  end
+
+  # A new choice starts clean: the previous final screen goes, and the DESIGN.md only when a
+  # previous refine wrote it (a file the conception did not write is not ours to delete).
+  defp clear_choice(project, tiles_dir) do
+    previous = chosen(project)
+    if previous && previous.design, do: File.rm(previous.design)
+    for file <- ["final.html", "final.png", @choice], do: File.rm(Path.join(tiles_dir, file))
+    :ok
+  end
+
+  defp settle_choice(ctx, tiles_dir, tile, {:ok, html, design}) do
+    html_path = Path.join(tiles_dir, "final.html")
+    File.write!(html_path, html)
+    path = design_file(ctx.project)
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, design)
+
+    config = step_config(:direction)
+
+    note =
+      case render_tile(ctx, config, html_path, Path.join(tiles_dir, "final.png")) do
+        :ok -> nil
+        {:notes, _notes} -> "the preview was captured without the web font"
+        {:missing, _reason} -> "the preview of the final screen could not be captured"
+      end
+
+    %{"tile" => tile.number, "refined" => true, "error" => note}
+  end
+
+  defp settle_choice(_ctx, _tiles_dir, tile, {:error, why}) do
+    %{
+      "tile" => tile.number,
+      "refined" => false,
+      "error" =>
+        "the refine of tile #{tile.number} failed (#{refine_problem(why)}); the choice " <>
+          "stands on the original tile"
+    }
+  end
+
+  # The request, the chosen HTML, what the gate found on it and the checklist the tile was drawn
+  # under, as one cached prefix: the retry reads it from the cache.
+  defp refine_prefix(ctx, tile) do
+    context =
+      Enum.join(
+        [
+          "<request>\n#{String.trim(ctx.request)}\n</request>",
+          ~s(<chosen_tile number="#{tile.number}" name="#{tile.name}">\n) <>
+            "#{String.trim(File.read!(tile.html))}\n</chosen_tile>",
+          "<gate_findings>\n#{gate_findings(ctx, tile.html)}\n</gate_findings>",
+          "<checklist>\n#{direction_checklist()}\n</checklist>"
+        ],
+        "\n\n"
+      )
+
+    doctrine_prefix() ++ [%Block{text: context, cache_breakpoint: true}]
+  end
+
+  defp gate_findings(ctx, html_path) do
+    gate = Keyword.get(ctx.opts, :gate, &default_gate/2)
+
+    case gate.(html_path, ctx.project.path) do
+      {:ok, report} -> findings_text(report)
+      _other -> "(the interface gate did not answer)"
+    end
+  rescue
+    error -> "(the interface gate failed: #{Exception.message(error)})"
+  catch
+    :exit, _reason -> "(the interface gate stopped before answering)"
+  end
+
+  defp default_gate(html_path, root) do
+    if InterfaceGate.enabled?(),
+      do: InterfaceGate.check(html_path, root: root),
+      else: {:ok, %{findings: [], unavailable: ["the interface gate is off"], ran: []}}
+  end
+
+  defp findings_text(report) do
+    found =
+      for finding <- Map.get(report, :findings, []) do
+        level = if finding[:blocking], do: "BLOCKING", else: "warning"
+
+        "- #{level} #{finding[:rule]} (#{finding[:severity]}) at " <>
+          "#{finding[:file]}:#{finding[:line]}: #{finding[:detail]}"
+      end
+
+    unchecked = for reason <- Map.get(report, :unavailable, []), do: "- not checked: #{reason}"
+
+    case found ++ unchecked do
+      [] -> "(no findings)"
+      lines -> Enum.join(lines, "\n")
+    end
+  end
+
+  # Sections 4 (refuse) and 5 (verify) of `direction.md`: what the tile was drawn against.
+  defp direction_checklist do
+    text = read_priv("direction.md")
+
+    case Regex.run(~r/^## 4\..*?(?=^## Answer)/ms, text) do
+      [checklist] -> String.trim(checklist)
+      nil -> String.trim(text)
+    end
+  end
+
+  defp ask_refine(ctx, config, prefix, text, attempt, spent \\ zero()) do
+    case chat(ctx, config, "planner", prefix, text) do
+      {:ok, answer, spend} ->
+        case refined_answer(answer) do
+          {:ok, html, design} ->
+            {{:ok, html, design}, add(spent, spend)}
+
+          {:error, why} ->
+            _ = write!(ctx, "G-raw-refine.txt", answer)
+            retry_refine(ctx, config, {prefix, text, attempt}, add(spent, spend), why)
+        end
+
+      {:error, why, %{raw: raw, spend: spend}} ->
+        _ = write!(ctx, "G-raw-refine.txt", raw)
+        retry_refine(ctx, config, {prefix, text, attempt}, add(spent, spend), why)
+
+      {:error, reason} ->
+        {{:error, reason}, spent}
+    end
+  end
+
+  defp retry_refine(ctx, config, {prefix, text, 1}, spent, why) do
+    note =
+      "\n\nYour previous answer was REFUSED: #{refine_problem(why)}. Answer again with " <>
+        "exactly two fenced blocks, one ```html and one ```design, no ``` fence inside " <>
+        "either, and a DESIGN.md that passes every check above.\n"
+
+    ask_refine(ctx, config, prefix, text <> note, 2, spent)
+  end
+
+  defp retry_refine(_ctx, _config, _call, spent, why), do: {{:error, why}, spent}
+
+  @doc """
+  Reads a refine answer (FAB-407.21): exactly one fenced `design` block (the `DESIGN.md`) and,
+  outside it, exactly one fenced `html` block with no fence inside (as `tile_html/1`). The
+  `DESIGN.md` must have a YAML header with `colors`, `typography`, `rounded` and `spacing`, the
+  six sections (#{Enum.join(@design_sections, ", ")}), at most #{@design_words} words, and
+  every colour of its header written in the HTML. `{:ok, html, design}` or `{:error, reason}`.
+  """
+  @spec refined_answer(String.t()) :: {:ok, String.t(), String.t()} | {:error, term()}
+  def refined_answer(answer) do
+    with {:ok, design, rest} <- design_block(answer),
+         {:ok, html} <- refined_html(rest) do
+      case design_problems(design, html) do
+        [] -> {:ok, html, design}
+        problems -> {:error, {:design, problems}}
+      end
+    end
+  end
+
+  defp design_block(answer) do
+    case Regex.split(~r/^```design[ \t]*\r?\n/m, answer) do
+      [before, rest] ->
+        case Regex.split(~r/^```[ \t]*\r?$/m, rest, parts: 2) do
+          [design, after_block] -> {:ok, String.trim(design) <> "\n", before <> after_block}
+          [_unclosed] -> {:error, :unclosed_design}
+        end
+
+      [_no_block] ->
+        {:error, {:design_blocks, 0}}
+
+      parts ->
+        {:error, {:design_blocks, length(parts) - 1}}
+    end
+  end
+
+  defp refined_html(rest) do
+    case tile_html(rest) do
+      {:ok, html} -> {:ok, html}
+      {:error, why} -> {:error, {:html, why}}
+    end
+  end
+
+  defp design_problems(design, html) do
+    header =
+      case DesignLibrary.parse_header(design) do
+        {:ok, header} when is_map(header) ->
+          missing = for key <- @design_keys, blank?(header[key]), do: key
+          {missing, colours_absent(header["colors"], html)}
+
+        {:error, why} ->
+          {:unreadable, why}
+      end
+
+    header_problems(header) ++ section_problems(design) ++ word_problems(design)
+  end
+
+  defp blank?(value), do: value in [nil, "", %{}, []]
+
+  defp header_problems({:unreadable, why}),
+    do: ["the DESIGN.md has no readable YAML header (#{why})"]
+
+  defp header_problems({missing, absent}) do
+    Enum.map(missing, &"the YAML header of the DESIGN.md has no `#{&1}` key") ++
+      Enum.map(absent, fn {name, value} ->
+        "the colour `#{name}: #{value}` of the header is not in the final HTML"
+      end)
+  end
+
+  defp colours_absent(colors, html) when is_map(colors) do
+    page = String.downcase(html)
+
+    for {name, value} <- flat_colours(colors),
+        not String.contains?(page, String.downcase(value)),
+        do: {name, value}
+  end
+
+  defp colours_absent(_colors, _html), do: []
+
+  defp flat_colours(colors) do
+    Enum.flat_map(colors, fn
+      {name, value} when is_binary(value) -> [{name, String.trim(value)}]
+      {name, %{} = nested} -> for {key, v} <- flat_colours(nested), do: {"#{name}.#{key}", v}
+      _other -> []
+    end)
+  end
+
+  defp section_problems(design) do
+    text = String.replace(design, "’", "'")
+
+    for section <- @design_sections,
+        not Regex.match?(~r/^##\s+#{Regex.escape(section)}\s*$/mi, text),
+        do: "the section `## #{section}` is missing"
+  end
+
+  defp word_problems(design) do
+    case design |> String.split(~r/\s+/, trim: true) |> length() do
+      words when words > @design_words ->
+        ["the DESIGN.md has #{words} words, over the #{@design_words} allowed"]
+
+      _words ->
+        []
+    end
+  end
+
+  defp refine_problem({:design, problems}), do: Enum.join(problems, "; ")
+  defp refine_problem({:html, why}), do: "the answer " <> tile_problem(why)
+
+  defp refine_problem({:design_blocks, 0}),
+    do: "the answer carried no fenced design block"
+
+  defp refine_problem({:design_blocks, n}),
+    do: "the answer carried #{n} design blocks instead of one"
+
+  defp refine_problem(:unclosed_design), do: "the answer left the design block unclosed"
+  defp refine_problem(why), do: "the answer " <> tile_problem(why)
 
   @doc """
   One sentence, for a human, saying why step E refused the roadmap - never an Elixir term.

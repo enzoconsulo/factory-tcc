@@ -176,7 +176,10 @@ config :factory, :conception, %{
     max_tokens: 64_000,
     timeout: :timer.minutes(20),
     font_wait_ms: 8_000
-  }
+  },
+  # The chosen direction refined ONCE into the final screen and `_management/DESIGN.md`
+  # (FAB-407.21): the strong model only on what becomes the contract of every screen task.
+  direction_refine: %{model: "opus-5", effort: "high", max_turns: 6}
 }
 
 # Research fronts of the conception (step B) in flight at once; 1 = one at a time (FAB-407.14).

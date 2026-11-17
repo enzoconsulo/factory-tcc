@@ -1287,4 +1287,233 @@ alert(1)
       assert text =~ "{{preset}}"
     end
   end
+
+  # --- FAB-407.21: the chosen direction is refined once and becomes DESIGN.md -----------------
+
+  describe "choose_direction/2 (FAB-407.21)" do
+    defp final_html,
+      do:
+        "<html><head><style>body{background:#FAFAF7;color:#1a2b3c}" <>
+          "a{color:#C2410C}</style></head><body><h1>the final screen</h1></body></html>"
+
+    defp design_md(opts \\ []) do
+      colors =
+        ["colors:", "  paper: \"#fafaf7\"", "  ink: \"#1A2B3C\"", "  accent: \"#c2410c\""] ++
+          Keyword.get(opts, :extra_colors, [])
+
+      typography =
+        if Keyword.get(opts, :typography, true),
+          do: ["typography:", "  display:", "    fontFamily: Fraunces", "    fontSize: 40px"],
+          else: []
+
+      header =
+        ["---", "name: Ledger"] ++
+          colors ++ typography ++ ["rounded:", "  md: 6px", "spacing:", "  base: 8px", "---"]
+
+      sections =
+        for name <- ~w(Overview Colors Typography Layout Components) ++ ["Do's and Don'ts"] do
+          "## #{name}\n\nOne paragraph about #{name}."
+        end
+
+      filler = String.duplicate("word ", Keyword.get(opts, :filler, 0))
+      Enum.join(header, "\n") <> "\n\n" <> Enum.join(sections, "\n\n") <> "\n\n" <> filler
+    end
+
+    defp refine_answer(design \\ design_md(), html \\ final_html()),
+      do: text("```html\n#{html}\n```\n\n```design\n#{design}\n```\n")
+
+    defp finding,
+      do: %{
+        rule: "overlap",
+        severity: "error",
+        file: "tile-2.html",
+        line: 0,
+        detail: "the cart badge covers the price",
+        blocking: true
+      }
+
+    defp gate_with(findings),
+      do: fn _html, _root -> {:ok, %{findings: findings, unavailable: [], ran: [:page]}} end
+
+    defp choose(project, tile, needle) do
+      Conception.choose_direction(project,
+        tile: tile,
+        needle: needle,
+        capture: &stub_capture/2,
+        gate: gate_with([finding()])
+      )
+    end
+
+    defp prompt_of(request),
+      do:
+        Enum.map_join(request.prefix, "\n", & &1.text) <>
+          "\n" <> Enum.map_join(request.messages, "\n", & &1.content)
+
+    defp design_path(root), do: Path.join(root, "_management/DESIGN.md")
+
+    defp tiles_path(project, file),
+      do: Path.join([Conception.directory(project), "style-tiles", file])
+
+    test "one call in opus-5/high with the chosen HTML and the findings; the project still awaits",
+         %{root: root, name: name} do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      before = steps(project)["G"].cost_usd
+      needle = script([refine_answer()])
+
+      assert {:ok, %{tile: 2, refined: true} = choice} = choose(project, 2, needle)
+
+      assert [request] = Fake.seen(needle)
+      assert [options] = Fake.seen_options(needle)
+      assert request.model == "opus-5"
+      assert options[:effort] == "high"
+      assert request.max_turns == 6
+      prompt = prompt_of(request)
+      assert prompt =~ tile_html(2)
+      refute prompt =~ tile_html(3)
+      assert prompt =~ "the cart badge covers the price"
+      assert prompt =~ "4.5:1"
+      assert prompt =~ "a habit tracker"
+
+      assert File.read!(tiles_path(project, "final.html")) =~ "the final screen"
+      assert File.exists?(tiles_path(project, "final.png"))
+      assert File.read!(design_path(root)) =~ "## Do's and Don'ts"
+      assert File.read!(choice.design) == File.read!(design_path(root))
+
+      assert project!(name).conception_state == "awaiting_approval"
+      assert %{tile: 2, refined: true} = Conception.chosen(project)
+      assert Decimal.compare(steps(project)["G"].cost_usd, before) == :gt
+
+      assert {"", 0} =
+               System.cmd("git", ["status", "--porcelain", "--", "_management"], cd: root)
+
+      config = Conception.step_config(:direction_refine)
+      assert {config.model, config.effort, config.max_turns} == {"opus-5", "high", 6}
+    end
+
+    for {label, bad, why} <- [
+          {"a DESIGN.md without typography", [typography: false], "typography"},
+          {"a DESIGN.md of 2 000 words", [filler: 2_000], "1500"},
+          {"a colour of the header absent from the HTML", [extra_colors: ["  rust: \"#ABCDEF\""]],
+           "#ABCDEF"}
+        ] do
+      @bad bad
+      @why why
+      test "refuses #{label} and asks once more with the refusal", %{root: root, name: name} do
+        {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+        needle = script([refine_answer(design_md(@bad)), refine_answer()])
+
+        assert {:ok, %{refined: true}} = choose(project, 2, needle)
+
+        assert [first, second] = Fake.seen(needle)
+        refute hd(first.messages).content =~ "REFUSED"
+        assert hd(second.messages).content =~ "REFUSED"
+        assert hd(second.messages).content =~ @why
+        assert String.trim(File.read!(design_path(root))) == String.trim(design_md())
+      end
+    end
+
+    test "refused twice: the choice stands on the original tile and approval says so", %{
+      root: root,
+      name: name
+    } do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      bad = refine_answer(design_md(typography: false))
+      needle = script([bad, bad])
+
+      assert {:ok, %{tile: 2, refined: false, error: sentence}} = choose(project, 2, needle)
+      assert length(Fake.seen(needle)) == 2
+      assert sentence =~ "typography"
+      refute sentence =~ "{"
+      refute File.exists?(tiles_path(project, "final.html"))
+      refute File.exists?(design_path(root))
+      assert project!(name).conception_state == "awaiting_approval"
+
+      assert {:ok, %Project{conception_state: "approved", conception_tile: 2}} =
+               Conception.approve(name)
+
+      approval = File.read!(Path.join(Conception.directory(project), "APPROVAL.md"))
+      assert approval =~ "tile 2" and approval =~ "style-tiles/tile-2.html"
+      assert approval =~ "no DESIGN.md: refine failed"
+      refute approval =~ "_management/DESIGN.md"
+    end
+
+    test "approve after the refine points planners and builders to _management/DESIGN.md", %{
+      root: root,
+      name: name
+    } do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      {:ok, _choice} = choose(project, 2, script([refine_answer()]))
+
+      assert {:error, {:not_the_chosen_tile, 2}} = Conception.approve(name, tile: 3)
+
+      assert {:ok, %Project{conception_state: "approved", conception_tile: 2}} =
+               Conception.approve(name)
+
+      approval = File.read!(Path.join(Conception.directory(project), "APPROVAL.md"))
+      assert approval =~ "_management/DESIGN.md"
+      assert approval =~ "style-tiles/final.html"
+      assert approval =~ "tile 2" and approval =~ "style-tiles/tile-2.html"
+      assert approval =~ ~r/planners and builders/i
+    end
+
+    test "choosing another tile replaces the result; a failed refine leaves no stale DESIGN.md",
+         %{root: root, name: name} do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      {:ok, %{refined: true}} = choose(project, 2, script([refine_answer()]))
+      assert File.exists?(design_path(root))
+
+      failing = script([text("no blocks at all"), text("still none")])
+      assert {:ok, %{tile: 3, refined: false}} = choose(project, 3, failing)
+      assert length(Fake.seen(failing)) == 2
+      refute File.exists?(design_path(root))
+      refute File.exists?(tiles_path(project, "final.html"))
+      assert %{tile: 3, refined: false} = Conception.chosen(project)
+
+      assert {"", 0} =
+               System.cmd("git", ["status", "--porcelain", "--", "_management"], cd: root)
+
+      assert {:ok, %Project{conception_tile: 3}} = Conception.approve(name)
+    end
+
+    test "is refused in a sentence for an unknown tile or once approved", %{
+      root: root,
+      name: name
+    } do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      needle = script([])
+
+      assert {:error, unknown} = choose(project, 9, needle)
+      assert unknown =~ "9"
+      {:ok, _} = Conception.approve(name, tile: 1)
+      assert {:error, approved} = choose(project, 2, needle)
+      assert approved =~ "awaiting approval"
+      assert Fake.seen(needle) == []
+    end
+
+    test "an old conception (no gallery, no choice) approves a tile exactly as before", %{
+      root: root,
+      name: name
+    } do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      File.rm!(tiles_path(project, "tiles.json"))
+      assert Conception.chosen(project) == nil
+
+      assert {:ok, %Project{conception_tile: 3}} = Conception.approve(name, tile: 3)
+      approval = File.read!(Path.join(Conception.directory(project), "APPROVAL.md"))
+      assert approval =~ "take palette, typography and component style from that tile"
+      refute approval =~ "DESIGN.md"
+    end
+
+    test "the doctrine: direction-refine.md keeps the direction and asks for the two blocks" do
+      text =
+        File.read!(Application.app_dir(:factory, "priv/doctrine/conception/direction-refine.md"))
+
+      assert text =~ ~r/same direction/i
+      assert text =~ "```design"
+      assert text =~ "1500"
+      for section <- ~w(Overview Colors Typography Layout Components), do: assert(text =~ section)
+      assert text =~ "Do's and Don'ts"
+      refute text =~ "Step G - VISUAL DIRECTION"
+    end
+  end
 end
