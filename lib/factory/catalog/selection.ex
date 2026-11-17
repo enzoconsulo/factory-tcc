@@ -9,7 +9,10 @@ defmodule Factory.Catalog.Selection do
       code (every rule that matches, in table order). No rule matching means `[]`. A task with
       a screen area (`.tsx`, `.jsx`, `.css`, `.html`, `.vue`, `.svelte`) takes up to 4: it
       already spends two on `interface` and `a11y-wcag`, and `design-system` or any other
-      screen entry would never reach the builder.
+      screen entry would never reach the builder. The list of screen files is ONE
+      (`@screen_globs`): the same globs lift the ceiling and select `interface` and
+      `a11y-wcag`, so a screen task never gets the four slots without the entries that
+      justify them.
     * `for_role/2` - up to 2 entries labelled `role-<role>` (`role-planner`,
       `role-documenter`), for roles that work on no task of their own. A `role-*` label is
       never a stack: it does not match in `for_project/2` nor in `for_path/3`.
@@ -27,10 +30,14 @@ defmodule Factory.Catalog.Selection do
   @project_limit 2
   @area_limit 2
   @screen_area_limit 4
+  # The screen files, in a subdirectory or at the root (`**/` does not match an empty
+  # directory). One list: the ceiling (`area_limit/1`) and the `interface` and `a11y-wcag`
+  # rules all read it.
   @screen_globs [
     "**/*.tsx",
     "**/*.jsx",
     "**/*.css",
+    "*.css",
     "**/*.html",
     "*.html",
     "**/*.vue",
@@ -41,8 +48,8 @@ defmodule Factory.Catalog.Selection do
 
   # Glob -> entry id. Every rule that matches contributes; the cut is `area_limit/1`.
   @area_rules [
-    {["**/*.tsx", "**/*.css"], "interface"},
-    {["**/*.tsx", "**/*.css", "**/*.html", "*.html"], "a11y-wcag"},
+    {@screen_globs, "interface"},
+    {@screen_globs, "a11y-wcag"},
     {["priv/repo/migrations/**", "**/schema*.ex"], "sql-ecto"},
     {["**/migrations/**", "migrations/**", "**/*.sql", "priv/repo/**"], "postgres-performance"},
     {[

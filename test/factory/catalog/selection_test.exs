@@ -77,7 +77,7 @@ defmodule Factory.Catalog.SelectionTest do
       assert Selection.for_task(["priv/static/app.css"], [], opts) == ["interface"]
     end
 
-    test "a .tsx, .css or .html area selects `interface` and `a11y-wcag` (html: only a11y)", %{
+    test "a .tsx, .css or .html area selects `interface` and `a11y-wcag`", %{
       opts: opts,
       directory: directory
     } do
@@ -86,8 +86,8 @@ defmodule Factory.Catalog.SelectionTest do
 
       assert Selection.for_task(["assets/App.tsx"], [], opts) == ["interface", "a11y-wcag"]
       assert Selection.for_task(["priv/static/app.css"], [], opts) == ["interface", "a11y-wcag"]
-      assert Selection.for_task(["public/index.html"], [], opts) == ["a11y-wcag"]
-      assert Selection.for_task(["index.html"], [], opts) == ["a11y-wcag"]
+      assert Selection.for_task(["public/index.html"], [], opts) == ["interface", "a11y-wcag"]
+      assert Selection.for_task(["index.html"], [], opts) == ["interface", "a11y-wcag"]
       assert Selection.for_task(["assets/App.tsx"], ["interface"], opts) == ["a11y-wcag"]
     end
 
@@ -187,8 +187,12 @@ defmodule Factory.Catalog.SelectionTest do
       end
 
       # a root `index.html` is a page like any other: `**/` does not match an empty directory
-      assert Selection.for_task(["index.html"], [], opts) == ["a11y-wcag", "web-performance"]
-      assert Selection.for_task(["pages/home.html"], [], opts) == ["a11y-wcag", "web-performance"]
+      assert Selection.for_task(["index.html"], [], opts) ==
+               ["interface", "a11y-wcag", "web-performance"]
+
+      assert Selection.for_task(["pages/home.html"], [], opts) ==
+               ["interface", "a11y-wcag", "web-performance"]
+
       # a UI task keeps `interface` and `a11y-wcag`: the performance entry does not match them
       assert Selection.for_task(["src/App.tsx"], [], opts) == ["interface", "a11y-wcag"]
       assert Selection.for_task(["src/app.css"], [], opts) == ["interface", "a11y-wcag"]
@@ -331,6 +335,55 @@ defmodule Factory.Catalog.SelectionTest do
     test "a task with no screen area stays cut at 2", %{opts: opts} do
       areas = ["priv/repo/migrations/1_x.exs", "routes/cart.js"]
       assert Selection.for_task(areas, [], opts) == ["sql-ecto", "postgres-performance"]
+    end
+  end
+
+  describe "the screen rules match every extension the ceiling counts (FAB-707.33)" do
+    setup %{directory: directory} do
+      for {id, label} <- [
+            {"interface", "interface"},
+            {"a11y-wcag", "a11y"},
+            {"sql-ecto", "ecto"},
+            {"postgres-performance", "pg"},
+            {"design-system", "design-system"},
+            {"web-performance", "perf"}
+          ] do
+        put(directory, id, label)
+      end
+
+      :ok
+    end
+
+    test "a Vue, Svelte or JSX file alone gets interface and a11y-wcag, in order", %{opts: opts} do
+      for screen <- ["src/App.vue", "src/routes/+page.svelte", "src/pages/Cart.jsx"] do
+        assert Selection.for_task([screen], [], opts) == ["interface", "a11y-wcag"], screen
+        assert Selection.area_limit([screen]) == 4, screen
+      end
+    end
+
+    test "a page and a token stylesheet keep today's selection", %{opts: opts} do
+      assert Selection.for_task(["src/pages/Cart.tsx", "src/styles/tokens.css"], [], opts) == [
+               "interface",
+               "a11y-wcag",
+               "design-system"
+             ]
+    end
+
+    test "a migration is untouched, ceiling 2", %{opts: opts} do
+      areas = ["priv/repo/migrations/x.exs"]
+      assert Selection.for_task(areas, [], opts) == ["sql-ecto", "postgres-performance"]
+      assert Selection.area_limit(areas) == 2
+    end
+
+    test "a screen file at the root (html, css) gets the screen entries and the ceiling",
+         %{opts: opts} do
+      assert Selection.for_task(["index.html"], [], opts) ==
+               ["interface", "a11y-wcag", "web-performance"]
+
+      assert Selection.for_task(["styles.css"], [], opts) ==
+               ["interface", "a11y-wcag", "design-system"]
+
+      assert Selection.area_limit(["styles.css"]) == 4
     end
   end
 
