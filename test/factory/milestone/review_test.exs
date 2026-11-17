@@ -245,14 +245,17 @@ defmodule Factory.Milestone.ReviewTest do
       assert captured() == []
       refute File.exists?(Path.join([Conception.directory(ctx.project), "milestones"]))
       assert [fix] = fixes(ctx.project)
+
+      assert Enum.map(fix.criteria, & &1.command) == ["node gates/check.js contrast"],
+             failure_of(ctx.project)
+
       assert [%{command: "node gates/check.js contrast", needs_app: true}] = fix.criteria
     end
 
     test "a provider error leaves the milestone inconclusive and counts no failure", ctx do
       needle = script([{:error, :boom}])
-
-      assert {:ok, :milestone_inconclusive} =
-               Phases.close_phase(ctx.project, ctx.phase, close_opts(needle))
+      outcome = Phases.close_phase(ctx.project, ctx.phase, close_opts(needle))
+      assert outcome == {:ok, :milestone_inconclusive}, failure_of(ctx.project)
 
       state = Phases.state(ctx.project)["phases"]["P1"]
       assert state["milestone_failures"] in [nil, 0]
@@ -443,6 +446,12 @@ defmodule Factory.Milestone.ReviewTest do
   end
 
   # --- helpers ------------------------------------------------------------------------------
+
+  # What the milestone recorded, for the message of an assertion that a failure broke.
+  defp failure_of(project) do
+    "last_milestone_failure: " <>
+      inspect(Phases.state(project)["phases"]["P1"]["last_milestone_failure"], pretty: true)
+  end
 
   defp close_opts(needle) do
     test = self()
