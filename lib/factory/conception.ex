@@ -1346,8 +1346,8 @@ defmodule Factory.Conception do
   # previous refine wrote it (a file the conception did not write is not ours to delete).
   defp clear_choice(project, tiles_dir) do
     previous = chosen(project)
-    if previous && previous.design, do: File.rm(previous.design)
-    for file <- ["final.html", "final.png", @choice], do: File.rm(Path.join(tiles_dir, file))
+    _ = if previous && previous.design, do: File.rm(previous.design)
+    for file <- ["final.html", "final.png", @choice], do: _ = File.rm(Path.join(tiles_dir, file))
     :ok
   end
 
