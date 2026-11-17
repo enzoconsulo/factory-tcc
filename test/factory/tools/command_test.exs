@@ -60,6 +60,63 @@ defmodule Factory.Tools.CommandTest do
     end
   end
 
+  describe "status/1 of start/4: a late answer is not an exit (FAB-503.8)" do
+    # A pump writing the app's output to a stalled disk answers late; the app is still alive.
+    # Suspending the pump is that stall, made exact.
+    test "a pump that answers late reads as running, and the late answer is dropped", %{
+      root: root
+    } do
+      {program, args} =
+        if windows?(), do: {"ping", ["-n", "30", "127.0.0.1"]}, else: {"sleep", ["30"]}
+
+      assert {:ok, handle} = Command.start(root, program, args)
+
+      try do
+        started = System.monotonic_time(:millisecond)
+        true = :erlang.suspend_process(handle.pump)
+
+        try do
+          status = Command.status(handle)
+          refute match?({:exited, _}, status), "a busy pump read as #{inspect(status)}"
+        after
+          Process.sleep(max(3_000 - (System.monotonic_time(:millisecond) - started), 0))
+          true = :erlang.resume_process(handle.pump)
+        end
+
+        assert Command.status(handle) == :running
+        Process.sleep(200)
+        {:messages, mailbox} = Process.info(self(), :messages)
+        refute Enum.any?(mailbox, &match?({tag, _} when is_reference(tag), &1)), inspect(mailbox)
+      after
+        Command.stop(handle)
+      end
+    end
+
+    test "a process that really exited with 3 still reads as {:exited, 3}", %{root: root} do
+      {program, args} =
+        if windows?(), do: {"cmd", ["/c", "exit 3"]}, else: {"sh", ["-c", "exit 3"]}
+
+      assert {:ok, handle} = Command.start(root, program, args)
+
+      try do
+        assert wait_exit(handle, 10_000) == {:exited, 3}
+      after
+        Command.stop(handle)
+      end
+    end
+
+    defp wait_exit(handle, budget_ms) do
+      case Command.status(handle) do
+        :running when budget_ms > 0 ->
+          Process.sleep(50)
+          wait_exit(handle, budget_ms - 50)
+
+        status ->
+          status
+      end
+    end
+  end
+
   describe "SEPARATE stdout and stderr" do
     test "a command writing to both returns both, separately", %{root: root} do
       line =

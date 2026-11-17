@@ -30,6 +30,9 @@ defmodule Factory.Tools.Command do
   @keep_bytes 1024 * 1024
   # How often the output files of a captured command are measured against the cap.
   @poll_ms 250
+  # How long `status/1` and `stop/1` wait for the pump of `start/4` to answer.
+  @status_answer_ms 2_000
+  @stop_answer_ms 5_000
 
   @typedoc "Why the command ended."
   @type reason :: :normal | :timeout | :cancelled | :output_cap
@@ -196,12 +199,17 @@ defmodule Factory.Tools.Command do
   @doc """
   Whether the process of `start/4` is still running, or the exit status it ended with.
   A stopped handle reads as `{:exited, nil}`.
+
+  `{:exited, _}` only with the exit status in hand or with the pump gone. A pump that does not
+  answer within #{@status_answer_ms} ms is busy (it copies the output to a disk that stalled), so
+  the process reads as `:running`: the caller's own deadline stays the limit (FAB-503.8).
   """
   @spec status(handle()) :: :running | {:exited, integer() | nil}
   def status(%{pump: pump}) do
-    case ask_pump(pump, :status, 2_000) do
+    case ask_pump(pump, :status, @status_answer_ms) do
       {:ok, nil} -> :running
       {:ok, code} -> {:exited, code}
+      :no_answer -> :running
       :gone -> {:exited, nil}
     end
   end
@@ -212,16 +220,15 @@ defmodule Factory.Tools.Command do
 
   The tree is killed only while the process still runs: after it ended on its own its OS pid
   may already belong to someone else, and a process the factory did not launch is never killed.
+
+  The pump decides, not this call: it is the one that holds the exit status, and it reads the
+  stop request after every port message that came before it. A pump that does not answer in
+  time still has the request queued, and kills the tree (and removes the log) when it gets to
+  it: a request without an answer is never read as "it already ended" (FAB-503.8).
   """
   @spec stop(handle()) :: :ok
-  def stop(%{pump: pump, os_pid: os_pid, guardian: guardian, log: log}) do
-    _ =
-      case ask_pump(pump, :status, 2_000) do
-        {:ok, nil} when is_integer(os_pid) -> ProcessTree.kill(os_pid)
-        _ended_or_gone -> :ok
-      end
-
-    _ = ask_pump(pump, :stop, 5_000)
+  def stop(%{pump: pump, guardian: guardian, log: log}) do
+    _ = ask_pump(pump, :stop, @stop_answer_ms)
     send(guardian, :release)
     remove_after_kill(log)
   end
@@ -235,8 +242,9 @@ defmodule Factory.Tools.Command do
 
     with {:ok, file} <- File.open(log, [:write, :binary, :raw]),
          {:ok, port} <- open_port(executable, port_opts) do
-      send(caller, {ref, {:ok, port, os_pid(port)}})
-      pump_loop(%{port: port, file: file, owner: owner, code: nil})
+      os_pid = os_pid(port)
+      send(caller, {ref, {:ok, port, os_pid}})
+      pump_loop(%{port: port, file: file, owner: owner, code: nil, os_pid: os_pid, log: log})
     else
       {:error, reason} ->
         send(caller, {ref, {:error, reason}})
@@ -259,13 +267,17 @@ defmodule Factory.Tools.Command do
       {^port, {:exit_status, code}} ->
         pump_loop(%{state | code: code})
 
-      {:pump, from, tag, :status} ->
-        send(from, {tag, state.code})
+      {:pump, reply_to, :status} ->
+        send(reply_to, {reply_to, state.code})
         pump_loop(state)
 
-      {:pump, from, tag, :stop} ->
+      # No exit status yet: the process still runs (its port is open), so its OS pid is still
+      # the one the factory launched.
+      {:pump, reply_to, :stop} ->
+        _ = if is_nil(state.code) and is_integer(state.os_pid), do: ProcessTree.kill(state.os_pid)
         end_pump(state)
-        send(from, {tag, :ok})
+        remove(state.log)
+        send(reply_to, {reply_to, :ok})
 
       {:DOWN, ^owner, :process, _caller, _reason} ->
         end_pump(state)
@@ -278,22 +290,30 @@ defmodule Factory.Tools.Command do
     :ok
   end
 
+  # `:gone` only on the pump's `:DOWN`; a pump alive past `timeout` is `:no_answer`. The request
+  # carries an alias of the monitor and the demonitor turns it off: an answer sent after that is
+  # dropped by the runtime and never lands in the caller's mailbox.
   defp ask_pump(pump, request, timeout) do
-    monitor = Process.monitor(pump)
-    tag = make_ref()
-    send(pump, {:pump, self(), tag, request})
+    reply_to = Process.monitor(pump, alias: :demonitor)
+    send(pump, {:pump, reply_to, request})
 
     receive do
-      {^tag, answer} ->
-        Process.demonitor(monitor, [:flush])
+      {^reply_to, answer} ->
+        Process.demonitor(reply_to, [:flush])
         {:ok, answer}
 
-      {:DOWN, ^monitor, :process, _pump, _reason} ->
+      {:DOWN, ^reply_to, :process, _pump, _reason} ->
         :gone
     after
       timeout ->
-        Process.demonitor(monitor, [:flush])
-        :gone
+        Process.demonitor(reply_to, [:flush])
+
+        # An answer sent before the alias went off.
+        receive do
+          {^reply_to, answer} -> {:ok, answer}
+        after
+          0 -> :no_answer
+        end
     end
   end
 
@@ -867,10 +887,10 @@ defmodule Factory.Tools.Command do
   @spec executable(String.t()) :: {:ok, Path.t()} | {:error, {:executable_missing, String.t()}}
   def executable(program), do: locate(program)
 
-  # The search walks the PATH asking the disk for each entry and extension (measured: 14 calls
-  # for `git` on the bash PATH, past 70 on cmd's), through `file_server_2`, so the search on the
-  # INHERITED PATH is kept (`cached_find/2`). An activated PATH is the project's tool dirs
-  # followed by the inherited one: the dirs (one or two, different for every root) are searched
+  # The search walks the PATH asking the disk for each entry and extension (measured: 14 stats
+  # for `git` on the bash PATH, past 70 on cmd's; a missing program, all of them). The stats are
+  # raw (`find_executable/2`), and the search on the INHERITED PATH is kept (`cached_find/2`).
+  # An activated PATH is the project's tool dirs followed by the inherited one: the dirs (one or two, different for every root) are searched
   # each time, and only a miss there falls to the kept search.
   defp locate(program, path \\ nil)
 

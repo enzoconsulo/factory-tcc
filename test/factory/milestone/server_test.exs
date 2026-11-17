@@ -153,6 +153,30 @@ defmodule Factory.Milestone.ServerTest do
     end
   end
 
+  # Finds the pump `Command.start/4` spawned for `owner`, suspends it for `ms` and resumes it.
+  defp stall_pump_of(owner, ms) do
+    case Enum.find(Process.list(), &pump_of?(&1, owner)) do
+      nil ->
+        Process.sleep(10)
+        stall_pump_of(owner, ms)
+
+      pump ->
+        true = :erlang.suspend_process(pump)
+        send(owner, {:stalled, self()})
+        Process.sleep(ms)
+        :erlang.resume_process(pump)
+    end
+  end
+
+  defp pump_of?(pid, owner) do
+    with {:initial_call, {Command, :pump, 5}} <- Process.info(pid, :initial_call),
+         {:monitors, monitors} <- Process.info(pid, :monitors) do
+      {:process, owner} in monitors
+    else
+      _ -> false
+    end
+  end
+
   defp all_dead?(pids), do: Enum.all?(pids, &(not ProcessTree.alive?(&1)))
 
   # Every pid the server tree wrote is dead, and stays so long enough for a late writer.
@@ -254,6 +278,21 @@ defmodule Factory.Milestone.ServerTest do
 
     assert value == {:seen, "http://127.0.0.1:#{port}"}
     refute answers?(port)
+    assert_tree_dead(root)
+  end
+
+  # FAB-503.8: the pump copies the app's output to a file; with the disk stalled it answers the
+  # status request late. A late answer is a busy pump, not an app that exited.
+  test "a pump stalled for 3 s while waiting still reaches the app and runs fun", %{root: root} do
+    port = free_port()
+    ci_json(root, serve_stage(port, "listen"))
+    me = self()
+    staller = spawn_link(fn -> stall_pump_of(me, 3_000) end)
+
+    value = Server.with_server(root, fn %{port: ^port} -> {:ran, port} end)
+
+    assert_received {:stalled, ^staller}
+    assert value == {:ran, port}
     assert_tree_dead(root)
   end
 
