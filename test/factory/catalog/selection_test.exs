@@ -534,4 +534,15 @@ defmodule Factory.Catalog.SelectionTest do
              ) == ["market-feasibility", "user-personas"]
     end
   end
+
+  describe "the real catalog's role-builder entries (FAB-707.31)" do
+    test "the builder gets legacy-change-safety and smallest-change; verifier and reviewer do not" do
+      assert Selection.for_role(:builder) == ["legacy-change-safety", "smallest-change"]
+
+      for role <- [:verifier, :reviewer] do
+        refute "smallest-change" in Selection.for_role(role)
+        refute "legacy-change-safety" in Selection.for_role(role)
+      end
+    end
+  end
 end

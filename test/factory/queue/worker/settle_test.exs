@@ -93,7 +93,12 @@ defmodule Factory.Queue.Worker.SettleTest do
 
       assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
       assert dispatch = Repo.get_by(Dispatch, cycle_id: cycle.id)
-      assert dispatch.injected_entries == ["elixir-phoenix", "legacy-change-safety"]
+
+      assert dispatch.injected_entries == [
+               "elixir-phoenix",
+               "legacy-change-safety",
+               "smallest-change"
+             ]
     end
 
     test "a finished dispatch records apart the entries the AGENT asked for", %{project: project} do
@@ -120,8 +125,8 @@ defmodule Factory.Queue.Worker.SettleTest do
       assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
       assert dispatch = Repo.get_by(Dispatch, cycle_id: cycle.id)
       assert dispatch.requested_entries == ["node-core"]
-      # Nothing matches by stack or area; the builder still gets its `role-builder` entry.
-      assert dispatch.injected_entries == ["legacy-change-safety"]
+      # Nothing matches by stack or area; the builder still gets its `role-builder` entries.
+      assert dispatch.injected_entries == ["legacy-change-safety", "smallest-change"]
     end
 
     @tag :capture_log

@@ -398,7 +398,12 @@ defmodule Factory.DispatchTest do
 
       assert {:ok, prefix} = build!(task, :builder, "role")
       assert prefix.text =~ ~s(<entry id="legacy-change-safety">)
-      assert Dispatch.entries(task, role: :builder) == ["legacy-change-safety"]
+      assert prefix.text =~ ~s(<entry id="smallest-change">)
+
+      assert Dispatch.entries(task, role: :builder) == [
+               "legacy-change-safety",
+               "smallest-change"
+             ]
     end
 
     test "opts[:entries] overrides: :none injects nothing, a list injects exactly those", %{
