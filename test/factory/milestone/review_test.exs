@@ -467,10 +467,15 @@ defmodule Factory.Milestone.ReviewTest do
 
   # --- helpers ------------------------------------------------------------------------------
 
-  # What the milestone recorded, for the message of an assertion that a failure broke.
+  # What the milestone recorded, for the message of an assertion that a failure broke: the
+  # failure, and the inconclusive verdict (a port taken under the app reads as one, FAB-503.8).
   defp failure_of(project) do
+    p1 = Phases.state(project)["phases"]["P1"]
+
     "last_milestone_failure: " <>
-      inspect(Phases.state(project)["phases"]["P1"]["last_milestone_failure"], pretty: true)
+      inspect(p1["last_milestone_failure"], pretty: true) <>
+      "\nlast_milestone_inconclusive: " <>
+      inspect(p1["last_milestone_inconclusive"], pretty: true)
   end
 
   defp close_opts(needle) do
