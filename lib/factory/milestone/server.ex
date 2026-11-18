@@ -54,7 +54,9 @@ defmodule Factory.Milestone.Server do
   @stage "serve"
   @default_ready_timeout_ms 60_000
   @probe_ms 250
-  @connect_ms 500
+  # Windows retries a connection to a closed local port about every 500 ms: a 500 ms probe gave up
+  # on retries the app had just accepted (1 cut, 6 dropped in 200 starts; 0 at 300 ms, R-Z3c).
+  @connect_ms 300
   @stop_wait_ms 5_000
   @tail_bytes 8 * 1024
 

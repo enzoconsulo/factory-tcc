@@ -91,6 +91,19 @@ defmodule Factory.Milestone.ServerTest do
     """)
   end
 
+  # A raw `net` server with NO `'error'` handler on the accepted socket, that opens its port only
+  # after the delay in its argument: it dies of any connection cut in its face.
+  defp write_raw_node_server(root) do
+    File.write!(Path.join(root, "raw.js"), """
+    require("fs").writeFileSync(#{inspect(Path.join(root, "server.pid"))}, String(process.pid));
+    setTimeout(() => {
+      require("net")
+        .createServer((socket) => socket.end())
+        .listen(Number(process.env.PORT), "127.0.0.1", () => console.log("listening"));
+    }, Number(process.argv[2]));
+    """)
+  end
+
   defp ci_json(root, stage) do
     File.mkdir_p!(Path.join(root, "_management"))
 
@@ -287,6 +300,23 @@ defmodule Factory.Milestone.ServerTest do
     assert value == {:seen, "http://127.0.0.1:#{port}"}
     refute answers?(port)
     assert_tree_dead(root)
+  end
+
+  # FAB-503.8 (R-Z3c): on Windows a connection to a local port still closed is not refused at
+  # once, the system retries it. A probe that gives up while the retry is being accepted cuts a
+  # connection the app just took, and an app with no socket error handler dies of it.
+  test "an app with no socket error handler that opens its port late is ready, at any delay",
+       %{root: root} do
+    write_raw_node_server(root)
+
+    outcomes =
+      for delay <- 100..800//100 do
+        port = free_port()
+        ci_json(root, %{"name" => "serve", "command" => "node raw.js #{delay}", "port" => port})
+        {delay, Server.with_server(root, fn %{port: ^port} -> {:ran, delay} end)}
+      end
+
+    assert Enum.reject(outcomes, fn {delay, value} -> value == {:ran, delay} end) == []
   end
 
   # FAB-503.8: the pump copies the app's output to a file; with the disk stalled it answers the
