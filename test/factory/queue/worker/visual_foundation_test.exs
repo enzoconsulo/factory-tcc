@@ -161,6 +161,40 @@ defmodule Factory.Queue.Worker.VisualFoundationTest do
     end
   end
 
+  # FAB-405.8 (R-Z11): "lowest code" is the order of the WHOLE code (number, then suffix), so the
+  # substitutes of a replan are ordered among themselves and only one of them is the foundation.
+  test "codes are ordered by number, then suffix" do
+    ordered = ~w(T-005 T-005a T-005b T-005c T-006 T-010 T-010a)
+
+    for shuffled <- [Enum.reverse(ordered), Enum.shuffle(ordered), ~w(T-010a T-005c T-006 T-005
+                                                                        T-010 T-005b T-005a)],
+        do: assert(Enum.sort_by(shuffled, &Plan.code_key/1) == ordered)
+  end
+
+  describe "the shape of a replan: T-005 cancelled, its substitutes T-005a..c" do
+    setup %{project: project} do
+      root = with_areas!(project, "T-001", ~w(package.json src/app/globals.css), [])
+      mark!(root, :done)
+      original = with_areas!(project, "T-005", ~w(src/styles/tokens.css), [root])
+      mark!(original, :cancelled)
+      first = with_areas!(project, "T-005a", ~w(src/server/api.ts), [root])
+      older = with_areas!(project, "T-005b", ~w(src/styles/tokens.css src/app/shell.css), [first])
+      younger = with_areas!(project, "T-005c", ~w(src/app/products/page.css), [first])
+      %{older: older, younger: younger}
+    end
+
+    test "the older sibling done: the younger is not the foundation", ctx do
+      mark!(ctx.older, :done)
+
+      refute Plan.visual_foundation?(load(ctx.younger))
+    end
+
+    test "both siblings open: only the lower code is the foundation", ctx do
+      assert Plan.visual_foundation?(load(ctx.older))
+      refute Plan.visual_foundation?(load(ctx.younger))
+    end
+  end
+
   defp with_areas!(project, code, paths, depends_on) do
     task = task!(project, %{code: code, status: :ready})
     Enum.each(paths, &area!(task, &1))

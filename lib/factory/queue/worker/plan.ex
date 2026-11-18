@@ -140,7 +140,9 @@ defmodule Factory.Queue.Worker.Plan do
   # and that has at least one dependency (FAB-405.8): the scaffold depends on nothing and also
   # carries `globals.css` and `layout.tsx`, but it is mechanical, and the doctrine has the first
   # screen task depend on it. The foundation is the candidate of LOWEST code among the
-  # not-finished ones, while no lower candidate is `done`. A project whose only screen-area task
+  # not-finished ones, while no lower candidate is `done`; "lowest" is the order of the whole code
+  # (`code_key/1`), so the substitutes of a replan (T-005b, T-005c) are not each the foundation
+  # (FAB-405.8, R-Z11). A project whose only screen-area task
   # is the root stays on base. Only the first run: the rework stays the ladder's (`attempts` is
   # not touched).
   @doc false
@@ -168,7 +170,7 @@ defmodule Factory.Queue.Worker.Plan do
   # is the foundation). A cancelled one is gone: its replacements take its place. The root, with
   # no dependency, is never among them, done or not.
   defp foundation_of_project?(task) do
-    mine = code_number(task.code)
+    mine = code_key(task.code)
 
     earlier =
       Repo.all(
@@ -181,7 +183,7 @@ defmodule Factory.Queue.Worker.Plan do
           select: {t.code, t.status, a.path}
       )
       |> Enum.filter(fn {code, _status, path} ->
-        code_number(code) < mine and foundation_path?(path)
+        code_key(code) < mine and foundation_path?(path)
       end)
       |> Enum.map(fn {_code, status, _path} -> status end)
 
@@ -205,10 +207,14 @@ defmodule Factory.Queue.Worker.Plan do
     Regex.compile!("\\A#{body}\\z")
   end
 
-  defp code_number(code) do
-    case Regex.run(~r/(\d+)/, code || "") do
-      [_, digits] -> String.to_integer(digits)
-      nil -> 0
+  # The order of task codes: the number, then the suffix of a replan's substitutes, so
+  # `T-005 < T-005a < T-005b < T-006 < T-010 < T-010a`. A code without digits sorts first.
+  @doc false
+  @spec code_key(String.t() | nil) :: {non_neg_integer(), String.t()}
+  def code_key(code) do
+    case Regex.run(~r/(\d+)([[:alpha:]]*)/u, code || "") do
+      [_, digits, suffix] -> {String.to_integer(digits), String.downcase(suffix)}
+      nil -> {0, ""}
     end
   end
 
