@@ -291,6 +291,50 @@ defmodule Factory.Queue.WorkerTest do
       assert initial_message.content =~ "lib/a.ex"
     end
 
+    # FAB-503.9 (R-Z11): in `:worktree` the message is built ONCE per dispatch, in the task's tree
+    # (the plan no longer builds a copy at the main root that `plan_in/4` throws away).
+    test "the builder's message is built once, in the task's tree: first run and rework",
+         %{project: project, opts: opts} do
+      first = wt_task!(project, %{status: :ready, code: "T-561", title: "first"}, "lib/a.ex", nil)
+
+      rework =
+        wt_task!(
+          project,
+          %{status: :in_progress, attempts: 2, code: "T-562", title: "again"},
+          "lib/b.ex",
+          nil
+        )
+
+      Repo.insert!(%Cycle{
+        task_id: rework.id,
+        number: 1,
+        role: "reviewer",
+        outcome: "failed",
+        report: "[high] lib/b.ex:1 — x"
+      })
+
+      for {task, file} <- [
+            {first, "lib/only_in_t561_tree.ex"},
+            {rework, "lib/only_in_t562_tree.ex"}
+          ] do
+        tree = built!(project, task, opts, file, "defmodule OnlyInTree do\n  def x, do: 1\nend\n")
+        refute File.exists?(Path.join(project.path, file))
+
+        {:ok, needle} = Fake.start(script: [Fake.response()])
+        Application.put_env(:factory, :test_needle, needle)
+        test_pid = self()
+        counted = [message_built: &send(test_pid, {:message_built, &1}), dispatches_in_round: 0]
+
+        assert :ok = Worker.execute(task.id, :builder, opts ++ counted)
+
+        assert_received {:message_built, ^tree}
+        refute_received {:message_built, _}
+        assert [request | _] = Fake.seen(needle)
+        [initial_message | _] = request.messages
+        assert initial_message.content =~ file
+      end
+    end
+
     test "a message that cannot be rebuilt in the task's tree is recovered like any exception",
          %{project: project, opts: opts} do
       task = wt_task!(project, %{status: :ready, code: "T-523", title: "add a"}, "lib/a.ex", nil)

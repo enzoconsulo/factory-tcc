@@ -19,6 +19,7 @@ defmodule Factory.Queue.Worker.Plan do
   alias Factory.Queue.Worker.Judge
   alias Factory.Queue.Worker.Session
   alias Factory.Queue.Worker.Settle
+  alias Factory.Queue.Workspace
   alias Factory.Repo
   alias Factory.Rework.Diagnosis
   alias Factory.Rework.Ladder
@@ -68,11 +69,11 @@ defmodule Factory.Queue.Worker.Plan do
 
     with :ok <- check_redispatch_budget(task),
          step <- Ladder.next_step(Map.put(situation, :attempts, finished)) do
-      plan_from_step(task, step, finished)
+      plan_from_step(task, step, finished, opts)
     end
   end
 
-  def plan(task, role, _opts), do: {:ok, first_plan(task, role)}
+  def plan(task, role, opts), do: {:ok, first_plan(task, role, opts)}
 
   # A task being dispatched AGAIN (`attempts >= 1`) must fit in its own cap — checked only
   # here, before anything starts, so no dispatch in flight is ever cut. A task over its cap
@@ -103,34 +104,60 @@ defmodule Factory.Queue.Worker.Plan do
   defp redispatch_check(task) when task.attempts == 0, do: :ok
   defp redispatch_check(task), do: History.check_redispatch(task)
 
-  defp plan_from_step(task, step, finished) do
+  defp plan_from_step(task, step, finished, opts) do
     case step do
       {:stop, reason} -> {:stop, reason}
-      {:ok, _decision} when finished == 0 -> {:ok, first_plan(task, :builder)}
+      {:ok, _decision} when finished == 0 -> {:ok, first_plan(task, :builder, opts)}
       {:ok, %{step: step}} when step in [:replan, :block] -> {:stop, step}
-      {:ok, decision} -> {:ok, rework_plan(task, decision, finished)}
+      {:ok, decision} -> {:ok, rework_plan(task, decision, finished, opts)}
     end
   end
 
-  defp first_plan(task, role) do
+  defp first_plan(task, role, opts) do
     foundation? = role == :builder and visual_foundation?(task)
     tier = if foundation?, do: :reinforced, else: :base
     model = model_for(role, tier, Tracks.for_domain(task.project.domain))
 
     planned = Dispatch.plan_entries(task, role: role)
-    message_for = &Session.initial_message(&1, role, model, planned)
+    message_for = counted(&Session.initial_message(&1, role, model, planned), opts)
 
-    {message, doctrine} = message_for.(task)
+    with_message(
+      %{
+        model: model,
+        max_turns: @max_turns,
+        message_for: message_for,
+        entries: planned,
+        note: if(foundation?, do: @foundation_note)
+      },
+      task,
+      opts
+    )
+  end
 
-    %{
-      model: model,
-      max_turns: @max_turns,
-      message: message,
-      doctrine: doctrine,
-      message_for: message_for,
-      entries: planned,
-      note: if(foundation?, do: @foundation_note)
-    }
+  # The message is built ONCE per dispatch, where the dispatch runs (FAB-503.9). `:shared`: here,
+  # from the project root, as always. `:worktree`: not here; `Factory.Queue.Worker.plan_in/4`
+  # builds it in the task's own tree, before any reader (`Session.run_or_skip/5`) sees the plan.
+  defp with_message(plan, task, opts) do
+    {message, doctrine} =
+      if Workspace.isolation(opts) == :worktree,
+        do: {nil, nil},
+        else: plan.message_for.(task)
+
+    Map.merge(plan, %{message: message, doctrine: doctrine})
+  end
+
+  # `opts[:message_built]` (a seam for tests) hears the root of every message built.
+  defp counted(message_for, opts) do
+    case Keyword.get(opts, :message_built) do
+      nil ->
+        message_for
+
+      heard ->
+        fn task ->
+          heard.(task.project.path)
+          message_for.(task)
+        end
+    end
   end
 
   # The visual foundation (FAB-405.7): the look is DECIDED once, in the task that lays the tokens,
@@ -218,7 +245,7 @@ defmodule Factory.Queue.Worker.Plan do
     end
   end
 
-  defp rework_plan(task, decision, finished) do
+  defp rework_plan(task, decision, finished, opts) do
     gate_cycle = last_gate_cycle(task)
 
     policy =
@@ -228,28 +255,32 @@ defmodule Factory.Queue.Worker.Plan do
     model = model_for(:builder, decision.model)
     planned = Dispatch.plan_entries(task, role: :builder)
 
-    message_for = fn t ->
-      {initial, doctrine} = Session.initial_message(t, :builder, model, planned)
+    message_for =
+      counted(
+        fn t ->
+          {initial, doctrine} = Session.initial_message(t, :builder, model, planned)
 
-      text =
-        [Policy.for_dispatch(policy), rejection_block(gate_cycle), initial]
-        |> Enum.reject(&is_nil/1)
-        |> Enum.join("\n\n")
+          text =
+            [Policy.for_dispatch(policy), rejection_block(gate_cycle), initial]
+            |> Enum.reject(&is_nil/1)
+            |> Enum.join("\n\n")
 
-      {text, doctrine}
-    end
+          {text, doctrine}
+        end,
+        opts
+      )
 
-    {message, doctrine} = message_for.(task)
-
-    %{
-      model: model,
-      max_turns: policy.turns,
-      message: message,
-      doctrine: doctrine,
-      message_for: message_for,
-      entries: planned,
-      note: "Ladder: #{decision.step} (#{decision.reason}). #{describe(resolution)}"
-    }
+    with_message(
+      %{
+        model: model,
+        max_turns: policy.turns,
+        message_for: message_for,
+        entries: planned,
+        note: "Ladder: #{decision.step} (#{decision.reason}). #{describe(resolution)}"
+      },
+      task,
+      opts
+    )
   end
 
   defp rejection_block(nil), do: nil

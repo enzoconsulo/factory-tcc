@@ -303,13 +303,15 @@ defmodule Factory.Queue.Worker do
     end)
   end
 
-  # In `:worktree` the message was built from the main root: rebuild it from the task's own tree
-  # (what the task already created there). `:shared` keeps the plan as it is, byte for byte.
-  # It runs INSIDE the protected section of `run_and_judge/5`. `opts[:message_for]` replaces the
-  # builder of the message (a seam for tests; the plan's own is used otherwise).
+  # In `:worktree` the plan carries no message (FAB-503.9): it is built HERE, once, from the
+  # task's own tree (what the task already created there). `:shared` keeps the plan as it is,
+  # byte for byte; a plan without a message is built here whatever the tree, so no reader ever
+  # gets an empty one. It runs INSIDE the protected section of `run_and_judge/5`.
+  # `opts[:message_for]` replaces the builder of the message (a seam for tests; the plan's own is
+  # used otherwise).
   @doc false
   def plan_in(plan, task, work, opts) do
-    if work.project.path == task.project.path do
+    if work.project.path == task.project.path and is_binary(plan.message) do
       plan
     else
       message_for = Keyword.get(opts, :message_for, plan.message_for)
