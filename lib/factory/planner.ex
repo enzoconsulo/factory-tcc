@@ -79,6 +79,7 @@ defmodule Factory.Planner do
   alias Factory.Management.Paths
   alias Factory.Planner.CriterionFiles
   alias Factory.Planner.Graph
+  alias Factory.Planner.ManagementFiles
   alias Factory.Profile
   alias Factory.Projects.Milestone
   alias Factory.Projects.Phase
@@ -129,7 +130,9 @@ defmodule Factory.Planner do
   Options: `:model` (default `#{inspect(@default_model)}`), `:max_turns` (default
   #{@default_max_turns}), `:width_review` (default `true`; `false` skips the one extra answer a
   narrow plan of 8+ tasks gets, and the one a plan of #{@ownership_from}+ tasks gets for a file three tasks
-  write or a shared file with no single owner - the canary measures the FIRST answer), `:needle` (the `Factory.Provider.Fake` needle, required in tests) and
+  write or a shared file with no single owner, or any plan for a criterion that needs a
+  `_management/` file nobody writes (`Factory.Planner.ManagementFiles`) - the canary measures the
+  FIRST answer), `:needle` (the `Factory.Provider.Fake` needle, required in tests) and
   `:root` (default `project.path`, passed to the `Factory.Provider.ClaudeCLI` confinement audit).
 
   The plan has 8 to 12 tasks, **unless `project` already has at least one `done` task** - then
@@ -354,15 +357,23 @@ defmodule Factory.Planner do
 
   # What of the review is asked of THIS plan: everything in a new plan of 8+ tasks, only the
   # ownership of files in any other plan from 4 tasks up (live tasks of the project included,
-  # in replanning), nothing below that or with `width_review: false`.
+  # in replanning), nothing below that or with `width_review: false`. A criterion that needs a
+  # `_management/` file nobody writes (FAB-407.25) is asked of every plan the review runs on.
   defp open_review(%{shape: shape, review: review}, opts) do
     ownership = %{review | edges: [], chains: [], narrow: false}
 
     cond do
-      not Keyword.get(opts, :width_review, true) -> %{ownership | hubs: [], contracts: []}
-      Keyword.get(opts, :phase) == :plan and shape.tasks >= @review_from -> review
-      review.scope >= @ownership_from -> ownership
-      true -> %{ownership | hubs: [], contracts: []}
+      not Keyword.get(opts, :width_review, true) ->
+        %{ownership | hubs: [], contracts: [], management: []}
+
+      Keyword.get(opts, :phase) == :plan and shape.tasks >= @review_from ->
+        review
+
+      review.scope >= @ownership_from ->
+        ownership
+
+      true ->
+        %{ownership | hubs: [], contracts: []}
     end
   end
 
@@ -378,6 +389,7 @@ defmodule Factory.Planner do
             "import them: a contract task writes it once, for everyone."
         end) ++
         Enum.map(review.contracts, &contract_line/1) ++
+        Enum.map(review.management, &management_line/1) ++
         Enum.map(review.chains, fn ids ->
           "- tasks #{Enum.join(ids, " -> ")} form a chain where nobody else waits for each " <>
             "link: merge them into one task, or cut the dependencies."
@@ -385,6 +397,21 @@ defmodule Factory.Planner do
         if(review.narrow, do: ["- the shape is narrow (see the numbers above)."], else: [])
 
     Enum.join(width_frame(shape, review, Enum.join(lines, "\n")), "\n\n")
+  end
+
+  defp width_frame(
+         _shape,
+         %{edges: [], chains: [], narrow: false, hubs: [], contracts: []},
+         lines
+       ) do
+    [
+      "The plan is valid, but some of its criteria can never pass while their task is built: " <>
+        "they need a file under `_management/` that is not in the project, which belongs to " <>
+        "the factory.",
+      lines,
+      "Answer again with the WHOLE plan in a JSON block, with those criteria fixed. If it " <>
+        "genuinely cannot be done, answer with the same plan."
+    ]
   end
 
   defp width_frame(shape, %{edges: [], chains: [], narrow: false}, lines) do
@@ -408,6 +435,11 @@ defmodule Factory.Planner do
       "Answer again with the WHOLE plan in a JSON block, wider. If it genuinely cannot be " <>
         "wider, answer with the same plan."
     ]
+  end
+
+  defp management_line(%{task: task, criterion: number, path: path}) do
+    "- criterion #{number} of task #{task} needs `#{path}`, which no task writes and the " <>
+      "factory only writes later: prove it with an example file inside the areas of task #{task}."
   end
 
   defp contract_line({path, readers, []}) do
@@ -442,6 +474,7 @@ defmodule Factory.Planner do
         |> Enum.filter(fn {_path, readers, owners} -> any_of?(readers ++ owners, ids) end)
         |> Enum.reject(&in_tree?(&1, root)),
       chains: Graph.chains(tasks),
+      management: ManagementFiles.unwritten(tasks, scope, root),
       narrow: shape.depth > 0.6 * shape.tasks or shape.width < 2,
       scope: length(scope)
     }
@@ -456,7 +489,7 @@ defmodule Factory.Planner do
 
   defp review_count(review) do
     length(review.edges) + length(review.hubs) + length(review.contracts) +
-      length(review.chains) + if(review.narrow, do: 1, else: 0)
+      length(review.chains) + length(review.management) + if(review.narrow, do: 1, else: 0)
   end
 
   # The tasks of the project still to be delivered, other than the one being replanned, in the
