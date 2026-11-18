@@ -79,6 +79,42 @@ defmodule Factory.Milestone.ReviewTest do
     assert doctrine =~ ~s("verdict")
   end
 
+  # FAB-503.8 (R-Z3c): the port probe can cut a connection the app just accepted. A real HTTP
+  # server ignores the cut; the stand-in `serve.js` must too, or it dies of what the factory did.
+  test "the stand-in server survives a reset connection and keeps answering" do
+    root = Path.join(System.tmp_dir!(), "serve-reset-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    write_scripts(root)
+
+    on_exit(fn ->
+      if pid = server_pid(root), do: ProcessTree.kill(pid)
+      File.rm_rf(root)
+    end)
+
+    port = free_port()
+
+    app =
+      Port.open({:spawn_executable, System.find_executable("node")}, [
+        :binary,
+        :exit_status,
+        :stderr_to_stdout,
+        args: [Path.join([root, "gates", "serve.js"])],
+        env: [{~c"PORT", ~c"#{port}"}]
+      ])
+
+    assert_receive {^app, {:data, "listening" <> _}}, 10_000
+
+    for _cut <- 1..5 do
+      {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [linger: {true, 0}], 1_000)
+      :gen_tcp.close(socket)
+    end
+
+    refute_receive {^app, {:exit_status, _}}, 1_000
+    assert {:ok, socket} = :gen_tcp.connect({127, 0, 0, 1}, port, [active: false], 1_000)
+    assert {:error, :closed} = :gen_tcp.recv(socket, 0, 1_000)
+    :gen_tcp.close(socket)
+  end
+
   describe "the milestone of an interface phase" do
     @describetag timeout: 120_000
 
@@ -379,7 +415,11 @@ defmodule Factory.Milestone.ReviewTest do
 
       results = MechanicalPass.mechanical_pass(fix, :verifier, corrective_opts(&overlap_at_375/3))
 
-      assert starts(ctx.project.path) == ups + 1, "the app went up more than once"
+      now = starts(ctx.project.path)
+
+      assert now == ups + 1,
+             "the app went up more than once: starts #{now}, ups #{ups}, " <>
+               "the pass returned #{inspect(results, pretty: true, limit: :infinity)}"
 
       assert [%{state: :failed, class: :delivery, implicit: true, output: output}] =
                page_results(results)
@@ -641,7 +681,8 @@ defmodule Factory.Milestone.ReviewTest do
     port
   end
 
-  # A gate that fails when `gates/<name>.fail` exists, and a server that only opens the port.
+  # A gate that fails when `gates/<name>.fail` exists, and a server that only opens the port and
+  # ignores a connection cut in its face, as a real HTTP server does (R-Z3c).
   defp write_scripts(root) do
     gates = Path.join(root, "gates")
     File.mkdir_p!(gates)
@@ -662,7 +703,7 @@ defmodule Factory.Milestone.ReviewTest do
     fs.writeFileSync(path.join(__dirname, "server.pid"), String(process.pid));
     fs.appendFileSync(path.join(__dirname, "starts.txt"), "up\\n");
     require("net")
-      .createServer((socket) => socket.end())
+      .createServer((socket) => socket.on("error", () => {}).end())
       .listen(Number(process.env.PORT), "127.0.0.1", () => console.log("listening"));
     """)
   end
