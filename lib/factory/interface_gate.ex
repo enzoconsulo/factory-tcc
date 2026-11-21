@@ -20,7 +20,7 @@ defmodule Factory.InterfaceGate do
   ## The written exception
 
   `_management/interface-gate.json` of the project, `{"ignore": [{"rule": "...", "reason":
-  "..."}]}`, takes every finding of that rule out. An entry without a reason does not count:
+  "..."}]}`, takes every finding of that rule out; with `"file": "..."`, only that file's. An entry without a reason does not count:
   that is how an approved direction (a hard shadow in a neo-brutalist one) does not fight the
   gate, and how it stays written why.
 
@@ -34,6 +34,11 @@ defmodule Factory.InterfaceGate do
   The one task that owns those findings is the corrective the milestone's interface gate gives
   birth to (`Factory.Conception.Phases.interface_corrective/1`, FAB-705.6): its mechanical pass
   puts the app up and runs the milestone's own `page_gate/4`, read here by `page_verdict/2`.
+  In a project with `_management/DESIGN.md` the same criterion also carries the colour rule
+  (`Factory.InterfaceGate.Contract`, FAB-404.13): a hex colour written in a screen file outside
+  the theme files, on any surface, also when the detector is unavailable or has nothing it can
+  read. It is a warning unless `blocking:` lists `colour-literal-outside-theme`, and its warnings
+  reach the task's reviewer (`review_block/1`).
   A blocking finding is ONE failed implicit criterion with `file:line` and the rule; what was
   unavailable goes to the cycle's note. `enabled: false` turns it off (the test environment's
   default: the real detector downloads a package).
@@ -41,8 +46,10 @@ defmodule Factory.InterfaceGate do
 
   alias Factory.Catalog.Selection
   alias Factory.Conception
+  alias Factory.InterfaceGate.Contract
   alias Factory.InterfaceGate.Detector
   alias Factory.InterfaceGate.Page
+  alias Factory.Management.Paths
 
   @page_rules ~w(overflow-x overlap empty-area)
   @default_blocking @page_rules ++ ~w(script-error content-hidden-at-rest)
@@ -64,7 +71,7 @@ defmodule Factory.InterfaceGate do
   @type report :: %{
           findings: [finding()],
           unavailable: [String.t()],
-          ran: [:detector | :page]
+          ran: [:detector | :page | :contract]
         }
 
   @doc "The rule ids that block when nothing is configured."
@@ -115,6 +122,8 @@ defmodule Factory.InterfaceGate do
       of `Factory.InterfaceGate.Page.viewports/0` (the milestone passes the roadmap's widths);
     * `:page` - `(pages, root, opts) -> {:ok, findings, unavailable} | {:unavailable, reason}`
       in place of `Factory.InterfaceGate.Page.run/3` (tests);
+    * `:contract` - `true` runs the colour rule (`Factory.InterfaceGate.Contract`) over the
+      targets, when the project has `_management/DESIGN.md` (default `false`);
     * `:browser`, `:node`, `:timeout` - to the halves.
   """
   @spec check(String.t() | [String.t()], keyword()) :: {:ok, report()}
@@ -131,13 +140,14 @@ defmodule Factory.InterfaceGate do
 
     halves = [
       {:detector, detector_half(targets, root, opts)},
-      {:page, page_half(pages, root, opts)}
+      {:page, page_half(pages, root, opts)},
+      {:contract, contract_half(targets, root, opts)}
     ]
 
     findings =
       for {_half, {:ok, found, _}} <- halves,
           finding <- found,
-          finding.rule not in ignored,
+          not ignored?(finding, ignored),
           do: Map.put(finding, :blocking, blocking?(finding, rules))
 
     unavailable =
@@ -166,6 +176,14 @@ defmodule Factory.InterfaceGate do
           unavailable -> unavailable
         end
     end
+  end
+
+  # The colour rule needs no tool: it reads the files, only where a design contract exists.
+  defp contract_half(targets, root, opts) do
+    if Keyword.get(opts, :contract, false) and targets != [] and
+         File.regular?(Path.join(root, Paths.design())),
+       do: {:ok, Contract.findings(root, targets), []},
+       else: :skipped
   end
 
   defp page_half([], _root, _opts), do: :skipped
@@ -209,14 +227,18 @@ defmodule Factory.InterfaceGate do
   defp url?(target), do: String.match?(target, ~r{\Ahttps?://}i)
   defp html?(target), do: String.downcase(Path.extname(target)) in [".html", ".htm"]
 
-  # `{rules ignored with a reason, [why the file is unreadable]}`.
+  # `{[{rule, file or nil}] ignored with a reason, [why the file is unreadable]}`. An entry with a
+  # `file` takes the rule out of that file only (an icon that embeds its colours).
   defp exceptions(root) do
     path = Path.join(root, @exception_file)
 
     with {:ok, text} <- File.read(path),
          {:ok, %{"ignore" => ignore}} when is_list(ignore) <- Jason.decode(text) do
-      {for(%{"rule" => rule, "reason" => reason} <- ignore, reasoned?(rule, reason), do: rule),
-       []}
+      {for(
+         %{"rule" => rule, "reason" => reason} = entry <- ignore,
+         reasoned?(rule, reason),
+         do: {rule, entry["file"]}
+       ), []}
     else
       {:error, :enoent} -> {[], []}
       {:ok, %{}} -> {[], []}
@@ -224,27 +246,65 @@ defmodule Factory.InterfaceGate do
     end
   end
 
+  defp ignored?(finding, ignored),
+    do:
+      Enum.any?(ignored, fn {rule, file} ->
+        rule == finding.rule and file in [nil, finding.file]
+      end)
+
   defp reasoned?(rule, reason),
     do: is_binary(rule) and is_binary(reason) and String.trim(reason) != ""
 
   @doc """
   The gate of a task in the verifier's mechanical pass (see the moduledoc). `:skip` when the gate
   is off or the task has no screen area; otherwise `{results, note}`: at most ONE implicit
-  criterion result from the detector alone (`:failed` with a blocking finding, `:passed` listing
-  the warnings; none when the detector did not answer) and the cycle's note with what was
-  unavailable (`nil` when nothing was). It never puts the app up nor opens a page.
+  criterion result from the detector and the colour rule together (`:failed` with a blocking
+  finding, `:passed` listing the warnings; none when neither answered) and the cycle's note with
+  what was unavailable (`nil` when nothing was). It never puts the app up nor opens a page.
   """
   @spec verify(map()) :: :skip | {[map()], String.t() | nil}
   def verify(task) do
-    screens = task.areas |> Enum.map(& &1.path) |> screen_paths(Conception.surface(task.project))
+    case task_screens(task) do
+      {root, [_ | _] = screens} ->
+        present = Enum.filter(screens, &File.exists?(Path.join(root, &1)))
+        report = report!(present, root: root, pages: [], contract: true)
+        {result(report), note(report.unavailable)}
 
-    if enabled?() and screens != [] do
-      root = task.project.path
-      present = Enum.filter(screens, &File.exists?(Path.join(root, &1)))
-      report = report!(present, root: root, pages: [])
-      {result(report), note(report.unavailable)}
+      _off_or_none ->
+        :skip
+    end
+  end
+
+  @doc """
+  The reviewer's block of a screen task (FAB-404.13): the colour rule's warnings on the task's
+  screens, which did not fail the verifier and so are the reviewer's to judge against the
+  `DESIGN.md` (at most #{@listed_findings} lines). `""` when the gate is off, the task has no
+  screen, the project no `DESIGN.md`, or nothing was found. The rule only reads files and the
+  tree is the one the verifier approved, so this is the last verifier cycle's list recomputed,
+  not read back from its report (which prints a passed criterion without its output).
+  """
+  @spec review_block(map()) :: String.t()
+  def review_block(task) do
+    with {root, [_ | _] = screens} <- task_screens(task),
+         present = Enum.filter(screens, &File.exists?(Path.join(root, &1))),
+         opts = [root: root, pages: [], detector: false, contract: true],
+         {:ok, %{findings: findings}} <- check(present, opts),
+         [_ | _] = warnings <- Enum.reject(findings, & &1.blocking) do
+      "\n\n<interface-gate>\nWarnings of the interface gate on this task's screens: they did " <>
+        "not fail the verifier; judge each against the design contract.\n" <>
+        listing([], warnings) <> "\n</interface-gate>"
     else
-      :skip
+      _ -> ""
+    end
+  end
+
+  # `{root, screen paths}` of a task while the gate is on, `:off` otherwise.
+  defp task_screens(task) do
+    if enabled?() do
+      paths = Enum.map(task.areas, & &1.path)
+      {task.project.path, screen_paths(paths, Conception.surface(task.project))}
+    else
+      :off
     end
   end
 

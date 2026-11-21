@@ -15,6 +15,7 @@ defmodule Factory.Queue.Worker.Plan do
   alias Factory.Criteria.FailureClass
   alias Factory.Dispatch
   alias Factory.Gates.Reviewer
+  alias Factory.InterfaceGate.Contract
   alias Factory.Management.Paths
   alias Factory.Queue.Worker.Judge
   alias Factory.Queue.Worker.Session
@@ -45,11 +46,7 @@ defmodule Factory.Queue.Worker.Plan do
     verifier: %{base: "haiku-4.5", reinforced: "haiku-4.5", generic: "sonnet-5"},
     reviewer: %{base: "sonnet-5", reinforced: "sonnet-5"}
   }
-  # Fallback for `config :factory, :visual_foundation_globs` (`visual_foundation?/1`).
   @foundation_note "visual foundation: strong model on the first run"
-  @default_foundation_globs ~w(**/tokens/** tokens/** **/tailwind* tailwind* **/theme* **/*.css
-                               **/layout* **/components/ui/** **/styles* **/colors*
-                               **/palette* **/typography*)
   @max_turns 30
   @granted "areas_granted"
   @round_window_hours 6
@@ -189,7 +186,8 @@ defmodule Factory.Queue.Worker.Plan do
   defp design_file?(_project), do: false
 
   defp foundation_matches?(task),
-    do: task |> Repo.preload(:areas) |> Map.get(:areas) |> Enum.any?(&foundation_path?(&1.path))
+    do:
+      task |> Repo.preload(:areas) |> Map.get(:areas) |> Enum.any?(&Contract.foundation?(&1.path))
 
   defp depends_on_something?(task),
     do: Repo.exists?(from d in Dependency, where: d.task_id == ^task.id)
@@ -212,29 +210,11 @@ defmodule Factory.Queue.Worker.Plan do
           select: {t.code, t.status, a.path}
       )
       |> Enum.filter(fn {code, _status, path} ->
-        code_key(code) < mine and foundation_path?(path)
+        code_key(code) < mine and Contract.foundation?(path)
       end)
       |> Enum.map(fn {_code, status, _path} -> status end)
 
     :done not in earlier and Enum.all?(earlier, &(&1 in [:done, :cancelled]))
-  end
-
-  defp foundation_path?(path) do
-    globs = Application.get_env(:factory, :visual_foundation_globs, @default_foundation_globs)
-    Enum.any?(globs, &Regex.match?(glob_regex(&1), path))
-  end
-
-  # `**/` is zero or more folders, a trailing `**` anything below, `*` anything inside one name.
-  # In any case: `Theme.kt` and `Colors.cs` are the theme of their stacks (FAB-707.37).
-  defp glob_regex(glob) do
-    body =
-      glob
-      |> Regex.escape()
-      |> String.replace("\\*\\*/", "(?:.*/)?")
-      |> String.replace("\\*\\*", ".*")
-      |> String.replace("\\*", "[^/]*")
-
-    Regex.compile!("\\A#{body}\\z", "i")
   end
 
   # The order of task codes: the number, then the suffix of a replan's substitutes, so

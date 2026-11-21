@@ -356,4 +356,90 @@ defmodule Factory.InterfaceGate.MechanicalPassTest do
     assert MechanicalPass.mechanical_pass(task, :verifier, []) == []
     refute File.exists?(ran)
   end
+
+  # FAB-404.13: the colour rule gives a gate to the surfaces the detector cannot read.
+  describe "the colour literal outside the theme files" do
+    @rule "colour-literal-outside-theme"
+
+    defp go_screen!(root, opts \\ []) do
+      write(root, "internal/ui/list.go", "package ui\n\nvar title = \"#0E4A47\"\n")
+
+      write(
+        root,
+        "_management/conception/roadmap.json",
+        Jason.encode!(%{"surface" => "terminal", "phases" => [%{"id" => "P1"}]})
+      )
+
+      if Keyword.get(opts, :design, true),
+        do: write(root, "_management/DESIGN.md", "# Design\n\nBrand: #0E4A47\n")
+
+      screen_task!(root, ["internal/ui/list.go"])
+    end
+
+    test "a Go screen task, the detector off: one implicit criterion passed listing the warning" do
+      root = git_root!()
+      configure!(enabled: true, detector: false)
+
+      results = MechanicalPass.mechanical_pass(go_screen!(root), :verifier, [])
+
+      assert [%{state: :passed, implicit: true, output: output}] = gate_results(results)
+      assert output =~ "warning #{@rule} — internal/ui/list.go:3 — #0E4A47"
+    end
+
+    test "with the rule in blocking: failed, class delivery" do
+      root = git_root!()
+      configure!(enabled: true, detector: false, blocking: [@rule])
+
+      results = MechanicalPass.mechanical_pass(go_screen!(root), :verifier, [])
+
+      assert [%{state: :failed, class: :delivery, output: output}] = gate_results(results)
+      assert output =~ "BLOCKS #{@rule} — internal/ui/list.go:3"
+    end
+
+    test "a project with no DESIGN.md: the gate is what it was (nothing, the detector off)" do
+      root = git_root!()
+      configure!(enabled: true, detector: false, blocking: [@rule])
+
+      task = go_screen!(root, design: false)
+
+      assert MechanicalPass.mechanical_pass(task, :verifier, []) == []
+    end
+
+    test "an exception for the rule and the file: no finding" do
+      root = git_root!()
+      configure!(enabled: true, detector: false, blocking: [@rule])
+
+      write(
+        root,
+        "_management/interface-gate.json",
+        Jason.encode!(%{
+          "ignore" => [
+            %{"rule" => @rule, "file" => "internal/ui/list.go", "reason" => "the logo's colours"}
+          ]
+        })
+      )
+
+      results = MechanicalPass.mechanical_pass(go_screen!(root), :verifier, [])
+
+      assert [%{state: :passed, output: "no finding"}] = gate_results(results)
+    end
+
+    test "an exception for the rule in ANOTHER file leaves this one's finding" do
+      root = git_root!()
+      configure!(enabled: true, detector: false)
+
+      write(
+        root,
+        "_management/interface-gate.json",
+        Jason.encode!(%{
+          "ignore" => [%{"rule" => @rule, "file" => "internal/ui/logo.go", "reason" => "logo"}]
+        })
+      )
+
+      results = MechanicalPass.mechanical_pass(go_screen!(root), :verifier, [])
+
+      assert [%{state: :passed, output: output}] = gate_results(results)
+      assert output =~ "internal/ui/list.go:3"
+    end
+  end
 end
