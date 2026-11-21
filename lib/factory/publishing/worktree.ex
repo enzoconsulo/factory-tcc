@@ -32,6 +32,9 @@ defmodule Factory.Publishing.Worktree do
   # The waits before each retry of a git command that met a transient lock
   # (`:worktree_lock_retries_ms` overrides them; the tests that plant a lock for good set `[]`).
   @lock_retries_ms [200, 400, 800]
+
+  # The limit of the system's deletion of a set-aside directory (what is left goes by `File.rm_rf/1`).
+  @discard_timeout 600_000
   @transient_lock ~r/index\.lock|config\.lock|packed-refs\.lock|could not lock config file|another git process/i
 
   @doc """
@@ -378,8 +381,16 @@ defmodule Factory.Publishing.Worktree do
   @spec discard(Path.t() | nil) :: :ok
   def discard(nil), do: :ok
 
+  # On Windows the system deletes it (`rd /s /q`: one process, outside the VM's file server; a
+  # 29k-file `node_modules` in 23 s against 968 s by `File.rm_rf/1`, FAB-503.5), and a junction
+  # inside goes without its target. What `rd` leaves (a file open, cut at its limit): `File.rm_rf/1`.
   def discard(pending) do
-    _ = File.rm_rf(pending)
+    if match?({:win32, _}, :os.type()) do
+      args = ["/c", "rd", "/s", "/q", String.replace(pending, "/", "\\")]
+      _ = Command.run(Path.dirname(pending), "cmd", args, timeout: @discard_timeout)
+    end
+
+    if File.exists?(pending), do: _ = File.rm_rf(pending)
     :ok
   end
 

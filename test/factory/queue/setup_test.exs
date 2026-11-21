@@ -136,5 +136,27 @@ defmodule Factory.Queue.SetupTest do
       assert refresh(ctx) == :shared
       assert asides(ctx.trees) == []
     end
+
+    test "4. discard/1 deletes a set-aside directory with a junction in it, not what it points to",
+         ctx do
+      target = Path.join(ctx.trees, "kept")
+      write(target, "pkg/index.js", "kept")
+      aside = Path.join(ctx.trees, "T-001-node_modules.removing-1-2")
+      write(aside, "own/a.js", "a")
+      link = Path.join(aside, "pkg")
+
+      if match?({:win32, _}, :os.type()) do
+        win = &String.replace(&1, "/", "\\")
+        args = ["/c", "mklink", "/J", win.(link), win.(target)]
+        {:ok, %{code: 0}} = Command.run(ctx.trees, "cmd", args)
+      else
+        :ok = File.ln_s(target, link)
+      end
+
+      assert File.read!(Path.join(link, "pkg/index.js")) == "kept"
+      assert Worktree.discard(aside) == :ok
+      refute File.exists?(aside)
+      assert File.read!(Path.join(target, "pkg/index.js")) == "kept"
+    end
   end
 end
