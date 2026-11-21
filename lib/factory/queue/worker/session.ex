@@ -14,6 +14,7 @@ defmodule Factory.Queue.Worker.Session do
   alias Factory.Agents.Supervisor, as: AgentSupervisor
   alias Factory.Agents.Tools, as: AgentTools
   alias Factory.Catalog.Levers
+  alias Factory.Conception
   alias Factory.Criteria
   alias Factory.Criteria.Suite
   alias Factory.Dispatch
@@ -277,7 +278,8 @@ defmodule Factory.Queue.Worker.Session do
           catalog_log: catalog_log,
           hints: %{
             injected: injected,
-            stack: task.project.stack || []
+            stack: task.project.stack || [],
+            surface: Conception.surface(task.project)
           }
         ] ++ battery_option(task, role, opts) ++ run_runner_option(opts)
       )

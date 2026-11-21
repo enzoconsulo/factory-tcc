@@ -70,7 +70,7 @@ defmodule Factory.Agents.Tools do
   end
 
   # Lever L3 (FAB-707.23): read/write/edit results carry the contextual catalog hint when
-  # `opts[:hints]` (`%{injected: ids, stack: labels}`) is given, the lever is on and the
+  # `opts[:hints]` (`%{injected: ids, stack: labels}`, optionally `surface:`) is given, the lever is on and the
   # role has the `catalog` tool. Without them the tool is exactly the bound function.
   defp hinted(tool, name, opts) do
     hints = Keyword.get(opts, :hints)
@@ -82,12 +82,16 @@ defmodule Factory.Agents.Tools do
         log: log,
         injected: Map.get(hints, :injected, []),
         stack: Map.get(hints, :stack, []),
-        opts: Keyword.take(opts, [:directory])
+        opts: Keyword.take(opts, [:directory]) ++ surface(hints)
       })
     else
       tool
     end
   end
+
+  # The project's surface (FAB-707.37), for the screen rules; absent (the canary), `:web`.
+  defp surface(%{surface: surface}), do: [surface: surface]
+  defp surface(_hints), do: []
 
   defp build_tool("read", root, _areas, _collector, _opts) do
     fn args, _root ->

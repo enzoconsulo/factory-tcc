@@ -332,6 +332,52 @@ defmodule Factory.Queue.Worker.SessionTest do
       assert File.read!(Path.join(root, "lib/output.txt")) == "real proof"
     end
 
+    # FAB-707.37 (R-U3b): the L3 hint asks with the surface of the task's project.
+    test "on a project of the none surface, reading index.html gives no interface hint" do
+      root = Path.join(System.tmp_dir!(), "worker-hint-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(root, "_management/conception"))
+      File.write!(Path.join(root, "index.html"), "<p>hi</p>")
+
+      File.write!(
+        Path.join(root, "_management/conception/roadmap.json"),
+        Jason.encode!(%{"surface" => "none", "phases" => [%{"id" => "P1"}]})
+      )
+
+      levers_before = Application.get_env(:factory, :catalog_levers)
+      Application.put_env(:factory, :catalog_levers, [:l3])
+
+      on_exit(fn ->
+        File.rm_rf(root)
+
+        case levers_before do
+          nil -> Application.delete_env(:factory, :catalog_levers)
+          value -> Application.put_env(:factory, :catalog_levers, value)
+        end
+      end)
+
+      project =
+        %Project{}
+        |> Project.changeset(%{name: "hint-#{System.unique_integer([:positive])}", path: root})
+        |> Repo.insert!()
+
+      task = task!(project, %{status: :ready})
+      %Area{} |> Area.changeset(%{task_id: task.id, path: "index.html"}) |> Repo.insert!()
+
+      read = %{type: :tool_use, id: "1", name: "read", arguments: %{"path" => "index.html"}}
+
+      {:ok, needle} =
+        Fake.start(
+          script: [Fake.response(blocks: [read], stop_reason: :tool_use), Fake.response()]
+        )
+
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :builder)
+      assert [_first, second] = Fake.seen(needle)
+      assert inspect(second.messages) =~ "<p>hi</p>"
+      refute inspect(second.messages) =~ "Catalog entry `interface`"
+    end
+
     test "report_result called mid-loop is attached to the SAME cycle the transition creates",
          %{project: project} do
       {:ok, needle} =

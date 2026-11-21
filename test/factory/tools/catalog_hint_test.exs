@@ -61,6 +61,20 @@ defmodule Factory.Tools.CatalogHintTest do
     refute result =~ "node-core"
   end
 
+  # FAB-707.37 (R-U3b): the hint asks `Selection.for_path/3` with the project's surface.
+  test "on the none surface an .html file gives no interface hint; without a surface it does",
+       ctx do
+    File.write!(Path.join(ctx.root, "index.html"), "<p>hi</p>")
+
+    none = tools(ctx, hints: %{injected: [], stack: [], surface: :none})
+    assert {:ok, "<p>hi</p>"} = none["read"].(%{"path" => "index.html"}, ctx.root)
+
+    {:ok, log} = CatalogEntry.start_log()
+    web = tools(%{ctx | log: log}, hints: %{injected: [], stack: []})
+    assert {:ok, result} = web["read"].(%{"path" => "index.html"}, ctx.root)
+    assert result =~ "Catalog entry `interface` applies"
+  end
+
   test "no hint for an entry already injected", ctx do
     tools = tools(ctx, hints: %{injected: ["node-core"], stack: ["node"]})
     assert {:ok, "let a = 1"} = tools["read"].(%{"path" => "src/a.js"}, ctx.root)
