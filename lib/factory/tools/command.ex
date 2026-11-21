@@ -170,7 +170,7 @@ defmodule Factory.Tools.Command do
         :hide,
         :stderr_to_stdout,
         args: args,
-        cd: dir,
+        cd: child_dir(dir),
         env: port_env(Keyword.get(opts, :env, [])) ++ env_for(path)
       ]
 
@@ -330,7 +330,7 @@ defmodule Factory.Tools.Command do
         :hide,
         :stderr_to_stdout,
         args: args,
-        cd: dir,
+        cd: child_dir(dir),
         env: port_env(Keyword.get(opts, :env, [])) ++ env_for(path)
       ])
 
@@ -395,6 +395,15 @@ defmodule Factory.Tools.Command do
       not Enum.any?(texts, &String.contains?(&1, ["%", "\""])) and Enum.all?(args, &bare_safe?/1)
 
   defp windows?, do: match?({:win32, _}, :os.type())
+
+  # `Path.expand/1` gives the drive letter in lower case, and a child started under `c:` is not
+  # the same tree to Node: vitest 5.1 loads its runner twice and the suite breaks with "failed to
+  # find the current suite" (FAB-503.5). Only the port's `cd:` changes; the VM keeps `c:`.
+  defp child_dir(<<drive, ?:, rest::binary>>) when drive in ?a..?z do
+    if windows?(), do: <<drive - 32, ?:, rest::binary>>, else: <<drive, ?:, rest::binary>>
+  end
+
+  defp child_dir(dir), do: dir
 
   # Text a batch file can carry (a `%` once doubled; non-ASCII once the script is in code page
   # 65001; a `"` only in an argument, through `quoted_arg/1`). A line break or a NUL cannot.
@@ -620,7 +629,7 @@ defmodule Factory.Tools.Command do
           :eof,
           :hide,
           args: args,
-          cd: dir,
+          cd: child_dir(dir),
           env: port_env(Keyword.get(opts, :env, []))
         ])
 

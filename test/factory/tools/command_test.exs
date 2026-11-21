@@ -843,6 +843,51 @@ exit /b 4
     end
   end
 
+  # Under a lower-case drive letter vitest 5.1 loads its runner twice and the suite breaks
+  # (FAB-503.5): every port opened by `Command` gets the letter in upper case. One test per port.
+  describe "the child's working directory on Windows" do
+    @describetag skip: not match?({:win32, _}, :os.type())
+
+    defp drive_cased(root, case_fun) do
+      <<drive::binary-size(1), rest::binary>> = Path.expand(root)
+      case_fun.(drive) <> rest
+    end
+
+    defp expected_cwd(root),
+      do: root |> drive_cased(&String.upcase/1) |> String.replace("/", "\\")
+
+    test "run/4 through the pipe", %{root: root} do
+      # The line break sends the call down the pipe (`run_piped/6`), not the captured route.
+      args = ["-e", "console.log(process.cwd())\n"]
+      assert :pipe = Command.capture_route(System.find_executable("node"), args, nil)
+
+      for given <- [drive_cased(root, &String.downcase/1), drive_cased(root, &String.upcase/1)] do
+        assert {:ok, %{code: 0, stdout: out}} = Command.run(given, "node", args)
+        assert String.trim(out) == expected_cwd(root)
+      end
+    end
+
+    test "start/4", %{root: root} do
+      for given <- [drive_cased(root, &String.downcase/1), drive_cased(root, &String.upcase/1)] do
+        assert {:ok, handle} = Command.start(given, "cmd", ["/c", "cd"])
+
+        try do
+          assert wait_exit(handle, 10_000) == {:exited, 0}
+          assert String.trim(File.read!(handle.log)) == expected_cwd(root)
+        after
+          Command.stop(handle)
+        end
+      end
+    end
+
+    test "run_split_streams/3", %{root: root} do
+      for given <- [drive_cased(root, &String.downcase/1), drive_cased(root, &String.upcase/1)] do
+        assert {:ok, %{code: 0, stdout: out}} = Command.run_split_streams(given, "cd")
+        assert String.trim(out) == expected_cwd(root)
+      end
+    end
+  end
+
   # The grandchild SURVIVED if it still runs — a zombie does not. An orphan adopted by a lazy
   # PID 1 stays `<defunct>` for a while and `kill -0` still finds it, but it holds nothing.
   defp survived?(pid), do: ProcessTree.alive?(pid) and not zombie?(pid)
