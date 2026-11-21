@@ -1629,4 +1629,46 @@ exit 1
       assert concept =~ ~s("quality")
     end
   end
+
+  # FAB-707.37 (R-U3b): `plan_phase/3` gives the planner the phase's interface flag and the
+  # roadmap's surface; the planner's own tests call it directly and would not see them go.
+  describe "an interface phase planned through plan_phase" do
+    test "the plan with no screen file goes back once, with the surface's rule", %{
+      project: project,
+      dir: dir
+    } do
+      roadmap = roadmap(["P1", "P2"])
+      roadmap = put_in(roadmap, ["phases", Access.at(0), "interface"], true)
+
+      File.write!(
+        Path.join(dir, "roadmap.json"),
+        Jason.encode!(Map.put(roadmap, "surface", "terminal"))
+      )
+
+      File.mkdir_p!(Path.join(project.path, "_management"))
+      File.write!(Path.join(project.path, "_management/DESIGN.md"), "# Design
+")
+
+      %{blocks: [%{text: text}]} = first = plan_answer("P1")
+
+      screen =
+        Fake.response(
+          blocks: [
+            %{type: :text, text: String.replace(text, "lib/p1_1.ex", "internal/ui/list.go")}
+          ]
+        )
+
+      needle = script([first, screen])
+
+      assert {:ok, _} = Phases.plan_phase(approve!(project), "P1", needle: needle)
+
+      assert [_first, second] = Fake.seen(needle)
+      asked = second.messages |> List.last() |> Map.fetch!(:content)
+      assert asked =~ "the phase has an interface and no task of the plan touches a screen file"
+      assert asked =~ "On the terminal surface"
+
+      areas = project |> tasks_of("P1") |> Repo.preload(:areas) |> Enum.flat_map(& &1.areas)
+      assert "internal/ui/list.go" in Enum.map(areas, & &1.path)
+    end
+  end
 end
