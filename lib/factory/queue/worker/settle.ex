@@ -288,7 +288,7 @@ defmodule Factory.Queue.Worker.Settle do
   # because its builder declared a blocker of scope with a `files:` line. It grants when ALL hold:
   #
   #   a. 1 to `@max_granted` paths, relative, inside the project, outside `_management/` and
-  #      `.git`, and none already inside the task's areas;
+  #      `.git` (a path the task's areas already cover is dropped from the list first, R-Z12b);
   #   b. the task never had a grant (its `ladder` cycle `areas_granted` is the memory);
   #   c. the task still has an attempt on the ladder;
   #   d. no path is in the areas of another task of the project that is not `done`, `cancelled`
@@ -300,9 +300,11 @@ defmodule Factory.Queue.Worker.Settle do
     task = Repo.preload(task, :areas, force: true)
     root = project_root(task)
     own = Enum.map(task.areas, & &1.path)
-    paths = files |> Enum.map(&grantable_path(&1, root, own)) |> Enum.uniq()
 
-    if length(paths) <= @max_granted and :refused not in paths and
+    paths =
+      files |> Enum.map(&grantable_path(&1, root, own)) |> Enum.uniq() |> List.delete(:owned)
+
+    if paths != [] and length(paths) <= @max_granted and :refused not in paths and
          task.attempts < Ladder.max_attempts() and not granted_before?(task) and
          free_of_others?(task, paths),
        do: %{files: paths, text: text}
@@ -313,7 +315,8 @@ defmodule Factory.Queue.Worker.Settle do
   defp project_root(%Task{project: %{path: path}}) when is_binary(path), do: path
   defp project_root(_task), do: nil
 
-  # The path as it joins the areas (forward slashes, no `.` segment), or `:refused`.
+  # The path as it joins the areas (forward slashes, no `.` segment), `:owned` when the task's
+  # areas already cover it (it needs no grant), or `:refused`.
   defp grantable_path(path, root, own) do
     segments = path |> String.replace("\\", "/") |> String.split("/", trim: true)
     relative = segments |> Enum.reject(&(&1 == ".")) |> Enum.join("/")
@@ -322,7 +325,7 @@ defmodule Factory.Queue.Worker.Settle do
       relative == "" or Path.type(path) != :relative -> :refused
       Enum.any?(segments, &(&1 in ["..", ".git"])) -> :refused
       AreaPath.covers?(@management, relative) -> :refused
-      Enum.any?(own, &AreaPath.covers?(&1, relative)) -> :refused
+      Enum.any?(own, &AreaPath.covers?(&1, relative)) -> :owned
       root != nil and not match?({:ok, _}, Confinement.resolve(root, relative)) -> :refused
       true -> relative
     end

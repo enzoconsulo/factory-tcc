@@ -212,6 +212,33 @@ defmodule Factory.Queue.Worker.AreaGrantTest do
       needle = refused_with!(task, scope(["web/far.ts"]))
       assert_granted!(task, needle, ["web/far.ts"])
     end
+
+    test "3c. a path the areas already cover is dropped; the one outside is granted alone" do
+      {task, _root} = ready_task!([{"it runs", "node bad.js"}])
+      area!(task, "lib/mine.ex")
+
+      needle = refused_with!(task, scope(["lib/mine.ex", "test/a.test.js"]))
+
+      assert_granted!(task, needle, ["test/a.test.js"])
+      assert areas_of(task) == ["lib/mine.ex", "test/a.test.js"]
+      assert [grant] = grants(task)
+      assert grant.report =~ Plan.grant_line(["test/a.test.js"])
+    end
+
+    test "3d. six paths, two already in the areas: the four that remain are granted" do
+      {task, _root} = ready_task!([{"it runs", "node bad.js"}])
+      area!(task, "lib/f1.ex")
+      area!(task, "lib/f2.ex")
+      files = for n <- 1..6, do: "lib/f#{n}.ex"
+
+      needle = refused_with!(task, scope(files))
+
+      outside = for n <- 3..6, do: "lib/f#{n}.ex"
+      assert_granted!(task, needle, outside)
+      assert areas_of(task) == files
+      assert [grant] = grants(task)
+      assert grant.report =~ Plan.grant_line(outside)
+    end
   end
 
   # --- 4. the refusals: each one takes the road of before ----------------------------------
@@ -290,6 +317,14 @@ defmodule Factory.Queue.Worker.AreaGrantTest do
       needle = script!([plan_response(2)])
       assert :ok = Worker.execute(task.id, :verifier)
       assert_replanned!(task, needle, [])
+    end
+
+    test "every path already in the areas: no grant, the road of before" do
+      {task, _root} = ready_task!([{"it runs", "node bad.js"}])
+      area!(task, "lib/mine.ex")
+
+      needle = refused_with!(task, scope(["lib/mine.ex", "./lib/mine.ex"]))
+      assert_replanned!(task, needle, ["lib/mine.ex"])
     end
 
     test "no `files:` line: the road of before, untouched" do
