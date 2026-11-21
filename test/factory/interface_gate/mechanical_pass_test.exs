@@ -9,6 +9,7 @@ defmodule Factory.InterfaceGate.MechanicalPassTest do
   # async: false: the gate's switch is global application env.
   use Factory.QueueWorkerCase, async: false
 
+  alias Factory.InterfaceGate
   alias Factory.Projects.Milestone
   alias Factory.Projects.Phase
   alias Factory.Queue.Worker.MechanicalPass
@@ -422,6 +423,32 @@ defmodule Factory.InterfaceGate.MechanicalPassTest do
       results = MechanicalPass.mechanical_pass(go_screen!(root), :verifier, [])
 
       assert [%{state: :passed, output: "no finding"}] = gate_results(results)
+    end
+
+    # FAB-707.37 (R-U3b): the detector only receives the files it reads (screens on the web).
+    test "terminal, no DESIGN.md, a Go screen: the detector is not called, nothing ran",
+         %{dir: dir} do
+      root = git_root!()
+      {detector, ran} = detector!(dir, [script_error()])
+      configure!(enabled: true, detector: detector)
+
+      assert InterfaceGate.verify(go_screen!(root, design: false)) == {[], nil}
+      refute File.exists?(ran)
+    end
+
+    test "terminal, a Go screen and a stylesheet: the detector receives only the stylesheet",
+         %{dir: dir} do
+      root = git_root!()
+      write(root, "web/app.css", "body { margin: 0 }\n")
+      go_screen!(root, design: false)
+      {detector, ran} = detector!(dir, [])
+      configure!(enabled: true, detector: detector)
+      task = screen_task!(root, ["internal/ui/list.go", "web/app.css"])
+
+      assert {[%{state: :passed}], nil} = InterfaceGate.verify(task)
+      args = File.read!(ran)
+      assert args =~ "web/app.css"
+      refute args =~ "list.go"
     end
 
     test "an exception for the rule in ANOTHER file leaves this one's finding" do

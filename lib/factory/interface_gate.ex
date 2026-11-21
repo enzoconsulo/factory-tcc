@@ -27,7 +27,8 @@ defmodule Factory.InterfaceGate do
   ## In the verifier (`verify/1`)
 
   A task whose areas are screen files (`screen_paths/1`) gets ONLY the detector over those
-  files present in the tree: no app is put up and no page is opened (FAB-404.11), because a
+  files present in the tree that are also screens on the web (the files it reads; none, and it
+  is not called): no app is put up and no page is opened (FAB-404.11), because a
   finding of the whole page has no owner at the task level (the cart task cannot fix an overlap
   on the home page within its areas). The rendered page is checked where it has one: the
   conception's models and the phase milestone (`Factory.Milestone.Review`), through `check/2`.
@@ -117,6 +118,7 @@ defmodule Factory.InterfaceGate do
       `.html` files, and the `.html` files directly inside a target folder); `[]` skips it;
     * `:detector` - `{program, args}` in place of `npx --yes impeccable@4.9.2`, or `false` to
       skip it;
+    * `:detector_targets` - what the detector reads, in place of the targets (`[]` skips it);
     * `:blocking` - in place of `blocking_rules/0`;
     * `:widths` - the viewport widths the rendered page is measured at (height 900), in place
       of `Factory.InterfaceGate.Page.viewports/0` (the milestone passes the roadmap's widths);
@@ -139,7 +141,7 @@ defmodule Factory.InterfaceGate do
     {ignored, unreadable} = exceptions(root)
 
     halves = [
-      {:detector, detector_half(targets, root, opts)},
+      {:detector, detector_half(Keyword.get(opts, :detector_targets, targets), root, opts)},
       {:page, page_half(pages, root, opts)},
       {:contract, contract_half(targets, root, opts)}
     ]
@@ -267,7 +269,9 @@ defmodule Factory.InterfaceGate do
     case task_screens(task) do
       {root, [_ | _] = screens} ->
         present = Enum.filter(screens, &File.exists?(Path.join(root, &1)))
-        report = report!(present, root: root, pages: [], contract: true)
+        # The detector reads web sources only (FAB-707.37): a `.go` screen would pass it empty.
+        web = Enum.filter(present, &Selection.screen_path?(&1, :web))
+        report = report!(present, root: root, pages: [], contract: true, detector_targets: web)
         {result(report), note(report.unavailable)}
 
       _off_or_none ->
