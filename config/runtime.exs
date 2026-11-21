@@ -69,8 +69,9 @@ end
 # no autopilot restarted, no sweep) and Oban with no queue and no plugin: a job inserted here
 # stays `available` for a running factory. `false` replaces the lists (`[]` would deep-merge into
 # them and keep them). Last of the Oban settings, so it also wins over `FACTORY_MAX_BUILDERS`.
-# Without the variable a server boots as before.
-if System.get_env("FACTORY_QUIET") == "1" do
+# Without the variable a server boots as before. Not in `:test` (R-CI21): an exported variable
+# must not change what `mix test` reads; a quiet test sets `:quiet` in the application config.
+if config_env() != :test and System.get_env("FACTORY_QUIET") == "1" do
   config :factory, :quiet, true
   config :factory, :boot_recovery, false
   config :factory, Oban, queues: false, plugins: false
