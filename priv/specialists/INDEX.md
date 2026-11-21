@@ -18,6 +18,9 @@ Rules of an entry (checked by format, not by goodwill):
 | `sql-ecto` | schema, migration, query or transaction with Ecto/Postgres | `mix ecto.migrate && mix test` |
 | `react-typescript` | React front end with TypeScript | `npm test` and `npx tsc --noEmit` |
 | `interface` | any screen, the floor under the project's `DESIGN.md`: tokens, contrast, control and data states, forms, touch, 390 and 1280 widths, refused template looks | screenshot + contrast check |
+| `interface-mobile` | screen of a phone app (any stack): 44 pt / 48 dp targets, safe area, thumb reach, system font scaling, keyboard over fields, virtualized lists, themes, accessible names | read the source for target sizes, safe area and accessible names; the screen at 320-430 wide and 200% text |
+| `interface-desktop` | window of a desktop app (any stack): resizing with a minimum size, keyboard reach, platform shortcuts in the menu, off-thread work, unsaved-change prompt, pointer density | the window resized to its minimum; one full flow by keyboard only; closing with a change asks first |
+| `interface-terminal` | terminal output or full-screen view: 80 columns, 16 ANSI colours by role, `NO_COLOR` and pipes give plain text, display-width alignment, progress on stderr, terminal restored on exit | `COLUMNS=80` output under 80 columns; `NO_COLOR=1` and a redirected run hold no escape byte |
 | `security-audit` | phase-milestone security audit: finder and refuter over the code of a finished phase | the report lists `file:line` and the entry point of each surviving finding |
 | `node-core` | CLI, HTTP/WebSocket server or script in plain Node | `node --test` |
 | `python-pytest` | any Python project with tests in pytest | `uv run pytest` |
