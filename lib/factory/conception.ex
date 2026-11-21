@@ -84,7 +84,7 @@ defmodule Factory.Conception do
   Choosing is not approving. `choose_direction/2` refines the chosen tile ONCE in the strong
   model (`:direction_refine`, Opus) into the final screen (`style-tiles/final.html` and `.png`)
   and the project's design contract, `_management/DESIGN.md` in the Google Stitch format, which
-  goes into every screen task's prompt. Code checks the contract (`refined_answer/1`) and asks
+  goes into every screen task's prompt. Code checks the contract (`refined_answer/2`) and asks
   once more with the refusal; a second refusal leaves the choice on the original tile. The
   choice lives in `style-tiles/choice.json` (`chosen/1`) and `approve/2` approves it. The strong
   model is paid only on what becomes the contract.
@@ -1318,7 +1318,7 @@ defmodule Factory.Conception do
         }
 
   @choice "choice.json"
-  @design_keys ~w(colors typography rounded spacing)
+  @design_keys ~w(surface colors typography rounded spacing)
   @design_sections ["Overview", "Colors", "Typography", "Layout", "Components", "Do's and Don'ts"]
   @design_words 1_500
 
@@ -1330,7 +1330,7 @@ defmodule Factory.Conception do
   `_management/DESIGN.md`. Choosing is not approving: the conception stays
   `awaiting_approval`, and `approve/2` approves the choice.
 
-  The answer is checked by code (`refined_answer/1`); a refusal is asked once more with the
+  The answer is checked by code (`refined_answer/2`); a refusal is asked once more with the
   refusal attached, and a second one (or a provider error) leaves the choice standing on the
   original tile, with no `DESIGN.md` and the reason in `error`. Choosing again replaces the
   previous result. The spend goes to step G.
@@ -1508,7 +1508,7 @@ defmodule Factory.Conception do
   defp ask_refine(ctx, config, prefix, text, attempt, spent \\ zero()) do
     case chat(ctx, config, "planner", prefix, text) do
       {:ok, answer, spend} ->
-        case refined_answer(answer) do
+        case refined_answer(answer, surface(ctx.project)) do
           {:ok, html, design} ->
             {{:ok, html, design}, add(spent, spend)}
 
@@ -1540,15 +1540,17 @@ defmodule Factory.Conception do
   @doc """
   Reads a refine answer (FAB-407.21): exactly one fenced `design` block (the `DESIGN.md`) and,
   outside it, exactly one fenced `html` block with no fence inside (as `tile_html/1`). The
-  `DESIGN.md` must have a YAML header with `colors`, `typography`, `rounded` and `spacing`, the
-  six sections (#{Enum.join(@design_sections, ", ")}), at most #{@design_words} words, and
-  every colour of its header written in the HTML. `{:ok, html, design}` or `{:error, reason}`.
+  `DESIGN.md` must have a YAML header with `surface` (the product's, `surface`; FAB-407.24),
+  `colors`, `typography`, `rounded` and `spacing`, the six sections
+  (#{Enum.join(@design_sections, ", ")}), at most #{@design_words} words, and every colour of its
+  header written in the HTML. `{:ok, html, design}` or `{:error, reason}`.
   """
-  @spec refined_answer(String.t()) :: {:ok, String.t(), String.t()} | {:error, term()}
-  def refined_answer(answer) do
+  @spec refined_answer(String.t(), Surface.t()) ::
+          {:ok, String.t(), String.t()} | {:error, term()}
+  def refined_answer(answer, surface \\ :web) do
     with {:ok, design, rest} <- design_block(answer),
          {:ok, html} <- refined_html(rest) do
-      case design_problems(design, html) do
+      case design_problems(design, html, surface) do
         [] -> {:ok, html, design}
         problems -> {:error, {:design, problems}}
       end
@@ -1578,12 +1580,12 @@ defmodule Factory.Conception do
     end
   end
 
-  defp design_problems(design, html) do
+  defp design_problems(design, html, surface) do
     header =
       case DesignLibrary.parse_header(design) do
         {:ok, header} when is_map(header) ->
           missing = for key <- @design_keys, blank?(header[key]), do: key
-          {missing, colours_absent(header["colors"], html)}
+          {missing, colours_absent(header["colors"], html), other_surface(header, surface)}
 
         {:error, why} ->
           {:unreadable, why}
@@ -1597,12 +1599,24 @@ defmodule Factory.Conception do
   defp header_problems({:unreadable, why}),
     do: ["the DESIGN.md has no readable YAML header (#{why})"]
 
-  defp header_problems({missing, absent}) do
+  defp header_problems({missing, absent, wrong_surface}) do
     Enum.map(missing, &"the YAML header of the DESIGN.md has no `#{&1}` key") ++
+      wrong_surface ++
       Enum.map(absent, fn {name, value} ->
         "the colour `#{name}: #{value}` of the header is not in the final HTML"
       end)
   end
+
+  # A missing `surface` is already a missing key; a present one must be the product's.
+  defp other_surface(%{"surface" => value}, surface) when value not in [nil, ""] do
+    if value |> to_string() |> String.trim() |> String.downcase() == Atom.to_string(surface),
+      do: [],
+      else: [
+        "the `surface` of the DESIGN.md is `#{value}`, but the product's surface is `#{surface}`"
+      ]
+  end
+
+  defp other_surface(_header, _surface), do: []
 
   defp colours_absent(colors, html) when is_map(colors) do
     page = String.downcase(html)

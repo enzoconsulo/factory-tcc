@@ -203,7 +203,7 @@ defmodule FactoryWeb.ConceptionLiveTest do
     # FAB-407.21: the refined screen and its DESIGN.md, every colour of the header in the HTML.
     defp refine_answer do
       design =
-        ~s(---\nname: Ledger\ncolors:\n  paper: "#fafaf7"\n  ink: "#1a2b3c"\ntypography:\n) <>
+        ~s(---\nname: Ledger\nsurface: web\ncolors:\n  paper: "#fafaf7"\n  ink: "#1a2b3c"\ntypography:\n) <>
           "  display:\n    fontFamily: Fraunces\nrounded:\n  md: 6px\nspacing:\n  base: 8px\n---\n\n" <>
           Enum.map_join(
             ~w(Overview Colors Typography Layout Components) ++ ["Do's and Don'ts"],

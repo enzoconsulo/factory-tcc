@@ -1314,8 +1314,15 @@ alert(1)
           do: ["typography:", "  display:", "    fontFamily: Fraunces", "    fontSize: 40px"],
           else: []
 
+      surface =
+        case Keyword.get(opts, :surface, "web") do
+          nil -> []
+          value -> ["surface: #{value}"]
+        end
+
       header =
         ["---", "name: Ledger"] ++
+          surface ++
           colors ++ typography ++ ["rounded:", "  md: 6px", "spacing:", "  base: 8px", "---"]
 
       sections =
@@ -1784,6 +1791,8 @@ alert(1)
       do: Enum.reduce(values, text, fn {k, v}, acc -> String.replace(acc, "{{#{k}}}", v) end)
 
     @anchor "no region over a third empty.\n"
+    @surface_key "`surface` (exactly `web`, the surface this screen is drawn for)"
+    @surface_refusal "a `surface` other than `web`"
     defp with_fit(text, surface),
       do: String.replace(text, @anchor, @anchor <> "- " <> Surface.fit(surface) <> "\n")
 
@@ -1849,8 +1858,29 @@ alert(1)
 
       old = render(before("direction-refine"), tile: "2")
       paragraph = "`DESIGN.md` is the legend now.\n"
-      fitted = String.replace(old, paragraph, paragraph <> "\n" <> Surface.fit(:web) <> "\n")
-      assert content(request) == fitted
+
+      expected =
+        old
+        |> String.replace(paragraph, paragraph <> "\n" <> Surface.fit(:web) <> "\n")
+        |> String.replace("with four keys: `colors`", "with five keys: #{@surface_key}, `colors`")
+        |> String.replace("of the\nfour keys,", "of the\nfive keys, #{@surface_refusal},")
+
+      assert content(request) == expected
+    end
+
+    defp refine_with(surface),
+      do: "```html\n#{final_html()}\n```\n\n```design\n#{design_md(surface: surface)}\n```\n"
+
+    test "refined_answer/2: a DESIGN.md without surface or with another one is refused" do
+      assert {:ok, _html, _design} = Conception.refined_answer(refine_with("web"))
+      assert {:ok, _html, _design} = Conception.refined_answer(refine_with("mobile"), :mobile)
+      assert {:error, {:design, [missing]}} = Conception.refined_answer(refine_with(nil))
+      assert missing =~ "`surface`"
+
+      assert {:error, {:design, [wrong]}} =
+               Conception.refined_answer(refine_with("web"), :terminal)
+
+      assert wrong =~ "`web`" and wrong =~ "`terminal`"
     end
 
     for surface <- [:web, :mobile, :desktop, :terminal] do

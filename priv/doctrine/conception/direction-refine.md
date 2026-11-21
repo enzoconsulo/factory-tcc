@@ -29,7 +29,7 @@ SVG. The caption strip of the tile (swatches, type scale, buttons) may stay or g
 A `DESIGN.md` in the format of Google Stitch, at most 1500 words in total (it goes into the
 prompt of every screen task, so every word costs):
 
-- a YAML header between two `---` lines with four keys: `colors` (name: hex value), `typography`
+- a YAML header between two `---` lines with five keys: `surface` (exactly `{{surface}}`, the surface this screen is drawn for), `colors` (name: hex value), `typography`
   (one entry per level: `fontFamily`, `fontSize`, `fontWeight`, `lineHeight`), `rounded`
   (name: radius) and `spacing` (name: length);
 - then these six sections, as `##` headings in this order: Overview, Colors, Typography,
@@ -45,5 +45,5 @@ screen draws them; Do's and Don'ts keeps the refusals of the direction.
 Exactly two fenced blocks and nothing else: one ```html block with the whole final file, then one
 ```design block with the whole `DESIGN.md`. Never put a ``` fence inside either block: the code
 that reads your answer refuses it and asks again. It also refuses a header without one of the
-four keys, a missing section, more than 1500 words, or a colour of the header absent from the
+five keys, a `surface` other than `{{surface}}`, a missing section, more than 1500 words, or a colour of the header absent from the
 HTML.
