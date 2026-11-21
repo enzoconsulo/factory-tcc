@@ -50,6 +50,7 @@ defmodule Factory.Queue.Worker.Plan do
   @default_foundation_globs ~w(**/tokens/** tokens/** **/tailwind* tailwind* **/theme* **/*.css
                                **/layout* **/components/ui/**)
   @max_turns 30
+  @granted "areas_granted"
   @round_window_hours 6
   @round_wait_floor_seconds 60
 
@@ -254,6 +255,7 @@ defmodule Factory.Queue.Worker.Plan do
     resolution = resolve_specialist(task, decision)
     model = model_for(:builder, decision.model)
     planned = Dispatch.plan_entries(task, role: :builder)
+    grant = granted_report(task, finished)
 
     message_for =
       counted(
@@ -261,7 +263,7 @@ defmodule Factory.Queue.Worker.Plan do
           {initial, doctrine} = Session.initial_message(t, :builder, model, planned)
 
           text =
-            [Policy.for_dispatch(policy), rejection_block(gate_cycle), initial]
+            [Policy.for_dispatch(policy), rejection_block(gate_cycle), grant, initial]
             |> Enum.reject(&is_nil/1)
             |> Enum.join("\n\n")
 
@@ -276,12 +278,56 @@ defmodule Factory.Queue.Worker.Plan do
         max_turns: policy.turns,
         message_for: message_for,
         entries: planned,
-        note: "Ladder: #{decision.step} (#{decision.reason}). #{describe(resolution)}"
+        note:
+          [
+            "Ladder: #{decision.step} (#{decision.reason}).",
+            describe(resolution),
+            first_line(grant)
+          ]
+          |> Enum.reject(&is_nil/1)
+          |> Enum.join(" ")
       },
       task,
       opts
     )
   end
+
+  # The `ladder` cycle `areas_granted` recorded on the cycle that just finished (FAB-405.9), or
+  # `nil`: its grant line plus the blocker's own description of the change, which the message
+  # needs because a blocker a grant answered is spent (`declared_blocker/1`) and the diagnosis no
+  # longer repeats it. The cycle note keeps only the line.
+  defp granted_report(task, finished) do
+    number = max(finished, 1)
+
+    report =
+      Repo.one(
+        from c in Cycle,
+          where:
+            c.task_id == ^task.id and c.role == "ladder" and c.outcome == @granted and
+              c.number == ^number,
+          limit: 1,
+          select: c.report
+      )
+
+    if is_binary(report), do: report
+  end
+
+  defp first_line(nil), do: nil
+  defp first_line(text), do: text |> String.split("\n", parts: 2) |> hd()
+
+  @doc """
+  The one line that names an area grant (FAB-405.9): it opens the `ladder` cycle that records
+  the grant, and the rework that follows carries it in its message and in its cycle report.
+  """
+  @spec grant_line([String.t()]) :: String.t()
+  def grant_line(files) do
+    "Areas granted for the scope blocker you declared: #{Enum.join(files, ", ")}. Make in " <>
+      "them the change the blocker described, and nothing beyond it."
+  end
+
+  @doc "The outcome of the `ladder` cycle that records an area grant."
+  @spec granted_outcome() :: String.t()
+  def granted_outcome, do: @granted
 
   defp rejection_block(nil), do: nil
 
@@ -426,47 +472,80 @@ defmodule Factory.Queue.Worker.Plan do
   # The first line of the blocker may say its kind (`kind: environment` / `kind: scope`).
   @kind_line ~r/\A\s*kind:\s*`?(environment|scope)`?\s*(?:\n|\z)/i
 
-  # Read here for the next builder's diagnosis and by `Judge.if_approved/3`, which stops a refused
-  # cycle with a blocker instead of sending it back to the builder (FAB-405.5). Returns
-  # `{kind, text}` (`text` without the `kind:` line) or `nil`. A blocker of the `:environment` is
-  # the machine's (it blocks, straight); one of `:scope` goes to the planner. Without the line, the
-  # text decides: what `Criteria.FailureClass` reads as the environment is; the rest is scope.
+  # The structured line that may follow `kind: scope` (FAB-405.9): the files outside the areas the
+  # fix needs. Paths are read from this line only, never from the free text.
+  @files_line ~r/\A[ \t]*files:[ \t]*([^\n]*)/i
+
+  # Read here for the next builder's diagnosis, by `Judge.if_approved/3`, which stops a refused
+  # cycle with a blocker instead of sending it back to the builder (FAB-405.5), and by `Settle`,
+  # which may answer one of `:scope` with an area grant (FAB-405.9). Returns `{kind, text, files}`
+  # (`text` without the `kind:` line; `files` from the `files:` line right after `kind: scope`,
+  # `[]` otherwise) or `nil`. A blocker of the `:environment` is the machine's (it blocks,
+  # straight); one of `:scope` goes to the planner, or to an area grant. Without the `kind:` line,
+  # the text decides: what `Criteria.FailureClass` reads as the environment is; the rest is scope.
+  # A blocker an area grant already answered (a `ladder` cycle `areas_granted` after it) is spent.
   @doc false
-  @spec declared_blocker(Task.t()) :: {:environment | :scope, String.t()} | nil
+  @spec declared_blocker(Task.t()) :: {:environment | :scope, String.t(), [String.t()]} | nil
   def declared_blocker(task) do
-    report =
+    cycle =
       Repo.one(
         from c in Cycle,
           where: c.task_id == ^task.id and c.role == "builder",
           order_by: [desc: c.id],
           limit: 1,
-          select: c.report
+          select: %{id: c.id, report: c.report}
       )
 
-    with true <- is_binary(report),
+    with %{id: id, report: report} when is_binary(report) <- cycle,
          [_whole, text] <- Regex.run(@blocker_section, report),
-         trimmed when trimmed != "" <- String.trim(text) do
+         trimmed when trimmed != "" <- String.trim(text),
+         false <- granted_after?(task, id) do
       typed_blocker(trimmed, project_root(task))
     else
       _no_blocker -> nil
     end
   end
 
+  defp granted_after?(task, cycle_id) do
+    Repo.exists?(
+      from c in Cycle,
+        where:
+          c.task_id == ^task.id and c.role == "ladder" and c.outcome == @granted and
+            c.id > ^cycle_id
+    )
+  end
+
   @doc false
-  @spec blocker_text({atom(), String.t()} | nil) :: String.t() | nil
-  def blocker_text({_kind, text}), do: text
+  @spec blocker_text({atom(), String.t(), [String.t()]} | nil) :: String.t() | nil
+  def blocker_text({_kind, text, _files}), do: text
   def blocker_text(nil), do: nil
 
   defp typed_blocker(text, root) do
     case Regex.run(@kind_line, text) do
       [line, kind] ->
         rest = text |> String.replace_prefix(line, "") |> String.trim()
-        {String.to_existing_atom(String.downcase(kind)), if(rest == "", do: text, else: rest)}
+        kind = String.to_existing_atom(String.downcase(kind))
+        {kind, if(rest == "", do: text, else: rest), files_of(kind, rest)}
 
       nil ->
-        {text_kind(text, root), text}
+        {text_kind(text, root), text, []}
     end
   end
+
+  defp files_of(:scope, rest) do
+    case Regex.run(@files_line, rest) do
+      [_line, list] ->
+        list
+        |> String.split(",")
+        |> Enum.map(&(&1 |> String.trim() |> String.trim("`") |> String.trim()))
+        |> Enum.reject(&(&1 == ""))
+
+      nil ->
+        []
+    end
+  end
+
+  defp files_of(_kind, _rest), do: []
 
   defp text_kind(text, root) do
     context = %{

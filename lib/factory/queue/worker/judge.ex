@@ -208,7 +208,7 @@ defmodule Factory.Queue.Worker.Judge do
   # before it: it is not open, so the wait always has an end.
   defp open_suite_owner(task, files) do
     tasks = Settle.load_project_tasks(task.project_id)
-    edges = Map.new(tasks, &{&1.id, Enum.map(&1.dependencies, fn dep -> dep.depends_on_id end)})
+    edges = dependency_edges(tasks)
 
     Enum.find(tasks, fn other ->
       other.id != task.id and other.status not in @settled_statuses and
@@ -216,9 +216,17 @@ defmodule Factory.Queue.Worker.Judge do
     end)
   end
 
-  defp waits_on?(_edges, [], _target, _seen), do: false
+  # The project's dependency graph, `task id => ids it depends on`, for `waits_on?/4`; the tasks
+  # come from `Settle.load_project_tasks/1` (dependencies preloaded).
+  @doc false
+  def dependency_edges(tasks),
+    do: Map.new(tasks, &{&1.id, Enum.map(&1.dependencies, fn dep -> dep.depends_on_id end)})
 
-  defp waits_on?(edges, [id | rest], target, seen) do
+  # Does any task of `ids` wait, directly or through others, on `target`?
+  @doc false
+  def waits_on?(_edges, [], _target, _seen), do: false
+
+  def waits_on?(edges, [id | rest], target, seen) do
     if id in seen do
       waits_on?(edges, rest, target, seen)
     else
@@ -287,7 +295,8 @@ defmodule Factory.Queue.Worker.Judge do
   # the builder said no change inside its areas meets the criteria, so another cycle would only
   # repeat the warning. A blocker of `:scope` goes to the planner, who owns criteria and scope,
   # through `exhausted/3`; one of the `:environment` is the machine's and blocks with its motive,
-  # without the planner, the ladder or a model step (`Settle`, `Plan.declared_blocker/1`).
+  # without the planner, the ladder or a model step (`Settle`, `Plan.declared_blocker/1`). One of
+  # `:scope` that names its files may still be answered by `Settle` with an area grant (FAB-405.9).
   # The blocker that counts is the one of the last builder cycle ALREADY recorded.
   def if_approved(false, _target, task) do
     if task.attempts >= Ladder.max_attempts() or Plan.declared_blocker(task) != nil,

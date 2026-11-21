@@ -13,6 +13,7 @@ defmodule Factory.Queue.Worker.Settle do
 
   require Logger
 
+  alias Ecto.Multi
   alias Factory.Autopilot.History
   alias Factory.Conception.Phases
   alias Factory.Events
@@ -31,11 +32,15 @@ defmodule Factory.Queue.Worker.Settle do
   alias Factory.Queue.Workspace
   alias Factory.Recovery
   alias Factory.Repo
+  alias Factory.Rework.Ladder
   alias Factory.Security.Audit
+  alias Factory.Tasks.Area
+  alias Factory.Tasks.AreaPath
   alias Factory.Tasks.Cycle
   alias Factory.Tasks.Scheduler
   alias Factory.Tasks.Task
   alias Factory.Tasks.Transition
+  alias Factory.Tools.Confinement
   alias Factory.Tools.Output
 
   @doc false
@@ -150,6 +155,10 @@ defmodule Factory.Queue.Worker.Settle do
     # saw when it chose `:blocked` (for a refused commit, the one of the previous builder cycle).
     builder_blocker = blocker_behind(to, commit_status, task)
 
+    # A blocker of scope that names the files it needs is answered with an area grant, once per
+    # task, instead of the replan (FAB-405.9): the task goes back to its builder as a rework.
+    {to, grant} = answer_with_grant(to, builder_blocker, plan_defect?, task)
+
     dispatch_opts = [
       role: Atom.to_string(role),
       outcome: outcome,
@@ -169,7 +178,7 @@ defmodule Factory.Queue.Worker.Settle do
 
     requeue = Map.get(Scheduler.role_by_status(), to) == role
 
-    case Worker.dispatch(task.id, to, [{:requeue, requeue} | dispatch_opts]) do
+    case dispatch(task.id, to, [{:requeue, requeue} | dispatch_opts], grant) do
       {:ok, %Task{status: :blocked}} when leaked? ->
         Logger.warning("queue: task #{task.code} blocked: secret found in the work")
         Walls.emit_stop(task, summary.outcome, summary)
@@ -211,12 +220,133 @@ defmodule Factory.Queue.Worker.Settle do
 
   defp blocker_behind(_to, _commit_status, _task), do: nil
 
-  defp stop(blocked, {_reason, _report, false}, {:environment, text}, _task, _opts),
+  defp stop(blocked, {_reason, _report, false}, {:environment, text, _files}, _task, _opts),
     do: block(blocked, environment_motive(text))
 
   defp stop(blocked, {gate_reason, gate_report, plan_defect?}, blocker, task, opts) do
     reason = Judge.stop_reason(gate_reason, gate_report, plan_defect?, Plan.blocker_text(blocker))
     exhausted(blocked, reason, preserve_opts(task, opts))
+  end
+
+  # The transition of the verdict, with the area grant's writes in the SAME transaction when there
+  # is one: the granted areas and the `ladder` cycle `areas_granted` exist only if the task really
+  # went back to its builder.
+  defp dispatch(task_id, to, opts, nil), do: Worker.dispatch(task_id, to, opts)
+
+  defp dispatch(task_id, to, opts, grant) do
+    task_id
+    |> Worker.build(to, opts)
+    |> grant_steps(task_id, grant)
+    |> Repo.transaction()
+    |> Transition.announce()
+    |> case do
+      {:ok, %{task: task}} ->
+        Logger.warning("queue: task #{task.code} #{Plan.grant_line(grant.files)}")
+        {:ok, task}
+
+      {:error, _step, reason, _done} ->
+        {:error, reason}
+    end
+  end
+
+  defp answer_with_grant(to, blocker, plan_defect?, task) do
+    case area_grant(to, blocker, plan_defect?, task) do
+      nil -> {to, nil}
+      grant -> {:in_progress, grant}
+    end
+  end
+
+  defp grant_steps(multi, task_id, %{files: files, text: text}) do
+    multi
+    |> Multi.run(:granted_areas, fn repo, _done -> insert_areas(repo, task_id, files) end)
+    |> Multi.insert(:grant_cycle, fn %{current: current} ->
+      Cycle.changeset(%Cycle{}, %{
+        task_id: task_id,
+        # The number of the cycle that just failed, as the verdict's own cycle.
+        number: max(current.attempts, 1),
+        role: "ladder",
+        outcome: Plan.granted_outcome(),
+        report: Output.storable(Plan.grant_line(files) <> "\n\n" <> text)
+      })
+    end)
+  end
+
+  defp insert_areas(repo, task_id, files) do
+    Enum.reduce_while(files, {:ok, files}, fn path, ok ->
+      case repo.insert(Area.changeset(%Area{}, %{task_id: task_id, path: path})) do
+        {:ok, _area} -> {:cont, ok}
+        {:error, changeset} -> {:halt, {:error, changeset}}
+      end
+    end)
+  end
+
+  @max_granted 5
+  @management "_management"
+  @closed_statuses [:done, :cancelled]
+
+  # THE decision of the area grant (FAB-405.9), asked only of a task the verdict is stopping
+  # because its builder declared a blocker of scope with a `files:` line. It grants when ALL hold:
+  #
+  #   a. 1 to `@max_granted` paths, relative, inside the project, outside `_management/` and
+  #      `.git`, and none already inside the task's areas;
+  #   b. the task never had a grant (its `ladder` cycle `areas_granted` is the memory);
+  #   c. the task still has an attempt on the ladder;
+  #   d. no path is in the areas of another task of the project that is not `done`, `cancelled`
+  #      or a dependent (direct or transitive) of this one.
+  #
+  # Otherwise `nil`, and the stop takes the road of before (`exhausted/3`). The grant is not a
+  # replan, so "once per lineage" does not apply: a substitute may have one too.
+  defp area_grant(:blocked, {:scope, text, [_ | _] = files}, false, task) do
+    task = Repo.preload(task, :areas, force: true)
+    root = project_root(task)
+    own = Enum.map(task.areas, & &1.path)
+    paths = files |> Enum.map(&grantable_path(&1, root, own)) |> Enum.uniq()
+
+    if length(paths) <= @max_granted and :refused not in paths and
+         task.attempts < Ladder.max_attempts() and not granted_before?(task) and
+         free_of_others?(task, paths),
+       do: %{files: paths, text: text}
+  end
+
+  defp area_grant(_to, _blocker, _plan_defect?, _task), do: nil
+
+  defp project_root(%Task{project: %{path: path}}) when is_binary(path), do: path
+  defp project_root(_task), do: nil
+
+  # The path as it joins the areas (forward slashes, no `.` segment), or `:refused`.
+  defp grantable_path(path, root, own) do
+    segments = path |> String.replace("\\", "/") |> String.split("/", trim: true)
+    relative = segments |> Enum.reject(&(&1 == ".")) |> Enum.join("/")
+
+    cond do
+      relative == "" or Path.type(path) != :relative -> :refused
+      Enum.any?(segments, &(&1 in ["..", ".git"])) -> :refused
+      AreaPath.covers?(@management, relative) -> :refused
+      Enum.any?(own, &AreaPath.covers?(&1, relative)) -> :refused
+      root != nil and not match?({:ok, _}, Confinement.resolve(root, relative)) -> :refused
+      true -> relative
+    end
+  end
+
+  defp granted_before?(task) do
+    Repo.exists?(
+      from(c in Cycle,
+        where:
+          c.task_id == ^task.id and c.role == "ladder" and c.outcome == ^Plan.granted_outcome()
+      )
+    )
+  end
+
+  defp free_of_others?(task, paths) do
+    tasks = load_project_tasks(task.project_id)
+    edges = Judge.dependency_edges(tasks)
+
+    tasks
+    |> Enum.filter(fn other ->
+      other.id != task.id and other.status not in @closed_statuses and
+        not Judge.waits_on?(edges, [other.id], task.id, [])
+    end)
+    |> Enum.all?(fn other -> AreaPath.disjoint?(paths, Enum.map(other.areas, & &1.path)) end)
   end
 
   @doc "The motive of a task the environment stopped: `environment: <what the machine did>`."
