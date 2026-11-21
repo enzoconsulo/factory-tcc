@@ -405,4 +405,116 @@ c
       assert Refusal.message({:not_utf8, :latin1}, nil) =~ "not UTF-8"
     end
   end
+
+  describe "read roots: packages linked from the dependency store (FAB-503.5)" do
+    # Under `_build` like the confinement tests: the 8.3 form of the temp dir on Windows would
+    # be refused by the documented limitation, not by what is under test.
+    setup do
+      base =
+        Path.join([
+          File.cwd!(),
+          "_build",
+          "test",
+          "tmp",
+          "rr-#{System.unique_integer([:positive])}"
+        ])
+
+      root = Path.join(base, "trees/tree")
+      store = Path.join(base, "trees/_deps")
+      package = Path.join(store, "abc/pkg")
+      elsewhere = Path.join(base, "elsewhere/pkg")
+
+      for dir <- [Path.join(root, "node_modules"), package, elsewhere], do: File.mkdir_p!(dir)
+      File.write!(Path.join(package, "index.js"), "export const marker = 1\n")
+      File.write!(Path.join(elsewhere, "index.js"), "export const marker = 2\n")
+      :ok = link(package, Path.join(root, "node_modules/pkg"))
+      :ok = link(elsewhere, Path.join(root, "node_modules/other"))
+
+      on_exit(fn -> remove_tree(base) end)
+      {:ok, root: root, store: store}
+    end
+
+    test "list names the linked package's files only with the store as a read root", ctx do
+      assert {:ok, ["node_modules/pkg/index.js"]} =
+               Files.list(ctx.root, "node_modules/pkg/*", read_roots: [ctx.store])
+
+      assert {:ok, []} = Files.list(ctx.root, "node_modules/pkg/*")
+    end
+
+    test "read through the link: read with the store, refused without", ctx do
+      assert {:ok, "export const marker = 1\n"} =
+               Files.read(ctx.root, "node_modules/pkg/index.js", read_roots: [ctx.store])
+
+      assert {:error, :outside_confinement} = Files.read(ctx.root, "node_modules/pkg/index.js")
+    end
+
+    test "search finds the text under the linked package with the store", ctx do
+      assert {:ok, [{"node_modules/pkg/index.js", 1, "export const marker = 1"}]} =
+               Files.search(ctx.root, "marker",
+                 pattern: "node_modules/pkg/**",
+                 read_roots: [ctx.store]
+               )
+
+      assert {:ok, []} = Files.search(ctx.root, "marker", pattern: "node_modules/pkg/**")
+    end
+
+    test "write and edit through the link stay refused", ctx do
+      assert {:error, :outside_confinement} =
+               Files.write(ctx.root, "node_modules/pkg/index.js", "x", [])
+
+      assert {:error, :outside_confinement} =
+               Files.edit(ctx.root, "node_modules/pkg/index.js", "marker", "x", [])
+
+      assert File.read!(Path.join(ctx.root, "node_modules/pkg/index.js")) =~ "marker = 1"
+    end
+
+    test "a path that leaves the root by writing is refused even when it lands in the store",
+         ctx do
+      assert {:error, :outside_confinement} =
+               Files.read(ctx.root, "../_deps/abc/pkg/index.js", read_roots: [ctx.store])
+    end
+
+    test "a link to a place that is not a read root stays refused", ctx do
+      assert {:error, :outside_confinement} =
+               Files.read(ctx.root, "node_modules/other/index.js", read_roots: [ctx.store])
+
+      assert {:ok, []} = Files.list(ctx.root, "node_modules/other/*", read_roots: [ctx.store])
+    end
+
+    test "a read root that does not exist is ignored", ctx do
+      missing = Path.join(ctx.store, "missing")
+
+      assert {:error, :outside_confinement} =
+               Files.read(ctx.root, "node_modules/pkg/index.js", read_roots: [missing])
+    end
+
+    test "node_modules stays out of a listing whose pattern does not name it", ctx do
+      assert {:ok, []} = Files.list(ctx.root, "**/*", read_roots: [ctx.store])
+    end
+  end
+
+  # `File.ln_s/2` returns `:eperm` on Windows without admin rights; a junction needs none.
+  defp link(target, link) do
+    case File.ln_s(target, link) do
+      :ok ->
+        :ok
+
+      {:error, _} ->
+        {_out, 0} =
+          System.cmd("cmd", ["/c", "mklink", "/J", windows(link), windows(target)],
+            stderr_to_stdout: true
+          )
+
+        :ok
+    end
+  end
+
+  # `File.rm_rf/1` may follow a Windows junction; `rmdir /s /q` removes the junction itself.
+  defp remove_tree(path) do
+    if match?({:win32, _}, :os.type()),
+      do: System.cmd("cmd", ["/c", "rmdir", "/s", "/q", windows(path)], stderr_to_stdout: true),
+      else: File.rm_rf(path)
+  end
+
+  defp windows(path), do: String.replace(path, "/", "\\")
 end

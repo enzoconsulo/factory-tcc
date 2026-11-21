@@ -3,7 +3,10 @@ defmodule Factory.Tools.Files do
   The agent's file tools: `read`, `write`, `edit`, `list` and `search`.
 
   All of them are confined to the project directory through `Factory.Tools.Confinement`;
-  none has another way to reach the file system.
+  none has another way to reach the file system. The three READ tools (`read`, `list`,
+  `search`) take `read_roots:` (default `[]`): a path written inside the root whose real place
+  is under one of them is read too (`Confinement.resolve_read/3`), so a package linked into the
+  dependency store is visible. Writing never takes it.
 
   The two WRITE tools receive the current task's `areas` and refuse any path outside them
   with `{:error, :outside_areas}` (via `Factory.Queue.Exclusion.allow?/2`). The `areas`
@@ -62,7 +65,8 @@ defmodule Factory.Tools.Files do
   """
   @spec read(Path.t(), Path.t(), keyword()) :: {:ok, String.t()} | {:error, error()}
   def read(root, path, opts \\ []) do
-    with {:ok, content, encoding} <- read_text(root, path) do
+    with {:ok, real_roots} <- Confinement.read_roots(root, Keyword.get(opts, :read_roots, [])),
+         {:ok, content, encoding} <- read_text(root, path, real_roots) do
       {:ok, notice(encoding) <> window(content, opts[:offset], opts[:limit])}
     end
   end
@@ -77,8 +81,8 @@ defmodule Factory.Tools.Files do
 
   # The text of a file as UTF-8 and the encoding it came in. UTF-16 (BOM) and Latin-1 (no null
   # byte, invalid UTF-8) are decoded instead of called binary; a null byte without a BOM is binary.
-  defp read_text(root, path) do
-    with {:ok, absolute} <- Confinement.resolve(root, path),
+  defp read_text(root, path, real_roots) do
+    with {:ok, absolute} <- Confinement.resolve_read(root, path, real_roots),
          {:ok, %{size: size, type: :regular}} <- stat(absolute),
          :ok <- fits?(size),
          {:ok, content} <- read_file(absolute) do
@@ -92,8 +96,8 @@ defmodule Factory.Tools.Files do
     end
   end
 
-  defp read_whole(root, path) do
-    with {:ok, text, _encoding} <- read_text(root, path), do: {:ok, text}
+  defp read_whole(root, path, real_roots) do
+    with {:ok, text, _encoding} <- read_text(root, path, real_roots), do: {:ok, text}
   end
 
   defp decode(<<0xFF, 0xFE, rest::binary>>), do: utf16(rest, {:utf16, :little})
@@ -222,7 +226,8 @@ defmodule Factory.Tools.Files do
   def edit(root, path, target, new, areas) do
     with {:ok, absolute} <- Confinement.resolve(root, path),
          :ok <- allow(areas, path),
-         {:ok, content, encoding} <- read_text(root, path),
+         {:ok, real_roots} <- Confinement.read_roots(root, []),
+         {:ok, content, encoding} <- read_text(root, path, real_roots),
          :ok <- editable(encoding),
          {:ok, replaced} <- replace(content, target, new),
          :ok <- schema(path, replaced) do
@@ -239,14 +244,16 @@ defmodule Factory.Tools.Files do
   left out. A pattern that climbs out of the root (`..`, a drive letter, a UNC prefix) is
   refused with `:outside_confinement`.
   """
-  @spec list(Path.t(), String.t()) :: {:ok, [Path.t() | String.t()]} | {:error, error()}
-  def list(root, pattern \\ "**/*") do
+  @spec list(Path.t(), String.t(), keyword()) ::
+          {:ok, [Path.t() | String.t()]} | {:error, error()}
+  def list(root, pattern \\ "**/*", opts \\ []) do
     with {:ok, files} <- scan(root, pattern),
-         {:ok, real_root} <- Confinement.real_root(root) do
+         {:ok, real_roots} <- Confinement.read_roots(root, Keyword.get(opts, :read_roots, [])) do
       {shown, rest} = Enum.split(files, @max_listed)
-      # A symlink may point outside the root: only what resolves inside is named. The root's
-      # links are followed once for the whole listing, not once per path.
-      shown = Enum.filter(shown, &match?({:ok, _}, Confinement.resolve(root, &1, real_root)))
+      # A symlink may point outside the root: only what resolves inside (or into a read root) is
+      # named. The roots' links are followed once for the whole listing, not once per path.
+      shown =
+        Enum.filter(shown, &match?({:ok, _}, Confinement.resolve_read(root, &1, real_roots)))
 
       if rest == [],
         do: {:ok, shown},
@@ -312,10 +319,11 @@ defmodule Factory.Tools.Files do
     pattern = Keyword.get(opts, :pattern, "**/*")
     limit = Keyword.get(opts, :limit, 200)
 
-    with {:ok, files} <- scan(root, pattern) do
+    with {:ok, files} <- scan(root, pattern),
+         {:ok, real_roots} <- Confinement.read_roots(root, Keyword.get(opts, :read_roots, [])) do
       found =
         files
-        |> Stream.flat_map(&find_in_file(root, &1, text))
+        |> Stream.flat_map(&find_in_file(root, &1, text, real_roots))
         |> Enum.take(limit + 1)
 
       if length(found) > limit,
@@ -327,8 +335,8 @@ defmodule Factory.Tools.Files do
     end
   end
 
-  defp find_in_file(root, path, text) do
-    case read_whole(root, path) do
+  defp find_in_file(root, path, text, real_roots) do
+    case read_whole(root, path, real_roots) do
       {:ok, content} ->
         content
         |> String.split("\n")

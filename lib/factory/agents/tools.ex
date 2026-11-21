@@ -7,7 +7,9 @@ defmodule Factory.Agents.Tools do
   expects: `%{"name" => fn args, root -> result end}`.
 
   The closures capture `root` and the task `areas` at build time. `write` and `edit` refuse
-  any path outside the task areas (the rule itself lives in `Factory.Tools.Files`).
+  any path outside the task areas (the rule itself lives in `Factory.Tools.Files`). `read`,
+  `list` and `search` also read through the tree's links into its dependency store
+  (`Factory.Queue.Setup.stores_dir/1` of the tree's parent), never `write` or `edit`.
   `catalog` is read-only and goes to every role, the gates included; `opts[:catalog_log]`
   (`Factory.Tools.CatalogEntry.start_log/0`) records which ids the agent asked for. With
   `opts[:hints]` and lever L3 on, read/write/edit results also carry the contextual hint
@@ -32,6 +34,7 @@ defmodule Factory.Agents.Tools do
   alias Factory.Catalog.Levers
   alias Factory.Ecosystems
   alias Factory.Queue.ManagedInstall
+  alias Factory.Queue.Setup
   alias Factory.Tasks.Area
   alias Factory.Tools.Catalog
   alias Factory.Tools.CatalogEntry
@@ -90,20 +93,24 @@ defmodule Factory.Agents.Tools do
     fn args, _root ->
       Files.read(root, fetch(args, "path"),
         offset: fetch(args, "offset"),
-        limit: fetch(args, "limit")
+        limit: fetch(args, "limit"),
+        read_roots: read_roots(root)
       )
     end
   end
 
   defp build_tool("list", root, _areas, _collector, _opts) do
-    fn args, _root -> Files.list(root, fetch(args, "pattern", "**/*")) end
+    fn args, _root ->
+      Files.list(root, fetch(args, "pattern", "**/*"), read_roots: read_roots(root))
+    end
   end
 
   defp build_tool("search", root, _areas, _collector, _opts) do
     fn args, _root ->
       opts = [
         pattern: fetch(args, "pattern", "**/*"),
-        limit: fetch(args, "limit", 200)
+        limit: fetch(args, "limit", 200),
+        read_roots: read_roots(root)
       ]
 
       Files.search(root, fetch(args, "text"), opts)
@@ -212,6 +219,10 @@ defmodule Factory.Agents.Tools do
     do: {:ok, %{result | stdout: Output.for_model(stdout)}}
 
   defp for_model(other), do: other
+
+  # A tree linked to the dependency store has `node_modules/<pkg>` pointing into
+  # `<trees>/_deps/...`: reading it there is reading the tree's own packages.
+  defp read_roots(root), do: [Setup.stores_dir(Path.dirname(root))]
 
   defp fetch(args, key, default \\ nil)
 

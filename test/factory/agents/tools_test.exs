@@ -436,4 +436,60 @@ defmodule Factory.Agents.ToolsTest do
 ")
     end
   end
+
+  describe "read tools see the packages linked from the tree's dependency store (FAB-503.5)" do
+    test "list, read and search reach node_modules/<pkg> linked into <trees>/_deps", %{
+      collector: collector
+    } do
+      # Under `_build`: the 8.3 form of the Windows temp dir is refused by a documented limit.
+      trees =
+        Path.join([
+          File.cwd!(),
+          "_build",
+          "test",
+          "tmp",
+          "at-#{System.unique_integer([:positive])}"
+        ])
+
+      root = Path.join(trees, "tree")
+      package = Path.join(trees, "_deps/digest/pkg")
+      File.mkdir_p!(Path.join(root, "node_modules"))
+      File.mkdir_p!(package)
+      File.write!(Path.join(package, "index.js"), "linked\n")
+      link = Path.join(root, "node_modules/pkg")
+
+      if match?({:error, _}, File.ln_s(package, link)) do
+        win = &String.replace(&1, "/", "\\")
+        {_out, 0} = System.cmd("cmd", ["/c", "mklink", "/J", win.(link), win.(package)])
+      end
+
+      on_exit(fn ->
+        if match?({:win32, _}, :os.type()),
+          do: System.cmd("cmd", ["/c", "rmdir", "/s", "/q", String.replace(trees, "/", "\\")]),
+          else: File.rm_rf(trees)
+      end)
+
+      {:ok, tools} = Tools.build("builder", root, [], collector)
+
+      assert {:ok, ["node_modules/pkg/index.js"]} =
+               tools["list"].(%{"pattern" => "node_modules/pkg/*"}, root)
+
+      assert {:ok, "linked\n"} = tools["read"].(%{"path" => "node_modules/pkg/index.js"}, root)
+
+      assert {:ok, [{"node_modules/pkg/index.js", 1, "linked"}]} =
+               tools["search"].(%{"text" => "linked", "pattern" => "node_modules/**"}, root)
+
+      # Writing never reaches the store, even from the tool that knows it.
+      assert {:error, _} =
+               tools["write"].(%{"path" => "node_modules/pkg/index.js", "content" => "x"}, root)
+
+      assert {:error, _} =
+               tools["edit"].(
+                 %{"path" => "node_modules/pkg/index.js", "target" => "linked", "new" => "x"},
+                 root
+               )
+
+      assert File.read!(Path.join(package, "index.js")) == "linked\n"
+    end
+  end
 end
