@@ -36,7 +36,10 @@ After `report_result` answers, end the session: no summary, no closing message; 
 
 Same criterion as the software builder: use it when the specification is what is broken (missing
 source, undeclared generation tool, contradictory criterion), never because the task is hard or
-the artifact is laborious.
+the artifact is laborious. When what is missing is a file outside your areas, start with
+`kind: scope` and name it on the next line, `files: path, path` (at most five), describe the
+change and do not touch it in this cycle: the factory may grant it to this task once, and the
+rework that follows names it — the same rule as `priv/doctrine/builder.md`.
 
 ## Commit
 

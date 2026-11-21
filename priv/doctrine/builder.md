@@ -40,6 +40,20 @@ machine did not deliver what the task needs (an install that fails, a missing to
 not approved, disk, network) — the task stops for a human to fix the machine, without the
 planner; scope when the fix needs a file outside your areas or a different criterion.
 
+When the blocker is "I need a file outside my areas" (existing or new), add one line right after
+`kind: scope`: `files: path, path` — the files the fix needs, relative to the project root, at
+most five. Then describe in the text the change each of them needs, and do NOT touch them in
+this cycle. The factory may grant those files to this task, once: they join your areas and the
+task comes back to you as a rework that names them; make there the change you described and
+nothing beyond it. Paths are read only from the `files:` line, never from the text.
+
+```
+kind: scope
+files: test/books.test.js
+The suite breaks in test/books.test.js, which expects the old title; the fix is to update the
+expected title on line 12.
+```
+
 ## Two tracks
 
 `Factory.Tracks.for_domain/1` decides from the project's `domain`: missing or `"software"` is

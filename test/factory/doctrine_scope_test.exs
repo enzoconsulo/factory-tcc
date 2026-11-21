@@ -47,6 +47,17 @@ defmodule Factory.DoctrineScopeTest do
     end
   end
 
+  describe "the scope blocker that needs a file (FAB-405.9)" do
+    test "both tracks: name the files in `files:` and do not touch them this cycle" do
+      for file <- ["doctrine/builder.md", "doctrine/generic/builder.md"] do
+        doctrine = priv(file)
+        assert doctrine =~ "`files: path, path`", "#{file} does not show the `files:` line"
+        assert doctrine =~ ~r/do not touch/i, "#{file} does not say to leave the files alone"
+        assert doctrine =~ "once", "#{file} does not say the grant happens once"
+      end
+    end
+  end
+
   describe "Node specialists" do
     test "node-core and react-typescript name the ignore files with _management/" do
       for file <- ~w(specialists/node-core.md specialists/react-typescript.md) do
