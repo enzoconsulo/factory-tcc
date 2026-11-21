@@ -241,4 +241,99 @@ defmodule Factory.Queue.ManagedInstallTest do
     refute run_two.([one, one]), "the same tree: the two installs overlapped"
     assert run_two.([one, two]), "different trees: the installs waited for each other"
   end
+
+  describe "the tree the agent installed in is set up again (R-Z18)" do
+    defp own_install(dir, _program, _args, _opts) do
+      write(Path.join(dir, "node_modules"), "own/index.js", "own
+")
+      ok()
+    end
+
+    defp failed(dir, program, args, opts) do
+      _ = own_install(dir, program, args, opts)
+      {:ok, %{code: 1, stdout: "", stderr: "ERR", duration_ms: 1, reason: :normal}}
+    end
+
+    defp cut(_dir, _program, _args, opts),
+      do:
+        {:ok,
+         %{
+           code: nil,
+           stdout: "",
+           stderr: "",
+           duration_ms: 9,
+           limit_ms: opts[:timeout],
+           reason: :timeout
+         }}
+
+    defp linked!(ctx, code) do
+      tree = tree!(ctx, code)
+
+      refresh = fn ->
+        Setup.refresh(ctx.root, tree, code, touched: ["src/a.js"], runner: &store_installer/3)
+      end
+
+      assert refresh.() in [:installed, :shared]
+      assert refresh.() == :fresh
+      {tree, refresh}
+    end
+
+    test "6. an install that keeps the lockfile: the next refresh links the tree to the store again",
+         ctx do
+      {tree, refresh} = linked!(ctx, "T-001")
+      modules = Path.join(tree, "node_modules")
+
+      assert {:ok, %{code: 0}} = ManagedInstall.run(tree, "npm", ["ci"], runner: &own_install/4)
+      refute links?(modules)
+
+      assert refresh.() == :shared
+      assert links?(modules)
+      assert File.exists?(Path.join(modules, ".factory-shared"))
+      refute File.exists?(Path.join(modules, "own")), "the agent's own directory stayed"
+      assert refresh.() == :fresh
+    end
+
+    test "7. an install that fails or is cut: the next refresh sets the tree up again", ctx do
+      for {runner, code} <- [{&failed/4, "T-001"}, {&cut/4, "T-002"}] do
+        {tree, refresh} = linked!(ctx, code)
+        assert {:ok, _} = ManagedInstall.run(tree, "npm", ["ci"], runner: runner)
+        assert refresh.() == :shared, "#{code}: the half install stayed in place"
+        assert links?(Path.join(tree, "node_modules"))
+      end
+    end
+
+    test "8. no agent install: the second refresh is fresh", ctx do
+      {_tree, refresh} = linked!(ctx, "T-001")
+      assert refresh.() == :fresh
+    end
+
+    test "9. a declared setup runs again once after an agent's install", ctx do
+      stages = [
+        %{name: "setup", command: "npm run boot"},
+        %{name: "tests", command: "git status"}
+      ]
+
+      write(ctx.root, "_management/ci.json", Jason.encode!(%{stages: stages}))
+      git!(ctx.root, ["add", "-A"])
+      git!(ctx.root, ["commit", "-m", "declare ci"])
+      tree = tree!(ctx, "T-001")
+      {:ok, log} = Agent.start_link(fn -> 0 end)
+
+      runner = fn _dir, "npm", ["run", "boot"] ->
+        Agent.update(log, &(&1 + 1))
+        {:ok, %{code: 0, stdout: ""}}
+      end
+
+      refresh = fn ->
+        Setup.refresh(ctx.root, tree, "T-001", touched: ["src/a.js"], runner: runner)
+      end
+
+      assert refresh.() == :installed
+      assert refresh.() == :fresh
+      assert {:ok, %{code: 0}} = ManagedInstall.run(tree, "npm", ["ci"], runner: &own_install/4)
+      assert refresh.() == :installed
+      assert refresh.() == :fresh
+      assert Agent.get(log, & &1) == 2
+    end
+  end
 end

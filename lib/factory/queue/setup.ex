@@ -828,6 +828,17 @@ defmodule Factory.Queue.Setup do
     end
   end
 
+  @doc """
+  Forgets the fingerprint of `tree` (removes its `factory-setup` on git's side; none is not an
+  error): the next `refresh/4` of the tree sets it up again, whatever its lockfiles. What
+  `Factory.Queue.ManagedInstall` does before an agent's installer.
+  """
+  @spec forget(Path.t()) :: :ok
+  def forget(tree) do
+    with {:ok, file} <- state_file(tree), do: File.rm(file)
+    :ok
+  end
+
   defp state_file(tree) do
     case Command.run(tree, "git", ["rev-parse", "--git-path", @state_file]) do
       {:ok, %{code: 0, stdout: out}} -> {:ok, Path.expand(String.trim(out), tree)}

@@ -22,8 +22,12 @@ defmodule Factory.Queue.ManagedInstall do
        `Factory.Tools.Command` kills the process tree and the result says `:timeout`, with the
        `limit_ms` applied; this module adds `installer: true` to it, so the sentence the agent
        reads (`Factory.Tools.Refusal.killed/1`) is the installer's, not the narrower-command one.
-    5. The fingerprint of `Factory.Queue.Setup` is NOT written: the verifier installs again,
-       frozen, from the committed lockfile, which is what proves that lockfile is enough.
+    5. **The tree is set up again after it.** `Factory.Queue.Setup.forget/1` removes the
+       fingerprint of the tree BEFORE the command (so a killed, cut or failed install counts too):
+       the next `Setup.refresh/4` of the tree, whoever asks (verifier, reviewer, builder in
+       rework), runs its setup again, from the committed lockfile. A tree that can share is
+       linked to the store again (the agent's own `node_modules` goes); a declared setup runs once
+       more.
 
   In a tree that is not shared, steps 2 and 3 find nothing and the command runs as before, only
   with the lock and the limit. Returns what `Command.run/4` returns (a killed one marked as
@@ -53,6 +57,7 @@ defmodule Factory.Queue.ManagedInstall do
   end
 
   defp locked(tree, program, args, runner) do
+    :ok = Setup.forget(tree)
     :ok = Setup.detach(tree)
     mark = mark(tree)
     _ = if mark && File.exists?(mark), do: clean(tree, program, args)
