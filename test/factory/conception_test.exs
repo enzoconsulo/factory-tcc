@@ -42,8 +42,12 @@ defmodule Factory.ConceptionTest do
     }
   end
 
-  defp roadmap(phases \\ nil),
-    do: %{"phases" => phases || [phase("P1"), phase("P2", depends_on: ["P1"])]}
+  # FAB-407.23: a new roadmap declares its surface; the builders' default is a web product.
+  defp roadmap(phases \\ nil, surface \\ "web"),
+    do: %{
+      "surface" => surface,
+      "phases" => phases || [phase("P1"), phase("P2", depends_on: ["P1"])]
+    }
 
   defp text(body), do: Fake.response(blocks: [%{type: :text, text: body}])
 

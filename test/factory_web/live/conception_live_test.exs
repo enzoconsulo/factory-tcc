@@ -330,7 +330,7 @@ defmodule FactoryWeb.ConceptionLiveTest do
         }
       end
 
-      Jason.encode!(%{"phases" => [phase.("P1")]})
+      Jason.encode!(%{"surface" => "web", "phases" => [phase.("P1")]})
     end
 
     test "runs Conception.run in the background and lands on the project awaiting approval", %{

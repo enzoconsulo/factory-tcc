@@ -15,11 +15,23 @@ defmodule Factory.Conception.Roadmap do
       `:phase_dependency_cycle`), checked by the planner's own graph walk;
     * a phase with `"interface": true` (it has a screen) in a roadmap without the top-level
       `quality` limits, or limits without a numeric `performance.limit` or without one `flow`
-      (`{:invalid_quality, field}`, FAB-705.3).
+      (`{:invalid_quality, field}`, FAB-705.3);
+    * a top-level `surface` absent or outside `surfaces/0` (`{:invalid_surface, value}`), or a
+      phase with `"interface": true` in a product whose surface is `terminal` or `none`
+      (`{:interface_without_screen, phase_id, surface}`): a screen must open in a browser for
+      its milestone (web, Expo web, a webview), FAB-407.23.
 
   `quality` (`contrast`, `axe`, `performance`, `widths`, `pages`, `flows`; `widths` defaults to
-  `[375, 768, 1280]` and `pages` to `["/"]`) and the phase's `interface` come out normalised: the
-  milestone of an interface phase runs the gates generated from them (`Factory.Milestone.Gates`).
+  the surface's (`default_widths/1`) and `pages` to `["/"]`), `surface` and the phase's
+  `interface` come out normalised: the milestone of an interface phase runs the gates generated
+  from them (`Factory.Milestone.Gates`).
+
+  ## The surface (FAB-407.23)
+
+  Where the product is used: `web`, `mobile`, `desktop`, `terminal` or `none`, ONE value (a
+  product with two fronts declares the one of its first interface phase). The validation above
+  is for a NEW roadmap (step E); a roadmap written before the field is read by `surface/1`,
+  never refused for it. Everything that depends on the surface reads it through `surface/1`.
   """
 
   alias Factory.Criteria.Allowlist
@@ -91,14 +103,69 @@ defmodule Factory.Conception.Roadmap do
   def validate(%{"phases" => [_ | _] = phases} = roadmap) do
     with {:ok, phases} <- validate_phases(phases),
          :ok <- validate_dependencies(phases),
-         {:ok, quality} <- validate_quality(roadmap["quality"], phases) do
-      {:ok, put_quality(%{"phases" => phases}, quality)}
+         {:ok, surface} <- validate_surface(roadmap["surface"], phases),
+         {:ok, quality} <- validate_quality(roadmap["quality"], phases, surface) do
+      {:ok, put_quality(%{"surface" => surface, "phases" => phases}, quality)}
     end
   end
 
   def validate(_other), do: {:error, :phases_missing}
 
-  @default_widths [375, 768, 1280]
+  @surfaces ~w(web mobile desktop terminal none)
+  @screen_surfaces ~w(web mobile desktop)
+  @surface_atoms Map.new(@surfaces, &{&1, String.to_atom(&1)})
+
+  @doc "The surfaces a roadmap may declare, in the order the doctrine lists them."
+  @spec surfaces() :: [String.t()]
+  def surfaces, do: @surfaces
+
+  @doc """
+  The surface of a roadmap, as an atom. A roadmap written before the field (FAB-407.23) reads
+  `:web` when a phase has `"interface": true` and `:none` otherwise.
+  """
+  @spec surface(map()) :: :web | :mobile | :desktop | :terminal | :none
+  def surface(%{} = roadmap) do
+    case Map.fetch(@surface_atoms, normalise_surface(roadmap["surface"])) do
+      {:ok, atom} -> atom
+      :error -> if any_interface?(roadmap["phases"]), do: :web, else: :none
+    end
+  end
+
+  @doc "The widths a quality block without `widths` takes for `surface`."
+  @spec default_widths(atom()) :: [pos_integer()]
+  def default_widths(:mobile), do: [390]
+  def default_widths(:desktop), do: [1024, 1280]
+  def default_widths(_web), do: [375, 768, 1280]
+
+  defp any_interface?(phases) when is_list(phases),
+    do: Enum.any?(phases, &match?(%{"interface" => true}, &1))
+
+  defp any_interface?(_other), do: false
+
+  defp normalise_surface(value) when is_binary(value),
+    do: value |> String.trim() |> String.downcase()
+
+  defp normalise_surface(_other), do: nil
+
+  # Mandatory on a new roadmap; a screen needs a surface where it opens in a browser.
+  defp validate_surface(value, phases) do
+    surface = normalise_surface(value)
+
+    cond do
+      surface not in @surfaces ->
+        {:error, {:invalid_surface, value}}
+
+      surface in @screen_surfaces ->
+        {:ok, surface}
+
+      phase = Enum.find(phases, & &1["interface"]) ->
+        {:error, {:interface_without_screen, phase["id"], surface}}
+
+      true ->
+        {:ok, surface}
+    end
+  end
+
   @default_pages ["/"]
   @default_axe "no serious or critical"
   @metrics ~w(lcp_ms score)
@@ -106,17 +173,17 @@ defmodule Factory.Conception.Roadmap do
 
   # The quality limits of the concept (FAB-705.3). Absent is fine while no phase has a screen;
   # once one has, the limits are mandatory - the milestone of that phase is generated from them.
-  defp validate_quality(nil, phases) do
+  defp validate_quality(nil, phases, _surface) do
     if Enum.any?(phases, & &1["interface"]),
       do: {:error, {:invalid_quality, "quality"}},
       else: {:ok, nil}
   end
 
-  defp validate_quality(%{} = quality, _phases) do
+  defp validate_quality(%{} = quality, _phases, surface) do
     with {:ok, contrast} <- contrast(quality["contrast"]),
          {:ok, axe} <- axe(quality["axe"]),
          {:ok, performance} <- performance(quality["performance"]),
-         {:ok, widths} <- widths(quality["widths"]),
+         {:ok, widths} <- widths(quality["widths"], surface),
          {:ok, pages} <- pages(quality["pages"]),
          {:ok, flows} <- flows(quality["flows"]) do
       {:ok,
@@ -131,7 +198,7 @@ defmodule Factory.Conception.Roadmap do
     end
   end
 
-  defp validate_quality(_other, _phases), do: {:error, {:invalid_quality, "quality"}}
+  defp validate_quality(_other, _phases, _surface), do: {:error, {:invalid_quality, "quality"}}
 
   defp put_quality(roadmap, nil), do: roadmap
   defp put_quality(roadmap, quality), do: Map.put(roadmap, "quality", quality)
@@ -162,15 +229,15 @@ defmodule Factory.Conception.Roadmap do
 
   defp performance(_other), do: {:error, {:invalid_quality, "performance.limit"}}
 
-  defp widths(nil), do: {:ok, @default_widths}
+  defp widths(nil, surface), do: {:ok, default_widths(@surface_atoms[surface])}
 
-  defp widths([_ | _] = widths) do
+  defp widths([_ | _] = widths, _surface) do
     if Enum.all?(widths, &(is_integer(&1) and &1 > 0)),
       do: {:ok, widths},
       else: {:error, {:invalid_quality, "widths"}}
   end
 
-  defp widths(_other), do: {:error, {:invalid_quality, "widths"}}
+  defp widths(_other, _surface), do: {:error, {:invalid_quality, "widths"}}
 
   defp pages(nil), do: {:ok, @default_pages}
 

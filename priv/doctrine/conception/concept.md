@@ -10,6 +10,7 @@ Answer in this order and nothing else:
 
 ```json
 {
+  "surface": "web",
   "quality": {
     "contrast": "AA",
     "axe": "no serious or critical",
@@ -50,10 +51,21 @@ Roadmap rules (the code that reads it REFUSES violations):
   `CHECKLIST.md` with what only the human does (accounts, keys, domain, store, privacy law); a
   `## Maintenance` section in `README.md` saying how to ask for a change and report a defect
   with `mix factory.plan`.
-- a phase with a screen has `"interface": true` (the default is `false`); when any phase has one,
+- the top-level `"surface"` says where the product is used, ONE of:
+  - `"web"`: a site or web app opened in a browser, on any device;
+  - `"mobile"`: an app installed on a phone (Expo / React Native, its screens open in Expo web);
+  - `"desktop"`: a windowed app on a computer (Electron, Tauri, a webview, .NET);
+  - `"terminal"`: a command-line or terminal program, no graphical screen;
+  - `"none"`: no screen at all (an API, a library, a data job, a background service).
+  It comes from the request and the platform found in the research, never from a default. A
+  product with two fronts declares the one of its first phase with `"interface": true`.
+- a phase with a screen has `"interface": true` (the default is `false`), and only a `web`,
+  `mobile` or `desktop` product has one: with `terminal` or `none`, no phase is an interface
+  phase. When any phase has one,
   the roadmap carries the top-level `"quality"` block: `contrast` (`"AA"` or `"AAA"`), `axe`,
-  `performance` (`metric` `"lcp_ms"` or `"score"`, and a numeric `limit`), `widths` (default
-  `[375, 768, 1280]`), `pages` (default `["/"]`) and at least one end-to-end `flow`. The milestone
+  `performance` (`metric` `"lcp_ms"` or `"score"`, and a numeric `limit`), `widths` (default by
+  surface: web `[375, 768, 1280]`, mobile `[390]`, desktop `[1024, 1280]`), `pages` (default
+  `["/"]`) and at least one end-to-end `flow`. The milestone
   of every interface phase runs quality gates generated from these limits against the running
   app, so write REAL limits: they come from the audience and the platform found in the research
   (a public on 3G phones, an internal desktop tool, a kiosk), not from a generic value.

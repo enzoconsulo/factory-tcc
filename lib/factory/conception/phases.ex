@@ -1408,10 +1408,19 @@ defmodule Factory.Conception.Phases do
 
   # The quality limits are the concept's, not the critic's (FAB-705.3): the ones of the current
   # roadmap go back in before validating, whatever the answer said, so a reassessment neither
-  # changes nor loses them.
+  # changes nor loses them. The surface too (FAB-407.23): the current one, read as an old roadmap
+  # reads it, so a roadmap written before the field is not refused for it on reassessment.
   defp keep_quality(merged, project) do
-    case roadmap(project) do
-      {:ok, %{"quality" => quality}} -> Map.put(merged, "quality", quality)
+    current =
+      case roadmap(project) do
+        {:ok, current} -> current
+        _none -> merged
+      end
+
+    merged = Map.put(merged, "surface", Atom.to_string(Roadmap.surface(current)))
+
+    case current do
+      %{"quality" => quality} -> Map.put(merged, "quality", quality)
       _none -> merged
     end
   end

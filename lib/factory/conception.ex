@@ -407,6 +407,19 @@ defmodule Factory.Conception do
       "and keep\nevery screen consistent with it. " <> @rest_of_conception
   end
 
+  @doc """
+  The surface of the project's product (FAB-407.23): `Factory.Conception.Roadmap.surface/1`
+  on its `roadmap.json`. A project without a roadmap (planned by `mix factory.plan` with no
+  conception) is `:web`, as before the surface existed.
+  """
+  @spec surface(Project.t()) :: :web | :mobile | :desktop | :terminal | :none
+  def surface(%Project{} = project) do
+    case Phases.roadmap(project) do
+      {:ok, roadmap} -> Roadmap.surface(roadmap)
+      {:error, _no_roadmap} -> :web
+    end
+  end
+
   @doc "The text of `SUMMARY.md`, or `nil` while step F has not written it."
   @spec summary(Project.t()) :: String.t() | nil
   def summary(%Project{} = project) do
@@ -1618,6 +1631,17 @@ defmodule Factory.Conception do
 
   def refusal_summary({:duplicate_phase, id}), do: "the roadmap has phase #{id} twice"
 
+  def refusal_summary({:invalid_surface, nil}),
+    do: "the roadmap does not declare the product's `surface`"
+
+  def refusal_summary({:invalid_surface, value}),
+    do: "the roadmap's `surface` #{inspect(value)} is not one of #{surface_list()}"
+
+  def refusal_summary({:interface_without_screen, id, surface}),
+    do:
+      "phase #{id} of the roadmap has `\"interface\": true`, but the product's surface is " <>
+        "`#{surface}`, which has no screen that opens in a browser"
+
   def refusal_summary({:invalid_quality, field}),
     do: "the roadmap's quality block has a missing or invalid `#{field}`"
 
@@ -1630,6 +1654,8 @@ defmodule Factory.Conception do
   def refusal_summary(:response_without_json), do: "the critic's answer carries no roadmap JSON"
   def refusal_summary({:invalid_json, _}), do: "the critic's roadmap JSON does not parse"
   def refusal_summary(_other), do: "the roadmap was refused by the validator"
+
+  defp surface_list, do: Enum.join(Roadmap.surfaces(), ", ")
 
   defp milestone_problem(:chaining_forbidden), do: "chains commands"
   defp milestone_problem(:quoted_argument), do: "passes a quoted argument"
@@ -1660,6 +1686,16 @@ defmodule Factory.Conception do
 
   defp refusal_fix(:unknown_dependency),
     do: "`depends_on` may only list ids of phases declared in the roadmap."
+
+  defp refusal_fix({:invalid_surface, _value}),
+    do:
+      "Put a top-level `\"surface\"` in the roadmap: ONE of #{surface_list()}, where the " <>
+        "product is used, taken from the request and the platform research."
+
+  defp refusal_fix({:interface_without_screen, id, _surface}),
+    do:
+      "Either the product has a screen (set `surface` to web, mobile or desktop) or phase " <>
+        "#{id} has none (drop its `\"interface\": true`)."
 
   defp refusal_fix({:invalid_json, _}), do: refusal_fix(:response_without_json)
 
