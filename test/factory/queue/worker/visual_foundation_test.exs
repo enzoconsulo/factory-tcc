@@ -95,8 +95,43 @@ defmodule Factory.Queue.Worker.VisualFoundationTest do
     assert Application.get_env(:factory, :visual_foundation) == [enabled: true]
     globs = Application.get_env(:factory, :visual_foundation_globs)
 
-    for glob <- ~w(**/tokens/** **/*.css **/layout* **/components/ui/**),
+    for glob <- ~w(**/tokens/** **/*.css **/layout* **/components/ui/** **/styles* **/colors*
+                   **/palette* **/typography*),
         do: assert(glob in globs)
+  end
+
+  # FAB-707.37 (R-U3): the foundation in any stack, here a terminal app in Go.
+  describe "a terminal project whose foundation is internal/ui/theme.go" do
+    setup %{project: project} do
+      root = with_areas!(project, "T-001", ~w(go.mod cmd/tool/main.go internal/ui/theme.go), [])
+
+      theme =
+        with_areas!(project, "T-002", ~w(internal/ui/theme.go internal/ui/colors.go), [root])
+
+      %{root: root, theme: theme}
+    end
+
+    test "the theme task with a dependency is the foundation; the skeleton is not", ctx do
+      assert builder_plan(ctx.theme) == {"opus-5", @note}
+      assert builder_plan(ctx.root) == {"sonnet-5", nil}
+    end
+  end
+
+  test "styles, colors, palette and typography files are foundation paths in any stack",
+       %{project: project} do
+    root = with_areas!(project, "T-001", ~w(pubspec.yaml), [])
+
+    for {path, n} <-
+          Enum.with_index(
+            ~w(lib/styles.dart app/colors.py src/Palette.kt src/Theme.kt
+                                         lib/typography.dart),
+            2
+          ) do
+      task = with_areas!(project, "T-00#{n}", [path], [root])
+      assert Plan.visual_foundation?(load(task)), path
+      # A cancelled earlier candidate does not count: the next path is judged alone.
+      mark!(task, :cancelled)
+    end
   end
 
   describe "the shape of lojinha-3d: the scaffold carries globals.css, layout and a ui button" do

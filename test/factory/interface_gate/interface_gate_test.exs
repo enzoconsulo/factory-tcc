@@ -115,7 +115,7 @@ defmodule Factory.InterfaceGateTest do
     paths =
       ~w(src/pages/Cart.tsx index.html a/b.css src/server/routes.ts c.vue d.svelte e.jsx lib/x.ex)
 
-    assert InterfaceGate.screen_paths(paths) ==
+    assert InterfaceGate.screen_paths(paths, :web) ==
              ~w(src/pages/Cart.tsx index.html a/b.css c.vue d.svelte e.jsx)
   end
 end

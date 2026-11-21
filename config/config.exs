@@ -209,7 +209,8 @@ config :factory, :milestone_review, %{model: "opus-5", enabled: true}
 config :factory, :visual_foundation, enabled: true
 
 config :factory, :visual_foundation_globs, ~w(**/tokens/** tokens/** **/tailwind* tailwind*
-                                              **/theme* **/*.css **/layout* **/components/ui/**)
+                                              **/theme* **/*.css **/layout* **/components/ui/**
+                                              **/styles* **/colors* **/palette* **/typography*)
 
 # Mechanical interface gate of the verifier (FAB-404.10, `Factory.InterfaceGate`). On a screen
 # task only the pattern detector (`npx impeccable@4.9.2 detect`) runs over the task's files;

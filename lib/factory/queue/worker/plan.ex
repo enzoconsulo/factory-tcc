@@ -48,7 +48,8 @@ defmodule Factory.Queue.Worker.Plan do
   # Fallback for `config :factory, :visual_foundation_globs` (`visual_foundation?/1`).
   @foundation_note "visual foundation: strong model on the first run"
   @default_foundation_globs ~w(**/tokens/** tokens/** **/tailwind* tailwind* **/theme* **/*.css
-                               **/layout* **/components/ui/**)
+                               **/layout* **/components/ui/** **/styles* **/colors*
+                               **/palette* **/typography*)
   @max_turns 30
   @granted "areas_granted"
   @round_window_hours 6
@@ -224,6 +225,7 @@ defmodule Factory.Queue.Worker.Plan do
   end
 
   # `**/` is zero or more folders, a trailing `**` anything below, `*` anything inside one name.
+  # In any case: `Theme.kt` and `Colors.cs` are the theme of their stacks (FAB-707.37).
   defp glob_regex(glob) do
     body =
       glob
@@ -232,7 +234,7 @@ defmodule Factory.Queue.Worker.Plan do
       |> String.replace("\\*\\*", ".*")
       |> String.replace("\\*", "[^/]*")
 
-    Regex.compile!("\\A#{body}\\z")
+    Regex.compile!("\\A#{body}\\z", "i")
   end
 
   # The order of task codes: the number, then the suffix of a replan's substitutes, so

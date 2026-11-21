@@ -357,7 +357,7 @@ defmodule Factory.Catalog.SelectionTest do
     test "a Vue, Svelte or JSX file alone gets interface and a11y-wcag, in order", %{opts: opts} do
       for screen <- ["src/App.vue", "src/routes/+page.svelte", "src/pages/Cart.jsx"] do
         assert Selection.for_task([screen], [], opts) == ["interface", "a11y-wcag"], screen
-        assert Selection.area_limit([screen]) == 4, screen
+        assert Selection.area_limit([screen], :web) == 4, screen
       end
     end
 
@@ -372,7 +372,7 @@ defmodule Factory.Catalog.SelectionTest do
     test "a migration is untouched, ceiling 2", %{opts: opts} do
       areas = ["priv/repo/migrations/x.exs"]
       assert Selection.for_task(areas, [], opts) == ["sql-ecto", "postgres-performance"]
-      assert Selection.area_limit(areas) == 2
+      assert Selection.area_limit(areas, :web) == 2
     end
 
     test "a screen file at the root (html, css) gets the screen entries and the ceiling",
@@ -383,7 +383,7 @@ defmodule Factory.Catalog.SelectionTest do
       assert Selection.for_task(["styles.css"], [], opts) ==
                ["interface", "a11y-wcag", "design-system"]
 
-      assert Selection.area_limit(["styles.css"]) == 4
+      assert Selection.area_limit(["styles.css"], :web) == 4
     end
   end
 
@@ -589,13 +589,13 @@ defmodule Factory.Catalog.SelectionTest do
   end
 
   describe "one definition of a screen file (FAB-707.36)" do
-    test "screen_path?/1: screen sources in a subdirectory, at the root, in any case" do
-      for path <- ~w(src/a.tsx a.css index.html x/y.vue x.svelte x.jsx A.HTML) do
-        assert Selection.screen_path?(path), path
+    test "screen_path?/2 on the web: screen sources in a subdirectory, at the root, in any case" do
+      for path <- ~w(src/a.tsx a.css index.html x/y.vue x.svelte x.jsx A.HTML x.astro) do
+        assert Selection.screen_path?(path, :web), path
       end
 
-      for path <- ~w(lib/a.ex a.md x.astro src/server/routes.ts README) do
-        refute Selection.screen_path?(path), path
+      for path <- ~w(lib/a.ex a.md src/server/routes.ts README) do
+        refute Selection.screen_path?(path, :web), path
       end
     end
 
@@ -611,10 +611,62 @@ defmodule Factory.Catalog.SelectionTest do
 
       for file <- files do
         refute Regex.match?(@literal_list, Factory.Source.code_only(file)),
-               "#{file} declares a list with .tsx and .svelte; read Selection.screen_path?/1"
+               "#{file} declares a list with .tsx and .svelte; read Selection.screen_path?/2"
       end
 
       assert Regex.match?(@literal_list, Factory.Source.code_only(@owner))
+    end
+  end
+
+  # FAB-707.37 (R-U3): what a screen file is depends on the project's surface.
+  @all [:web, :mobile, :desktop, :terminal]
+  @native [:mobile, :desktop, :terminal]
+  @surface_table [
+    {"lib/app_web/live/home.html.heex", @all},
+    {"src/styles/app.scss", @all},
+    {"Views/Main.xaml", @all},
+    {"internal/ui/list.go", @native},
+    {"app/screens/home.py", @native},
+    {"cmd/tool/main.go", [:terminal]},
+    {"internal/ui/list_test.go", []},
+    {"internal/ui/README.md", []},
+    {"app/screens/strings.json", []},
+    {"lib/a.ex", []},
+    {"README.md", []},
+    {"src/hooks/useBooks.test.tsx", []},
+    {"e2e/smoke.spec.ts", []},
+    {"test/ui/home_test.exs", []}
+  ]
+
+  describe "a screen file per surface (FAB-707.37)" do
+    test "every path answers per surface, and nothing is a screen in `none`" do
+      for {path, surfaces} <- @surface_table, surface <- [:none | @all] do
+        assert Selection.screen_path?(path, surface) == surface in surfaces,
+               "#{path} on #{surface}"
+      end
+    end
+
+    test "a task of test files only is not a screen task; with its component it is" do
+      tests = ["src/hooks/useBooks.test.tsx", "e2e/smoke.spec.ts"]
+      assert Selection.area_limit(tests, :web) == 2
+      refute "interface" in Selection.for_task(tests, [])
+
+      assert Selection.area_limit(["src/Button.tsx", "src/Button.test.tsx"], :web) == 4
+    end
+
+    test "the screen rules follow the surface given to for_task/3" do
+      assert Selection.area_limit(["internal/ui/list.go"], :terminal) == 4
+      assert Selection.area_limit(["internal/ui/list.go"], :web) == 2
+      assert "interface" in Selection.for_task(["internal/ui/list.go"], [], surface: :terminal)
+      refute "interface" in Selection.for_task(["internal/ui/list.go"], [], surface: :web)
+    end
+
+    test "the rule the planner is told names the extensions and, off the web, the folders" do
+      assert Selection.screen_rule(:web) =~ ".heex"
+      refute Selection.screen_rule(:web) =~ "screens"
+      assert Selection.screen_rule(:mobile) =~ "screens"
+      refute Selection.screen_rule(:mobile) =~ "cmd/**"
+      assert Selection.screen_rule(:terminal) =~ "cmd/**"
     end
   end
 end

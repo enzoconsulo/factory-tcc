@@ -74,6 +74,7 @@ defmodule Factory.Dispatch do
 
   alias Factory.Catalog.Levers
   alias Factory.Catalog.Selection
+  alias Factory.Conception
   alias Factory.Index.CodeMap
   alias Factory.Management.Paths
   alias Factory.Memory.Context
@@ -223,6 +224,8 @@ defmodule Factory.Dispatch do
           design: [String.t()]
         }
   def plan_entries(%Task{} = task, opts \\ []) do
+    # The project's surface decides what a screen file is (FAB-707.37): read once per dispatch.
+    opts = Keyword.put_new_lazy(opts, :surface, fn -> Conception.surface(task.project) end)
     project_ids = project_ids(task, opts)
 
     %{
@@ -236,7 +239,7 @@ defmodule Factory.Dispatch do
   # exists. `opts[:role]` is the dispatch's role; `opts[:design]: :none` disables it.
   defp design_ids(task, opts) do
     if Keyword.get(opts, :design, :default) != :none and
-         Keyword.get(opts, :role) in @design_roles and screen_task?(task.areas) and
+         Keyword.get(opts, :role) in @design_roles and screen_task?(task, opts) and
          File.regular?(Path.join(task.project.path, Paths.design())) do
       [@design_id]
     else
@@ -244,9 +247,12 @@ defmodule Factory.Dispatch do
     end
   end
 
-  # A screen file is what `Selection.screen_path?/1` says: one definition for the ceiling,
-  # this injection and the interface gate.
-  defp screen_task?(areas), do: Enum.any?(areas, &Selection.screen_path?(&1.path))
+  # A screen file is what `Selection.screen_path?/2` says, on the project's surface: one
+  # definition for the ceiling, this injection and the interface gate.
+  defp screen_task?(task, opts) do
+    surface = Keyword.get_lazy(opts, :surface, fn -> Conception.surface(task.project) end)
+    Enum.any?(task.areas, &Selection.screen_path?(&1.path, surface))
+  end
 
   defp design_for(_task, []), do: nil
   defp design_for(task, [@design_id]), do: design_block(task.project.path)

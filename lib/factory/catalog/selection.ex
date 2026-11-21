@@ -7,10 +7,10 @@ defmodule Factory.Catalog.Selection do
       project, so the block built from it is cache-friendly.
     * `for_task/3` - up to 2 more, by glob rules over the task's areas, from a small table in
       code (every rule that matches, in table order). No rule matching means `[]`. A task with
-      a screen area (`.tsx`, `.jsx`, `.css`, `.html`, `.vue`, `.svelte`) takes up to 4: it
-      already spends two on `interface` and `a11y-wcag`, and `design-system` or any other
-      screen entry would never reach the builder. What a screen file is has ONE definition
-      in the system (`screen_path?/1`): it lifts the ceiling, selects `interface` and
+      a screen area takes up to 4: it already spends two on `interface` and `a11y-wcag`, and
+      `design-system` or any other screen entry would never reach the builder. What a screen
+      file is has ONE definition in the system, per the project's surface
+      (`screen_path?/2`): it lifts the ceiling, selects `interface` and
       `a11y-wcag`, decides who gets the project's `DESIGN.md` (`Factory.Dispatch`) and which
       paths meet the interface gate (`Factory.InterfaceGate.screen_paths/1`), so a screen
       task never gets the four slots without the entries, the contract and the gate that go
@@ -32,14 +32,35 @@ defmodule Factory.Catalog.Selection do
   @project_limit 2
   @area_limit 2
   @screen_area_limit 4
-  # The extensions of a screen file, in any directory and in any case. The only list of the
-  # system: everyone asks `screen_path?/1`.
-  @screen_extensions ~w(.tsx .jsx .css .html .vue .svelte)
+  # The extensions of a screen file, in any directory, in any case and on every surface but
+  # `none`. The only list of the system: everyone asks `screen_path?/2`.
+  @screen_extensions ~w(.tsx .jsx .css .html .vue .svelte .heex .erb .ejs .hbs .astro .razor
+                        .cshtml .scss .sass .less .xaml .axaml .qml)
+  # Off the web (FAB-707.37): any code file inside a folder of these names, at any level.
+  @screen_folders ~w(screens views ui tui widgets components pages)
+  @folder_surfaces [:mobile, :desktop, :terminal]
+  @not_code ~w(.md .json .lock)
+  # A test file is never a screen file, on any surface, not even by its extension.
+  @test_globs ~w(test/** tests/**)
+  @test_name ~r/(_test|\.test|\.spec)\.[^.\/]+\z/i
+  # Where a command-line entry point lives: executables, `cmd/` mains, `cli/` packages and
+  # Python `__main__` modules. Not `*cli*` file names: too many false hits. The `cli-design`
+  # rule, and the screen files of a `terminal` project.
+  @cli_globs [
+    "**/bin/**",
+    "bin/**",
+    "**/cmd/**",
+    "cmd/**",
+    "**/cli/**",
+    "cli/**",
+    "**/__main__.py",
+    "__main__.py"
+  ]
   @role_limit 2
   @role_prefix "role-"
 
-  # Globs (or `:screen`, a screen file per `screen_path?/1`) -> entry id. Every rule that
-  # matches contributes; the cut is `area_limit/1`.
+  # Globs (or `:screen`, a screen file per `screen_path?/2`) -> entry id. Every rule that
+  # matches contributes; the cut is `area_limit/2`.
   @area_rules [
     {:screen, "interface"},
     {:screen, "a11y-wcag"},
@@ -130,18 +151,7 @@ defmodule Factory.Catalog.Selection do
     # Components and stylesheets only: an HTML document is not where transitions are written.
     {["**/*.tsx", "**/*.jsx", "**/*.css"], "motion-ui"},
     {[".github/workflows/**", "**/.github/workflows/**"], "ci-github-actions"},
-    # Where a command-line entry point lives: executables, `cmd/` mains, `cli/` packages and
-    # Python `__main__` modules. Not `*cli*` file names: too many false hits.
-    {[
-       "**/bin/**",
-       "bin/**",
-       "**/cmd/**",
-       "cmd/**",
-       "**/cli/**",
-       "cli/**",
-       "**/__main__.py",
-       "__main__.py"
-     ], "cli-design"},
+    {@cli_globs, "cli-design"},
     # Logging is not a stack, so it is selected by the files that hold it: logger, telemetry,
     # OpenTelemetry, instrumentation, tracing and metrics modules.
     {[
@@ -191,42 +201,108 @@ defmodule Factory.Catalog.Selection do
   Up to `area_limit/1` ids from the area table: every rule whose glob matches an area, whose id
   is not in `already_used` and whose entry exists and is not retired, in table order, cut after
   the filters. `areas` takes `%{path: ...}` (what `task.areas` carries) or loose strings.
+  `opts[:surface]` is the project's surface, for the screen rules (default `:web`).
   """
   @spec for_task([map() | String.t()], [String.t()], keyword()) :: [String.t()]
   def for_task(areas, already_used, opts \\ []) do
     paths = Enum.map(areas, &path/1)
+    surface = surface(opts)
 
     @area_rules
     |> Enum.filter(fn {globs, id} ->
-      id not in already_used and rule_matches?(globs, paths) and
+      id not in already_used and rule_matches?(globs, paths, surface) and
         active?(id, opts)
     end)
     |> Enum.map(fn {_globs, id} -> id end)
     |> Enum.uniq()
-    |> Enum.take(area_limit(paths))
+    |> Enum.take(area_limit(paths, surface))
   end
 
   @doc """
-  The ceiling of area entries for a task with these `areas`: 4 when any area is a screen file
-  (`screen_path?/1`), 2 otherwise.
+  The ceiling of area entries for a task with these `areas` on `surface`: 4 when any area is a
+  screen file (`screen_path?/2`), 2 otherwise.
   """
-  @spec area_limit([map() | String.t()]) :: pos_integer()
-  def area_limit(areas) do
-    if areas |> Enum.map(&path/1) |> Enum.any?(&screen_path?/1),
+  @spec area_limit([map() | String.t()], atom()) :: pos_integer()
+  def area_limit(areas, surface) do
+    if areas |> Enum.map(&path/1) |> Enum.any?(&screen_path?(&1, surface)),
       do: @screen_area_limit,
       else: @area_limit
   end
 
   @doc """
-  Whether `path` is a screen file: its extension, in any case, is `.tsx`, `.jsx`, `.css`,
-  `.html`, `.vue` or `.svelte`, in a subdirectory or at the root (`index.html`, `app.css`).
-  The one definition: the ceiling (`area_limit/1`), the `interface` and `a11y-wcag` rules,
-  the `DESIGN.md` injection (`Factory.Dispatch`) and the interface gate
-  (`Factory.InterfaceGate.screen_paths/1`) all ask it.
+  Whether `path` is a screen file in a project of `surface` (FAB-707.37; the surface is
+  `Factory.Conception.surface/1`):
+
+    * on any surface but `:none`, its extension, in any case, is one of the screen extensions
+      (`screen_rule/1` lists them), in a subdirectory or at the root (`index.html`, `app.css`);
+    * on `:mobile`, `:desktop` and `:terminal`, also any code file inside a folder named
+      `screens`, `views`, `ui`, `tui`, `widgets`, `components` or `pages`, at any level;
+    * on `:terminal`, also a command-line entry point (the `cli-design` globs);
+    * on `:none`, nothing.
+
+  A test file (`test/**`, `tests/**`, `*_test.*`, `*.test.*`, `*.spec.*`) never is, and a
+  `.md`, `.json` or `.lock` file is never one by its folder. The one definition: the ceiling
+  (`area_limit/2`), the `interface` and `a11y-wcag` rules, the `DESIGN.md` injection
+  (`Factory.Dispatch`), the interface gate (`Factory.InterfaceGate.screen_paths/2`) and the
+  plan review of an interface phase (`Factory.Planner`) all ask it.
   """
-  @spec screen_path?(String.t()) :: boolean()
-  def screen_path?(path) when is_binary(path),
-    do: String.downcase(Path.extname(path)) in @screen_extensions
+  @spec screen_path?(String.t(), atom()) :: boolean()
+  def screen_path?(_path, :none), do: false
+
+  def screen_path?(path, surface) when is_binary(path) do
+    not test_path?(path) and
+      (String.downcase(Path.extname(path)) in @screen_extensions or
+         by_convention?(path, surface))
+  end
+
+  @doc """
+  What counts as a screen file on `surface`, in one sentence for the planner: the extensions
+  and, off the web, the folders and the entry points of `screen_path?/2`.
+  """
+  @spec screen_rule(atom()) :: String.t()
+  def screen_rule(:none), do: "On this surface nothing is a screen file."
+
+  def screen_rule(surface) do
+    folders =
+      if surface in @folder_surfaces,
+        do: ["any code file inside a folder named #{Enum.join(@screen_folders, ", ")}"],
+        else: []
+
+    entries =
+      if surface == :terminal,
+        do: ["a command-line entry point (#{Enum.join(@cli_globs, ", ")})"],
+        else: []
+
+    kinds = ["a file with the extension #{Enum.join(@screen_extensions, ", ")}" | folders]
+
+    "On the #{surface} surface a screen file is " <>
+      Enum.join(kinds ++ entries, "; or ") <> ". A test file never counts."
+  end
+
+  defp by_convention?(path, surface) when surface in @folder_surfaces do
+    code_file?(path) and
+      (in_screen_folder?(path) or
+         (surface == :terminal and any_path_matches?([path], @cli_globs)))
+  end
+
+  defp by_convention?(_path, _surface), do: false
+
+  defp code_file?(path) do
+    extension = String.downcase(Path.extname(path))
+    extension != "" and extension not in @not_code
+  end
+
+  defp in_screen_folder?(path) do
+    path
+    |> Path.split()
+    |> Enum.drop(-1)
+    |> Enum.any?(&(String.downcase(&1) in @screen_folders))
+  end
+
+  defp test_path?(path),
+    do: Regex.match?(@test_name, path) or any_path_matches?([path], @test_globs)
+
+  defp surface(opts), do: Keyword.get(opts, :surface, :web)
 
   @doc """
   Up to 2 ids of active entries labelled `role-<role>` (`:planner`, `:documenter`), ordered by
@@ -292,7 +368,7 @@ defmodule Factory.Catalog.Selection do
 
     by_area =
       for {globs, id} <- @area_rules,
-          rule_matches?(globs, [path]),
+          rule_matches?(globs, [path], surface(opts)),
           active?(id, opts),
           do: id
 
@@ -330,8 +406,11 @@ defmodule Factory.Catalog.Selection do
   defp path(%{path: path}), do: path
   defp path(path) when is_binary(path), do: path
 
-  defp rule_matches?(:screen, paths), do: Enum.any?(paths, &screen_path?/1)
-  defp rule_matches?(globs, paths), do: Enum.any?(globs, &any_path_matches?(paths, &1))
+  defp rule_matches?(:screen, paths, surface), do: Enum.any?(paths, &screen_path?(&1, surface))
+  defp rule_matches?(globs, paths, _surface), do: any_path_matches?(paths, globs)
+
+  defp any_path_matches?(paths, globs) when is_list(globs),
+    do: Enum.any?(globs, &any_path_matches?(paths, &1))
 
   defp any_path_matches?(paths, glob) do
     regex = compile(glob)

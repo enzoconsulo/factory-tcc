@@ -40,6 +40,7 @@ defmodule Factory.InterfaceGate do
   """
 
   alias Factory.Catalog.Selection
+  alias Factory.Conception
   alias Factory.InterfaceGate.Detector
   alias Factory.InterfaceGate.Page
 
@@ -92,11 +93,12 @@ defmodule Factory.InterfaceGate do
   def blocking?(%{rule: rule}, rules), do: rule in rules
 
   @doc """
-  The paths among `paths` that are screen sources: `Factory.Catalog.Selection.screen_path?/1`,
-  the same definition that lifts the selection ceiling and injects the `DESIGN.md`.
+  The paths among `paths` that are screen sources on `surface`:
+  `Factory.Catalog.Selection.screen_path?/2`, the same definition that lifts the selection
+  ceiling and injects the `DESIGN.md`.
   """
-  @spec screen_paths([String.t()]) :: [String.t()]
-  def screen_paths(paths), do: Enum.filter(paths, &Selection.screen_path?/1)
+  @spec screen_paths([String.t()], atom()) :: [String.t()]
+  def screen_paths(paths, surface), do: Enum.filter(paths, &Selection.screen_path?(&1, surface))
 
   @doc """
   Checks `target` (a file, a folder or a local URL; or a list of them). Options:
@@ -234,7 +236,7 @@ defmodule Factory.InterfaceGate do
   """
   @spec verify(map()) :: :skip | {[map()], String.t() | nil}
   def verify(task) do
-    screens = task.areas |> Enum.map(& &1.path) |> screen_paths()
+    screens = task.areas |> Enum.map(& &1.path) |> screen_paths(Conception.surface(task.project))
 
     if enabled?() and screens != [] do
       root = task.project.path

@@ -558,38 +558,77 @@ stack: elixir"
     end
 
     # FAB-707.36: one definition of a screen file. The ceiling, the `interface` rule, the
-    # `DESIGN.md` injection and the interface gate answer the same for every path.
+    # `DESIGN.md` injection and the interface gate answer the same for every path. FAB-707.37:
+    # per surface, the surface read from the project's roadmap. `x.astro` is a screen since
+    # FAB-707.37; a test file never is.
+    @all [:web, :mobile, :desktop, :terminal]
+    @native [:mobile, :desktop, :terminal]
     @screen_table [
-      {"src/a.tsx", true},
-      {"a.css", true},
-      {"index.html", true},
-      {"x/y.vue", true},
-      {"x.svelte", true},
-      {"x.jsx", true},
-      {"A.HTML", true},
-      {"lib/a.ex", false},
-      {"a.md", false},
-      {"x.astro", false}
+      {"src/a.tsx", @all},
+      {"a.css", @all},
+      {"index.html", @all},
+      {"x/y.vue", @all},
+      {"x.svelte", @all},
+      {"x.jsx", @all},
+      {"A.HTML", @all},
+      {"x.astro", @all},
+      {"lib/app_web/live/home.html.heex", @all},
+      {"src/styles/app.scss", @all},
+      {"Views/Main.xaml", @all},
+      {"internal/ui/list.go", @native},
+      {"app/screens/home.py", @native},
+      {"cmd/tool/main.go", [:terminal]},
+      {"internal/ui/list_test.go", []},
+      {"src/hooks/useBooks.test.tsx", []},
+      {"e2e/smoke.spec.ts", []},
+      {"lib/a.ex", []},
+      {"a.md", []},
+      {"README.md", []}
     ]
+
+    defp surface!(project, surface) do
+      dir = Path.join(project.path, "_management/conception")
+      File.mkdir_p!(dir)
+      roadmap = %{"surface" => to_string(surface), "phases" => [%{"id" => "P1"}]}
+      File.write!(Path.join(dir, "roadmap.json"), Jason.encode!(roadmap))
+    end
 
     test "the ceiling, the interface rule, DESIGN.md and the gate agree on every path", %{
       project: project
     } do
       design!(project, @design)
 
-      for {path, screen?} <- @screen_table do
-        task = screen_task!(project, path, "task for #{path}")
+      for surface <- [:none | @all] do
+        surface!(project, surface)
 
-        answers = %{
-          ceiling: Selection.area_limit([path]) == 4,
-          interface: "interface" in Selection.for_task([path], []),
-          design: "DESIGN.md" in Dispatch.entries(task, role: :builder),
-          gate: InterfaceGate.screen_paths([path]) == [path]
-        }
+        for {path, surfaces} <- @screen_table do
+          screen? = surface in surfaces
+          task = screen_task!(project, path, "task for #{path} on #{surface}")
 
-        assert answers == %{ceiling: screen?, interface: screen?, design: screen?, gate: screen?},
-               "#{path}: #{inspect(answers)}"
+          answers = %{
+            ceiling: Selection.area_limit([path], surface) == 4,
+            interface: "interface" in Selection.for_task([path], [], surface: surface),
+            design: "DESIGN.md" in Dispatch.entries(task, role: :builder),
+            gate: InterfaceGate.screen_paths([path], surface) == [path]
+          }
+
+          assert answers ==
+                   %{ceiling: screen?, interface: screen?, design: screen?, gate: screen?},
+                 "#{path} on #{surface}: #{inspect(answers)}"
+        end
       end
+    end
+
+    test "a project without a roadmap is the web", %{project: project} do
+      design!(project, @design)
+
+      refute "DESIGN.md" in Dispatch.entries(screen_task!(project, "internal/ui/a.go", "go ui"),
+               role: :builder
+             )
+
+      assert "DESIGN.md" in Dispatch.entries(screen_task!(project, "src/a.tsx", "tsx"),
+               role: :builder
+             )
     end
 
     test "without the file the prompt is what it was before the card", %{project: project} do
