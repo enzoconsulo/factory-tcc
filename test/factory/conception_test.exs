@@ -1676,4 +1676,98 @@ alert(1)
 " <> report)
     end
   end
+
+  # --- FAB-407.23: the surface of the product ----------------------------------------------
+
+  describe "the surface of the product (FAB-407.23)" do
+    defp write_roadmap(project, map) do
+      dir = Conception.directory(project)
+      File.mkdir_p!(dir)
+      File.write!(Path.join(dir, "roadmap.json"), Jason.encode!(map))
+    end
+
+    test "surface: none skips G without a call, at zero cost, and approves without a tile", %{
+      root: root,
+      name: name
+    } do
+      needle = script(full_script(roadmap(nil, "none")))
+
+      assert {:ok, %{state: "awaiting_approval", project: project}} =
+               conceive(name, root, needle)
+
+      assert directions(needle) == []
+
+      assert %{
+               status: "done",
+               model: "code",
+               error: "no visual direction: the product has no screen"
+             } =
+               g = steps(project)["G"]
+
+      assert Decimal.equal?(g.cost_usd || Decimal.new(0), 0)
+      assert (g.output_tokens || 0) == 0
+      assert Conception.surface(project) == :none
+      assert Conception.tiles(project) == []
+
+      summary = File.read!(Path.join(Conception.directory(project), "SUMMARY.md"))
+      refute summary =~ "## Style tiles"
+
+      assert {:ok, %Project{conception_state: "approved"} = approved} = Conception.approve(name)
+      assert approved.conception_tile == nil
+      approval = File.read!(Path.join(Conception.directory(project), "APPROVAL.md"))
+      assert approval =~ "the product has no screen"
+      refute approval =~ "tile-1.html"
+    end
+
+    test "surface: web runs G as before: the six direction requests", %{root: root, name: name} do
+      needle = script(full_script(roadmap(nil, "web")))
+      {:ok, %{project: project}} = conceive(name, root, needle)
+
+      assert length(directions(needle)) == 6
+      assert Conception.surface(project) == :web
+      assert Enum.map(Conception.tiles(project), & &1.number) == [1, 2, 3, 4, 5, 6]
+    end
+
+    test "a roadmap without surface is refused by E and goes back to the critic", %{
+      root: root,
+      name: name
+    } do
+      bare = Map.delete(roadmap(), "surface")
+      bad = critic_answer(bare)
+      needle = script(upstream() ++ [concept_answer(bare), bad, bad])
+
+      assert {:error, {"E", {:invalid_surface, nil}}} = conceive(name, root, needle)
+
+      [_first, repair] =
+        Enum.filter(seen(needle), &(hd(&1.messages).content =~ "Step D - CRITIC"))
+
+      assert hd(repair.messages).content =~ "surface"
+    end
+
+    test "concept.md and critic.md spell out the five surfaces and where they come from" do
+      for file <- ~w(concept.md critic.md) do
+        text = File.read!(Application.app_dir(:factory, "priv/doctrine/conception/" <> file))
+        assert text =~ ~s("surface"), file
+        for value <- Roadmap.surfaces(), do: assert(text =~ ~s("#{value}"), file <> " " <> value)
+        assert text =~ "platform research" or text =~ "platform found in the research", file
+      end
+    end
+
+    test "surface/1 reads an old roadmap from disk, and is web without a roadmap", %{
+      root: root,
+      name: name
+    } do
+      {:ok, project} = Plan.ensure_project(name, root, nil)
+      assert Conception.surface(project) == :web
+
+      write_roadmap(project, %{"phases" => [phase("P1")]})
+      assert Conception.surface(project) == :none
+
+      write_roadmap(project, %{"phases" => [Map.put(phase("P1"), "interface", true)]})
+      assert Conception.surface(project) == :web
+
+      write_roadmap(project, %{"surface" => "terminal", "phases" => [phase("P1")]})
+      assert Conception.surface(project) == :terminal
+    end
+  end
 end

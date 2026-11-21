@@ -313,7 +313,8 @@ defmodule Factory.Conception.PhasesTest do
       text = inspect(request.messages, limit: :infinity, printable_limit: :infinity)
       assert text =~ "roadmap-phase"
       assert text =~ "what is true after P2"
-      assert text =~ "tile 1"
+      # An old roadmap with no interface phase reads `surface: none` (FAB-407.23): no tile.
+      assert text =~ "Visual direction: none"
       assert text =~ "P1 task 1"
     end
 
