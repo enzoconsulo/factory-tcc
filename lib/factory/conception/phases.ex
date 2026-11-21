@@ -432,7 +432,9 @@ defmodule Factory.Conception.Phases do
           model: model,
           require_phase: phase_id,
           stack_request: read(project, "request.md") || "",
-          usage_tasks: usage?
+          usage_tasks: usage?,
+          interface: entry["interface"] == true,
+          surface: Roadmap.surface(roadmap)
         )
 
       with {:ok, %{tasks: tasks} = planned} <-

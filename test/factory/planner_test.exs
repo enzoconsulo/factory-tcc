@@ -1442,6 +1442,76 @@ mix test
     end
   end
 
+  # FAB-707.37 (R-U3): the DESIGN.md never goes without a reader. An interface phase whose plan
+  # touches no screen file (for the project's surface) goes back once; the second time it stands.
+  describe "an interface phase with no screen task" do
+    defp ui_plan(screen?) do
+      plan = phase_plan()
+      ui = if screen?, do: "internal/ui/list.go", else: "internal/list.go"
+      put_in(plan, ["tasks", Access.at(0), "areas"], [ui, "test/example_1_test.exs"])
+    end
+
+    defp plan_ui(project, maps, opts \\ []) do
+      {:ok, needle} =
+        Fake.start(script: Enum.map(maps, &Fake.response(blocks: [json_block(&1)])))
+
+      opts =
+        Keyword.merge(
+          [needle: needle, require_phase: "P1", interface: true, surface: :terminal],
+          opts
+        )
+
+      {Planner.plan("Plan phase P1.", project, opts), needle}
+    end
+
+    defp design_file!(project) do
+      File.mkdir_p!(Path.join(project.path, "_management"))
+      File.write!(Path.join(project.path, "_management/DESIGN.md"), "# Design\n")
+    end
+
+    test "goes back once, saying which extensions and folders count", %{project: project} do
+      design_file!(project)
+      {result, needle} = plan_ui(project, [ui_plan(false), ui_plan(true)])
+
+      assert {:ok, %{width_left: 0}} = result
+      [_first, second] = Fake.seen(needle)
+      text = second.messages |> List.last() |> Map.fetch!(:content)
+      assert text =~ "the phase has an interface and no task of the plan touches a screen file"
+      assert text =~ ".heex"
+      assert text =~ "screens"
+      assert text =~ "cmd/**"
+    end
+
+    test "the second time the plan goes on, the issue left recorded", %{project: project} do
+      design_file!(project)
+      {result, needle} = plan_ui(project, [ui_plan(false), ui_plan(false)])
+
+      assert {:ok, %{tasks: [_, _, _, _, _, _, _, _], width_left: 1}} = result
+      assert length(Fake.seen(needle)) == 2
+    end
+
+    test "a plan with one screen task costs one call", %{project: project} do
+      design_file!(project)
+      {result, needle} = plan_ui(project, [ui_plan(true)])
+
+      assert {:ok, %{width_left: 0}} = result
+      assert [_] = Fake.seen(needle)
+    end
+
+    test "without DESIGN.md, no call more", %{project: project} do
+      {result, needle} = plan_ui(project, [ui_plan(false)])
+      assert {:ok, %{width_left: 0}} = result
+      assert [_] = Fake.seen(needle)
+    end
+
+    test "in a phase with no interface, no call more", %{project: project} do
+      design_file!(project)
+      {result, needle} = plan_ui(project, [ui_plan(false)], interface: false)
+      assert {:ok, %{width_left: 0}} = result
+      assert [_] = Fake.seen(needle)
+    end
+  end
+
   describe "nothing passes validation to die at write time (FAB-407.11)" do
     defp plan_with_first(overrides) do
       tasks = [task_json(1, overrides) | Enum.map(2..8, &task_json/1)]

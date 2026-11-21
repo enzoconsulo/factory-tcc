@@ -186,7 +186,8 @@ defmodule Factory.Planner do
     Logger.info(
       "Planner: graph of #{shape.tasks} task(s), depth #{shape.depth}, width #{shape.width}, " <>
         "speedup #{shape.speedup}, #{length(review.hubs)} axis file(s); " <>
-        "#{review_count(review)} width issue(s) left."
+        "#{review_count(review)} width issue(s) left" <>
+        if(review.no_screen, do: ", one of them no screen task in an interface phase.", else: ".")
     )
   end
 
@@ -364,7 +365,7 @@ defmodule Factory.Planner do
 
     cond do
       not Keyword.get(opts, :width_review, true) ->
-        %{ownership | hubs: [], contracts: [], management: []}
+        %{ownership | hubs: [], contracts: [], management: [], no_screen: false}
 
       Keyword.get(opts, :phase) == :plan and shape.tasks >= @review_from ->
         review
@@ -390,6 +391,7 @@ defmodule Factory.Planner do
         end) ++
         Enum.map(review.contracts, &contract_line/1) ++
         Enum.map(review.management, &management_line/1) ++
+        if(review.no_screen, do: [no_screen_line(review.surface)], else: []) ++
         Enum.map(review.chains, fn ids ->
           "- tasks #{Enum.join(ids, " -> ")} form a chain where nobody else waits for each " <>
             "link: merge them into one task, or cut the dependencies."
@@ -397,6 +399,20 @@ defmodule Factory.Planner do
         if(review.narrow, do: ["- the shape is narrow (see the numbers above)."], else: [])
 
     Enum.join(width_frame(shape, review, Enum.join(lines, "\n")), "\n\n")
+  end
+
+  defp width_frame(
+         _shape,
+         %{edges: [], chains: [], narrow: false, hubs: [], contracts: [], management: []},
+         lines
+       ) do
+    [
+      "The plan is valid, but the project has `_management/DESIGN.md` and the plan gives it " <>
+        "no reader: only the builders of screen tasks get it.",
+      lines,
+      "Answer again with the WHOLE plan in a JSON block, with the screen code in screen " <>
+        "files. If it genuinely cannot be done, answer with the same plan."
+    ]
   end
 
   defp width_frame(
@@ -437,6 +453,11 @@ defmodule Factory.Planner do
     ]
   end
 
+  defp no_screen_line(surface) do
+    "- the phase has an interface and no task of the plan touches a screen file. " <>
+      Selection.screen_rule(surface) <> " Put the screen code in such files."
+  end
+
   defp management_line(%{task: task, criterion: number, path: path}) do
     "- criterion #{number} of task #{task} needs `#{path}`, which no task writes and the " <>
       "factory only writes later: prove it with an example file inside the areas of task #{task}."
@@ -475,9 +496,23 @@ defmodule Factory.Planner do
         |> Enum.reject(&in_tree?(&1, root)),
       chains: Graph.chains(tasks),
       management: ManagementFiles.unwritten(tasks, scope, root),
+      no_screen: no_screen?(tasks, root, opts),
+      surface: Keyword.get(opts, :surface, :web),
       narrow: shape.depth > 0.6 * shape.tasks or shape.width < 2,
       scope: length(scope)
     }
+  end
+
+  # FAB-707.37: an interface phase (`opts[:interface]`, from `Factory.Conception.Phases`) of a
+  # project with `DESIGN.md` whose plan touches no screen file of the project's surface.
+  defp no_screen?(tasks, root, opts) do
+    surface = Keyword.get(opts, :surface, :web)
+
+    Keyword.get(opts, :interface) == true and is_binary(root) and
+      File.regular?(Path.join(root, Paths.design())) and
+      not Enum.any?(tasks, fn task ->
+        Enum.any?(List.wrap(task["areas"]), &Selection.screen_path?(String.trim(&1), surface))
+      end)
   end
 
   defp any_of?(found, ids), do: Enum.any?(found, &(&1 in ids))
@@ -489,7 +524,8 @@ defmodule Factory.Planner do
 
   defp review_count(review) do
     length(review.edges) + length(review.hubs) + length(review.contracts) +
-      length(review.chains) + length(review.management) + if(review.narrow, do: 1, else: 0)
+      length(review.chains) + length(review.management) + if(review.narrow, do: 1, else: 0) +
+      if(review.no_screen, do: 1, else: 0)
   end
 
   # The tasks of the project still to be delivered, other than the one being replanned, in the

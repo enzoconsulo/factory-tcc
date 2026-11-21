@@ -101,7 +101,7 @@ foundation task ALSO:
 3. puts the gates' output in `.gitignore` (`test-results/`, `playwright-report/`,
    `.lighthouseci/`): otherwise the next task's commit is refused for a file outside its areas.
 
-In a project with `_management/DESIGN.md`, the first screen task is the visual foundation (the `DESIGN.md` tokens in code, the page shell, the base components) and every other screen task depends on it.
+In a project with `_management/DESIGN.md`, the first screen task is the visual foundation (the `DESIGN.md` tokens in code, the page shell, the base components) and every other screen task depends on it. Off the web (mobile, desktop, terminal), the screen code lives in a folder named `screens`, `views`, `ui`, `tui`, `widgets`, `components` or `pages`, at any level: only a task with a screen file gets the `DESIGN.md`, and an interface phase whose plan has none comes back to you.
 
 ```json
 {"name": "serve", "command": "npm run start", "port": 4173},
