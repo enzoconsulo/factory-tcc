@@ -87,10 +87,8 @@ defmodule Factory.Canary.PlannerTest do
 
     {:ok, needle} =
       Fake.start(
-        script: [
-          Fake.response(blocks: [%{type: :text, text: "no json"}]),
-          Fake.response(blocks: [%{type: :text, text: "no json"}])
-        ]
+        # the planner asks once more after an unreadable answer: two answers per arm
+        script: List.duplicate(Fake.response(blocks: [%{type: :text, text: "no json"}]), 4)
       )
 
     {report, _} =
@@ -102,6 +100,8 @@ defmodule Factory.Canary.PlannerTest do
        ), needle}
 
     assert report.arms.with.mean_score == 0.0
+    assert report.arms.without.mean_score == 0.0
+    assert length(Fake.seen(needle)) == 4
   end
 
   test "an invalid plan dumps the raw answer and the reason, and prints the path" do
@@ -111,7 +111,7 @@ defmodule Factory.Canary.PlannerTest do
 {not json
 ```"}])
 
-    {:ok, needle} = Fake.start(script: [bad, bad])
+    {:ok, needle} = Fake.start(script: [bad, bad, bad, bad])
 
     err =
       ExUnit.CaptureIO.capture_io(:stderr, fn ->
@@ -189,16 +189,22 @@ defmodule Factory.Canary.PlannerTest do
 
     err =
       ExUnit.CaptureIO.capture_io(:stderr, fn ->
-        Canary.run("node-core", 1,
-          dir: @dir,
-          needle: needle,
-          catalog: "priv/specialists",
-          invalid_dir: dir
-        )
+        result =
+          Canary.run("node-core", 1,
+            dir: @dir,
+            needle: needle,
+            catalog: "priv/specialists",
+            invalid_dir: dir
+          )
+
+        # FAB-707.17: no answer is not a measurement, the canary stops at the first run
+        assert {:error, sentence} = result
+        assert sentence =~ "script_exhausted"
       end)
 
     files = Path.wildcard(Path.join(dir, "canary-invalid-planner-scheduling-*.txt"))
-    assert length(files) == 2
+    assert length(files) == 1
+    assert length(Fake.seen(needle)) == 1
     assert err =~ Path.basename(hd(files))
     body = File.read!(hd(files))
     assert body =~ "{:provider, :script_exhausted}"

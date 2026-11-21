@@ -60,7 +60,7 @@ defmodule Factory.Canary.Planner do
         Keyword.take(opts, [:needle, :model, :max_turns])
 
     try do
-      {outcome, tasks} =
+      result =
         scored(
           Repo.transaction(
             fn ->
@@ -90,6 +90,11 @@ defmodule Factory.Canary.Planner do
                   {:error, {:provider, {:quota, reopens_at}}} ->
                     Repo.rollback({:quota_wall, reopens_at})
 
+                  # No answer is not a measurement: dumped, then the canary stops (FAB-707.17).
+                  {:error, {:provider, reason} = error} ->
+                    dump_refusal(spec, opts, error, Process.delete(@raw_key))
+                    Repo.rollback({:unmeasured, reason})
+
                   {:error, reason} ->
                     dump_refusal(spec, opts, reason, Process.delete(@raw_key))
                     {:refused, []}
@@ -101,27 +106,34 @@ defmodule Factory.Canary.Planner do
           )
         )
 
-      detailed =
-        checks_detailed(
-          tasks,
-          Map.get(spec, "plan_covers", []),
-          Map.get(spec, "plan_requires", [])
-        )
-
-      _ = record_failures(spec, opts, detailed)
-
-      %{
-        outcome: outcome,
-        criteria: Enum.map(detailed, fn {text, passed?, _why} -> {text, passed?} end),
-        requested: [],
-        hinted: [],
-        input_tokens: 0,
-        cache_read: 0,
-        cost_usd: 0.0
-      }
+      case result do
+        {:unmeasured, reason} -> %{outcome: :error, error_reason: reason}
+        {outcome, tasks} -> grade(spec, opts, outcome, tasks)
+      end
     after
       File.rm_rf(root)
     end
+  end
+
+  defp grade(spec, opts, outcome, tasks) do
+    detailed =
+      checks_detailed(
+        tasks,
+        Map.get(spec, "plan_covers", []),
+        Map.get(spec, "plan_requires", [])
+      )
+
+    _ = record_failures(spec, opts, detailed)
+
+    %{
+      outcome: outcome,
+      criteria: Enum.map(detailed, fn {text, passed?, _why} -> {text, passed?} end),
+      requested: [],
+      hinted: [],
+      input_tokens: 0,
+      cache_read: 0,
+      cost_usd: 0.0
+    }
   end
 
   # `--keep` (FAB-707.17): the plan of the run as JSON and the model's raw answer, next to the trees
@@ -173,6 +185,7 @@ defmodule Factory.Canary.Planner do
   # The transaction always rolls back; the quota wall leaves the arm so it can wait and repeat.
   defp scored({:error, {:scored, outcome, tasks}}), do: {outcome, tasks}
   defp scored({:error, {:quota_wall, reopens_at}}), do: QuotaWait.wall!(reopens_at)
+  defp scored({:error, {:unmeasured, _reason} = unmeasured}), do: unmeasured
 
   # EVERY refusal (parse, provider error, write failure) goes to
   # `<dir>/canary-invalid-<id>-<timestamp>.txt` (`:invalid_dir`, default the tmp dir) with the

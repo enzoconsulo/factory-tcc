@@ -63,7 +63,9 @@ defmodule Mix.Tasks.Factory.Canary do
     cond do
       Keyword.get(opts, :calibrate, false) ->
         Mix.shell().info(
-          Canary.render_calibration(Canary.calibrate(entry, n, Keyword.take(opts, @passed)))
+          Canary.render_calibration(
+            measured!(Canary.calibrate(entry, n, Keyword.take(opts, @passed)))
+          )
         )
 
       Keyword.get(opts, :index, false) ->
@@ -73,11 +75,18 @@ defmodule Mix.Tasks.Factory.Canary do
         Mix.shell().info(render_set(entry, n, opts))
 
       true ->
-        Mix.shell().info(Canary.render(Canary.run(entry, n, Keyword.take(opts, @passed))))
+        Mix.shell().info(
+          Canary.render(measured!(Canary.run(entry, n, Keyword.take(opts, @passed))))
+        )
     end
   end
 
-  # The refusal sentence of `Canary.run_set/3` stops the command: nothing ran.
+  # FAB-707.17: a run whose agent never answered stops the canary with no verdict.
+  defp measured!({:error, sentence}), do: Mix.raise(sentence)
+  defp measured!(report), do: report
+
+  # The sentence of `Canary.run_set/3` (a refusal before any run, or a run with no answer) stops
+  # the command with no verdict.
   defp render_set(entry, n, opts) do
     case Canary.run_set(entry, n, Keyword.take(opts, @passed)) do
       {:ok, report} -> Canary.render_set(report)
@@ -121,6 +130,7 @@ defmodule Mix.Tasks.Factory.Canary do
     arms
     |> Enum.filter(fn arm -> Atom.to_string(elem(arm, 0)) in wanted end)
     |> Canary.run_index(n, Keyword.take(opts, @passed -- [:dir]))
+    |> measured!()
     |> Enum.sort_by(fn {name, _} -> name end)
     |> Enum.map_join("\n", fn {name, runs} ->
       s = Canary.index_summary(runs)

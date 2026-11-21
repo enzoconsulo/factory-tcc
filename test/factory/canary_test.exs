@@ -276,4 +276,48 @@ defmodule Factory.CanaryTest do
       assert text =~ "verdict: keep - tie"
     end
   end
+
+  describe "a run whose agent never answered (FAB-707.17)" do
+    test "n=3, error on the 2nd run: {:error, sentence}, the 3rd run is never opened" do
+      dir = set_seed(@screen)
+      script = [Fake.response(), {:error, :unreadable_output}, Fake.response(), Fake.response()]
+      {:ok, needle} = Fake.start(script: script)
+
+      assert {:error, sentence} = Canary.run("a11y-wcag", 3, dir: dir, needle: needle)
+      assert sentence =~ "run 2"
+      assert sentence =~ "with"
+      assert sentence =~ "unreadable_output"
+      assert sentence =~ "1 run(s) had finished"
+      assert length(Fake.seen(needle)) == 2
+    end
+
+    test "--set, error on the second arm: {:error, sentence}, no further run" do
+      dir = set_seed(@screen)
+
+      script = [
+        Fake.response(),
+        Fake.response(),
+        {:error, :unreadable_output},
+        Fake.response()
+      ]
+
+      {:ok, needle} = Fake.start(script: script)
+
+      assert {:error, sentence} = Canary.run_set("a11y-wcag", 2, dir: dir, needle: needle)
+      assert sentence =~ "run 1"
+      assert sentence =~ "alone"
+      assert sentence =~ "unreadable_output"
+      assert sentence =~ "2 run(s) had finished"
+      assert length(Fake.seen(needle)) == 3
+    end
+
+    test "calibration stops the same way" do
+      dir = set_seed(@screen)
+      {:ok, needle} = Fake.start(script: [{:error, :unreadable_output}, Fake.response()])
+
+      assert {:error, sentence} = Canary.calibrate("a11y-wcag", 2, dir: dir, needle: needle)
+      assert sentence =~ "run 1"
+      assert length(Fake.seen(needle)) == 1
+    end
+  end
 end

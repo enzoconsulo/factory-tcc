@@ -59,27 +59,28 @@ defmodule Factory.Canary do
   Runs the canary: `n` executions of each arm. Options: `:dir` (mini-project, default
   `priv/canaries/node-core`), `:catalog` (catalog directory), `:provider`, `:needle` (fake
   provider script), `:max_turns` (default 40), `:model`.
+
+  A run whose agent loop ends in `outcome: :error` (the provider did not answer; the quota wall
+  is waited out instead) is not a measurement: the canary stops there and returns
+  `{:error, sentence}`, with no further run, score or verdict (FAB-707.17). Same in every mode.
   """
-  @spec run(String.t(), pos_integer(), keyword()) :: map()
+  @spec run(String.t(), pos_integer(), keyword()) :: map() | {:error, String.t()}
   def run(entry, n, opts \\ []) do
     opts = QuotaWait.with_budget(opts)
     spec = load(dir(entry, opts))
     _ = reset_failures(spec, opts)
 
-    arms =
-      Map.new([with: [entry], without: :none], fn {arm, entries} ->
-        {arm, Enum.map(1..n, &execute(spec, entries, arm_opts(opts, arm, &1)))}
-      end)
+    with {:ok, arms} <- execute_arms(spec, [{:with, [entry], opts}, {:without, :none, opts}], n) do
+      summary = Map.new(arms, fn {arm, runs} -> {arm, summarize(runs)} end)
 
-    summary = Map.new(arms, fn {arm, runs} -> {arm, summarize(runs)} end)
-
-    %{
-      entry: entry,
-      n: n,
-      runs: arms,
-      arms: summary,
-      verdict: Verdict.decide(summary.with, summary.without)
-    }
+      %{
+        entry: entry,
+        n: n,
+        runs: arms,
+        arms: summary,
+        verdict: Verdict.decide(summary.with, summary.without)
+      }
+    end
   end
 
   @doc """
@@ -96,15 +97,11 @@ defmodule Factory.Canary do
     spec = load(dir(entry, opts))
 
     with :ok <- builder_seed(spec),
-         {:ok, set} <- set_with(spec, entry, opts) do
-      opts = QuotaWait.with_budget(opts)
-      _ = reset_failures(spec, opts)
-
-      arms =
-        Map.new([set: :default, alone: [entry]], fn {arm, entries} ->
-          {arm, Enum.map(1..n, &execute(spec, entries, arm_opts(opts, arm, &1)))}
-        end)
-
+         {:ok, set} <- set_with(spec, entry, opts),
+         opts = QuotaWait.with_budget(opts),
+         _ = reset_failures(spec, opts),
+         {:ok, arms} <-
+           execute_arms(spec, [{:set, :default, opts}, {:alone, [entry], opts}], n) do
       summary = Map.new(arms, fn {arm, runs} -> {arm, summarize(runs)} end)
 
       {:ok,
@@ -165,14 +162,23 @@ defmodule Factory.Canary do
   the arms apart: `render_calibration/1` marks it `swap`. Same options as `run/3`; SPENDS
   quota (N builder runs).
   """
-  @spec calibrate(String.t(), pos_integer(), keyword()) :: map()
+  @spec calibrate(String.t(), pos_integer(), keyword()) :: map() | {:error, String.t()}
   def calibrate(entry, n, opts \\ []) do
     opts = QuotaWait.with_budget(opts)
     spec = load(dir(entry, opts))
     _ = reset_failures(spec, opts)
-    runs = Enum.map(1..n, &execute(spec, :none, arm_opts(opts, :without, &1)))
-    summary = summarize(runs)
-    %{entry: entry, n: n, runs: runs, criteria: summary.criteria, mean_score: summary.mean_score}
+
+    with {:ok, %{without: runs}} <- execute_arms(spec, [{:without, :none, opts}], n) do
+      summary = summarize(runs)
+
+      %{
+        entry: entry,
+        n: n,
+        runs: runs,
+        criteria: summary.criteria,
+        mean_score: summary.mean_score
+      }
+    end
   end
 
   @doc "One line per criterion (`crit <text>: x/n -> swap|keep`), the mean score and the swap count."
@@ -205,22 +211,52 @@ defmodule Factory.Canary do
   estimated cost and the hidden-criteria score. Returns `%{arm_name => [run]}`; `index_summary/1`
   averages it. SPENDS quota like `run/3`.
   """
-  @spec run_index([tuple()], pos_integer(), keyword()) :: map()
+  @spec run_index([tuple()], pos_integer(), keyword()) :: map() | {:error, String.t()}
   def run_index(arms, n, opts \\ []) do
     opts = QuotaWait.with_budget(opts)
     spec = load(dir("node-core", opts))
     _ = reset_failures(spec, opts)
 
-    Map.new(arms, fn arm ->
-      {name, entries, index?, levers} = normalize_arm(arm)
+    arms =
+      Enum.map(arms, fn arm ->
+        {name, entries, index?, levers} = normalize_arm(arm)
 
-      arm_opts =
-        opts
-        |> Keyword.put(:index, if(index?, do: :default, else: :none))
-        |> Keyword.put(:levers, levers)
+        arm_opts =
+          opts
+          |> Keyword.put(:index, if(index?, do: :default, else: :none))
+          |> Keyword.put(:levers, levers)
 
-      {name, Enum.map(1..n, &execute(spec, entries, arm_opts(arm_opts, name, &1)))}
+        {name, entries, arm_opts}
+      end)
+
+    with {:ok, runs} <- execute_arms(spec, arms, n), do: runs
+  end
+
+  # `n` runs of each `{name, entries, opts}` arm, in order. The first run whose agent never
+  # answered stops everything (FAB-707.17): each run costs, and an unmeasured one would score 0.
+  defp execute_arms(spec, arms, n) do
+    arms
+    |> Enum.flat_map(fn {name, entries, opts} ->
+      Enum.map(1..n, &{name, entries, arm_opts(opts, name, &1)})
     end)
+    |> Enum.reduce_while({:ok, Map.new(arms, &{elem(&1, 0), []})}, &execute_next(spec, &1, &2))
+  end
+
+  defp execute_next(spec, {name, entries, opts}, {:ok, done}) do
+    case execute(spec, entries, opts) do
+      %{outcome: :error, error_reason: reason} ->
+        {:halt, {:error, unmeasured(name, opts[:run], reason, done)}}
+
+      run ->
+        {:cont, {:ok, Map.update!(done, name, &(&1 ++ [run]))}}
+    end
+  end
+
+  defp unmeasured(arm, run, reason, done) do
+    finished = done |> Map.values() |> Enum.map(&length/1) |> Enum.sum()
+
+    "canary stopped, no verdict: run #{run} of arm #{arm} ended without an answer from the " <>
+      "agent (#{inspect(reason)}); #{finished} run(s) had finished"
   end
 
   defp arm_opts(opts, arm, n), do: Keyword.merge(opts, arm: to_string(arm), run: n)
@@ -353,32 +389,40 @@ defmodule Factory.Canary do
     try do
       _ = File.cp_r!(Path.join(spec["dir"], "seed"), root)
       {summary, requested, hinted} = build(spec, root, entries, opts)
-      _ = File.cp_r!(Path.join(spec["dir"], "hidden"), root)
-
-      criteria =
-        for c <- spec["visible"] ++ spec["hidden"],
-            do: {c["text"], passes?(root, c, spec, opts)}
-
-      if opts[:keep], do: keep_tree(root, spec, opts)
-
-      %{
-        outcome: summary.outcome,
-        criteria: criteria,
-        requested: requested,
-        hinted: hinted,
-        input_tokens:
-          Enum.sum(
-            Enum.map(
-              summary.usages,
-              &(&1.input_tokens + &1.cache_write_tokens + &1.cache_read_tokens)
-            )
-          ),
-        cache_read: Enum.sum(Enum.map(summary.usages, & &1.cache_read_tokens)),
-        cost_usd: summary.spent_usd
-      }
+      score_run(spec, root, summary, requested, hinted, opts)
     after
       File.rm_rf(root)
     end
+  end
+
+  # The agent never answered: nothing to score (FAB-707.17, `execute_arms/3` stops on it).
+  defp score_run(_spec, _root, %{outcome: :error} = summary, _requested, _hinted, _opts),
+    do: %{outcome: :error, error_reason: summary.error_reason}
+
+  defp score_run(spec, root, summary, requested, hinted, opts) do
+    _ = File.cp_r!(Path.join(spec["dir"], "hidden"), root)
+
+    criteria =
+      for c <- spec["visible"] ++ spec["hidden"],
+          do: {c["text"], passes?(root, c, spec, opts)}
+
+    if opts[:keep], do: keep_tree(root, spec, opts)
+
+    %{
+      outcome: summary.outcome,
+      criteria: criteria,
+      requested: requested,
+      hinted: hinted,
+      input_tokens:
+        Enum.sum(
+          Enum.map(
+            summary.usages,
+            &(&1.input_tokens + &1.cache_write_tokens + &1.cache_read_tokens)
+          )
+        ),
+      cache_read: Enum.sum(Enum.map(summary.usages, & &1.cache_read_tokens)),
+      cost_usd: summary.spent_usd
+    }
   end
 
   defp build(spec, root, entries, opts) do
