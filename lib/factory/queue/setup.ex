@@ -627,13 +627,34 @@ defmodule Factory.Queue.Setup do
   end
 
   defp link_entries(source, target, privates, store, ctx) do
-    _ = File.rm_rf(target)
+    _ = clear(target, ctx)
 
     with :ok <- File.mkdir_p(target),
          {:ok, {copies, links}} <- plan(source, target, privates, {store, ctx.tree}, {[], []}),
          :ok <- copy_all(copies),
          :ok <- link_all(links, ctx.tree) do
       File.write(Path.join(target, @shared_marker), "")
+    end
+  end
+
+  # The tree's own directory (an agent's install: tens of thousands of files) is renamed among the
+  # worktrees, a `*.removing-*` the sweep (`Worktree.discard_leftovers/2`) deletes: deleting it
+  # here would hold the dispatch for minutes. A refused rename deletes it now, as before.
+  defp clear(target, ctx) do
+    if real_dir?(target) and not shared?(target) do
+      aside =
+        Path.join(
+          Path.dirname(ctx.stores),
+          "#{ctx.code}-#{Path.basename(target)}.removing-#{System.pid()}-" <>
+            "#{System.unique_integer([:positive])}"
+        )
+
+      with {:error, reason} <- File.rename(target, aside) do
+        Logger.info("setup: #{ctx.code} deletes its own #{target} now: #{inspect(reason)}")
+        File.rm_rf(target)
+      end
+    else
+      File.rm_rf(target)
     end
   end
 

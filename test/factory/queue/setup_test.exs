@@ -7,6 +7,7 @@ defmodule Factory.Queue.SetupTest do
 
   use ExUnit.Case, async: true
 
+  alias Factory.Publishing.Worktree
   alias Factory.Queue.Setup
   alias Factory.Tools.Command
 
@@ -55,5 +56,85 @@ defmodule Factory.Queue.SetupTest do
     assert [{_dir, "mix", ["deps.get"]}] = Agent.get(log, & &1)
     assert File.read!(Path.join(root, "deps/jason/mix.exs")) == "jason\n"
     assert File.read!(Path.join(root, "_build/test/lib/jason/ebin/x.beam")) == "beam\n"
+  end
+
+  describe "an agent's own node_modules (FAB-503.5)" do
+    setup do
+      base = Path.join(System.tmp_dir!(), "setup-nm-#{System.unique_integer([:positive])}")
+      root = Path.join(base, "repo")
+      wt = Path.join(base, "wt")
+      File.mkdir_p!(root)
+      File.mkdir_p!(wt)
+      on_exit(fn -> File.rm_rf(base) end)
+
+      git!(root, ["init", "-b", "main"])
+      git!(root, ["config", "user.email", "factory@test.local"])
+      git!(root, ["config", "user.name", "Factory Test"])
+      write(root, ".gitignore", "node_modules/\n")
+      write(root, "package.json", ~s({"name": "x"}\n))
+      write(root, "package-lock.json", ~s({"lockfileVersion": 3}\n))
+      git!(root, ["add", "-A"])
+      git!(root, ["commit", "-m", "node project"])
+
+      id = System.unique_integer([:positive])
+      opts = [base: wt, free_mb: fn _ -> {:ok, 100_000} end]
+      {:ok, tree} = Worktree.ensure(root, id, "T-001", opts)
+      %{root: root, tree: tree, id: id, wt_opts: opts, trees: Path.join(wt, to_string(id))}
+    end
+
+    defp store_installer(dir, _program, _args) do
+      write(dir, "node_modules/vitest/package.json", ~s({"name": "vitest"}\n))
+      write(dir, "node_modules/.package-lock.json", "{}\n")
+      {:ok, %{code: 0, stdout: ""}}
+    end
+
+    defp refresh(ctx),
+      do:
+        Setup.refresh(ctx.root, ctx.tree, "T-001",
+          touched: ["src/a.js"],
+          runner: &store_installer/3
+        )
+
+    defp asides(trees),
+      do: for(name <- File.ls!(trees), name =~ ".removing-", do: Path.join(trees, name))
+
+    defp own!(ctx) do
+      :ok = Setup.forget(ctx.tree)
+      :ok = Setup.detach(ctx.tree)
+      for name <- ~w(a.js b.js c.js), do: write(ctx.tree, "node_modules/own/" <> name, name)
+    end
+
+    test "1. the tree's own node_modules is set aside among the trees, whole, and the tree is linked",
+         ctx do
+      assert refresh(ctx) == :installed
+      own!(ctx)
+
+      assert refresh(ctx) == :shared
+      modules = Path.join(ctx.tree, "node_modules")
+      assert File.exists?(Path.join(modules, ".factory-shared"))
+      refute File.exists?(Path.join(modules, "own"))
+
+      assert [aside] = asides(ctx.trees)
+      assert Path.basename(aside) =~ ~r/^T-001-node_modules\.removing-\d+-\d+$/
+      assert File.ls!(Path.join(aside, "own")) |> Enum.sort() == ~w(a.js b.js c.js)
+    end
+
+    test "2. the sweep of the leftovers deletes the set-aside directory", ctx do
+      assert refresh(ctx) == :installed
+      own!(ctx)
+      assert refresh(ctx) == :shared
+      assert [_aside] = asides(ctx.trees)
+
+      assert Worktree.discard_leftovers(ctx.id, ctx.wt_opts) == :ok
+      assert asides(ctx.trees) == []
+    end
+
+    test "3. a shared node_modules (links only) is linked again with no leftover", ctx do
+      assert refresh(ctx) == :installed
+      :ok = Setup.forget(ctx.tree)
+
+      assert refresh(ctx) == :shared
+      assert asides(ctx.trees) == []
+    end
   end
 end
