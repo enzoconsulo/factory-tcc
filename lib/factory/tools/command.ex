@@ -396,14 +396,20 @@ defmodule Factory.Tools.Command do
 
   defp windows?, do: match?({:win32, _}, :os.type())
 
-  # `Path.expand/1` gives the drive letter in lower case, and a child started under `c:` is not
-  # the same tree to Node: vitest 5.1 loads its runner twice and the suite breaks with "failed to
-  # find the current suite" (FAB-503.5). Only the port's `cd:` changes; the VM keeps `c:`.
-  defp child_dir(<<drive, ?:, rest::binary>>) when drive in ?a..?z do
+  @doc """
+  The directory a child process is started in: on Windows, the drive letter in upper case.
+
+  `Path.expand/1` gives the drive letter in lower case, and a child started under `c:` is not
+  the same tree to Node: vitest 5.1 loads its runner twice and the suite breaks with "failed to
+  find the current suite" (FAB-503.5). Only a port's `cd:` changes; the VM keeps `c:`. Every
+  other directory comes back as given.
+  """
+  @spec child_dir(Path.t()) :: Path.t()
+  def child_dir(<<drive, ?:, rest::binary>>) when drive in ?a..?z do
     if windows?(), do: <<drive - 32, ?:, rest::binary>>, else: <<drive, ?:, rest::binary>>
   end
 
-  defp child_dir(dir), do: dir
+  def child_dir(dir), do: dir
 
   # Text a batch file can carry (a `%` once doubled; non-ASCII once the script is in code page
   # 65001; a `"` only in an argument, through `quoted_arg/1`). A line break or a NUL cannot.

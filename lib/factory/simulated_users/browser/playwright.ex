@@ -35,6 +35,7 @@ defmodule Factory.SimulatedUsers.Browser.Playwright do
 
   require Logger
 
+  alias Factory.Tools.Command
   alias Factory.Tools.ProcessTree
 
   @timeout_ms 30_000
@@ -86,7 +87,7 @@ defmodule Factory.SimulatedUsers.Browser.Playwright do
         :use_stdio,
         :hide,
         {:line, @line_bytes},
-        {:cd, cd},
+        {:cd, Command.child_dir(cd)},
         {:args, [driver, "session"]},
         {:env, env}
       ])

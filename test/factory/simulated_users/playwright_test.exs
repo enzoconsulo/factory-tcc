@@ -123,6 +123,24 @@ defmodule Factory.SimulatedUsers.Browser.PlaywrightTest do
     assert dead?(os_pid(pid_file))
   end
 
+  # Under a lower-case drive letter Node sees another tree (FAB-503.5, the vitest of R-Z13): the
+  # driver gets the letter in upper case, as every port of `Factory.Tools.Command` does.
+  @tag skip: not match?({:win32, _}, :os.type())
+  test "the driver runs under the drive letter in upper case", %{dir: dir} do
+    driver = Path.join(dir, "cwd_driver.mjs")
+
+    File.write!(driver, """
+    const answer = JSON.stringify({ error: process.cwd() });
+    process.stdin.once("data", () => process.stdout.write(answer + "\\n"));
+    """)
+
+    <<drive::binary-size(1), rest::binary>> = Path.expand(dir)
+    expected = String.upcase(drive) <> String.replace(rest, "/", "\\")
+
+    assert {:error, {:driver, ^expected}} =
+             Playwright.open(driver: driver, cd: String.downcase(drive) <> rest)
+  end
+
   test "the real driver parses" do
     assert {_output, 0} = System.cmd("node", ["--check", @driver], stderr_to_stdout: true)
   end
