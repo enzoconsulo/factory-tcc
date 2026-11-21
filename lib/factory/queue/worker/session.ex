@@ -18,6 +18,7 @@ defmodule Factory.Queue.Worker.Session do
   alias Factory.Criteria.Suite
   alias Factory.Dispatch
   alias Factory.Gates.Verifier
+  alias Factory.InterfaceGate
   alias Factory.Memory.Context
   alias Factory.Provider
   alias Factory.Publishing.Git
@@ -64,7 +65,8 @@ defmodule Factory.Queue.Worker.Session do
   end
 
   def run_or_skip(task, :reviewer, plan, _mechanical, opts) do
-    run_agent(task, :reviewer, %{plan | message: plan.message <> diff_block(task)}, opts)
+    message = plan.message <> InterfaceGate.review_block(task) <> diff_block(task)
+    run_agent(task, :reviewer, %{plan | message: message}, opts)
   end
 
   def run_or_skip(task, :builder, plan, _mechanical, opts) do

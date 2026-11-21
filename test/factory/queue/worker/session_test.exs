@@ -514,6 +514,44 @@ defmodule Factory.Queue.Worker.SessionTest do
       refute message2.content =~ "with no file in the repository"
     end
 
+    # FAB-404.13: the gate's warnings do not fail the verifier, so the reviewer is who reads them.
+    test "the reviewer of a screen task reads the gate's warnings; a task with no screen does not" do
+      gate_before = Application.get_env(:factory, :interface_gate)
+      on_exit(fn -> Application.put_env(:factory, :interface_gate, gate_before) end)
+      Application.put_env(:factory, :interface_gate, enabled: true, detector: false)
+
+      root = git_root!()
+      write(root, "_management/DESIGN.md", "# Design\n\nBrand: #0E4A47\n")
+      write(root, "src/App.tsx", "export const App = () => null;\nconst c = '#0E4A47';\n")
+      write(root, "lib/a.ex", "x = \"#0E4A47\"\n")
+      assert {:ok, %{code: 0}} = git(root, ["add", "--", "src/App.tsx", "lib/a.ex"])
+      assert {:ok, %{code: 0}} = git(root, ["commit", "-m", "T-330: add the app"])
+
+      project = project_at!(root)
+      screen = task!(project, %{status: :in_review, code: "T-330", title: "add the app"})
+      area!(screen, "src/App.tsx")
+      {:ok, needle} = Fake.start(script: approving_reviewer())
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(screen.id, :reviewer)
+
+      assert [request | _] = Fake.seen(needle)
+      [message] = request.messages
+      assert message.content =~ "<interface-gate>"
+      assert message.content =~ "colour-literal-outside-theme — src/App.tsx:2 — #0E4A47"
+
+      server = task!(project, %{status: :in_review, code: "T-331", title: "the server"})
+      area!(server, "lib/a.ex")
+      {:ok, needle2} = Fake.start(script: approving_reviewer())
+      Application.put_env(:factory, :test_needle, needle2)
+
+      assert :ok = Worker.execute(server.id, :reviewer)
+
+      assert [request2 | _] = Fake.seen(needle2)
+      [message2] = request2.messages
+      refute message2.content =~ "<interface-gate>"
+    end
+
     test "VERIFIER (software): every criterion with a passing command is decided with NO model session" do
       {task, _root} = verifier_task!([{"it runs", "node ok.js"}])
       needle = script!([Fake.response()])
