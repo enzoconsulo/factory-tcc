@@ -390,6 +390,31 @@ defmodule Factory.PlannerTest do
       assert usages == 2
     end
 
+    test "two answers of 3 and 4 model turns record a dispatch of 7 turns (FAB-305.9)",
+         %{project: project} do
+      {:ok, needle} =
+        Fake.start(
+          script: [
+            %{Fake.response(blocks: [json_block(plan_with_command(@bad_command))]) | turns: 3},
+            %{Fake.response(blocks: [json_block(plan_with_command(@good_command))]) | turns: 4}
+          ]
+        )
+
+      assert {:ok, %{tasks: [first | _]}} = Planner.plan("build it", project, needle: needle)
+
+      turns =
+        Repo.one(
+          from(d in Dispatch,
+            join: c in Cycle,
+            on: c.id == d.cycle_id,
+            where: c.task_id == ^first.id and c.role == "plan",
+            select: d.turns
+          )
+        )
+
+      assert turns == 7
+    end
+
     test "a second refusal is an error and nothing is written", %{project: project} do
       needle = two_answers(plan_with_command(@bad_command), plan_with_command(@bad_command))
 

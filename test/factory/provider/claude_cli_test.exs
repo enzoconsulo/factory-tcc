@@ -2755,4 +2755,28 @@ No findings."
                Quota.state(quota).utilization
     end
   end
+
+  describe "the response carries the model turns the CLI reports (FAB-305.9)" do
+    defp session_with(result_fields) do
+      result =
+        Map.merge(
+          %{"type" => "result", "subtype" => "success", "is_error" => false, "result" => "ok"},
+          result_fields
+        )
+
+      Enum.join([text_event("ok"), Jason.encode!(result)], "\n")
+    end
+
+    test "num_turns 7 in the result -> turns 7" do
+      assert {:ok, %Response{turns: 7}} =
+               ClaudeCLI.parse(%{stdout: session_with(%{"num_turns" => 7}), stderr: ""})
+    end
+
+    test "no num_turns, zero or not an integer -> turns 1" do
+      for fields <- [%{}, %{"num_turns" => 0}, %{"num_turns" => "7"}] do
+        assert {:ok, %Response{turns: 1}} =
+                 ClaudeCLI.parse(%{stdout: session_with(fields), stderr: ""})
+      end
+    end
+  end
 end

@@ -2116,7 +2116,7 @@ Put the file in the `areas` of the " <>
       dispatch: %{
         provider: inspect(Provider.configured()),
         model: model,
-        turns: max(length(responses), 1)
+        turns: max(Enum.sum_by(responses, & &1.turns), 1)
       },
       usages: usages
     ]

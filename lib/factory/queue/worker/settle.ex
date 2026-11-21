@@ -166,7 +166,8 @@ defmodule Factory.Queue.Worker.Settle do
       dispatch: %{
         provider: inspect(Provider.configured()),
         model: plan.model,
-        turns: summary.turns,
+        # The provider's model turns; a summary built by hand has only `turns`.
+        turns: Map.get(summary, :model_turns, summary.turns),
         outcome: outcome,
         injected_entries: Session.injected_entries(plan, task, role),
         requested_entries: Map.get(summary, :requested_entries, []),

@@ -22,6 +22,7 @@ defmodule Factory.Agents.State do
           prefix: [Factory.Provider.Block.t()],
           messages: [map()],
           turns: non_neg_integer(),
+          model_turns: non_neg_integer(),
           max_turns: pos_integer(),
           spent_usd: float(),
           max_spend_usd: float() | nil,
@@ -45,6 +46,7 @@ defmodule Factory.Agents.State do
             prefix: [],
             messages: [],
             turns: 0,
+            model_turns: 0,
             max_turns: 30,
             spent_usd: 0.0,
             max_spend_usd: nil,
@@ -112,13 +114,15 @@ defmodule Factory.Agents.State do
 
   This happens BEFORE deciding whether to continue, so a loop cut short still leaves a record
   of what it spent. `tool_calls` counts `:tool_use` blocks, not executed tools: under the
-  `:full_agent` family the loop never executes anything itself.
+  `:full_agent` family the loop never executes anything itself. `turns` counts responses (the
+  cap reads it); `model_turns` adds the turns the provider says the response covered.
   """
-  @spec record_usage(t(), Usage.t(), float(), non_neg_integer()) :: t()
-  def record_usage(state, %Usage{} = usage, cost_usd, tool_calls \\ 0) do
+  @spec record_usage(t(), Usage.t(), float(), non_neg_integer(), pos_integer()) :: t()
+  def record_usage(state, %Usage{} = usage, cost_usd, tool_calls \\ 0, model_turns \\ 1) do
     %{
       state
       | turns: state.turns + 1,
+        model_turns: state.model_turns + model_turns,
         usages: state.usages ++ [usage],
         spent_usd: state.spent_usd + cost_usd,
         tool_calls: state.tool_calls + tool_calls
@@ -152,6 +156,7 @@ defmodule Factory.Agents.State do
       error_reason: state.error_reason,
       final_text: state.final_text,
       turns: state.turns,
+      model_turns: state.model_turns,
       spent_usd: Float.round(state.spent_usd, 6),
       usages: state.usages,
       messages: state.messages,

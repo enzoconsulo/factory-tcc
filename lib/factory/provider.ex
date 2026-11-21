@@ -174,6 +174,9 @@ defmodule Factory.Provider do
     `final_text` is what the agent CONCLUDED, when the adapter knows it better than the blocks
     say: a `:full_agent` response holds the blocks of every turn of the session, so its
     conclusion is not the join of all the text. `nil` means "derive it from `blocks`".
+
+    `turns` is how many model turns the response covered: 1 for a `:model_endpoint` adapter, the
+    session's own count for a `:full_agent` one. The loop's turn cap counts RESPONSES, not this.
     """
 
     alias Factory.Provider.Usage
@@ -189,9 +192,10 @@ defmodule Factory.Provider do
             blocks: [map()],
             stop_reason: stop_reason(),
             usage: Usage.t(),
-            final_text: String.t() | nil
+            final_text: String.t() | nil,
+            turns: pos_integer()
           }
 
-    defstruct blocks: [], stop_reason: :end_turn, usage: %Usage{}, final_text: nil
+    defstruct blocks: [], stop_reason: :end_turn, usage: %Usage{}, final_text: nil, turns: 1
   end
 end

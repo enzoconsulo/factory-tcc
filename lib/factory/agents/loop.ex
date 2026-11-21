@@ -177,21 +177,22 @@ defmodule Factory.Agents.Loop do
     |> State.append_turn(response.blocks, run_tools(state, response.blocks))
   end
 
-  defp record_usage(state, %Response{usage: usage, blocks: blocks}) do
+  defp record_usage(state, %Response{usage: usage, blocks: blocks, turns: turns}) do
     # Counts `:tool_use` blocks, not executed tools, so the count means the same in both
     # families.
     calls = Enum.count(blocks, &(&1[:type] == :tool_use))
 
-    record_usage(state, usage, calls, first_tool(blocks))
+    record_usage(state, usage, calls, first_tool(blocks), turns)
   end
 
   defp first_tool(blocks) do
     Enum.find_value(blocks, fn block -> block[:type] == :tool_use && block[:name] end)
   end
 
-  defp record_usage(state, %Usage{} = usage, calls), do: record_usage(state, usage, calls, nil)
+  # shortcut: an errored session counts one turn, read num_turns here when a measurement needs it
+  defp record_usage(state, %Usage{} = usage, calls), do: record_usage(state, usage, calls, nil, 1)
 
-  defp record_usage(state, %Usage{} = usage, calls, tool) do
+  defp record_usage(state, %Usage{} = usage, calls, tool, turns) do
     cost =
       case Pricing.estimate(state.model, usage) do
         {:ok, %{total_usd: total}} -> total
@@ -199,7 +200,7 @@ defmodule Factory.Agents.Loop do
         {:error, :unpriced_model} -> 0.0
       end
 
-    recorded = State.record_usage(state, usage, cost, calls)
+    recorded = State.record_usage(state, usage, cost, calls, turns)
     announce_turn(recorded, usage, cost, tool)
     recorded
   end

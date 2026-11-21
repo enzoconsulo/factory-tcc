@@ -129,6 +129,18 @@ defmodule Factory.Queue.Worker.SettleTest do
       assert dispatch.injected_entries == ["legacy-change-safety", "smallest-change"]
     end
 
+    test "a finished dispatch records the model turns the provider reported (FAB-305.9)",
+         %{project: project} do
+      task = task!(project, %{status: :ready})
+      {:ok, needle} = Fake.start(script: [%{Fake.response() | turns: 7}])
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert %Dispatch{turns: 7} = Repo.get_by(Dispatch, cycle_id: cycle.id)
+    end
+
     @tag :capture_log
     test "if the transition became illegal in flight, the stop event still carries the spend",
          %{project: project} do

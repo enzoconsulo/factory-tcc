@@ -346,6 +346,23 @@ defmodule Factory.Agents.LoopTest do
       assert summary.turns == 3
     end
 
+    test "one response covering 7 model turns does not hit a cap of 5: the cap counts responses (FAB-305.9)" do
+      {:ok, needle} = Fake.start(script: [%{Fake.response() | turns: 7}])
+
+      assert {:ok, summary} =
+               Loop.run(
+                 needle: needle,
+                 tools: tools(),
+                 provider: FullAgentProviderTest,
+                 max_turns: 5,
+                 root: "."
+               )
+
+      assert summary.outcome == :end_turn
+      assert summary.turns == 1
+      assert summary.model_turns == 7
+    end
+
     test "the spend cap stops the loop and records :spend_cap" do
       expensive = with_tool([request("echo")], output_tokens: 1_000_000)
       script = List.duplicate(expensive, 20)

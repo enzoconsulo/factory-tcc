@@ -1260,10 +1260,15 @@ defmodule Factory.Provider.ClaudeCLI do
            blocks: blocks,
            stop_reason: stop_reason(result),
            usage: usage(result),
-           final_text: final_text(result, blocks)
+           final_text: final_text(result, blocks),
+           turns: model_turns(result)
          }}
     end
   end
+
+  # The session's own turn count; anything else (absent, 0, not an integer) is one turn.
+  defp model_turns(%{"num_turns" => turns}) when is_integer(turns) and turns > 0, do: turns
+  defp model_turns(_result), do: 1
 
   # One CLI response holds the blocks of EVERY turn, so "the agent's last word" must be named:
   # the `result` event's text when it has one (a failed session's `result` is the error, not a
