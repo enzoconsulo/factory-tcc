@@ -563,6 +563,8 @@ stack: elixir"
     # FAB-707.37; a test file never is.
     @all [:web, :mobile, :desktop, :terminal]
     @native [:mobile, :desktop, :terminal]
+    # FAB-707.38: the screen entry is the one of the surface.
+    @screen_entries ~w(interface interface-mobile interface-desktop interface-terminal)
     @screen_table [
       {"src/a.tsx", @all},
       {"a.css", @all},
@@ -607,7 +609,11 @@ stack: elixir"
 
           answers = %{
             ceiling: Selection.area_limit([path], surface) == 4,
-            interface: "interface" in Selection.for_task([path], [], surface: surface),
+            interface:
+              Enum.any?(
+                Selection.for_task([path], [], surface: surface),
+                &(&1 in @screen_entries)
+              ),
             design: "DESIGN.md" in Dispatch.entries(task, role: :builder),
             gate: InterfaceGate.screen_paths([path], surface) == [path]
           }

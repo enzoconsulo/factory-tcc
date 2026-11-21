@@ -657,8 +657,14 @@ defmodule Factory.Catalog.SelectionTest do
     test "the screen rules follow the surface given to for_task/3" do
       assert Selection.area_limit(["internal/ui/list.go"], :terminal) == 4
       assert Selection.area_limit(["internal/ui/list.go"], :web) == 2
-      assert "interface" in Selection.for_task(["internal/ui/list.go"], [], surface: :terminal)
-      refute "interface" in Selection.for_task(["internal/ui/list.go"], [], surface: :web)
+
+      assert "interface-terminal" in Selection.for_task(["internal/ui/list.go"], [],
+               surface: :terminal
+             )
+
+      refute "interface-terminal" in Selection.for_task(["internal/ui/list.go"], [],
+               surface: :web
+             )
     end
 
     test "the rule the planner is told names the extensions and, off the web, the folders" do
@@ -667,6 +673,81 @@ defmodule Factory.Catalog.SelectionTest do
       assert Selection.screen_rule(:mobile) =~ "screens"
       refute Selection.screen_rule(:mobile) =~ "cmd/**"
       assert Selection.screen_rule(:terminal) =~ "cmd/**"
+    end
+  end
+
+  # FAB-707.38 (R-U5): the screen entries follow the surface. Shipped catalog.
+  @screen_entries ~w(interface a11y-wcag motion-ui interface-mobile interface-desktop interface-terminal)
+  @surface_cases [
+    {:web, "src/components/Menu.tsx", ["interface", "a11y-wcag", "motion-ui"]},
+    {:mobile, "src/screens/home.tsx", ["interface-mobile"]},
+    {:mobile, "web/styles/app.css", ["interface-mobile", "interface", "a11y-wcag"]},
+    {:desktop, "Views/Main.xaml", ["interface-desktop"]},
+    {:terminal, "internal/ui/list.go", ["interface-terminal"]},
+    {:terminal, "cmd/tool/main.go", ["interface-terminal"]},
+    {:mobile, "src/screens/product/detail.tsx", ["interface-mobile"]},
+    {:none, "src/components/Menu.tsx", []},
+    {:none, "web/styles/app.css", []}
+  ]
+
+  defp screen_entries(ids), do: Enum.filter(ids, &(&1 in @screen_entries))
+
+  describe "the screen entries follow the product's surface (FAB-707.38)" do
+    test "each surface gets its own screen entries, in order" do
+      wrong =
+        for {surface, path, expected} <- @surface_cases,
+            got = screen_entries(Selection.for_task([path], [], surface: surface)),
+            got != expected,
+            do: {surface, path, got}
+
+      assert wrong == []
+    end
+
+    test "one line per case of the card" do
+      task = &Selection.for_task([&1], [], surface: &2)
+
+      assert task.("src/screens/home.tsx", :mobile) == ["interface-mobile"]
+
+      assert Enum.take(task.("web/styles/app.css", :mobile), 3) ==
+               ["interface-mobile", "interface", "a11y-wcag"]
+
+      assert task.("Views/Main.xaml", :desktop) == ["interface-desktop"]
+      assert task.("internal/ui/list.go", :terminal) == ["interface-terminal"]
+      assert task.("cmd/tool/main.go", :terminal) == ["interface-terminal", "cli-design"]
+      refute "seo-conversion" in task.("src/screens/product/detail.tsx", :mobile)
+      assert "seo-conversion" in task.("src/app/product/[id]/page.tsx", :web)
+      assert screen_entries(task.("src/components/Menu.tsx", :none)) == []
+    end
+
+    test "web-performance only on the web" do
+      assert "web-performance" in Selection.for_task(["vite.config.ts"], [], surface: :web)
+      refute "web-performance" in Selection.for_task(["vite.config.ts"], [], surface: :mobile)
+    end
+
+    test "the web gives the same answer with surface: :web as with no surface" do
+      for areas <- [
+            ["src/components/Menu.tsx"],
+            ["src/components/Menu.tsx", "src/styles/tokens.css"],
+            ["src/components/Menu.tsx", "src/styles/tokens.css", "index.html"],
+            ["src/app/product/[id]/page.tsx"],
+            ["src/app/product/[id]/page.tsx", "src/styles/tokens.css"],
+            ["index.html"],
+            ["styles.css"],
+            ["web/menu.html"],
+            ["src/pages/Cart.tsx", "src/styles/tokens.css", "routes/cart.js"]
+          ] do
+        assert Selection.for_task(areas, [], surface: :web) == Selection.for_task(areas, []),
+               inspect(areas)
+      end
+    end
+
+    # for_path/3 has no ceiling: the cut of 4 in for_task/3 only drops the tail.
+    test "for_path/3 gives the same screen entries as for_task/3, on every surface" do
+      for {surface, path, _expected} <- @surface_cases do
+        by_task = screen_entries(Selection.for_task([path], [], surface: surface))
+        by_path = screen_entries(Selection.for_path(path, [], surface: surface))
+        assert Enum.take(by_path, length(by_task)) == by_task, "#{path} on #{surface}"
+      end
     end
   end
 end

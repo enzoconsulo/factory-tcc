@@ -10,9 +10,11 @@ defmodule Factory.Catalog.Selection do
       a screen area takes up to 4: it already spends two on `interface` and `a11y-wcag`, and
       `design-system` or any other screen entry would never reach the builder. What a screen
       file is has ONE definition in the system, per the project's surface
-      (`screen_path?/2`): it lifts the ceiling, selects `interface` and
-      `a11y-wcag`, decides who gets the project's `DESIGN.md` (`Factory.Dispatch`) and which
-      paths meet the interface gate (`Factory.InterfaceGate.screen_paths/1`), so a screen
+      (`screen_path?/2`): it lifts the ceiling, selects the screen entries of the surface
+      (FAB-707.38: `interface` and `a11y-wcag` on the web; `interface-mobile`,
+      `interface-desktop` or `interface-terminal` off it, with `interface` and `a11y-wcag`
+      on mobile and desktop only beside a style sheet or markup file), decides who gets the
+      project's `DESIGN.md` (`Factory.Dispatch`) and which paths meet the interface gate (`Factory.InterfaceGate.screen_paths/1`), so a screen
       task never gets the four slots without the entries, the contract and the gate that go
       with them.
     * `for_role/2` - up to 2 entries labelled `role-<role>` (`role-planner`,
@@ -59,11 +61,20 @@ defmodule Factory.Catalog.Selection do
   @role_limit 2
   @role_prefix "role-"
 
-  # Globs (or `:screen`, a screen file per `screen_path?/2`) -> entry id. Every rule that
-  # matches contributes; the cut is `area_limit/2`.
+  # A style sheet or markup file (FAB-707.38): off the web, what `interface`, `a11y-wcag` and
+  # `motion-ui` speak to (CSS and HTML). Not the list of screen files: that is the one above.
+  @markup_extensions ~w(.css .scss .sass .less .html .vue .svelte .astro)
+
+  # Globs (or `:screen`, a screen file per `screen_path?/2`) -> entry id, and optionally the
+  # surfaces the rule holds on (FAB-707.38): `on:` the surfaces where it matches, `with_markup:`
+  # those where it matches only when the task has a style sheet or markup file. No condition:
+  # every surface. Every rule that matches contributes; the cut is `area_limit/2`.
   @area_rules [
-    {:screen, "interface"},
-    {:screen, "a11y-wcag"},
+    {:screen, "interface-mobile", on: [:mobile]},
+    {:screen, "interface-desktop", on: [:desktop]},
+    {:screen, "interface-terminal", on: [:terminal]},
+    {:screen, "interface", on: [:web], with_markup: [:mobile, :desktop]},
+    {:screen, "a11y-wcag", on: [:web], with_markup: [:mobile, :desktop]},
     {["priv/repo/migrations/**", "**/schema*.ex"], "sql-ecto"},
     {["**/migrations/**", "migrations/**", "**/*.sql", "priv/repo/**"], "postgres-performance"},
     {[
@@ -120,7 +131,7 @@ defmodule Factory.Catalog.Selection do
        "**/sitemap*",
        "robots.txt",
        "**/robots.txt"
-     ], "seo-conversion"},
+     ], "seo-conversion", on: [:web]},
     # Build/bundler configs, HTML documents and public assets: where the LCP image, fonts, script
     # loading and cache headers are decided. NOT `*.tsx` or `*.css`: a component or a stylesheet
     # is not where those are decided, and matching them would push `web-performance` into
@@ -146,10 +157,12 @@ defmodule Factory.Catalog.Selection do
        "service-worker*",
        "**/sw.js",
        "sw.js"
-     ], "web-performance"},
+     ], "web-performance", on: [:web]},
     # Interface motion: the LAST screen rule, so it is the first entry the ceiling of 4 cuts.
     # Components and stylesheets only: an HTML document is not where transitions are written.
-    {["**/*.tsx", "**/*.jsx", "**/*.css"], "motion-ui"},
+    # Off the web, only beside a style sheet or markup file: a `.tsx` of an Expo app is no CSS.
+    {["**/*.tsx", "**/*.jsx", "**/*.css"], "motion-ui",
+     on: [:web], with_markup: [:mobile, :desktop, :terminal]},
     {[".github/workflows/**", "**/.github/workflows/**"], "ci-github-actions"},
     {@cli_globs, "cli-design"},
     # Logging is not a stack, so it is selected by the files that hold it: logger, telemetry,
@@ -209,11 +222,11 @@ defmodule Factory.Catalog.Selection do
     surface = surface(opts)
 
     @area_rules
-    |> Enum.filter(fn {globs, id} ->
-      id not in already_used and rule_matches?(globs, paths, surface) and
-        active?(id, opts)
+    |> Enum.filter(fn rule ->
+      id = elem(rule, 1)
+      id not in already_used and rule_matches?(rule, paths, surface) and active?(id, opts)
     end)
-    |> Enum.map(fn {_globs, id} -> id end)
+    |> Enum.map(&elem(&1, 1))
     |> Enum.uniq()
     |> Enum.take(area_limit(paths, surface))
   end
@@ -367,10 +380,10 @@ defmodule Factory.Catalog.Selection do
     path = String.trim_leading(path, "./")
 
     by_area =
-      for {globs, id} <- @area_rules,
-          rule_matches?(globs, [path], surface(opts)),
-          active?(id, opts),
-          do: id
+      for rule <- @area_rules,
+          rule_matches?(rule, [path], surface(opts)),
+          active?(elem(rule, 1), opts),
+          do: elem(rule, 1)
 
     by_stack =
       opts
@@ -406,8 +419,20 @@ defmodule Factory.Catalog.Selection do
   defp path(%{path: path}), do: path
   defp path(path) when is_binary(path), do: path
 
-  defp rule_matches?(:screen, paths, surface), do: Enum.any?(paths, &screen_path?(&1, surface))
-  defp rule_matches?(globs, paths, _surface), do: any_path_matches?(paths, globs)
+  defp rule_matches?({globs, _id}, paths, surface), do: globs_match?(globs, paths, surface)
+
+  defp rule_matches?({globs, _id, condition}, paths, surface),
+    do: surface_holds?(condition, paths, surface) and globs_match?(globs, paths, surface)
+
+  defp surface_holds?(condition, paths, surface) do
+    surface in Keyword.get(condition, :on, []) or
+      (surface in Keyword.get(condition, :with_markup, []) and Enum.any?(paths, &markup_path?/1))
+  end
+
+  defp markup_path?(path), do: String.downcase(Path.extname(path)) in @markup_extensions
+
+  defp globs_match?(:screen, paths, surface), do: Enum.any?(paths, &screen_path?(&1, surface))
+  defp globs_match?(globs, paths, _surface), do: any_path_matches?(paths, globs)
 
   defp any_path_matches?(paths, globs) when is_list(globs),
     do: Enum.any?(globs, &any_path_matches?(paths, &1))
