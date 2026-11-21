@@ -11,6 +11,7 @@ defmodule Factory.ConceptionTest do
   alias Factory.Conception
   alias Factory.Conception.Capture
   alias Factory.Conception.Roadmap
+  alias Factory.Conception.Surface
   alias Factory.DesignLibrary
   alias Factory.Planner
   alias Factory.Projects.Project
@@ -124,10 +125,10 @@ defmodule Factory.ConceptionTest do
     do: upstream() ++ [concept_answer(map), critic_answer(map), summary_answer()]
 
   # The capture is a stub by default: it writes a 1-byte "png" so no browser is needed.
-  defp stub_capture(_html, png), do: File.write(png, "x") |> then(fn :ok -> {:ok, png} end)
+  defp stub_capture(_html, png, _opts), do: File.write(png, "x") |> then(fn :ok -> {:ok, png} end)
 
   defp conceive(request \\ "a habit tracker", name, root, needle, extra \\ []) do
-    opts = Keyword.merge([path: root, needle: needle, capture: &stub_capture/2], extra)
+    opts = Keyword.merge([path: root, needle: needle, capture: &stub_capture/3], extra)
     Conception.run(request, name, opts)
   end
 
@@ -204,7 +205,7 @@ defmodule Factory.ConceptionTest do
     } do
       {:ok, %{state: "awaiting_approval", project: project}} =
         conceive("x", name, root, script(full_script()),
-          capture: fn _html, _png -> {:error, :browser_unavailable} end
+          capture: fn _html, _png, _opts -> {:error, :browser_unavailable} end
         )
 
       dir = Conception.directory(project)
@@ -1214,7 +1215,7 @@ alert(1)
       before = steps(project)["G"].cost_usd
       [first, second, third, fourth, fifth | _] = unused_presets(project)
       needle = script([])
-      opts = [needle: needle, capture: &stub_capture/2]
+      opts = [needle: needle, capture: &stub_capture/3]
 
       assert {:ok, %{number: 7, kind: :preset, preset: ^first} = tile} =
                Conception.add_direction(project, first, opts)
@@ -1275,7 +1276,7 @@ alert(1)
       needle = script([], fn n, _request -> fenced_inside(n) end)
 
       assert {:error, sentence} =
-               Conception.add_direction(project, id, needle: needle, capture: &stub_capture/2)
+               Conception.add_direction(project, id, needle: needle, capture: &stub_capture/3)
 
       assert sentence =~ "tile 7"
       refute sentence =~ "{"
@@ -1346,7 +1347,7 @@ alert(1)
       Conception.choose_direction(project,
         tile: tile,
         needle: needle,
-        capture: &stub_capture/2,
+        capture: &stub_capture/3,
         gate: gate_with([finding()])
       )
     end
@@ -1580,7 +1581,7 @@ alert(1)
       {:ok, _tile} =
         Conception.add_direction(project, gallery_preset(project),
           needle: adding,
-          capture: &stub_capture/2
+          capture: &stub_capture/3
         )
 
       choosing = script([refine_answer()])
@@ -1636,7 +1637,7 @@ alert(1)
       {:ok, _tile} =
         Conception.add_direction(project, gallery_preset(project),
           needle: script([], &paid_tile/2),
-          capture: &stub_capture/2
+          capture: &stub_capture/3
         )
 
       after_add = footer_spent(project)
@@ -1768,6 +1769,178 @@ alert(1)
 
       write_roadmap(project, %{"surface" => "terminal", "phases" => [phase("P1")]})
       assert Conception.surface(project) == :terminal
+    end
+  end
+
+  # --- FAB-407.24: the gallery draws on the product's surface ------------------------------
+
+  describe "the gallery draws the first screen on the product's surface (FAB-407.24)" do
+    # The three doctrines as they were before FAB-407.24: the web prompts are these, rendered,
+    # plus the gate-width bullet of item 6 and nothing else.
+    defp before(name),
+      do: File.read!(Path.join("test/support/fixtures/conception_web_before", name <> ".md"))
+
+    defp render(text, values),
+      do: Enum.reduce(values, text, fn {k, v}, acc -> String.replace(acc, "{{#{k}}}", v) end)
+
+    @anchor "no region over a third empty.\n"
+    defp with_fit(text, surface),
+      do: String.replace(text, @anchor, @anchor <> "- " <> Surface.fit(surface) <> "\n")
+
+    defp content(request), do: hd(request.messages).content
+
+    defp recorder do
+      test = self()
+
+      capture = fn html, png, opts ->
+        send(test, {:captured, Path.basename(png), opts[:viewport]})
+        stub_capture(html, png, opts)
+      end
+
+      gate = fn _html, opts ->
+        send(test, {:gate, opts})
+        {:ok, %{findings: [], unavailable: [], ran: [:page]}}
+      end
+
+      {capture, gate}
+    end
+
+    defp frame(surface), do: surface |> Surface.frame() |> then(fn {w, h} -> "#{w}x#{h}" end)
+
+    test "the fit sentence names the gate widths and forbids a wider fixed width" do
+      for surface <- [:web, :mobile, :desktop, :terminal] do
+        fit = Surface.fit(surface)
+        for width <- Surface.widths(surface), do: assert(fit =~ "#{width}", "#{surface}")
+        assert fit =~ "fixed width", "#{surface}"
+      end
+    end
+
+    test "web: the six requests and the refine are the text of before plus the fit bullet", %{
+      root: root,
+      name: name
+    } do
+      needle = script(full_script(roadmap(nil, "web")))
+      {:ok, %{project: project}} = conceive(name, root, needle)
+      tiles = Map.new(Conception.tiles(project), &{&1.number, &1})
+      constraints = Conception.direction_constraints()
+
+      for request <- directions(needle) do
+        n = tile_of(request)
+
+        old =
+          if n <= 3 do
+            render(before("direction"), tile: "#{n}", constraint: Enum.at(constraints, n - 1))
+          else
+            {:ok, preset} = DesignLibrary.preset(tiles[n].preset)
+
+            render(before("direction-preset"),
+              tile: "#{n}",
+              name: preset.name,
+              preset: preset.text
+            )
+          end
+
+        assert content(request) == with_fit(old, :web), "tile #{n}"
+      end
+
+      refine = script([refine_answer()])
+      assert {:ok, %{refined: true}} = choose(project, 2, refine)
+      [request] = Fake.seen(refine)
+
+      old = render(before("direction-refine"), tile: "2")
+      paragraph = "`DESIGN.md` is the legend now.\n"
+      fitted = String.replace(old, paragraph, paragraph <> "\n" <> Surface.fit(:web) <> "\n")
+      assert content(request) == fitted
+    end
+
+    for surface <- [:web, :mobile, :desktop, :terminal] do
+      @surface surface
+      @terminal surface == :terminal
+      @narrow surface in [:mobile, :terminal]
+      test "#{surface}: the requests carry the frame and the screen of the table", %{
+        root: root,
+        name: name
+      } do
+        needle = script(full_script(roadmap(nil, "#{@surface}")))
+        {:ok, _} = conceive(name, root, needle)
+        {presets, authored} = needle |> directions() |> Enum.split_with(&preset?/1)
+
+        assert authored != []
+        assert presets == [] == @terminal
+
+        for request <- Enum.take(authored, 1) ++ Enum.take(presets, 1) do
+          text = content(request)
+          assert text =~ Surface.screen(@surface)
+          assert text =~ frame(@surface)
+          assert text =~ Surface.fit(@surface)
+          refute @narrow and text =~ "1280x800"
+        end
+      end
+    end
+
+    test "terminal: six authored requests, distinct constraints; add_direction/3 refuses", %{
+      root: root,
+      name: name
+    } do
+      needle = script(full_script(roadmap(nil, "terminal")))
+      {:ok, %{project: project}} = conceive(name, root, needle)
+      constraints = Conception.direction_constraints(:terminal)
+
+      assert length(Enum.uniq(constraints)) == 6
+      requests = directions(needle)
+      assert requests |> Enum.map(&tile_of/1) |> Enum.sort() == [1, 2, 3, 4, 5, 6]
+      refute Enum.any?(requests, &preset?/1)
+
+      for request <- requests do
+        own = Enum.at(constraints, tile_of(request) - 1)
+        assert content(request) =~ own
+        for other <- constraints -- [own], do: refute(content(request) =~ other)
+      end
+
+      [preset | _] = unused_presets(project)
+
+      assert {:error, why} = Conception.add_direction(project, preset, needle: script([]))
+      assert why =~ "styles of the library do not apply to a terminal product"
+    end
+
+    for {surface, size, widths} <- [
+          {:web, {1280, 800}, [1280, 390]},
+          {:mobile, {390, 844}, [390]},
+          {:desktop, {1280, 800}, [1280, 1024]},
+          {:terminal, {1000, 600}, [1000]}
+        ] do
+      @surface surface
+      @size size
+      @widths widths
+      @terminal surface == :terminal
+      test "#{surface}: the capture gets the frame and the gate the widths of the table", %{
+        root: root,
+        name: name
+      } do
+        {capture, gate} = recorder()
+        needle = script(full_script(roadmap(nil, "#{@surface}")))
+
+        {:ok, %{project: project}} =
+          conceive("a habit tracker", name, root, needle, capture: capture)
+
+        for _n <- 1..6, do: assert_received({:captured, "tile-" <> _, @size})
+
+        refine = script([refine_answer(design_md(surface: "#{@surface}"))])
+
+        assert {:ok, %{refined: true}} =
+                 Conception.choose_direction(project,
+                   tile: 2,
+                   needle: refine,
+                   capture: capture,
+                   gate: gate
+                 )
+
+        assert_received {:captured, "final.png", @size}
+        assert_received {:gate, opts}
+        assert opts[:widths] == @widths
+        assert opts[:root] == project.path
+        assert opts[:detector] == false == @terminal
+      end
     end
   end
 end

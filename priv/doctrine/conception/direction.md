@@ -7,8 +7,7 @@ and component style from it, so it has to look like a finished professional prod
 sample board.
 
 **Variety constraint of this tile:** {{constraint}}
-Two other authored tiles are drawn at the same time under other constraints, beside three
-in ready-made design languages. Keep to yours: it is what makes the gallery differ.
+{{siblings}} Keep to yours: it is what makes the gallery differ.
 
 ## 1. Choose the direction before drawing
 
@@ -26,11 +25,10 @@ in ready-made design languages. Keep to yours: it is what makes the gallery diff
 
 ## 2. What the tile shows
 
-- The FIRST REAL SCREEN of this product, full width, as the visitor would meet it, at
-  1280x800, with plausible real content in the language of the request: names, prices,
+- {{screen}}, with plausible real content in the language of the request: names, prices,
   deadlines, the one main action. It fills the canvas: no region over a third empty.
-- A narrow caption strip (side or bottom, at most a fifth of the canvas) with the palette as
-  labelled swatches, the type scale and the two button styles. The strip never covers the
+- {{fit}}
+- A narrow caption strip (side or bottom, at most a fifth of the canvas) with {{legend}}. The strip never covers the
   screen. The screen is the subject; the strip is the legend.
 
 ## 3. Type and imagery

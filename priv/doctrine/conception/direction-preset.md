@@ -20,11 +20,10 @@ and weights, spacing, radius, elevation, component shapes and its do's and don't
 
 ## 2. What the tile shows
 
-- The FIRST REAL SCREEN of this product, full width, as the visitor would meet it, at
-  1280x800, with plausible real content in the language of the request: names, prices,
+- {{screen}}, with plausible real content in the language of the request: names, prices,
   deadlines, the one main action. It fills the canvas: no region over a third empty.
-- A narrow caption strip (side or bottom, at most a fifth of the canvas) with the palette as
-  labelled swatches, the type scale and the two button styles. The strip never covers the
+- {{fit}}
+- A narrow caption strip (side or bottom, at most a fifth of the canvas) with {{legend}}. The strip never covers the
   screen. The screen is the subject; the strip is the legend.
 
 ## 3. Imagery

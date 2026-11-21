@@ -44,7 +44,7 @@ defmodule Factory.Conception do
   the same direction. G gives them a step and a doctrine of their own (`direction.md`): ONE
   call per tile, the three in flight together (`Task.async_stream`, ordered, all awaited),
   each with the request, `CONCEPCAO.md`, the visual front of the research and ONE variety
-  constraint given by code (`direction_constraints/0`), because free generations converge.
+  constraint given by code (`direction_constraints/1`), because free generations converge.
 
   Each answer must be exactly one fenced `html` block with no fence inside the file. A refused
   answer is asked ONCE more with the refusal attached (as R-F10 does for the roadmap); a second
@@ -56,6 +56,10 @@ defmodule Factory.Conception do
   the step's `error` column say so).
 
   A conception from before G (F `done` and `style-tiles/` on disk, no G row) counts G as done.
+
+  The tile is the first screen ON the product's surface (FAB-407.24): a page, a phone screen, a
+  window or a terminal grid, each with its frame, its gate widths, its constraints and its
+  number of ready-made styles (none in a terminal), from ONE table, `Factory.Conception.Surface`.
 
   A product with no screen (`surface/1` is `:none`, FAB-407.23) has nothing to draw: G closes
   `done` by code with the note "no visual direction: the product has no screen", no call and
@@ -111,6 +115,7 @@ defmodule Factory.Conception do
   alias Factory.Conception.Phases
   alias Factory.Conception.Roadmap
   alias Factory.Conception.Step
+  alias Factory.Conception.Surface
   alias Factory.Cost.Pricing
   alias Factory.Criteria.Allowlist
   alias Factory.DesignLibrary
@@ -175,14 +180,6 @@ defmodule Factory.Conception do
     }
   }
 
-  # One per tile, by code: five of five free generations fell into the same direction.
-  @direction_constraints [
-    "Ground: white or near-white and cool. Heading voice: a serif.",
-    "Ground: a saturated or deep colour. Heading voice: a grotesque sans-serif.",
-    "Free: the ground and the heading voice are yours to choose."
-  ]
-
-  @preset_tiles 3
   @no_screen "no visual direction: the product has no screen"
   @min_tiles 3
   @max_tiles 10
@@ -203,9 +200,12 @@ defmodule Factory.Conception do
   @spec fronts() :: [{String.t(), String.t()}]
   def fronts, do: @fronts
 
-  @doc "The variety constraint of each style tile of step G, in tile order."
-  @spec direction_constraints() :: [String.t()]
-  def direction_constraints, do: @direction_constraints
+  @doc """
+  The variety constraint of each authored style tile of step G on `surface`, in tile order: one
+  per tile, by code, because five of five free generations fell into the same direction.
+  """
+  @spec direction_constraints(Surface.t()) :: [String.t()]
+  def direction_constraints(surface \\ :web), do: Surface.constraints(surface)
 
   @doc "Model, effort and turn cap of an agent step (`:briefing` ... `:summary`, `:direction`)."
   @spec step_config(atom()) :: %{
@@ -545,7 +545,8 @@ defmodule Factory.Conception do
 
   Options: `:path`, `:domain` (only for a project that does not exist yet), `:needle` (the
   `Factory.Provider.Fake` needle, required in tests), `:capture` (a function
-  `(html_path, png_path)` replacing `Factory.Conception.Capture.png/2`, for tests),
+  `(html_path, png_path, opts)` replacing `Factory.Conception.Capture.png_with_notes/3`, for
+  tests; `opts` carries the surface's `:viewport`),
   `:research_concurrency` (fronts of step B in flight at once; default `config :factory,
   :research_concurrency`, 3; 1 runs one at a time). A project that was approved, or that
   already has tasks, is refused.
@@ -980,14 +981,16 @@ defmodule Factory.Conception do
   # library picks for the request plus the brief, one category each. Deterministic, so a rerun
   # draws the same plan and asks only what is not on disk.
   defp direction_plan(ctx) do
+    surface = surface(ctx.project)
+
     authored =
-      for {constraint, number} <- Enum.with_index(@direction_constraints, 1) do
+      for {constraint, number} <- Enum.with_index(Surface.constraints(surface), 1) do
         number |> authored_record() |> Map.merge(%{number: number, constraint: constraint})
       end
 
     presets =
       (ctx.request <> "\n\n" <> optional(ctx, "A-briefing.md"))
-      |> DesignLibrary.presets_for(@preset_tiles)
+      |> DesignLibrary.presets_for(Surface.presets(surface))
       |> Enum.with_index(length(authored) + 1)
       |> Enum.map(fn {preset, number} -> preset_tile(preset, number) end)
 
@@ -997,16 +1000,21 @@ defmodule Factory.Conception do
   defp preset_tile(preset, number),
     do: %{number: number, kind: :preset, preset: preset.id, name: preset.name, text: preset.text}
 
-  defp tile_prompt(%{kind: :authored} = tile),
-    do: template("direction", [{"tile", "#{tile.number}"}, {"constraint", tile.constraint}])
+  # The surface's pieces of the table (FAB-407.24) fill the screen, the frame and the gate widths.
+  defp tile_prompt(%{kind: :authored} = tile, surface) do
+    template(
+      "direction",
+      [{"tile", "#{tile.number}"}, {"constraint", tile.constraint}] ++ Surface.values(surface)
+    )
+  end
 
   # The preset text goes in last: nothing is replaced inside it.
-  defp tile_prompt(%{kind: :preset} = tile) do
-    template("direction-preset", [
-      {"tile", "#{tile.number}"},
-      {"name", tile.name},
-      {"preset", tile.text}
-    ])
+  defp tile_prompt(%{kind: :preset} = tile, surface) do
+    template(
+      "direction-preset",
+      [{"tile", "#{tile.number}"}, {"name", tile.name}] ++
+        Surface.values(surface) ++ [{"preset", tile.text}]
+    )
   end
 
   # A tile already on disk (a rerun after G failed) is not asked, nor paid, again.
@@ -1017,7 +1025,7 @@ defmodule Factory.Conception do
       {tile.number, {:ok, html_path}, zero()}
     else
       call = %{prefix: prefix, html_path: html_path, number: tile.number}
-      ask_tile(ctx, config, call, tile_prompt(tile), 1)
+      ask_tile(ctx, config, call, tile_prompt(tile, surface(ctx.project)), 1)
     end
   end
 
@@ -1140,9 +1148,10 @@ defmodule Factory.Conception do
     if File.exists?(png) do
       :ok
     else
-      default = &Capture.png_with_notes(&1, &2, font_wait_ms: config.font_wait_ms)
+      default = &Capture.png_with_notes(&1, &2, [font_wait_ms: config.font_wait_ms] ++ &3)
+      capture = Keyword.get(ctx.opts, :capture, default)
 
-      case Keyword.get(ctx.opts, :capture, default).(html_path, png) do
+      case capture.(html_path, png, viewport: Surface.frame(surface(ctx.project))) do
         {:ok, _png} -> :ok
         {:ok, _png, []} -> :ok
         {:ok, _png, notes} -> {:notes, notes}
@@ -1200,6 +1209,7 @@ defmodule Factory.Conception do
     present = tiles(fresh)
 
     with :ok <- awaiting_direction(fresh, "added"),
+         :ok <- library_applies(surface(fresh)),
          :ok <- room_for_direction(present),
          {:ok, preset} <- library_preset(preset_id),
          :ok <- unused_preset(present, preset) do
@@ -1214,6 +1224,12 @@ defmodule Factory.Conception do
     {:error,
      "a direction can only be #{verb} while the conception is awaiting approval " <>
        "(it is #{state || "not started"})"}
+  end
+
+  defp library_applies(surface) do
+    if Surface.presets(surface) > 0,
+      do: :ok,
+      else: {:error, "the styles of the library do not apply to a terminal product"}
   end
 
   defp room_for_direction(tiles) when length(tiles) < @max_tiles, do: :ok
@@ -1319,8 +1335,9 @@ defmodule Factory.Conception do
   original tile, with no `DESIGN.md` and the reason in `error`. Choosing again replaces the
   previous result. The spend goes to step G.
 
-  Options as in `run/3` (`:needle`, `:capture`), plus `:gate`, a function `(html_path, root) ->
-  {:ok, report}` in place of `Factory.InterfaceGate.check/2` (tests). Returns `{:ok, choice}`,
+  Options as in `run/3` (`:needle`, `:capture`), plus `:gate`, a function `(html_path, opts) ->
+  {:ok, report}` in place of `Factory.InterfaceGate.check/2` (tests); `opts` carries `:root` and
+  the surface's widths (`Factory.Conception.Surface.gate_opts/1`). Returns `{:ok, choice}`,
   or `{:error, sentence}` when nothing could be chosen.
   """
   @spec choose_direction(Project.t(), keyword()) :: {:ok, choice()} | {:error, String.t()}
@@ -1372,7 +1389,9 @@ defmodule Factory.Conception do
     clear_choice(project, tiles_dir)
     ctx = %{project: project, dir: dir, request: optional(%{dir: dir}, "request.md"), opts: opts}
     config = step_config(:direction_refine)
-    text = template("direction-refine", [{"tile", "#{tile.number}"}])
+
+    text =
+      template("direction-refine", [{"tile", "#{tile.number}"} | Surface.values(surface(project))])
 
     {outcome, spend} = ask_refine(ctx, config, refine_prefix(ctx, tile), text, 1)
     charge_direction(project, spend)
@@ -1443,7 +1462,7 @@ defmodule Factory.Conception do
   defp gate_findings(ctx, html_path) do
     gate = Keyword.get(ctx.opts, :gate, &default_gate/2)
 
-    case gate.(html_path, ctx.project.path) do
+    case gate.(html_path, [root: ctx.project.path] ++ Surface.gate_opts(surface(ctx.project))) do
       {:ok, report} -> findings_text(report)
       _other -> "(the interface gate did not answer)"
     end
@@ -1453,9 +1472,9 @@ defmodule Factory.Conception do
     :exit, _reason -> "(the interface gate stopped before answering)"
   end
 
-  defp default_gate(html_path, root) do
+  defp default_gate(html_path, opts) do
     if InterfaceGate.enabled?(),
-      do: InterfaceGate.check(html_path, root: root),
+      do: InterfaceGate.check(html_path, opts),
       else: {:ok, %{findings: [], unavailable: ["the interface gate is off"], ran: []}}
   end
 

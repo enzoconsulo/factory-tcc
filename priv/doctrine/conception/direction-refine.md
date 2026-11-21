@@ -17,10 +17,12 @@ builders who see only your `DESIGN.md`, so it must say exactly what the final sc
 
 ## 2. The final screen
 
-The same contract as the tile: ONE self-contained HTML file at 1280x800, inline `<style>`, no
+The same contract as the tile: ONE self-contained HTML file at {{frame}}, inline `<style>`, no
 script, no external file other than at most two Google Fonts `<link>`s, products drawn as inline
 SVG. The caption strip of the tile (swatches, type scale, buttons) may stay or go: the
 `DESIGN.md` is the legend now.
+
+{{fit}}
 
 ## 3. The design contract
 
