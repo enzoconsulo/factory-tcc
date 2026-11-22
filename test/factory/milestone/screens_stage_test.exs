@@ -68,10 +68,29 @@ defmodule Factory.Milestone.ScreensStageTest do
       path = Gates.write_contract(roadmap, nil, root, %{"id" => "P1"})
       contract = path |> File.read!() |> Jason.decode!()
 
+      # Relative to the project root (R-U11): the file is committed, and a worktree inherits it.
       assert contract["screens"] == %{
-               "dir" => Path.join(root, "_management/conception/milestones/P1/screens"),
+               "dir" => "_management/conception/milestones/P1/screens",
                "names" => ["main", "detail"]
              }
+    end
+
+    test "missing_screens/3 looks in the folder of the tree it is given (a worktree)", %{
+      root: root
+    } do
+      roadmap = %{"quality" => @stage_quality}
+      entry = %{"id" => "P1"}
+      _path = Gates.write_contract(roadmap, nil, root, entry)
+
+      worktree = Path.join(System.tmp_dir!(), "wt-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm_rf(worktree) end)
+      File.mkdir_p!(Gates.screens_dir(worktree, "P1"))
+
+      for name <- ~w(main detail),
+          do: File.write!(Gates.screens_dir(worktree, "P1") <> "/#{name}.txt", "x")
+
+      assert Gates.missing_screens(roadmap, entry, worktree) == []
+      assert Gates.missing_screens(roadmap, entry, root) == ["main", "detail"]
     end
 
     test "url: the six gates of today, and the contract has no screens", %{root: root} do

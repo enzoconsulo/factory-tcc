@@ -100,8 +100,8 @@ foundation task ALSO:
    A gate prints the violation and exits 1; a missing stage fails the milestone. When the
    roadmap's `quality` says `"screens": "stage"` (a terminal program, a native window: no URL),
    the foundation declares only `gate:e2e` and `gate:screens` (not the other four, nor
-   `serve`); `gate:screens` is a command of the project that reads `screens.dir` and
-   `screens.names` from that contract and writes one `<name>.png` (the
+   `serve`); `gate:screens` is a command of the project that reads `screens.dir` (relative to
+   the project root) and `screens.names` from that contract and writes one `<name>.png` (the
    stack's screen test that saves an image), `<name>.txt` (the program run with `COLUMNS` and
    `LINES` fixed and colour forced) or `<name>.svg` (the interface library's own screenshot
    export, up to 2 MB) per name;

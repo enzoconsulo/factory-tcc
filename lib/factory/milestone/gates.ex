@@ -28,7 +28,8 @@ defmodule Factory.Milestone.Gates do
   A roadmap whose `quality` says `"screens": "stage"` (a terminal program, a native window) gets
   TWO criteria: `e2e` and `screens` (stage `gate:screens`, `screens: <names> written to
   <folder>`). The other four need a web page. The contract then carries `"screens": {"dir",
-  "names"}`: the folder `screens_dir/2`, which `write_contract/4` EMPTIES, and in which the project's
+  "names"}`: the folder `screens_dir/2` (written relative to the project root, so a worktree's
+  gate writes into its own tree), which `write_contract/4` EMPTIES, and in which the project's
   command writes one `<name>.png`, `<name>.txt` or `<name>.svg` (the toolkit's own export, up to
   2 MB) per name; a name left without a file fails the gate (`missing_screens/3`).
   """
@@ -138,7 +139,9 @@ defmodule Factory.Milestone.Gates do
         dir = screens_dir(root, entry["id"])
         _ = File.rm_rf!(dir)
         File.mkdir_p!(dir)
-        Map.put(contract, "screens", %{"dir" => dir, "names" => quality["pages"]})
+        # Relative: the file is committed, and the gates run in the root of the tree they are in.
+        relative = relative_screens_dir(entry["id"])
+        Map.put(contract, "screens", %{"dir" => relative, "names" => quality["pages"]})
       else
         contract
       end
