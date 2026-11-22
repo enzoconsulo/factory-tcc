@@ -10,7 +10,8 @@
 //   overflow-x  the page scrolls sideways;
 //   overlap     a control (a, button, input, select, [role=button]) covers text or another
 //               control that is neither its ancestor nor its descendant;
-//   empty-area  a top-level block more than 50% empty (severity error) or 35% to 50% (warning).
+//   empty-area  a top-level block more than 50% empty (severity error) or 35% to 50% (warning);
+//               a block out of the flow (absolute, fixed) that paints nothing is skipped.
 //
 // Stdout is ONE json object: {"findings": [{target, viewport, rule, severity, detail}],
 // "unavailable": [reason]}. Exit 0 when it measured (findings or not), 3 when the browser could
@@ -311,6 +312,10 @@ function measure() {
 
     let full = 0;
     for (const cell of filled) full += cell;
+    // A layer out of the flow (React Native Web's Portal) that paints nothing pushes no content
+    // and shows nothing: it is not a hole in the page. An empty block IN the flow still is.
+    const style = getComputedStyle(block);
+    if (full === 0 && ["absolute", "fixed"].includes(style.position) && !painted(style)) continue;
     const empty = 1 - full / filled.length;
     if (empty > 0.35) {
       findings.push({

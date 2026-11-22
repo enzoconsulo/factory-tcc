@@ -43,6 +43,25 @@ defmodule Factory.InterfaceGate.PageTest do
       assert [%{rule: "empty-area", severity: "error", detail: detail} | _] = blocking(findings)
       assert detail =~ "60% empty"
     end
+
+    # FAB-404.10 (R-U10): the shapes of React Native Web the 1st and 2nd milestones of the phone
+    # app met, measured at 390 px only.
+    defp phone(name),
+      do: InterfaceGate.check(page(name), root: @fixtures, detector: false, widths: [390])
+
+    defp rule(findings, id), do: Enum.filter(findings, &(&1.rule == id))
+
+    test "a full-screen layer out of the flow that paints nothing is not an empty area" do
+      assert {:ok, %{findings: findings, unavailable: []}} = phone("layer-empty.html")
+      assert rule(findings, "empty-area") == []
+    end
+
+    test "an empty block in the flow is still a blocking empty-area" do
+      assert {:ok, %{findings: findings, unavailable: []}} = phone("flow-empty.html")
+
+      assert [%{severity: "error", blocking: true, detail: detail}] = rule(findings, "empty-area")
+      assert detail =~ "section.hole"
+    end
   else
     test "without Edge or Chrome the rendered page is unavailable, never a failure" do
       assert {:ok, %{findings: [], unavailable: [reason]}} = check("checkout-sonnet.html")

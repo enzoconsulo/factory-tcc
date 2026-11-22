@@ -26,7 +26,7 @@ pinned version in `Factory.InterfaceGate.Detector`.
 |---|---|---|
 | `overflow-x` | error | the page scrolls sideways at the viewport |
 | `overlap` | error | a control (`a`, `button`, `input`, `select`, `[role=button]`) covers text or another control that is neither its ancestor nor its descendant |
-| `empty-area` | error above 50%, warning from 35% to 50% | a top-level block (at least a quarter of the viewport) is that empty |
+| `empty-area` | error above 50%, warning from 35% to 50% | a top-level block (at least a quarter of the viewport) is that empty; a block out of the flow (`position` `absolute` or `fixed`) that paints nothing is skipped |
 
 ## The detector (impeccable 4.9.2)
 
