@@ -1,0 +1,150 @@
+{
+  "required_hours": 8,
+  "members": [
+    {
+      "id": 1,
+      "name": "Ana Lima",
+      "active": true,
+      "joined": "2024-02-11"
+    },
+    {
+      "id": 2,
+      "name": "Bruno Souza",
+      "active": true,
+      "joined": "2024-05-03"
+    },
+    {
+      "id": 3,
+      "name": "José Conceição",
+      "active": true,
+      "joined": "2024-09-20"
+    },
+    {
+      "id": 4,
+      "name": "田中美咲",
+      "active": true,
+      "joined": "2025-01-15"
+    },
+    {
+      "id": 5,
+      "name": "Maria das Graças Albuquerque de Vasconcelos Figueiredo Sampaio",
+      "active": true,
+      "joined": "2025-03-01"
+    },
+    {
+      "id": 6,
+      "name": "Carla Dias",
+      "active": true,
+      "joined": "2025-06-09"
+    },
+    {
+      "id": 7,
+      "name": "Davi Rocha",
+      "active": true,
+      "joined": "2025-08-30"
+    },
+    {
+      "id": 8,
+      "name": "Eva Martins",
+      "active": false,
+      "joined": "2023-11-04"
+    }
+  ],
+  "shifts": [
+    {
+      "member": 1,
+      "date": "2026-09-12",
+      "hours": 4
+    },
+    {
+      "member": 2,
+      "date": "2026-09-12",
+      "hours": 6
+    },
+    {
+      "member": 6,
+      "date": "2026-09-26",
+      "hours": 8
+    },
+    {
+      "member": 1,
+      "date": "2026-10-03",
+      "hours": 4
+    },
+    {
+      "member": 6,
+      "date": "2026-10-03",
+      "hours": 8
+    },
+    {
+      "member": 3,
+      "date": "2026-10-04",
+      "hours": 6
+    },
+    {
+      "member": 4,
+      "date": "2026-10-04",
+      "hours": 3
+    },
+    {
+      "member": 1,
+      "date": "2026-10-10",
+      "hours": 4
+    },
+    {
+      "member": 2,
+      "date": "2026-10-10",
+      "hours": 2
+    },
+    {
+      "member": 5,
+      "date": "2026-10-11",
+      "hours": 5
+    },
+    {
+      "member": 6,
+      "date": "2026-10-11",
+      "hours": 6
+    },
+    {
+      "member": 7,
+      "date": "2026-10-17",
+      "hours": 4
+    },
+    {
+      "member": 3,
+      "date": "2026-10-18",
+      "hours": 4
+    },
+    {
+      "member": 1,
+      "date": "2026-10-24",
+      "hours": 4
+    },
+    {
+      "member": 4,
+      "date": "2026-10-24",
+      "hours": 2
+    },
+    {
+      "member": 5,
+      "date": "2026-10-25",
+      "hours": 4
+    },
+    {
+      "member": 6,
+      "date": "2026-10-25",
+      "hours": 6
+    },
+    {
+      "member": 6,
+      "date": "2026-10-31",
+      "hours": 6
+    },
+    {
+      "member": 7,
+      "date": "2026-10-31",
+      "hours": 3
+    }
+  ]
+}

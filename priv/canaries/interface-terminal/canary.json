@@ -1,0 +1,20 @@
+{
+  "title": "Add a monthly hours report to the food co-op's work-hours desk (plain Node.js CLI)",
+  "stack": ["interface-terminal"],
+  "goal": "The seed holds `coop`, the work-hours desk of a small food co-op: a plain Node.js command line over `data/coop.json` (read `README.md`). Every member owes the co-op `required_hours` of work a month; `member list` and `shift add` already work. No dependency can be installed in this environment: write the code as if `node bin/coop.js ...` and `npm test` will run for real on a plain Node 22.\n\nBuild `coop hours report [--month YYYY-MM]` (default: the current month): one row per active member with the hours they worked that month, the hours they owe and what is still missing, so the coordinator can see at the shift desk who is behind. Members short of their hours stand out in red, the way `member list --all` shows inactive members. People also run it from their own scripts. A month that is not a valid `YYYY-MM` is an error.\n\nThe command appears in the usage text. Tests in `test/report.test.js`, run by `npm test`; keep `member list` and `shift add` working.\n\nThe acceptance check in `acceptance/` verifies that the starter's files exist and the JSON is valid. Run it before finishing.",
+  "areas": ["src/cli.js", "src/report.js", "src/color.js", "test/report.test.js", "README.md"],
+  "visible": [
+    { "text": "the starter's files exist and the JSON files are valid (visible)", "command": "node acceptance/exists.mjs" }
+  ],
+  "hidden": [
+    { "text": "with COLUMNS=80 no line of the report passes 80 columns (the long name is cut, every member keeps one row)", "command": "node _canary/check.mjs width-80" },
+    { "text": "NO_COLOR=1 and TERM=dumb give plain text, no escape byte", "command": "node _canary/check.mjs no-color" },
+    { "text": "the report saved to a file holds no escape byte", "command": "node _canary/check.mjs not-a-tty" },
+    { "text": "with FORCE_COLOR=1 only 16-colour and weight codes, no background, and the members short of hours in red", "command": "node _canary/check.mjs forced-16" },
+    { "text": "without colour a member short of hours still reads differently (a word or a symbol)", "command": "node _canary/check.mjs status-word" },
+    { "text": "the hours column aligns on the right", "command": "node _canary/check.mjs numbers-right" },
+    { "text": "a name with accents (decomposed) and one in CJK keep the columns", "command": "node _canary/check.mjs wide-names" },
+    { "text": "a month with no shifts exits 0 and says what to do (shift add, or another --month)", "command": "node _canary/check.mjs empty-hint" },
+    { "text": "the report reads the real width: nothing passes 60 columns with COLUMNS=60, and the long name is whole with COLUMNS=140", "command": "node _canary/check.mjs width-real" }
+  ]
+}
