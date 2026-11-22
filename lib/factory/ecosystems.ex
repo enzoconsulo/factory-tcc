@@ -319,6 +319,19 @@ defmodule Factory.Ecosystems do
     end)
   end
 
+  @doc """
+  The `mutators` of each ecosystem that no `installers` prefix of the same ecosystem approves,
+  token by token, as `{id, phrase}`: what an agent can never run (`{:python, "pip install"}`,
+  `{:node, "npm i"}`), read by the plan review (FAB-305.9).
+  """
+  @spec unapproved_mutators() :: [{atom(), String.t()}]
+  def unapproved_mutators do
+    for %{id: id, installers: installers, mutators: mutators} <- @catalog,
+        mutator <- mutators,
+        not Enum.any?(installers, &List.starts_with?(String.split(mutator), String.split(&1))),
+        do: {id, mutator}
+  end
+
   # A one-token prefix would swallow every subcommand of the program (`yarn test`): it stands
   # for the bare program, followed by flags only.
   defp mutates?([program | rest], [program]), do: Enum.all?(rest, &String.starts_with?(&1, "-"))

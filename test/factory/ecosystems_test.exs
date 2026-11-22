@@ -245,4 +245,22 @@ defmodule Factory.EcosystemsTest do
       assert Ecosystems.by_id(:rust).deps == :toolchain
     end
   end
+
+  describe "unapproved_mutators/0 (FAB-305.9)" do
+    test "the mutators no builder may run are the ones no installer of their ecosystem prefixes" do
+      unapproved = Ecosystems.unapproved_mutators()
+
+      assert {:python, "pip install"} in unapproved
+      assert {:python, "poetry add"} in unapproved
+
+      for ecosystem <- Ecosystems.catalog(), installer <- ecosystem.installers do
+        refute {ecosystem.id, installer} in unapproved, installer
+      end
+
+      for {id, phrase} <- unapproved do
+        assert phrase in Ecosystems.by_id(id).mutators, phrase
+        refute Ecosystems.installer?(String.split(phrase)), phrase
+      end
+    end
+  end
 end
