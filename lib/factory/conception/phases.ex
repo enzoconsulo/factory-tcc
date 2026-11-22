@@ -26,7 +26,8 @@ defmodule Factory.Conception.Phases do
 
   ## The living roadmap
 
-  A phase with 2 replanned tasks or 2 failed milestones calls `reassess/4`: a critic (model
+  A phase with 2 replanned tasks or 2 failed milestones enqueues `reassess/4` (a job that waits
+  for the quota, FAB-407.15): a critic (model
   `config :factory, :phase_planner, critic:`) rewrites ONLY the phases not yet planned
   (completed and in-progress phases are copied verbatim, then the whole roadmap is validated
   again by `Factory.Conception.Roadmap`). If the critic says the scope changed, the human is
@@ -995,7 +996,8 @@ defmodule Factory.Conception.Phases do
   # (`"failures"` has one entry per failure; the other keys are the first one's); below the
   # limit ONE corrective task per failure is born in the phase (their completion closes the
   # phase again), at the limit the rest of the roadmap is reassessed ONCE (a phase already
-  # `reassessed` pays no second critic, FAB-407.15) and no corrective is born.
+  # `reassessed` pays no second critic, FAB-407.15) and no corrective is born. The reassessment
+  # is a queued job, not an inline call: a quota wall waits instead of dropping it (FAB-407.15).
   # A failure is the roadmap command's verdict (`{:failed, result}` / `:failed`), `{:server,
   # result}`, `{:gate, criterion, result}`, `{:missing_gate, criterion}` or `{:delivery,
   # problems}`.
@@ -1025,7 +1027,7 @@ defmodule Factory.Conception.Phases do
           :already_reassessed
 
         true ->
-          reassess(project, entry["id"], "#{count} failed milestones", opts)
+          insert(Worker.reassess_job(project.id, entry["id"]), opts)
       end
 
     {:ok, :milestone_failed}

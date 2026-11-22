@@ -109,6 +109,26 @@ defmodule Factory.Conception.PhasesTest do
     needle
   end
 
+  # The configured provider answering from the needle in the app env: a job runs with no opts.
+  defmodule NeedleProvider do
+    @moduledoc false
+    def chat(request, opts),
+      do:
+        Fake.chat(
+          request,
+          Keyword.put(opts, :needle, Application.fetch_env!(:factory, :phases_test_needle))
+        )
+  end
+
+  # The reassessment the 2nd failed milestone enqueued (FAB-407.15), run with the critic of `needle`.
+  defp run_reassess!(project, needle) do
+    assert_enqueued(worker: Worker, args: %{project_id: project.id, reassess: "P1"})
+    Application.put_env(:factory, :phases_test_needle, needle)
+    on_exit(fn -> Application.delete_env(:factory, :phases_test_needle) end)
+    with_provider(NeedleProvider)
+    perform_job(Worker, %{project_id: project.id, reassess: "P1"})
+  end
+
   defp approve!(project) do
     {:ok, approved} = Conception.approve(project)
     approved
@@ -735,6 +755,7 @@ exit 1
       assert {:ok, :milestone_failed} =
                Phases.close_phase(project, phase, needle: needle, milestone: &failed/2)
 
+      assert :ok = run_reassess!(project, needle)
       assert [%{model: "opus-5"}] = Fake.seen(needle)
       {:ok, road} = Phases.roadmap(project)
       assert Enum.map(road["phases"], & &1["id"]) == ["P1", "P2", "P3"]
@@ -997,6 +1018,7 @@ exit 1
       assert {:ok, :milestone_failed} =
                Phases.close_phase(project, phase, needle: needle, milestone: &boom/2)
 
+      assert :ok = run_reassess!(project, needle)
       assert [_only] = fixes(project)
       assert [%{model: "opus-5"}] = Fake.seen(needle)
     end
@@ -1323,7 +1345,7 @@ exit 1
       %{project: approved, phase: finish!(approved, "P1")}
     end
 
-    # Two failed milestones: the second one reassesses (the critic answers once).
+    # Two failed milestones: the second one enqueues the reassessment (the critic answers once).
     defp two_failures!(project, phase) do
       closing!(phase, 0, "completed")
       assert {:ok, :milestone_failed} = Phases.close_phase(project, phase, milestone: &boom/2)
@@ -1332,6 +1354,8 @@ exit 1
 
       assert {:ok, :milestone_failed} =
                Phases.close_phase(project, phase, needle: needle, milestone: &boom/2)
+
+      assert :ok = run_reassess!(project, needle)
 
       from(t in Task, where: t.project_id == ^project.id)
       |> Repo.update_all(set: [status: :done])
@@ -1370,6 +1394,37 @@ exit 1
       assert Fake.seen(needle) == []
       assert Phases.state(project)["phases"]["P1"]["milestone_failures"] == 3
       assert [_only] = fixes(project)
+    end
+
+    test "3b. the 2nd failure with a quota wall: the reassessment waits in the queue (FAB-407.15)",
+         %{project: project, phase: phase} do
+      wall = {:error, {:quota, DateTime.add(DateTime.utc_now(), 3600, :second)}}
+      needle = script([wall, wall])
+      assert {:ok, :milestone_failed} = Phases.close_phase(project, phase, milestone: &boom/2)
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(project, phase, needle: needle, milestone: &boom/2)
+
+      assert_enqueued(worker: Worker, args: %{project_id: project.id, reassess: "P1"})
+      refute Phases.state(project)["phases"]["P1"]["reassessed"]
+
+      rearm_quota_on_exit()
+      assert {:snooze, _seconds} = run_reassess!(project, needle)
+      refute Phases.state(project)["phases"]["P1"]["reassessed"]
+    end
+
+    test "3c. the queued reassessment with a good critic marks the phase, once (FAB-407.15)",
+         %{project: project, phase: phase} do
+      assert {:ok, :milestone_failed} = Phases.close_phase(project, phase, milestone: &boom/2)
+      assert {:ok, :milestone_failed} = Phases.close_phase(project, phase, milestone: &boom/2)
+      # a third failure before the job ran enqueues no second one
+      assert {:ok, :milestone_failed} = Phases.close_phase(project, phase, milestone: &boom/2)
+      assert [_one] = all_enqueued(worker: Worker, args: %{reassess: "P1"})
+
+      needle = script([critic([entry("P2", ["P1"])], false)])
+      assert :ok = run_reassess!(project, needle)
+      assert [_once] = Fake.seen(needle)
+      assert Phases.state(project)["phases"]["P1"]["reassessed"] == true
     end
 
     test "4. stop_detail names the phase waiting for the human; a dead job comes first", %{
@@ -1628,6 +1683,7 @@ exit 1
       assert {:ok, :milestone_failed} =
                Phases.close_phase(ctx.project, ctx.phase, needle: needle)
 
+      assert :ok = run_reassess!(ctx.project, needle)
       assert length(fixes(ctx.project)) == 2
       assert [%{model: "opus-5"}] = Fake.seen(needle)
       assert Phases.state(ctx.project)["phases"]["P1"]["milestone_failures"] == 2
