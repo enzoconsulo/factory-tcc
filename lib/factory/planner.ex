@@ -75,11 +75,13 @@ defmodule Factory.Planner do
   alias Factory.Criteria.Allowlist
   alias Factory.Criteria.ProofLevel
   alias Factory.Dispatch, as: PromptDispatch
+  alias Factory.Ecosystems
   alias Factory.Index.CodeMap
   alias Factory.Management.Paths
   alias Factory.Planner.CriterionFiles
   alias Factory.Planner.Graph
   alias Factory.Planner.ManagementFiles
+  alias Factory.Planner.Unbuildable
   alias Factory.Profile
   alias Factory.Projects.Milestone
   alias Factory.Projects.Phase
@@ -359,13 +361,14 @@ defmodule Factory.Planner do
   # What of the review is asked of THIS plan: everything in a new plan of 8+ tasks, only the
   # ownership of files in any other plan from 4 tasks up (live tasks of the project included,
   # in replanning), nothing below that or with `width_review: false`. A criterion that needs a
-  # `_management/` file nobody writes (FAB-407.25) is asked of every plan the review runs on.
+  # `_management/` file nobody writes (FAB-407.25), and what no builder can produce (a binary
+  # area, an unapproved installer: FAB-305.9), are asked of every plan the review runs on.
   defp open_review(%{shape: shape, review: review}, opts) do
     ownership = %{review | edges: [], chains: [], narrow: false}
 
     cond do
       not Keyword.get(opts, :width_review, true) ->
-        %{ownership | hubs: [], contracts: [], management: [], no_screen: false}
+        %{ownership | hubs: [], contracts: [], management: [], unbuildable: [], no_screen: false}
 
       Keyword.get(opts, :phase) == :plan and shape.tasks >= @review_from ->
         review
@@ -391,6 +394,7 @@ defmodule Factory.Planner do
         end) ++
         Enum.map(review.contracts, &contract_line/1) ++
         Enum.map(review.management, &management_line/1) ++
+        Enum.map(review.unbuildable, &unbuildable_line/1) ++
         if(review.no_screen, do: [no_screen_line(review.surface)], else: []) ++
         Enum.map(review.chains, fn ids ->
           "- tasks #{Enum.join(ids, " -> ")} form a chain where nobody else waits for each " <>
@@ -403,7 +407,15 @@ defmodule Factory.Planner do
 
   defp width_frame(
          _shape,
-         %{edges: [], chains: [], narrow: false, hubs: [], contracts: [], management: []},
+         %{
+           edges: [],
+           chains: [],
+           narrow: false,
+           hubs: [],
+           contracts: [],
+           management: [],
+           unbuildable: []
+         },
          lines
        ) do
     [
@@ -412,6 +424,20 @@ defmodule Factory.Planner do
       lines,
       "Answer again with the WHOLE plan in a JSON block, with the screen code in screen " <>
         "files. If it genuinely cannot be done, answer with the same plan."
+    ]
+  end
+
+  defp width_frame(
+         _shape,
+         %{edges: [], chains: [], narrow: false, hubs: [], contracts: [], management: []},
+         lines
+       ) do
+    [
+      "The plan is valid, but some tasks ask for what a builder cannot produce: a builder " <>
+        "writes text files and runs only the approved commands.",
+      lines,
+      "Answer again with the WHOLE plan in a JSON block, with those tasks fixed. If it " <>
+        "genuinely cannot be done, answer with the same plan."
     ]
   end
 
@@ -463,6 +489,26 @@ defmodule Factory.Planner do
       "factory only writes later: prove it with an example file inside the areas of task #{task}."
   end
 
+  defp unbuildable_line(%{task: task, path: path}) do
+    "- `#{path}` (task #{task}) is a binary file: a builder writes text and runs only the " <>
+      "approved commands, it cannot copy it from a template. Leave it out, or have the task " <>
+      "write the script that generates it and name that command in a criterion."
+  end
+
+  defp unbuildable_line(%{task: task, phrase: phrase, ecosystem: id}) do
+    ecosystem = Ecosystems.by_id(id)
+
+    approved =
+      case ecosystem.installers do
+        [] -> "none"
+        installers -> Enum.map_join(installers, ", ", &"`#{&1}`")
+      end
+
+    "- task #{task} names `#{phrase}`, which no builder can run: the approved installers of " <>
+      "#{ecosystem.label} are #{approved}. Declare the dependencies in the manifest and " <>
+      "lockfile those read, and run the tools through them."
+  end
+
   defp contract_line({path, readers, []}) do
     "- `#{path}` is read by tasks #{Enum.join(readers, ", ")} and no task writes it (it is " <>
       "not in the project either): put it in the areas of ONE task, before the ones that read it."
@@ -496,6 +542,7 @@ defmodule Factory.Planner do
         |> Enum.reject(&in_tree?(&1, root)),
       chains: Graph.chains(tasks),
       management: ManagementFiles.unwritten(tasks, scope, root),
+      unbuildable: Unbuildable.findings(tasks),
       no_screen: no_screen?(tasks, root, opts),
       surface: Keyword.get(opts, :surface, :web),
       narrow: shape.depth > 0.6 * shape.tasks or shape.width < 2,
@@ -524,7 +571,8 @@ defmodule Factory.Planner do
 
   defp review_count(review) do
     length(review.edges) + length(review.hubs) + length(review.contracts) +
-      length(review.chains) + length(review.management) + if(review.narrow, do: 1, else: 0) +
+      length(review.chains) + length(review.management) + length(review.unbuildable) +
+      if(review.narrow, do: 1, else: 0) +
       if(review.no_screen, do: 1, else: 0)
   end
 

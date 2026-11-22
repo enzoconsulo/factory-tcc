@@ -288,12 +288,21 @@ defmodule Factory.Planner.AxisTest do
               "goal" => "#{task["id"]} exists",
               "context" => "what is not obvious",
               "areas" => task["areas"],
-              "criteria" => [%{"text" => "works", "command" => "mix test"}],
+              "criteria" => [%{"text" => "works", "command" => command(task["areas"])}],
               "dependencies" => task["dependencies"],
               "reads" => task["reads"]
             }
           end)
       }
+    end
+
+    # The fixture lost the commands: m3-p4-src's T-008 ran its `scripts/screenshots.js`, which
+    # writes the screenshots in its areas (FAB-305.9).
+    defp command(areas) do
+      case Enum.find(areas, &String.starts_with?(&1, "scripts/")) do
+        nil -> "mix test"
+        script -> "node " <> script
+      end
     end
   end
 

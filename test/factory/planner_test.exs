@@ -1740,4 +1740,142 @@ and {braces} too"
       assert count_tasks(project) == 0
     end
   end
+
+  describe "what a builder cannot produce goes back in the review round (FAB-305.9)" do
+    @gates "_management/conception/quality-gates.json"
+
+    defp answers!(maps) do
+      {:ok, needle} =
+        Fake.start(script: Enum.map(maps, &Fake.response(blocks: [json_block(&1)])))
+
+      needle
+    end
+
+    # 8 independent tasks; task 5 gets `opts`: nothing else of the review applies.
+    defp plan_with(opts) do
+      %{"tasks" => Enum.map(1..8, &if(&1 == 5, do: task_json(5, opts), else: task_json(&1)))}
+    end
+
+    defp feedback(needle) do
+      [_first, second] = Fake.seen(needle)
+      second.messages |> List.last() |> Map.fetch!(:content)
+    end
+
+    test "a binary area goes back once and the answer without it is written",
+         %{project: project} do
+      binary =
+        plan_with(areas: ["lib/example_5.ex", "test/example_5_test.exs", "assets/icon.png"])
+
+      needle = answers!([binary, valid_plan(8)])
+
+      assert {:ok, %{tasks: tasks, width_left: 0}} =
+               Planner.plan("build", project, needle: needle)
+
+      refute Enum.any?(
+               tasks,
+               &(&1.areas |> Enum.map(fn a -> a.path end) |> Enum.member?("assets/icon.png"))
+             )
+
+      text = feedback(needle)
+      assert text =~ "some tasks ask for what a builder cannot produce"
+      assert text =~ "- `assets/icon.png` (task 5) is a binary file"
+      assert text =~ "have the task write the script that generates it"
+    end
+
+    test "an unapproved installer in the context goes back naming the approved ones",
+         %{project: project} do
+      pip = plan_with(context: "run python -m pip install -r requirements-dev.txt first")
+      needle = answers!([pip, valid_plan(8)])
+
+      assert {:ok, %{width_left: 0}} = Planner.plan("build", project, needle: needle)
+
+      text = feedback(needle)
+      assert text =~ "- task 5 names `pip install`, which no builder can run"
+      assert text =~ "the approved installers of Python are `uv sync`"
+      assert text =~ "Declare the dependencies in the manifest and lockfile those read"
+    end
+
+    test "an approved installer and a text image are no finding", %{project: project} do
+      fine =
+        plan_with(
+          context: "uv add textual",
+          areas: ["lib/example_5.ex", "test/example_5_test.exs", "assets/logo.svg"]
+        )
+
+      needle = answers!([fine])
+
+      assert {:ok, %{width_left: 0}} = Planner.plan("build", project, needle: needle)
+      assert [_] = Fake.seen(needle)
+    end
+
+    test "a binary that a criterion generates with a script of the task is no finding",
+         %{project: project} do
+      generated =
+        plan_with(
+          areas: ["scripts/icons.mjs", "assets/icon.png"],
+          criteria: [%{"text" => "icons exist", "command" => "node ./scripts/icons.mjs"}]
+        )
+
+      needle = answers!([generated])
+
+      assert {:ok, %{width_left: 0}} = Planner.plan("build", project, needle: needle)
+      assert [_] = Fake.seen(needle)
+    end
+
+    test "with a management finding it is ONE extra answer carrying both lines",
+         %{project: project} do
+      both =
+        plan_with(
+          areas: ["lib/example_5.ex", "test/example_5_test.exs", "assets/icon.png"],
+          criteria: [%{"text" => "reads `#{@gates}`", "command" => "mix test"}]
+        )
+
+      needle = answers!([both, both])
+
+      assert {:ok, %{width_left: 2}} = Planner.plan("build", project, needle: needle)
+      assert length(Fake.seen(needle)) == 2
+
+      text = feedback(needle)
+      assert text =~ "needs `#{@gates}`"
+      assert text =~ "- `assets/icon.png` (task 5) is a binary file"
+    end
+
+    test "the planner insisting is written as it came, without a loop", %{project: project} do
+      same = plan_with(areas: ["lib/example_5.ex", "test/example_5_test.exs", "assets/ICON.PNG"])
+      needle = answers!([same, same])
+
+      assert {:ok, %{tasks: tasks, width_left: 1}} =
+               Planner.plan("build", project, needle: needle)
+
+      assert length(tasks) == 8
+      assert length(Fake.seen(needle)) == 2
+    end
+
+    test "a replan with a binary area goes back in the replan's own review round",
+         %{project: project} do
+      original =
+        %Task{}
+        |> Task.changeset(%{
+          project_id: project.id,
+          code: "T-030",
+          title: "icons",
+          status: :blocked
+        })
+        |> Repo.insert!()
+
+      substitute = fn areas ->
+        %{"tasks" => [task_json(1), task_json(2, areas: areas)]}
+      end
+
+      needle =
+        answers!([
+          substitute.(["test/example_2_test.exs", "assets/icon.png"]),
+          substitute.(["test/example_2_test.exs", "scripts/icon.mjs"])
+        ])
+
+      assert {:ok, %{tasks: [_, second]}} = Planner.replan(original, "stuck", needle: needle)
+      assert "scripts/icon.mjs" in Enum.map(Repo.preload(second, :areas).areas, & &1.path)
+      assert feedback(needle) =~ "- `assets/icon.png` (task 2) is a binary file"
+    end
+  end
 end
