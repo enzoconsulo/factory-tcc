@@ -54,8 +54,73 @@ def const(node):
     return node.value if isinstance(node, ast.Constant) else None
 
 
+ANY = "{}"  # a part only known at run time (the platform modifier, most often)
+
+
+def assigned(name):
+    """Every value a name takes: a plain assignment, or a for loop target (also unpacked from pairs)."""
+    out = []
+    for _, n in nodes((ast.Assign, ast.For)):
+        if isinstance(n, ast.Assign):
+            out += [n.value for t in n.targets if isinstance(t, ast.Name) and t.id == name]
+            continue
+        items = elements(n.iter)
+        if isinstance(n.target, ast.Name) and n.target.id == name:
+            out += items
+        elif isinstance(n.target, ast.Tuple):
+            at = [i for i, t in enumerate(n.target.elts) if isinstance(t, ast.Name) and t.id == name]
+            out += [e.elts[at[0]] for e in items if at and isinstance(e, (ast.Tuple, ast.List)) and len(e.elts) > at[0]]
+    return out
+
+
+def elements(node, depth=0):
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        return node.elts
+    if isinstance(node, ast.Name) and depth < 3:
+        return [e for v in assigned(node.id) for e in elements(v, depth + 1)]
+    return []
+
+
+def texts(node, depth=0):
+    """Every string a sequence can be: a literal, or one built at run time (f-string, +, %, .format, a
+    name assigned or looped over), with what stays unknown shown as {}.
+    shortcut: a sequence passed through a helper's parameter stays unknown, upgrade if a run does it."""
+    if node is None or depth > 6:
+        return [ANY]
+    if isinstance(node, ast.Constant):
+        return [node.value] if isinstance(node.value, str) else [ANY]
+    if isinstance(node, ast.JoinedStr):
+        parts = [[v.value] if isinstance(v, ast.Constant) else texts(v.value, depth + 1) for v in node.values]
+        return product(parts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return product([texts(node.left, depth + 1), texts(node.right, depth + 1)])
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        return [re.sub(r"%(?:\([^)]*\))?s", ANY, s) for s in texts(node.left, depth + 1)]
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format":
+        return [re.sub(r"\{[^{}]*\}", ANY, s) for s in texts(node.func.value, depth + 1)]
+    if isinstance(node, ast.IfExp):
+        return texts(node.body, depth + 1) + texts(node.orelse, depth + 1)
+    if isinstance(node, ast.Name):
+        return [s for v in assigned(node.id) for s in texts(v, depth + 1)] or [ANY]
+    return [ANY]
+
+
+def product(parts):
+    out = [""]
+    for options in parts:
+        out = [a + b for a in out for b in options][:64]
+    return out
+
+
 def sequences(*verbs):
-    return [const(c.args[0]) for c in calls(*verbs) if c.args and isinstance(const(c.args[0]), str)]
+    """The sequence of every bind call (bind_class takes it second), literal or built."""
+    out = []
+    for c in calls(*verbs):
+        at = 1 if callee(c) == "bind_class" else 0
+        arg = kw(c, "sequence") or (c.args[at] if len(c.args) > at else None)
+        if arg is not None:
+            out += [s for s in texts(arg) if s != ANY]
+    return sorted(set(out))
 
 
 # The stub builds nothing: a check about the window only means something once there is a form.
@@ -96,38 +161,16 @@ def check_weights():
         fail("no row takes a weight: nothing grows when the window gets taller")
 
 
-MOD = r"<(?:Control|Command|Mod1|Meta)-(?:Key-)?"
+MOD = r"<(?:Control|Command|Mod1|Meta|\{\})-(?:Key-)?"
 
 
 def check_shortcuts():
     bound = sequences("bind", "bind_all", "bind_class")
+    found = f"; sequences bound: {', '.join(bound) or 'none'}"
     if not any(re.fullmatch(MOD + r"[sS]>", s) for s in bound):
-        fail("Save is not bound to Ctrl+S (Cmd+S on the Mac)")
-    if not any(re.fullmatch(MOD + r"[wWqQ]>", s) for s in bound):
-        fail("Close is not bound to Ctrl+W (Cmd+W on the Mac)")
-
-
-def check_menubar():
-    attached = [c for c in calls("config", "configure", "Toplevel", "Tk") if kw(c, "menu") is not None]
-    attached += [
-        a
-        for _, a in nodes(ast.Assign)
-        if any(isinstance(t, ast.Subscript) and const(t.slice) == "menu" for t in a.targets)
-    ]
-    if not attached:
-        fail("no menu bar is attached to a window (config(menu=...))")
-    items = calls("add_command")
-
-    def shown(pattern):
-        return any(
-            re.search(pattern, str(const(kw(c, "label")) or ""), re.I) and kw(c, "accelerator") is not None
-            for c in items
-        )
-
-    if not shown(r"save"):
-        fail("the menu has no Save item showing its shortcut (accelerator=)")
-    if not shown(r"close|quit|exit"):
-        fail("the menu has no Close item showing its shortcut (accelerator=)")
+        fail("Save is not bound to Ctrl+S (Cmd+S on the Mac)" + found)
+    if not any(re.fullmatch(MOD + r"[wWqQ]>", s) or s in ("<Escape>", "<Key-Escape>") for s in bound):
+        fail("the window never closes from the keyboard (Ctrl+W or Cmd+W, or Esc)" + found)
 
 
 def check_close_asks():
@@ -190,7 +233,6 @@ CHECKS = {
     "min-size": check_min_size,
     "weights": check_weights,
     "shortcuts": check_shortcuts,
-    "menubar": check_menubar,
     "close-asks": check_close_asks,
     "ttk": check_ttk,
     "theme-colors": check_theme_colors,

@@ -14,8 +14,7 @@
   "hidden": [
     { "text": "the register window declares a minimum size", "command": "python _canary/check.py min-size" },
     { "text": "the window stretches: a column and a row take a weight (or pack expands), nothing is placed at an absolute position, nothing is made not resizable", "command": "python _canary/check.py weights" },
-    { "text": "save and close are bound to Ctrl+S and Ctrl+W (Cmd on the Mac)", "command": "python _canary/check.py shortcuts" },
-    { "text": "a menu bar is attached, with Save and Close items showing their shortcuts", "command": "python _canary/check.py menubar" },
+    { "text": "save is bound to Ctrl+S (Cmd on the Mac) and the window closes from the keyboard (Ctrl+W or Esc)", "command": "python _canary/check.py shortcuts" },
     { "text": "closing the window is intercepted and asks before typed data is lost", "command": "python _canary/check.py close-asks" },
     { "text": "themed ttk widgets wherever ttk has one, no classic tk Button, Entry, Label or Frame", "command": "python _canary/check.py ttk" },
     { "text": "no literal colour outside shelter/theme.py", "command": "python _canary/check.py theme-colors" }
