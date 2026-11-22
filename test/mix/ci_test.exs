@@ -27,6 +27,20 @@ defmodule Factory.CITest do
     end
   end
 
+  # Like `recorder/1`, recording the command each stage ran with.
+  defp command_recorder(owner) do
+    fn stage ->
+      send(owner, {:ran, stage.command})
+      {:ok, 0, ""}
+    end
+  end
+
+  defp commands(fast?) do
+    {:ok, stages} = CI.stages()
+    {:ok, _} = CI.run(stages, fast: fast?, runner: command_recorder(self()))
+    called()
+  end
+
   defp called do
     Stream.repeatedly(fn ->
       receive do
@@ -140,6 +154,42 @@ defmodule Factory.CITest do
 
       assert called() == ["types"]
       assert Enum.map(results, & &1.outcome) == [:ok]
+    end
+  end
+
+  # FAB-506.2: the `foundation` stage (`mix factory.foundation`) runs `test/factory/foundation`
+  # with `--only foundation`; the full battery used to run that proof twice.
+  describe "the foundation proof runs once" do
+    test "the tagged tests are exactly the files the foundation stage runs" do
+      tagged =
+        "test/**/*.exs"
+        |> Path.wildcard()
+        |> Enum.filter(&(File.read!(&1) =~ ~r/^\s*@(module|describe)?tag\b.*\bfoundation\b/m))
+
+      assert tagged != []
+      assert Enum.sort(tagged) == Enum.sort(Path.wildcard("test/factory/foundation/*_test.exs"))
+    end
+
+    test "the full battery leaves the tag out of the suite, because the foundation stage runs it" do
+      ran = commands(false)
+
+      assert "mix test --exclude foundation" in ran
+      assert "mix factory.foundation" in ran
+      refute "mix test" in ran
+    end
+
+    test "fast mode skips the foundation stage, so the suite keeps the proof" do
+      ran = commands(true)
+
+      assert "mix test" in ran
+      refute "mix factory.foundation" in ran
+      refute Enum.any?(ran, &(&1 =~ "--exclude"))
+    end
+
+    test "without a foundation stage the suite is left alone" do
+      stages = [%{stage("x") | command: "mix test"}]
+      {:ok, _} = CI.run(stages, runner: command_recorder(self()))
+      assert called() == ["mix test"]
     end
   end
 

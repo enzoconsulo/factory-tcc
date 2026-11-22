@@ -70,11 +70,16 @@ defmodule Factory.CI do
   stages with `fast: false` come back with outcome `:skipped`, in their position.
 
   Returns `{:ok | :error, results}`; results cover only the stages reached.
+
+  The foundation proof runs once (FAB-506.2): when the `mix factory.foundation` stage runs, the
+  `mix test` stage gets `--exclude foundation`, since that stage runs exactly that tag. In fast
+  mode, which skips it, the suite keeps the proof.
   """
   @spec run([stage()], keyword()) :: {:ok | :error, [result()]}
   def run(stages, opts \\ []) do
     runner = Keyword.get(opts, :runner, &run_stage/1)
     fast? = Keyword.get(opts, :fast, false)
+    stages = foundation_once(stages, fast?)
 
     {results, outcome} =
       Enum.reduce_while(stages, {[], :ok}, fn stage, {acc, _} ->
@@ -85,6 +90,17 @@ defmodule Factory.CI do
   end
 
   defp skip?(stage, fast?), do: fast? and not stage.fast
+
+  defp foundation_once(stages, fast?) do
+    if Enum.any?(stages, &(&1.command == "mix factory.foundation" and not skip?(&1, fast?))) do
+      Enum.map(stages, fn
+        %{command: "mix test"} = stage -> %{stage | command: "mix test --exclude foundation"}
+        stage -> stage
+      end)
+    else
+      stages
+    end
+  end
 
   defp step(stage, acc, true, _runner) do
     {:cont, {[skipped(stage) | acc], :ok}}
