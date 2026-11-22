@@ -1315,6 +1315,76 @@ exit 1
     end
   end
 
+  describe "FAB-407.15 · a phase at the milestone failure limit waits for the human" do
+    setup %{project: project} do
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      %{project: approved, phase: finish!(approved, "P1")}
+    end
+
+    # Two failed milestones: the second one reassesses (the critic answers once).
+    defp two_failures!(project, phase) do
+      closing!(phase, 0, "completed")
+      assert {:ok, :milestone_failed} = Phases.close_phase(project, phase, milestone: &boom/2)
+      closing!(phase, 1, "completed")
+      needle = script([critic([entry("P2", ["P1"])], false)])
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(project, phase, needle: needle, milestone: &boom/2)
+
+      from(t in Task, where: t.project_id == ^project.id)
+      |> Repo.update_all(set: [status: :done])
+
+      assert Phases.state(project)["phases"]["P1"]["reassessed"] == true
+    end
+
+    test "1. the reconciler does not close it again", %{project: project, phase: phase} do
+      two_failures!(project, phase)
+      assert {:ok, 0} = Phases.reconcile_closing(project.id)
+      assert closing_jobs(phase, 2) == []
+    end
+
+    test "2. a task of the phase reaching done runs the milestone again", %{
+      project: project,
+      phase: phase
+    } do
+      two_failures!(project, phase)
+      assert {:ok, 1} = Phases.maybe_enqueue(hd(tasks_of(project, "P1 task 1")))
+      assert [_one] = closing_jobs(phase, 2)
+    end
+
+    test "3. a third failure pays no second reassessment and makes no corrective", %{
+      project: project,
+      phase: phase
+    } do
+      two_failures!(project, phase)
+      needle = script([])
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(project, phase, needle: needle, milestone: &boom/2)
+
+      assert Fake.seen(needle) == []
+      assert Phases.state(project)["phases"]["P1"]["milestone_failures"] == 3
+      assert [_only] = fixes(project)
+    end
+
+    test "4. stop_detail names the phase waiting for the human; a dead job comes first", %{
+      project: project,
+      phase: phase
+    } do
+      two_failures!(project, phase)
+      line = Phases.stop_detail(project.id)
+      assert line =~ "P1"
+      assert line =~ "2 failed milestones"
+      assert String.length(line) <= 200
+
+      closing!(phase, 2, "discarded")
+
+      assert Phases.stop_detail(project.id) =~
+               "close (phase #{phase.id}, attempt 2) job discarded"
+    end
+  end
+
   describe "FAB-705.3 · the milestone of an interface phase runs the quality gates" do
     @describetag timeout: 300_000
 

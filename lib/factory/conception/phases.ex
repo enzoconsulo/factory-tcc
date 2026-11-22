@@ -270,7 +270,9 @@ defmodule Factory.Conception.Phases do
   A job `available`, `scheduled`, `executing`, `retryable`, `completed` or `cancelled` covers
   its `{phase, attempt}` (a cancelled one was refused for good: reopening it would be a paid
   loop). A `discarded` one died (Oban gave up), and is reopened at most `@max_reopenings`
-  times. Idempotent (the job is unique per `{project_id, phase_id, attempt}`).
+  times. A phase at `milestone_failure_limit` is not closed again (FAB-407.15): only a human
+  reopening one of its tasks makes a `done`, and that `done` (`maybe_enqueue/2`) runs the
+  milestone again. Idempotent (the job is unique per `{project_id, phase_id, attempt}`).
   `{:ok, enqueued}`.
   """
   @spec reconcile_closing(integer(), keyword()) :: {:ok, non_neg_integer()}
@@ -279,13 +281,16 @@ defmodule Factory.Conception.Phases do
          {:ok, roadmap} <- roadmap(project) do
       ids = Enum.map(roadmap["phases"], & &1["id"])
       closings = closing_states(project_id)
+      limit = config().milestone_failure_limit
 
       jobs =
         from(p in Phase, where: p.project_id == ^project_id and p.version in ^ids, order_by: p.id)
         |> Repo.all()
         |> Enum.filter(&Audit.phase_done?/1)
         |> Enum.map(&{&1, attempt(project, &1.version)})
-        |> Enum.filter(fn {phase, attempt} -> reopen?(closings, phase, attempt) end)
+        |> Enum.filter(fn {phase, attempt} ->
+          attempt < limit and reopen?(closings, phase, attempt)
+        end)
         |> Enum.map(fn {phase, attempt} -> insert(Worker.close_job(phase, attempt), opts) end)
 
       {:ok, jobs |> Enum.map(&elem(&1, 1)) |> Enum.sum()}
@@ -325,23 +330,43 @@ defmodule Factory.Conception.Phases do
   Why the phase conveyor of the project stopped, in one line, or `nil`: when the conception is
   approved and the MOST RECENT job of `Phases.Worker` for the project is `cancelled` or
   `discarded`, its kind (plan, close, reassess), its target, its state and the end of its last
-  error. The autopilot puts it in `stop_detail` when it stops with `:no_ready_task`, so a
-  refused plan does not read as "the work is over".
+  error. Without a dead job, a phase not done at `milestone_failure_limit` (FAB-407.15): it
+  waits for a human decision. The autopilot puts it in `stop_detail` when it stops with
+  `:no_ready_task`, so a refused plan or a failed phase does not read as "the work is over".
   """
   @spec stop_detail(integer()) :: String.t() | nil
   def stop_detail(project_id) do
-    with %Project{conception_state: "approved"} <- Repo.get(Project, project_id),
-         %Oban.Job{state: state} = job when state in ["cancelled", "discarded"] <-
-           latest_job(project_id) do
-      line = "phase #{job_kind(job.args)} job #{state}"
+    case Repo.get(Project, project_id) do
+      %Project{conception_state: "approved"} = project ->
+        dead_job(latest_job(project_id)) || at_limit(project)
 
-      case job.errors |> List.last() |> error_text() |> one_line() do
-        "" -> line
-        error -> line <> ": " <> last(error, @detail_length - String.length(line) - 2)
-      end
-    else
-      _ -> nil
+      _ ->
+        nil
     end
+  end
+
+  defp dead_job(%Oban.Job{state: state} = job) when state in ["cancelled", "discarded"] do
+    line = "phase #{job_kind(job.args)} job #{state}"
+
+    case job.errors |> List.last() |> error_text() |> one_line() do
+      "" -> line
+      error -> line <> ": " <> last(error, @detail_length - String.length(line) - 2)
+    end
+  end
+
+  defp dead_job(_job), do: nil
+
+  defp at_limit(project) do
+    limit = config().milestone_failure_limit
+
+    Enum.find_value(state(project)["phases"], fn {id, entry} ->
+      failures = Map.get(entry, "milestone_failures", 0)
+
+      if entry["status"] != "done" and failures >= limit,
+        do:
+          "phase #{last(id, 40)}: #{failures} failed milestones, waits for a human decision " <>
+            "(reopen one of its tasks to run the milestone again)"
+    end)
   end
 
   defp last(text, keep) when keep <= 0, do: String.slice(text, 0, 0)
@@ -933,7 +958,8 @@ defmodule Factory.Conception.Phases do
   # A failed milestone: the failure is counted ONCE, however many gates failed, and recorded
   # (`"failures"` has one entry per failure; the other keys are the first one's); below the
   # limit ONE corrective task per failure is born in the phase (their completion closes the
-  # phase again), at the limit the rest of the roadmap is reassessed and no corrective is born.
+  # phase again), at the limit the rest of the roadmap is reassessed ONCE (a phase already
+  # `reassessed` pays no second critic, FAB-407.15) and no corrective is born.
   # A failure is the roadmap command's verdict (`{:failed, result}` / `:failed`), `{:server,
   # result}`, `{:gate, criterion, result}`, `{:missing_gate, criterion}` or `{:delivery,
   # problems}`.
@@ -948,17 +974,22 @@ defmodule Factory.Conception.Phases do
         |> Map.put("last_milestone_failure", record)
       end)
 
-    count = get_in(state, ["phases", entry["id"], "milestone_failures"])
+    %{"milestone_failures" => count} = phase = state["phases"][entry["id"]]
 
     _ =
-      if count >= config().milestone_failure_limit do
-        reassess(project, entry["id"], "#{count} failed milestones", opts)
-      else
-        failures
-        |> Enum.zip(records)
-        |> Enum.each(fn {failure, rec} ->
-          corrective(project, entry, fix(entry, failure, rec))
-        end)
+      cond do
+        count < config().milestone_failure_limit ->
+          failures
+          |> Enum.zip(records)
+          |> Enum.each(fn {failure, rec} ->
+            corrective(project, entry, fix(entry, failure, rec))
+          end)
+
+        phase["reassessed"] ->
+          :already_reassessed
+
+        true ->
+          reassess(project, entry["id"], "#{count} failed milestones", opts)
       end
 
     {:ok, :milestone_failed}
