@@ -54,6 +54,9 @@ defmodule Factory.Tools.Refusal do
         "(got #{arg}); run one plain command and read its output instead of piping or " <>
         "redirecting it"
 
+  def message({:bad_pattern, _pattern}, _root),
+    do: "the pattern is not valid (braces cannot hold a `/`): ask one pattern per alternative"
+
   def message(text, _root) when is_binary(text), do: text
   def message(reason, _root), do: inspect(reason)
 

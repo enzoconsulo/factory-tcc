@@ -273,6 +273,24 @@ c
       assert {:error, :outside_confinement} = Files.list(root, "C:/Windows/*")
       assert {:error, :outside_confinement} = Files.list(root, "//server/share/*")
     end
+
+    test "a pattern the wildcard engine rejects is a refusal with a sentence, not a raise",
+         %{root: root} do
+      create(root, "a/b/x.json", "{}")
+      pattern = "a/{b,c/d}/x.json"
+
+      assert {:error, {:bad_pattern, ^pattern} = reason} = Files.list(root, pattern)
+      assert {:error, ^reason} = Files.search(root, "x", pattern: pattern)
+      assert Refusal.message(reason) =~ "braces cannot hold a `/`"
+    end
+
+    test "braces without a slash inside still match", %{root: root} do
+      create(root, "a/b/x.json", "{}")
+      create(root, "a/c/x.json", "{}")
+
+      assert {:ok, ["a/b/x.json", "a/c/x.json"]} = Files.list(root, "a/{b,c}/x.json")
+      assert {:ok, [_, _]} = Files.search(root, "{}", pattern: "a/{b,c}/x.json")
+    end
   end
 
   describe "search" do

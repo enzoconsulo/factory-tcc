@@ -52,6 +52,7 @@ defmodule Factory.Tools.Files do
           | {:target_ambiguous, pos_integer()}
           | {:binary_file, non_neg_integer()}
           | {:not_utf8, :utf16 | :latin1}
+          | {:bad_pattern, String.t()}
           | :not_a_file
 
   @doc """
@@ -242,7 +243,8 @@ defmodule Factory.Tools.Files do
   Build and dependency directories are skipped unless the pattern names them (`deps/**`).
   At most #{@max_listed} paths come back; past that the last item is a sentence with the count
   left out. A pattern that climbs out of the root (`..`, a drive letter, a UNC prefix) is
-  refused with `:outside_confinement`.
+  refused with `:outside_confinement`; one the wildcard engine cannot parse (braces holding a
+  `/`) with `{:bad_pattern, pattern}`.
   """
   @spec list(Path.t(), String.t(), keyword()) ::
           {:ok, [Path.t() | String.t()]} | {:error, error()}
@@ -268,17 +270,15 @@ defmodule Factory.Tools.Files do
 
   # Every matching file, no cap: `search` walks this, `list` caps it.
   defp scan(root, pattern) do
-    with :ok <- safe_pattern(pattern),
-         {:ok, absolute} <- Confinement.resolve(root, ".") do
-      named = pattern |> segments() |> MapSet.new()
-      # The walk does not enter what `ignored?/2` would drop afterwards.
-      skip = Enum.reject(@ignored_dirs, &MapSet.member?(named, &1))
+    named = pattern |> segments() |> MapSet.new()
+    # The walk does not enter what `ignored?/2` would drop afterwards.
+    skip = Enum.reject(@ignored_dirs, &MapSet.member?(named, &1))
 
+    with :ok <- safe_pattern(pattern),
+         {:ok, absolute} <- Confinement.resolve(root, "."),
+         {:ok, paths} <- wildcard(absolute, pattern, skip) do
       files =
-        absolute
-        |> Path.join(pattern)
-        |> String.replace("\\", "/")
-        |> RawWildcard.wildcard(skip: skip)
+        paths
         |> Enum.filter(&File.regular?(&1, [:raw]))
         |> Enum.map(&relative(absolute, &1))
         |> Enum.reject(&ignored?(&1, named))
@@ -286,6 +286,22 @@ defmodule Factory.Tools.Files do
 
       {:ok, files}
     end
+  end
+
+  # `:filelib` raises on a pattern it cannot parse (braces holding a `/`): that is the agent's
+  # pattern, so it comes back as a refusal; any other error still raises.
+  defp wildcard(absolute, pattern, skip) do
+    {:ok,
+     absolute
+     |> Path.join(pattern)
+     |> String.replace("\\", "/")
+     |> RawWildcard.wildcard(skip: skip)}
+  rescue
+    error in ErlangError ->
+      case error.original do
+        {:badpattern, _} -> {:error, {:bad_pattern, pattern}}
+        _ -> reraise error, __STACKTRACE__
+      end
   end
 
   defp segments(path), do: path |> String.replace("\\", "/") |> String.split("/")
