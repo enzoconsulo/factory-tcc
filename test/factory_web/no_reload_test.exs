@@ -19,6 +19,8 @@ defmodule FactoryWeb.NoReloadTest do
 
   use ExUnit.Case, async: false
 
+  alias Factory.Canary
+  alias Factory.RawFile
   alias FactoryWeb.CodeReloaderSwitch
 
   describe "CodeReloaderSwitch" do
@@ -72,11 +74,13 @@ defmodule FactoryWeb.NoReloadTest do
 
     setup do
       build = Path.join(System.tmp_dir!(), "no_reload_#{System.unique_integer([:positive])}")
-      File.mkdir_p!(build)
-      {:ok, _} = File.cp_r(Path.expand("../../_build/dev", __DIR__), build)
+      # Raw (FAB-503.5): the dev build is thousands of files; through file_server_2 the copy and
+      # the removal queued every other test. The canary's raw walk skips only `_build`, `deps`,
+      # `.git` and `node_modules`, names a build does not hold.
+      :ok = Canary.copy_tree(Path.expand("../../_build/dev", __DIR__), build)
       probe = Path.join(build, "no_reload_probe.exs")
       File.write!(probe, probe_script())
-      on_exit(fn -> File.rm_rf(build) end)
+      on_exit(fn -> RawFile.rm_rf(build) end)
       %{build: build, probe: probe}
     end
 
