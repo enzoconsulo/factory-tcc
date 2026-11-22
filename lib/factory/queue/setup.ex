@@ -3,7 +3,8 @@ defmodule Factory.Queue.Setup do
   The dependencies of a worktree (a task's tree or the integration bench): installed when the
   tree is born and again only when its lockfiles change (FAB-503.5).
 
-  **What installs.** The `setup` stage of `_management/ci.json` when the project declares one;
+  **What installs.** The `setup` stage of `_management/ci.json` when the project declares one (the
+  tree's file, or the root's when the tree has none);
   otherwise the default installer of each ecosystem whose lockfile is at the root of the tree
   (`Factory.Ecosystems.setup/1`: `npm ci`, `pnpm install --frozen-lockfile`, `uv sync`,
   `mix deps.get`). Each command has the installer's limit (`Factory.Ecosystems.installer_timeout/0`,
@@ -123,8 +124,8 @@ defmodule Factory.Queue.Setup do
 
   @doc """
   Brings the dependencies of `tree` up to date with its lockfiles (see the moduledoc). `root` is
-  the project's main tree (where `ci.json` is read, and the `deps`/`_build` an Elixir tree copies
-  live), `code` names the tree in the logs. Returns what it did; never raises for a failed install.
+  the project's main tree (where the `deps`/`_build` an Elixir tree copies live, and whose `ci.json`
+  is read when the tree has none), `code` names the tree in the logs. Returns what it did; never raises for a failed install.
   """
   @spec refresh(Path.t(), Path.t(), String.t(), keyword()) :: outcome()
   def refresh(root, tree, code, opts \\ []) do
@@ -153,15 +154,16 @@ defmodule Factory.Queue.Setup do
 
   # The declared stage, or the defaults of the ecosystems present in the tree.
   defp steps(root, tree) do
-    case declared(root) do
+    case declared(root, tree) do
       {:ok, command} -> {:declared, [%{id: :declared, command: command, share: :none}]}
       :none -> {:default, Ecosystems.setup(tree)}
     end
   end
 
-  # Through the one reader of `ci.json` (FAB-407.16): a file that breaks the schema is absent.
-  defp declared(root) do
-    case root |> CiFile.load() |> CiFile.stage("setup") do
+  # Through the one reader of `ci.json` (FAB-407.16): a file that breaks the schema is absent. The
+  # tree's own file first: a foundation declares its setup before the root has it.
+  defp declared(root, tree) do
+    case root |> ci_file(tree) |> CiFile.stage("setup") do
       %{"command" => command} -> {:ok, command}
       nil -> :none
     end
@@ -918,17 +920,19 @@ defmodule Factory.Queue.Setup do
     end
   end
 
-  # The tree's `ci.json` when it has one (valid or not), the root's otherwise.
   defp declared_provision(root, tree) do
-    ci =
-      case CiFile.read(tree) do
-        :none -> CiFile.load(root)
-        _present -> CiFile.load(tree)
-      end
-
-    case CiFile.provision(ci) do
+    case root |> ci_file(tree) |> CiFile.provision() do
       nil -> :none
       commands -> {:ok, commands}
+    end
+  end
+
+  # The tree's `ci.json` when it has one (an invalid one is read as absent, not as the root's),
+  # the root's otherwise.
+  defp ci_file(root, tree) do
+    case CiFile.read(tree) do
+      :none -> CiFile.load(root)
+      _present -> CiFile.load(tree)
     end
   end
 

@@ -177,4 +177,61 @@ defmodule Factory.Queue.SetupTest do
       assert File.read!(Path.join(target, "pkg/index.js")) == "kept"
     end
   end
+
+  describe "the declared setup of a tree (FAB-503.5)" do
+    setup %{root: root} do
+      wt = root <> "-wt"
+      File.mkdir_p!(wt)
+      on_exit(fn -> File.rm_rf(wt) end)
+
+      opts = [base: wt, free_mb: fn _ -> {:ok, 100_000} end]
+      {:ok, tree} = Worktree.ensure(root, System.unique_integer([:positive]), "T-001", opts)
+      {:ok, log} = Agent.start_link(fn -> [] end)
+      %{tree: tree, log: log}
+    end
+
+    defp declare(dir, command),
+      do:
+        write(
+          dir,
+          "_management/ci.json",
+          Jason.encode!(%{stages: [%{name: "setup", command: command}]})
+        )
+
+    # What ran, in the tree, as `{program, args}`; every run succeeds.
+    defp ran(%{root: root, tree: tree, log: log}) do
+      runner = fn dir, program, args ->
+        Agent.update(log, &(&1 ++ [{Path.expand(dir), program, args}]))
+        {:ok, %{code: 0, stdout: ""}}
+      end
+
+      Setup.refresh(root, tree, "T-001", touched: [], runner: runner)
+
+      for {dir, program, args} <- Agent.get(log, & &1),
+          dir == Path.expand(tree),
+          do: {program, args}
+    end
+
+    test "a. the root has no ci.json: the tree's own setup runs in the tree", ctx do
+      declare(ctx.tree, "python -m pip install -r requirements-dev.txt")
+      assert ran(ctx) == [{"python", ~w(-m pip install -r requirements-dev.txt)}]
+    end
+
+    test "b. the root and the tree declare different setups: the tree's runs", ctx do
+      declare(ctx.root, "npm run root-boot")
+      declare(ctx.tree, "npm run tree-boot")
+      assert ran(ctx) == [{"npm", ["run", "tree-boot"]}]
+    end
+
+    test "c. the tree has no ci.json: the root's setup runs", ctx do
+      declare(ctx.root, "npm run root-boot")
+      assert ran(ctx) == [{"npm", ["run", "root-boot"]}]
+    end
+
+    test "d. an invalid ci.json in the tree is no stage, not the root's: the defaults run", ctx do
+      declare(ctx.root, "npm run root-boot")
+      write(ctx.tree, "_management/ci.json", ~s({"stages": "x"}))
+      capture_log(fn -> assert ran(ctx) == [{"mix", ["deps.get"]}] end)
+    end
+  end
 end
