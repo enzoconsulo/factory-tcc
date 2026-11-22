@@ -78,6 +78,16 @@ defmodule Factory.Catalog.InterfaceDesktopEntryTest do
     win.bind("<%s-w>" % MOD, close)
     win.bind_class("Toplevel", "<{}-q>".format(MOD), close)
     """,
+    # A loop over a name anywhere in the file once sent the name resolution into endless recursion.
+    loop_over_a_name: """
+    FIELDS = ("name", "phone")
+    for field in FIELDS:
+        ttk.Label(win, text=field)
+    mod = "Command" if sys.platform == "darwin" else "Control"
+    for seq in (f"<{mod}-s>",):
+        win.bind(seq, save)
+    win.bind(f"<{mod}-w>", close)
+    """,
     escape_closes: """
     win.bind("<Control-s>", save)
     win.bind("<Escape>", close)

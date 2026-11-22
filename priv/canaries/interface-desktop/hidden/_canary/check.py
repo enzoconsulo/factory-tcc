@@ -57,27 +57,28 @@ def const(node):
 ANY = "{}"  # a part only known at run time (the platform modifier, most often)
 
 
-def assigned(name):
+def assigned(name, depth=0):
     """Every value a name takes: a plain assignment, or a for loop target (also unpacked from pairs)."""
     out = []
-    for _, n in nodes((ast.Assign, ast.For)):
+    for _, n in nodes((ast.Assign, ast.For)) if depth < 6 else []:
         if isinstance(n, ast.Assign):
             out += [n.value for t in n.targets if isinstance(t, ast.Name) and t.id == name]
             continue
-        items = elements(n.iter)
+        # Only the loops over this name are opened: opening every loop recursed without end (R-U5-Db).
         if isinstance(n.target, ast.Name) and n.target.id == name:
-            out += items
+            out += elements(n.iter, depth + 1)
         elif isinstance(n.target, ast.Tuple):
             at = [i for i, t in enumerate(n.target.elts) if isinstance(t, ast.Name) and t.id == name]
-            out += [e.elts[at[0]] for e in items if at and isinstance(e, (ast.Tuple, ast.List)) and len(e.elts) > at[0]]
+            items = elements(n.iter, depth + 1) if at else []
+            out += [e.elts[at[0]] for e in items if isinstance(e, (ast.Tuple, ast.List)) and len(e.elts) > at[0]]
     return out
 
 
 def elements(node, depth=0):
     if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
         return node.elts
-    if isinstance(node, ast.Name) and depth < 3:
-        return [e for v in assigned(node.id) for e in elements(v, depth + 1)]
+    if isinstance(node, ast.Name) and depth < 6:
+        return [e for v in assigned(node.id, depth + 1) for e in elements(v, depth + 1)]
     return []
 
 
@@ -101,7 +102,7 @@ def texts(node, depth=0):
     if isinstance(node, ast.IfExp):
         return texts(node.body, depth + 1) + texts(node.orelse, depth + 1)
     if isinstance(node, ast.Name):
-        return [s for v in assigned(node.id) for s in texts(v, depth + 1)] or [ANY]
+        return [s for v in assigned(node.id, depth + 1) for s in texts(v, depth + 1)] or [ANY]
     return [ANY]
 
 
