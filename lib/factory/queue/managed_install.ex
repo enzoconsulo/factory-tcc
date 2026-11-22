@@ -20,10 +20,16 @@ defmodule Factory.Queue.ManagedInstall do
        the tree (its `install_dirs`: `.venv` too, which is never shared) is set aside by a
        rename (`Factory.Queue.Setup.set_aside/3`, which the sweep deletes later) before running.
        The agent never needs a cleaning command.
-    4. **The machine's limit**, `Factory.Ecosystems.installer_timeout/0`: on expiry
-       `Factory.Tools.Command` kills the process tree and the result says `:timeout`, with the
-       `limit_ms` applied; this module adds `installer: true` to it, so the sentence the agent
-       reads (`Factory.Tools.Refusal.killed/1`) is the installer's, not the narrower-command one.
+    4. **One limit per request**, `Factory.Ecosystems.installer_timeout/0`, counted from the
+       request's own start: the wait for the lock, the cleaning and the wait for the heavy slot
+       spend it, and the installer gets what is left. With less than 30 s left (half the limit,
+       if that is less) the installer is not run, no mark is written, and the request returns
+       `{:error, :install_busy}`. So every request ends within the limit of its own start, below
+       the client's (`ToolServer.call_timeout_ms/0`), and the agent reads an answer. Whoever is
+       ahead started earlier, so it ends earlier. On expiry `Factory.Tools.Command`
+       kills the process tree and the result says `:timeout`, with the `limit_ms` applied; this
+       module adds `installer: true` to it, so the sentence the agent reads
+       (`Factory.Tools.Refusal.killed/1`) is the installer's, not the narrower-command one.
     5. **The tree is set up again after it.** `Factory.Queue.Setup.forget/1` removes the
        fingerprint of the tree BEFORE the command (so a killed, cut or failed install counts too):
        the next `Setup.refresh/4` of the tree, whoever asks (verifier, reviewer, builder in
@@ -33,8 +39,8 @@ defmodule Factory.Queue.ManagedInstall do
 
   In a tree that is not shared, steps 2 and 3 find nothing and the command runs as before, only
   with the lock and the limit. Returns what `Command.run/4` returns (a killed one marked as
-  above). Option `:runner`, a
-  `(tree, program, args, opts -> Command.run/4 result)` double for tests.
+  above). Options for tests: `:runner`, a `(tree, program, args, opts -> Command.run/4 result)`
+  double; `:limit_ms` and `:floor_ms`, the limit and the 30 s floor of step 4.
   """
 
   alias Factory.Capacity
@@ -43,38 +49,55 @@ defmodule Factory.Queue.ManagedInstall do
   alias Factory.Tools.Command
 
   @mark "factory-installing"
+  # Less than this left of the request's limit: the installer is not started.
+  @floor_ms 30_000
 
   @doc "Runs the dependency command `program args` in `tree` (see the moduledoc)."
   @spec run(Path.t(), String.t(), [String.t()], keyword()) ::
           {:ok, Command.result()} | {:error, term()}
   def run(tree, program, args, opts \\ []) do
     runner = Keyword.get(opts, :runner) || (&Command.run/4)
+    limit = Keyword.get(opts, :limit_ms) || Ecosystems.installer_timeout()
+    # A limit configured under a minute (tests) keeps half of it for the installer.
+    floor = Keyword.get(opts, :floor_ms) || min(@floor_ms, div(limit, 2))
+    deadline = System.monotonic_time(:millisecond) + limit
 
     :global.trans(
       {{:factory_managed_install, key(tree)}, self()},
-      fn -> locked(tree, program, args, runner) end,
+      fn -> locked(tree, program, args, runner, {deadline, floor}) end,
       [node()],
       :infinity
     )
   end
 
-  defp locked(tree, program, args, runner) do
+  defp locked(tree, program, args, runner, {deadline, floor}) do
     :ok = Setup.forget(tree)
     :ok = Setup.detach(tree)
     mark = mark(tree)
     _ = if mark && File.exists?(mark), do: clean(tree, program, args)
-    _ = if mark, do: File.write(mark, "")
 
     # An installer is a heavy command of the machine: it waits its turn when memory is tight
-    # (`Factory.Capacity.heavy/2`, FAB-503.7).
-    result =
-      Capacity.heavy(fn ->
-        runner.(tree, program, args, timeout: Ecosystems.installer_timeout())
-      end)
+    # (`Factory.Capacity.heavy/2`, FAB-503.7), within what is left of the request's limit.
+    install = fn -> install(tree, program, args, runner, {deadline, floor, mark}) end
 
-    # A success, or a command refused before its process opened: nothing is half installed.
-    _ = if mark && (success?(result) or match?({:error, _}, result)), do: File.rm(mark)
-    mark_killed(result)
+    case Capacity.heavy(install, deadline: deadline - floor) do
+      :deadline -> {:error, :install_busy}
+      result -> mark_killed(result)
+    end
+  end
+
+  defp install(tree, program, args, runner, {deadline, floor, mark}) do
+    left = deadline - System.monotonic_time(:millisecond)
+
+    if left < floor do
+      {:error, :install_busy}
+    else
+      _ = if mark, do: File.write(mark, "")
+      result = runner.(tree, program, args, timeout: left)
+      # A success, or a command refused before its process opened: nothing is half installed.
+      _ = if mark && (success?(result) or match?({:error, _}, result)), do: File.rm(mark)
+      result
+    end
   end
 
   defp mark_killed({:ok, %{reason: :timeout} = result}),

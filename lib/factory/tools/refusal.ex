@@ -41,6 +41,9 @@ defmodule Factory.Tools.Refusal do
       "the project's battery is running in another task's tree; " <>
         "run it again in a few minutes"
 
+  def message(:install_busy, _root),
+    do: "another install was running in this tree and took the whole limit; ask again"
+
   def message({:binary_file, size}, _root), do: "binary file, #{size} bytes; not shown"
 
   def message({:not_utf8, encoding}, _root),

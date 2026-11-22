@@ -121,7 +121,7 @@ defmodule Factory.Foundation.P2SlowInstallerTest do
 
       assert {:ok, %{code: 0, reason: :normal}} = run_tool(tree, under, sheet.installer)
       assert_received {:limit, limit}
-      assert limit == Ecosystems.installer_timeout()
+      assert limit <= Ecosystems.installer_timeout() and limit > Command.default_timeout()
       assert limit > Command.default_timeout()
 
       # (b) past the installer's limit: killed by the machine, with its child.
@@ -137,9 +137,14 @@ defmodule Factory.Foundation.P2SlowInstallerTest do
       assert {:ok, %{reason: :timeout, duration_ms: ran} = killed} =
                run_tool(tree, over, sheet.installer)
 
-      assert ran >= 1_500 and ran < 30_000, "the kill came at #{ran} ms, not at the limit"
+      # The limit applied is what was left of the request's 1.5 s (R-U14).
+      assert killed.limit_ms <= 1_500 and killed.limit_ms >= 750
+
+      assert ran >= killed.limit_ms and ran < 30_000,
+             "the kill came at #{ran} ms, not at the limit"
+
       sentence = Refusal.killed(killed)
-      assert sentence =~ "1.5 s" and sentence =~ "kind: environment", sentence
+      assert sentence =~ " s" and sentence =~ "kind: environment", sentence
 
       pids = pids_file |> File.read!() |> String.split()
       assert length(pids) == 2

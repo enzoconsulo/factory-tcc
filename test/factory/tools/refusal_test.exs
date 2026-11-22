@@ -3,6 +3,11 @@ defmodule Factory.Tools.RefusalTest do
 
   alias Factory.Tools.Refusal
 
+  test "install_busy: another install took the whole limit; ask again (R-U14)" do
+    assert Refusal.message(:install_busy) ==
+             "another install was running in this tree and took the whole limit; ask again"
+  end
+
   describe "killed/1, the sentence of a command the machine killed at its limit" do
     test "an ordinary command: the limit applied, not the time it ran, and the narrower advice" do
       text =

@@ -146,7 +146,7 @@ defmodule Factory.Queue.ManagedInstallTest do
     assert {:ok, %{code: 0}} = tools["run"].(%{"program" => "npm", "args" => ["install"]}, two)
     assert_received {:ran, ^two, "npm", ["install"], opts, seen}
     assert seen == %{links?: false, shared?: false}
-    assert opts[:timeout] == 600_000
+    assert opts[:timeout] <= 600_000 and opts[:timeout] > 540_000
 
     assert listing(store) == before
     refute File.exists?(Path.join(store, "node_modules/.bin/tsc"))
@@ -189,7 +189,8 @@ defmodule Factory.Queue.ManagedInstallTest do
              ManagedInstall.run(tree, "npm", ["ci"], runner: timeout)
 
     assert killed.installer == true, "the result says it was a dependency command"
-    assert killed.limit_ms == Factory.Ecosystems.installer_timeout()
+    limit = Factory.Ecosystems.installer_timeout()
+    assert killed.limit_ms <= limit and killed.limit_ms > limit - 60_000
     assert File.exists?(mark)
   end
 
@@ -289,6 +290,47 @@ defmodule Factory.Queue.ManagedInstallTest do
       assert [aside] = asides(ctx)
       assert Path.basename(aside) =~ ~r/^T-001-node_modules\.removing-\d+-\d+$/
       assert File.ls!(Path.join(aside, "own")) |> Enum.sort() == ~w(a.js b.js)
+    end
+
+    # Two requests for the same tree at once, with a limit of `limit` ms; the first runner to be
+    # called sleeps `first_ms`. Returns the results and the `timeout:` each called runner got, in
+    # call order. Seconds, not the card's 600 ms: on Windows the git calls before the runner take
+    # ~250 ms per request, and `:global.trans` looks at a held lock again after a growing random
+    # sleep (up to seconds), so the second one wakes late.
+    defp two_requests(ctx, limit, first_ms) do
+      tree = tree!(ctx, "T-001")
+      {:ok, calls} = Agent.start_link(fn -> [] end)
+
+      runner = fn _dir, _program, _args, opts ->
+        first? = Agent.get_and_update(calls, &{&1 == [], &1 ++ [opts[:timeout]]})
+        if first?, do: Process.sleep(first_ms)
+        ok()
+      end
+
+      opts = [runner: runner, limit_ms: limit, floor_ms: 100]
+
+      results =
+        [1, 2]
+        |> Enum.map(fn _ ->
+          Task.async(fn -> ManagedInstall.run(tree, "npm", ["ci"], opts) end)
+        end)
+        |> Task.await_many(30_000)
+
+      {tree, results, Agent.get(calls, & &1)}
+    end
+
+    test "c. the wait for the tree's lock counts against the second request's limit", ctx do
+      {_tree, results, [first, second]} = two_requests(ctx, 5_000, 1_000)
+      assert Enum.all?(results, &match?({:ok, %{code: 0}}, &1)), inspect(results)
+      assert first <= 5_000
+      assert second <= 4_050, "the second runner got #{second} ms after waiting ~1000"
+    end
+
+    test "d. with less than the floor left the runner is not called and no mark stays", ctx do
+      {tree, results, calls} = two_requests(ctx, 2_000, 1_990)
+      assert length(calls) == 1, "the second runner was called with #{inspect(calls)}"
+      assert {:error, :install_busy} in results, inspect(results)
+      refute File.exists?(marker(tree))
     end
   end
 

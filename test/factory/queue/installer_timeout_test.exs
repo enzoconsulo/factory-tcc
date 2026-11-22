@@ -44,7 +44,9 @@ defmodule Factory.Queue.InstallerTimeoutTest do
     end
 
     assert {:ok, %{code: 0}} = ManagedInstall.run(dir, "npm", ["install"], runner: runner)
-    assert_received {:ran, "npm", 1234}
+    # What is left of the request's limit: the lock and the git calls before it spent a little.
+    assert_received {:ran, "npm", limit}
+    assert limit <= 1234 and limit > 617
 
     {:ok, %{code: 0}} = Command.run(dir, "git", ["init", "-b", "main"])
     File.write!(Path.join(dir, "mix.exs"), "")

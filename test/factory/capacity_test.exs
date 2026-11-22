@@ -281,6 +281,18 @@ defmodule Factory.CapacityTest do
       assert nested == :inner
     end
 
+    test "a waiter past its deadline gives up without running (R-U14)" do
+      test = self()
+      holder = Task.async(fn -> heavy_caller(test, :holder, 500) end)
+      assert_receive {:in, :holder, holder_pid}, 2_000
+      deadline = System.monotonic_time(:millisecond) + 100
+      opts = [free_memory: fn -> 500 end, poll_ms: 20, deadline: deadline]
+
+      assert Capacity.heavy(fn -> :ran end, opts) == :deadline
+      send(holder_pid, :out)
+      assert Task.await(holder) == :holder
+    end
+
     test "below_floor?/1 compares with free_floor_mb" do
       assert Capacity.below_floor?(999)
       refute Capacity.below_floor?(1_000)

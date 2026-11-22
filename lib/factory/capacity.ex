@@ -162,9 +162,11 @@ defmodule Factory.Capacity do
   `:global` locks of this VM, released when their holder dies; a width that shrank while slots
   were held lets the holders finish, it never cuts them.
 
-  `opts`: `:free_memory` (see `machine_free_mb/1`), `:poll_ms`, and those of `memory_room/2`.
+  `opts`: `:free_memory` (see `machine_free_mb/1`), `:poll_ms`, `:deadline` (a
+  `System.monotonic_time(:millisecond)`: a caller still waiting past it gives up and `heavy/2`
+  returns `:deadline` without running `fun`), and those of `memory_room/2`.
   """
-  @spec heavy((-> result), keyword()) :: result when result: term()
+  @spec heavy((-> result), keyword()) :: result | :deadline when result: term()
   def heavy(fun, opts \\ []) do
     if Process.get(@heavy_key) do
       fun.()
@@ -177,14 +179,19 @@ defmodule Factory.Capacity do
   end
 
   defp hold_slot(fun, opts) do
-    slot = take_slot(opts)
-    Process.put(@heavy_key, slot)
+    case take_slot(opts) do
+      nil ->
+        :deadline
 
-    try do
-      fun.()
-    after
-      Process.delete(@heavy_key)
-      :global.del_lock(slot, [node()])
+      slot ->
+        Process.put(@heavy_key, slot)
+
+        try do
+          fun.()
+        after
+          Process.delete(@heavy_key)
+          :global.del_lock(slot, [node()])
+        end
     end
   end
 
@@ -201,11 +208,18 @@ defmodule Factory.Capacity do
         if :global.set_lock(slot, [node()], 0), do: slot
       end)
 
-    if taken do
-      taken
-    else
-      Process.sleep(Keyword.get(opts, :poll_ms, @heavy_poll_ms))
-      take_slot(opts)
+    deadline = Keyword.get(opts, :deadline)
+
+    cond do
+      taken ->
+        taken
+
+      deadline && System.monotonic_time(:millisecond) >= deadline ->
+        nil
+
+      true ->
+        Process.sleep(Keyword.get(opts, :poll_ms, @heavy_poll_ms))
+        take_slot(opts)
     end
   end
 

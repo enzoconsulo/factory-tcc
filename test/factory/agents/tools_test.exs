@@ -360,14 +360,14 @@ defmodule Factory.Agents.ToolsTest do
           ] do
         assert {:ok, %{code: 0}} = run.(%{"program" => program, "args" => argv}, root)
         assert_received {:ran, ^root, ^program, ^argv, opts}
-        assert opts[:timeout] == 600_000
+        assert opts[:timeout] <= 600_000 and opts[:timeout] > 540_000
       end
     end
 
     test "a program that carries the whole line is judged token by token", %{run: run, root: root} do
       assert {:ok, _} = run.(%{"program" => "npm ci"}, root)
       assert_received {:ran, ^root, "npm ci", [], opts}
-      assert opts[:timeout] == 600_000
+      assert opts[:timeout] <= 600_000 and opts[:timeout] > 540_000
     end
 
     test "every other command keeps the default limit", %{run: run, root: root} do
