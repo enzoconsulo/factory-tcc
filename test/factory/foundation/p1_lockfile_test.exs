@@ -98,10 +98,13 @@ defmodule Factory.Foundation.P1LockfileTest do
       assert :ok = Worker.execute(task.id, :builder, opts)
 
       installer = sheet.installer
-      timeout = Ecosystems.installer_timeout()
+      limit = Ecosystems.installer_timeout()
 
-      assert_received {:installed, ^installer, ^timeout, true},
+      assert_received {:installed, ^installer, timeout, true},
                       "the agent's installer did not run through the managed install"
+
+      # What is left of the request's limit: the lock and the git calls before it spent a little.
+      assert timeout <= limit and timeout > limit * 0.9
 
       assert Repo.get!(TaskSchema, task.id).status == :in_testing
       assert tracked?(root, "task/T-001", manifest)
