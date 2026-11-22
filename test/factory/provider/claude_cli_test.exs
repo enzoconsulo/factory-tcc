@@ -1661,6 +1661,24 @@ No findings."
                )
     end
 
+    test "run_prefixes/2: the installer comes from the ecosystems table, in any ecosystem (FAB-305.4)" do
+      empty = tmp_root("cli-prefixes-ecosystems")
+      File.mkdir_p!(empty)
+      on_exit(fn -> File.rm_rf(empty) end)
+
+      git = ClaudeCLI.windows_bash_prefixes(empty)
+
+      for vouched <- ["uv run pytest", "pytest -q", "python -m pytest"] do
+        prefixes = ClaudeCLI.run_prefixes(empty, run_prefixes: [vouched])
+        for installer <- ["uv sync", "uv lock", "uv add"], do: assert(installer in prefixes)
+      end
+
+      assert ClaudeCLI.run_prefixes(empty, run_prefixes: ["cargo test"]) --
+               (git ++ ["cargo test"]) == Factory.Ecosystems.installers(:rust)
+
+      assert ClaudeCLI.run_prefixes(empty, run_prefixes: ["make test"]) == git ++ ["make test"]
+    end
+
     test "run_prefixes/2: a Node toolchain also brings the installer of the browser its test runner asks for (FAB-305.4)" do
       empty = tmp_root("cli-prefixes-browser")
       File.mkdir_p!(empty)

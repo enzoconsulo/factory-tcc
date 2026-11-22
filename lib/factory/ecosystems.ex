@@ -276,6 +276,21 @@ defmodule Factory.Ecosystems do
   end
 
   @doc """
+  The id of the ecosystem a program belongs to: the first, in catalog order, with an installer
+  or a test command whose first token is that program (`"uv"`, `"pytest"` → `:python`);
+  `nil` for a program no ecosystem names.
+  """
+  @spec of_program(String.t() | nil) :: atom() | nil
+  def of_program(program) do
+    Enum.find_value(@catalog, fn ecosystem ->
+      commands = [ecosystem.test_command | ecosystem.installers]
+      if Enum.any?(commands, &(first_token(&1) == program)), do: ecosystem.id
+    end)
+  end
+
+  defp first_token(command), do: command |> String.split() |> List.first()
+
+  @doc """
   Whether the command, as its list of tokens, starts with an installer of any ecosystem, token
   by token: `["npx", "playwright", "install", "chromium"]` does, `["npx", "playwright", "test"]`
   and `["npmx", "ci"]` do not.

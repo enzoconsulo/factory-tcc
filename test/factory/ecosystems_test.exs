@@ -146,6 +146,16 @@ defmodule Factory.EcosystemsTest do
       assert Ecosystems.installers("cobol") == []
     end
 
+    test "of_program/1: the ecosystem whose installer or test command starts with the program" do
+      assert Ecosystems.of_program("uv") == :python
+      assert Ecosystems.of_program("pytest") == :python
+      assert Ecosystems.of_program("mix") == :elixir
+      assert Ecosystems.of_program("npx") == :node
+      assert Ecosystems.of_program("cargo") == :rust
+      assert Ecosystems.of_program("nope") == nil
+      assert Ecosystems.of_program(nil) == nil
+    end
+
     test "installer?/1 matches token by token and the limit is ten minutes" do
       assert Ecosystems.installer?(["npx", "playwright", "install", "chromium"])
       assert Ecosystems.installer?(["mix", "deps.get"])

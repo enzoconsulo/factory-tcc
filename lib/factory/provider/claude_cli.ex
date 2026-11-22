@@ -741,20 +741,20 @@ defmodule Factory.Provider.ClaudeCLI do
     "git show"
   ]
 
-  # The ecosystem a vouched command belongs to, by its program (the first token). A program
-  # absent here, or an ecosystem with no installer in `Factory.Ecosystems`, brings nothing.
+  # The ecosystem a vouched command belongs to, by its program (the first token): this table
+  # holds only the programs `Ecosystems.of_program/1` cannot derive from the catalog (no
+  # installer nor test command of theirs starts with them); the rest come from the catalog.
+  # A program known to neither, or an ecosystem with no installer, brings nothing.
   @ecosystem_by_program %{
-    "mix" => "elixir",
-    "npm" => "node",
-    "npx" => "node",
-    "node" => "node",
-    "pnpm" => "node"
+    "node" => :node,
+    "pnpm" => :node,
+    "python" => :python
   }
 
   defp toolchain_installers(prefixes) do
     prefixes
     |> Enum.map(&(&1 |> String.split() |> List.first()))
-    |> Enum.flat_map(&installers(Map.get(@ecosystem_by_program, &1)))
+    |> Enum.flat_map(&installers(Map.get(@ecosystem_by_program, &1) || Ecosystems.of_program(&1)))
   end
 
   @doc """
@@ -783,8 +783,9 @@ defmodule Factory.Provider.ClaudeCLI do
   # declaration, not detection by marker file: the same source `Factory.Criteria.Suite` prefers
   # over a guess). The list itself lives in `Factory.Ecosystems`, which `Factory.Agents.Tools`
   # reads for the time limit: dependencies, and for Node the browser of the test runner.
-  defp installers(ecosystem) when is_binary(ecosystem),
-    do: Ecosystems.installers(ecosystem)
+  defp installers(ecosystem)
+       when is_binary(ecosystem) or (is_atom(ecosystem) and ecosystem != nil),
+       do: Ecosystems.installers(ecosystem)
 
   defp installers(_none), do: []
 
