@@ -96,4 +96,17 @@ defmodule Factory.Milestone.GatesTest do
     assert contract["limits"]["performance"] == %{"metric" => "lcp_ms", "limit" => 2500}
     assert contract["limits"]["contrast"] == "AA"
   end
+
+  # R-U11: the toolkit's own export (Textual saves an svg) is a stage screen; an svg above
+  # 2 MB is not, and no file at all is still missing.
+  test "missing_screens/3: an svg stands for the name, an svg above 2 MB does not", %{root: root} do
+    roadmap = %{"quality" => %{"screens" => "stage", "pages" => ["main", "detail", "big"]}}
+    entry = %{"id" => "P1"}
+    dir = Gates.screens_dir(root, "P1")
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "main.svg"), "<svg/>")
+    File.write!(Path.join(dir, "big.svg"), :binary.copy("x", 2 * 1024 * 1024 + 1))
+
+    assert Gates.missing_screens(roadmap, entry, root) == ["detail", "big"]
+  end
 end

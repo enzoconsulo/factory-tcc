@@ -14,6 +14,7 @@ defmodule Factory.Milestone.ScreensStageTest do
 
   alias Factory.Conception
   alias Factory.Conception.Phases
+  alias Factory.Conception.Surface
   alias Factory.Milestone.Gates
   alias Factory.Projects.Phase
   alias Factory.Projects.Project
@@ -170,6 +171,50 @@ defmodule Factory.Milestone.ScreensStageTest do
       refute message =~ "xterm"
     end
 
+    test "an svg (the toolkit's export) is captured in the surface's frame and reviewed", ctx do
+      write_roadmap(ctx.dir, "desktop", %{@stage_quality | "pages" => ["main"]})
+      fixture(ctx.project, "main.svg", "<svg xmlns='http://www.w3.org/2000/svg'/>")
+      needle = script([answer("approved"), plan_answer("P2")])
+
+      outcome = Phases.close_phase(ctx.project, ctx.phase, close_opts(needle))
+      assert match?({:ok, :planned, _}, outcome), failure_of(ctx.project)
+
+      screens = Gates.screens_dir(ctx.project.path, "P1")
+      png = Path.join(screens, "main.png")
+      assert [shot] = captured()
+      assert shot.target == Path.join(screens, "main.svg")
+      assert shot.png == png
+      assert shot.viewport == Surface.frame(:desktop)
+
+      [%{messages: [%{content: message}]}, _planner] = Fake.seen(needle)
+      assert message =~ png
+    end
+
+    test "a png and an svg of the same name: the png goes, nothing is captured", ctx do
+      write_roadmap(ctx.dir, "desktop", %{@stage_quality | "pages" => ["main"]})
+      fixture(ctx.project, "main.png", "PNG")
+      fixture(ctx.project, "main.svg", "<svg/>")
+      needle = script([answer("approved"), plan_answer("P2")])
+
+      outcome = Phases.close_phase(ctx.project, ctx.phase, close_opts(needle))
+      assert match?({:ok, :planned, _}, outcome), failure_of(ctx.project)
+      assert captured() == []
+    end
+
+    test "an svg of 2 MB and one byte is not a screen: the milestone fails with the limit", ctx do
+      write_roadmap(ctx.dir, "desktop", %{@stage_quality | "pages" => ["main"]})
+      fixture(ctx.project, "main.svg", :binary.copy("x", 2 * 1024 * 1024 + 1))
+      needle = script([])
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.project, ctx.phase, close_opts(needle))
+
+      assert [fix] = fixes(ctx.project)
+      assert fix.title =~ "gate screens"
+      assert fix.context =~ "2 MB"
+      assert captured() == []
+    end
+
     test "an undeclared gate:screens fails the milestone with the corrective that declares it",
          ctx do
       write_stages(ctx.project.path, ~w(e2e))
@@ -249,7 +294,7 @@ defmodule Factory.Milestone.ScreensStageTest do
     const contract = path.join(__dirname, "..", "_management", "conception", "quality-gates.json");
     const { screens } = JSON.parse(fs.readFileSync(contract, "utf8"));
     for (const name of screens.names) {
-      for (const ext of [".png", ".txt"]) {
+      for (const ext of [".png", ".txt", ".svg"]) {
         const from = path.join(__dirname, "screens", name + ext);
         if (fs.existsSync(from)) fs.copyFileSync(from, path.join(screens.dir, name + ext));
       }

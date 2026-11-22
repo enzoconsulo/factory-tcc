@@ -101,9 +101,10 @@ foundation task ALSO:
    roadmap's `quality` says `"screens": "stage"` (a terminal program, a native window: no URL),
    the foundation declares only `gate:e2e` and `gate:screens` (not the other four, nor
    `serve`); `gate:screens` is a command of the project that reads `screens.dir` and
-   `screens.names` from that contract and writes one `<name>.png` (the stack's screen test that
-   saves an image) or `<name>.txt` (the program run with `COLUMNS` and `LINES` fixed and colour
-   forced) per name;
+   `screens.names` from that contract and writes one `<name>.png` (the
+   stack's screen test that saves an image), `<name>.txt` (the program run with `COLUMNS` and
+   `LINES` fixed and colour forced) or `<name>.svg` (the interface library's own screenshot
+   export, up to 2 MB) per name;
 3. puts the gates' output in `.gitignore` (`test-results/`, `playwright-report/`,
    `.lighthouseci/`): otherwise the next task's commit is refused for a file outside its areas.
 

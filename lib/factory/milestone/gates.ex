@@ -28,9 +28,9 @@ defmodule Factory.Milestone.Gates do
   A roadmap whose `quality` says `"screens": "stage"` (a terminal program, a native window) gets
   TWO criteria: `e2e` and `screens` (stage `gate:screens`, `screens: <names> written to
   <folder>`). The other four need a web page. The contract then carries `"screens": {"dir",
-  "names"}`: the folder `screens_dir/2`, which `write_contract/4` EMPTIES, and in which the
-  project's command writes one `<name>.png` or `<name>.txt` per name; a name left without a file
-  fails the gate (`missing_screens/3`).
+  "names"}`: the folder `screens_dir/2`, which `write_contract/4` EMPTIES, and in which the project's
+  command writes one `<name>.png`, `<name>.txt` or `<name>.svg` (the toolkit's own export, up to
+  2 MB) per name; a name left without a file fails the gate (`missing_screens/3`).
   """
 
   alias Factory.Management.CiFile
@@ -38,7 +38,9 @@ defmodule Factory.Milestone.Gates do
 
   @gates ~w(contrast axe perf overflow e2e visual)
   @stage_gates ~w(e2e screens)
-  @screen_files ~w(.png .txt)
+  # In the order a name's file is taken when there is more than one (`Factory.Conception.Phases`).
+  @screen_files ~w(.png .txt .svg)
+  @svg_limit 2 * 1024 * 1024
   @contract "_management/conception/quality-gates.json"
 
   @typedoc "A quality gate turned into a milestone criterion."
@@ -79,19 +81,38 @@ defmodule Factory.Milestone.Gates do
   @spec stage?(map()) :: boolean()
   def stage?(quality), do: quality["screens"] == "stage"
 
-  @doc "The folder of the screens of phase `phase_id`, absolute."
+  @doc "The folder of the screens of phase `phase_id` in the tree `root`."
   @spec screens_dir(Path.t(), String.t()) :: Path.t()
-  def screens_dir(root, phase_id),
-    do: Path.join([root, "_management/conception/milestones", phase_id, "screens"])
+  def screens_dir(root, phase_id), do: Path.join(root, relative_screens_dir(phase_id))
 
-  @doc "The names of a `stage` roadmap that have neither `<name>.png` nor `<name>.txt`."
+  defp relative_screens_dir(phase_id),
+    do: Path.join(["_management/conception/milestones", phase_id, "screens"])
+
+  @doc """
+  The names of a `stage` roadmap with none of `<name>.png`, `<name>.txt` or `<name>.svg` (an
+  svg above 2 MB is not a screen), in the tree `root`.
+  """
   @spec missing_screens(map(), map(), Path.t()) :: [String.t()]
   def missing_screens(%{"quality" => quality}, entry, root) do
     dir = screens_dir(root, entry["id"])
 
-    Enum.reject(quality["pages"], fn name ->
-      Enum.any?(@screen_files, &File.regular?(Path.join(dir, name <> &1)))
-    end)
+    Enum.reject(quality["pages"], fn name -> Enum.any?(@screen_files, &screen?(dir, name, &1)) end)
+  end
+
+  defp screen?(dir, name, ".svg") do
+    match?(
+      {:ok, %File.Stat{type: :regular, size: size}} when size <= @svg_limit,
+      File.stat(Path.join(dir, name <> ".svg"))
+    )
+  end
+
+  defp screen?(dir, name, extension), do: File.regular?(Path.join(dir, name <> extension))
+
+  @doc "Why a `gate:screens` that passed did not deliver: the names it left without a file."
+  @spec undelivered_screens([String.t()]) :: String.t()
+  def undelivered_screens(names) do
+    "the gate passed but wrote no <name>.png, <name>.txt nor <name>.svg (an svg up to 2 MB) " <>
+      "for: #{Enum.join(names, ", ")}"
   end
 
   @doc """
@@ -158,7 +179,8 @@ defmodule Factory.Milestone.Gates do
     do: "visual regression: screenshots match the committed baseline"
 
   defp screens_text(quality, entry) do
-    "screens: one <name>.png or <name>.txt for #{Enum.join(quality["pages"], ", ")} " <>
+    "screens: one <name>.png, <name>.txt or <name>.svg for " <>
+      "#{Enum.join(quality["pages"], ", ")} " <>
       "written to _management/conception/milestones/#{entry["id"]}/screens"
   end
 

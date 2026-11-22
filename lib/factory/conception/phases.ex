@@ -59,7 +59,9 @@ defmodule Factory.Conception.Phases do
   Where the screen opens in no browser (`quality.screens` `"stage"`, FAB-705.7), the project's
   `gate:screens` writes one file per screen name into that same folder: a `<name>.png` goes to
   the reviewer as it is, a `<name>.txt` is rendered by `Factory.Milestone.TerminalScreen` and
-  `Capture.png/3` in the terminal frame. No server and no page gate are needed there.
+  `Capture.png/3` in the terminal frame, a `<name>.svg` (the toolkit's own export) is opened by
+  `Capture.png/3` in the frame of the roadmap's surface. No server and no page gate are needed
+  there.
 
   ## The end
 
@@ -80,6 +82,7 @@ defmodule Factory.Conception.Phases do
   alias Factory.Conception.Capture
   alias Factory.Conception.Phases.Worker
   alias Factory.Conception.Roadmap
+  alias Factory.Conception.Surface
   alias Factory.Cost.Usage, as: CostUsage
   alias Factory.Criteria
   alias Factory.Criteria.Suite
@@ -753,14 +756,14 @@ defmodule Factory.Conception.Phases do
   # `Capture.png/3`, for tests.
   defp screens(
          project,
-         %{"quality" => %{} = quality},
+         %{"quality" => %{} = quality} = roadmap,
          %{"interface" => true} = entry,
          server,
          opts
        ) do
     cond do
       not Review.enabled?() -> :passed
-      Gates.stage?(quality) -> stage_screens(project, quality, entry, opts)
+      Gates.stage?(quality) -> stage_screens(project, roadmap, entry, opts)
       server == nil -> {:review_inconclusive, :no_server}
       true -> capture_screens(project, quality, entry, server.url, opts)
     end
@@ -769,31 +772,38 @@ defmodule Factory.Conception.Phases do
   defp screens(_project, _roadmap, _entry, _server, _opts), do: :passed
 
   # The files the `gate:screens` stage wrote (it passed and left one per name, FAB-705.7): an
-  # image as it is, a terminal text rendered in the terminal frame. No page gate: no URL.
-  defp stage_screens(project, quality, entry, opts) do
+  # image as it is, a terminal text rendered in the terminal frame, an svg opened in the frame
+  # of the surface. No page gate: no URL.
+  defp stage_screens(project, roadmap, entry, opts) do
     capture = Keyword.get(opts, :capture, &Capture.png/3)
     dir = Gates.screens_dir(project.path, entry["id"])
+    surface = Roadmap.surface(roadmap)
+    pages = roadmap["quality"]["pages"]
 
-    Enum.reduce_while(quality["pages"], {:screens, [], nil}, fn name, {:screens, done, nil} ->
-      case stage_screen(dir, name, capture) do
+    Enum.reduce_while(pages, {:screens, [], nil}, fn name, {:screens, done, nil} ->
+      case stage_screen(dir, name, capture, surface) do
         {:ok, png} -> {:cont, {:screens, done ++ [%{page: name, width: nil, path: png}], nil}}
         {:error, reason} -> {:halt, {:review_inconclusive, {:capture, reason}}}
       end
     end)
   end
 
-  defp stage_screen(dir, name, capture) do
+  defp stage_screen(dir, name, capture, surface) do
     png = Path.join(dir, name <> ".png")
+    txt = Path.join(dir, name <> ".txt")
 
-    with false <- File.regular?(png),
-         {:ok, text} <- File.read(Path.join(dir, name <> ".txt")) do
-      {page, viewport} = TerminalScreen.html(text)
-      html = Path.join(dir, name <> ".html")
-      File.write!(html, page)
-      capture.(html, png, viewport: viewport)
-    else
-      true -> {:ok, png}
-      {:error, _reason} = error -> error
+    cond do
+      File.regular?(png) ->
+        {:ok, png}
+
+      File.regular?(txt) ->
+        {page, viewport} = TerminalScreen.html(File.read!(txt))
+        html = Path.join(dir, name <> ".html")
+        File.write!(html, page)
+        capture.(html, png, viewport: viewport)
+
+      true ->
+        capture.(Path.join(dir, name <> ".svg"), png, viewport: Surface.frame(surface))
     end
   end
 
@@ -893,9 +903,7 @@ defmodule Factory.Conception.Phases do
         results
 
       names ->
-        output =
-          "#{result.output || ""}\nthe gate passed but wrote no <name>.png nor <name>.txt " <>
-            "for: #{Enum.join(names, ", ")}"
+        output = "#{result.output || ""}\n" <> Gates.undelivered_screens(names)
 
         Map.put(results, "screens", %{result | state: :failed, class: :delivery, output: output})
     end
