@@ -58,19 +58,57 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
 
   # Plain `:httpc` on the loopback: the suite's `Req` is wired to `Factory.NoNetwork`, and
   # this server never leaves the machine.
-  defp post(%{url: url}, body), do: request(:post, url, Jason.encode!(body))
+  defp post(session, body, timeout \\ 5_000),
+    do: request(:post, session.url, Jason.encode!(body), session, timeout)
 
-  defp request(method, url, body \\ nil) do
+  # With a session, a failed request fails the test with where everything stood; without one
+  # (a closed listener), the error is the answer the test asserts.
+  defp request(method, url, body \\ nil, session \\ nil, timeout \\ 5_000) do
     http =
       if method == :post,
         do: {String.to_charlist(url), [], ~c"application/json", body},
         else: {String.to_charlist(url), []}
 
-    case :httpc.request(method, http, [timeout: 5_000], body_format: :binary) do
+    case :httpc.request(method, http, [timeout: timeout], body_format: :binary) do
       {:ok, {{_, status, _}, _headers, ""}} -> %{status: status, body: nil}
       {:ok, {{_, status, _}, _headers, raw}} -> %{status: status, body: Jason.decode!(raw)}
-      {:error, reason} -> {:error, reason}
+      {:error, reason} when session == nil -> {:error, reason}
+      {:error, reason} -> flunk(where_it_stopped(reason, session))
     end
+  end
+
+  # FAB-503.5: a 5 s timeout under load said nothing about who held it. This names the session's
+  # agent and connections, the one `:httpc_manager` every async test shares, the file server
+  # and the run queue, so the next occurrence points at the culprit.
+  defp where_it_stopped(reason, %{agent: agent, listener: listener}) do
+    connections =
+      try do
+        {:ok, pids} = ThousandIsland.connection_pids(listener)
+        Enum.map(pids, &{:connection, &1})
+      catch
+        _kind, _dead_listener -> []
+      end
+
+    processes =
+      [
+        agent: agent,
+        httpc_manager: Process.whereis(:httpc_manager),
+        file_server_2: Process.whereis(:file_server_2)
+      ] ++ connections
+
+    lines =
+      for {name, pid} <- processes do
+        info = pid && Process.info(pid, [:status, :message_queue_len, :current_stacktrace])
+        "#{name} #{inspect(pid)}: #{inspect(info, pretty: true, limit: :infinity)}"
+      end
+
+    Enum.join(
+      [
+        "tool server request failed: #{inspect(reason)}",
+        "run_queue: #{:erlang.statistics(:run_queue)}" | lines
+      ],
+      "\n"
+    )
   end
 
   defp call(session, name, arguments, id \\ 1) do
@@ -83,6 +121,42 @@ defmodule Factory.Provider.ClaudeCLI.ToolServerTest do
       })
 
     response.body["result"]
+  end
+
+  describe "a request that runs out of time says where it stopped (FAB-503.5)" do
+    test "the failure carries the reason, the session's processes, the http client, the file server and the run queue",
+         %{session: session} do
+      # A connection held mid-request, so the listener has one to report.
+      {:ok, held} =
+        :gen_tcp.connect({127, 0, 0, 1}, URI.parse(session.url).port, [:binary, active: false])
+
+      :ok = :gen_tcp.send(held, "POST /x HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{")
+
+      assert wait_until(fn -> ThousandIsland.connection_pids(session.listener) != {:ok, []} end)
+
+      # A port that listens but never accepts: the request connects and gets no answer.
+      {:ok, silent} = :gen_tcp.listen(0, [:binary, active: false, ip: {127, 0, 0, 1}])
+      {:ok, port} = :inet.port(silent)
+      mute = %{session | url: "http://127.0.0.1:#{port}/mcp/x"}
+
+      error =
+        assert_raise ExUnit.AssertionError, fn ->
+          post(mute, %{"jsonrpc" => "2.0", "id" => 1, "method" => "ping"}, 300)
+        end
+
+      :gen_tcp.close(silent)
+      :gen_tcp.close(held)
+
+      assert error.message =~ "tool server request failed: :timeout"
+      assert error.message =~ ~r/^run_queue: \d+$/m
+
+      for name <- ~w(agent httpc_manager file_server_2 connection) do
+        assert error.message =~ ~r/^#{name} #PID<[^>]+>: \[\n?\s*status: /m, name
+      end
+
+      assert error.message =~ "message_queue_len:"
+      assert error.message =~ "current_stacktrace:"
+    end
   end
 
   describe "the MCP handshake over HTTP" do
