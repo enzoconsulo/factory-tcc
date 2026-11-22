@@ -324,15 +324,19 @@ defmodule Factory.Queue.Worker.Settle do
     relative = segments |> Enum.reject(&(&1 == ".")) |> Enum.join("/")
 
     cond do
-      relative == "" or Path.type(path) != :relative -> :refused
-      Enum.any?(segments, &(&1 in ["..", ".git"])) -> :refused
-      String.ends_with?(path, ["/", "\\"]) -> :refused
-      root != nil and File.dir?(Path.join(root, relative)) -> :refused
-      AreaPath.covers?(@management, relative) -> :refused
+      refused?(path, segments, relative, root) -> :refused
       Enum.any?(own, &AreaPath.covers?(&1, relative)) -> :owned
       root != nil and not match?({:ok, _}, Confinement.resolve(root, relative)) -> :refused
       true -> relative
     end
+  end
+
+  # Empty, absolute, out of the project, under `.git` or `_management/`, or a directory.
+  defp refused?(path, segments, relative, root) do
+    relative == "" or Path.type(path) != :relative or
+      Enum.any?(segments, &(&1 in ["..", ".git"])) or AreaPath.covers?(@management, relative) or
+      String.ends_with?(path, ["/", "\\"]) or
+      (root != nil and File.dir?(Path.join(root, relative)))
   end
 
   defp granted_before?(task) do
