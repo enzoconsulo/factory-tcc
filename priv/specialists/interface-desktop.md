@@ -5,7 +5,7 @@ origin: "written on 2026-11-21 from facts of the Apple Human Interface Guideline
 license: "facts of public platform guidelines and of WCAG 2.2 (W3C); no text copied"
 reviewed: 2026-11-22
 remove-when: "a read of desktop windows built with and without this entry shows no difference in resizing, keyboard reach, shortcuts, unsaved-change prompts and accessible names, or no active project ships a desktop app"
-proof: "read the window source: a minimum size and layout weights are declared, the save and close shortcuts are bound and shown in the menu, closing with a change asks first, long work leaves the UI thread; drive one full flow with the keyboard only"
+proof: "read the window source: a minimum size is declared, a column and a row take a weight and nothing sits at an absolute position or a fixed size, save is bound to the platform shortcut and the window closes from the keyboard, closing with a change asks first, themed widgets wherever the toolkit has one, no literal colour outside the theme file"
 labels: interface-desktop
 ---
 
