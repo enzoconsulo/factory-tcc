@@ -82,6 +82,12 @@ defmodule Factory.Milestone.ServerTest do
         IO.puts("TypeError: x is not a function")
         System.halt(1)
 
+      "listen6" ->
+        {:ok, _socket} =
+          :gen_tcp.listen(String.to_integer(port), [:binary, :inet6, ip: {0, 0, 0, 0, 0, 0, 0, 1}])
+
+        IO.puts("listening on [::1]:" <> port)
+
       _listen ->
         {:ok, _socket} = :gen_tcp.listen(String.to_integer(port), [:binary, ip: {127, 0, 0, 1}])
         IO.puts("listening on " <> port)
@@ -101,6 +107,16 @@ defmodule Factory.Milestone.ServerTest do
         .createServer((socket) => socket.end())
         .listen(Number(process.env.PORT), "127.0.0.1", () => console.log("listening"));
     }, Number(process.argv[2]));
+    """)
+  end
+
+  # `localhost` is whatever the resolver of the machine says: `::1` with Node 24 on Windows.
+  defp write_localhost_node_server(root) do
+    File.write!(Path.join(root, "local.js"), """
+    require("fs").writeFileSync(#{inspect(Path.join(root, "server.pid"))}, String(process.pid));
+    require("net")
+      .createServer((socket) => socket.end())
+      .listen(Number(process.env.PORT), "localhost", () => console.log("listening"));
     """)
   end
 
@@ -127,8 +143,11 @@ defmodule Factory.Milestone.ServerTest do
     port
   end
 
-  defp answers?(port) do
-    case :gen_tcp.connect({127, 0, 0, 1}, port, [], 500) do
+  defp answers?(port),
+    do: connects?({127, 0, 0, 1}, port) or connects?({0, 0, 0, 0, 0, 0, 0, 1}, port)
+
+  defp connects?(ip, port) do
+    case :gen_tcp.connect(ip, port, if(tuple_size(ip) == 8, do: [:inet6], else: []), 500) do
       {:ok, socket} ->
         :gen_tcp.close(socket)
         true
@@ -136,6 +155,13 @@ defmodule Factory.Milestone.ServerTest do
       {:error, _} ->
         false
     end
+  end
+
+  defp loopback6_free_port do
+    {:ok, socket} = :gen_tcp.listen(0, [:inet6, ip: {0, 0, 0, 0, 0, 0, 0, 1}])
+    {:ok, port} = :inet.port(socket)
+    :gen_tcp.close(socket)
+    port
   end
 
   defp read_pid(root, name) do
@@ -302,6 +328,45 @@ defmodule Factory.Milestone.ServerTest do
     assert_tree_dead(root)
   end
 
+  # FAB-503.8 (R-Z20): `localhost` resolves to `::1` on some machines, and an app that listens there
+  # is up: the url carries the address that answered, literal.
+  test "an app that listens only on ::1 gets http://[::1]:N and its tree dies", %{root: root} do
+    port = loopback6_free_port()
+    ci_json(root, serve_stage(port, "listen6"))
+
+    assert Server.with_server(root, fn %{url: url, port: ^port} -> {:seen, url} end) ==
+             {:seen, "http://[::1]:#{port}"}
+
+    refute answers?(port)
+    assert_tree_dead(root)
+  end
+
+  test "a Node app on listen(PORT, \"localhost\") gets a url whose address accepts", %{
+    root: root
+  } do
+    write_localhost_node_server(root)
+    port = free_port()
+    ci_json(root, %{"name" => "serve", "command" => "node local.js", "port" => port})
+
+    {url, accepts} =
+      Server.with_server(root, fn %{url: url, port: ^port} ->
+        %URI{host: host, port: ^port} = URI.parse(url)
+
+        {:ok, ip} =
+          host
+          |> String.trim_leading("[")
+          |> String.trim_trailing("]")
+          |> to_charlist()
+          |> :inet.parse_address()
+
+        {url, connects?(ip, port)}
+      end)
+
+    assert url in ["http://127.0.0.1:#{port}", "http://[::1]:#{port}"]
+    assert accepts, "#{url} does not accept a connection"
+    refute answers?(port)
+  end
+
   # FAB-503.8 (R-Z3c): on Windows a connection to a local port still closed is not refused at
   # once, the system retries it. A probe that gives up while the retry is being accepted cuts a
   # connection the app just took, and an app with no socket error handler dies of it.
@@ -423,6 +488,21 @@ defmodule Factory.Milestone.ServerTest do
 
     refute File.exists?(Path.join(root, "server.pid"))
     assert {:ok, ^port} = :inet.port(socket)
+    assert answers?(port)
+    :gen_tcp.close(socket)
+  end
+
+  test "a port already answering only on ::1 is inconclusive and nothing is killed", %{
+    root: root
+  } do
+    {:ok, socket} = :gen_tcp.listen(0, [:inet6, ip: {0, 0, 0, 0, 0, 0, 0, 1}])
+    {:ok, port} = :inet.port(socket)
+    ci_json(root, serve_stage(port, "listen"))
+
+    assert {:inconclusive, %{reason: :port_in_use}} =
+             Server.with_server(root, fn _ -> flunk("fun ran") end)
+
+    refute File.exists?(Path.join(root, "server.pid"))
     assert answers?(port)
     :gen_tcp.close(socket)
   end

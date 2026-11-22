@@ -18,7 +18,7 @@ defmodule Factory.Milestone.Server do
   | the app exits before the port opens, and its log says the port was taken (`EADDRINUSE`, read by `Factory.Criteria.FailureClass.port_in_use?/1`) | `{:inconclusive, result}` with `reason: :port_in_use`: someone else took the port between the check and the app's `listen` (FAB-503.8) |
   | the app exits before the port opens, for any other reason | `{:failed, result}`: the app does not start, which is the delivery's fault |
   | `ready_timeout_ms` runs out with the app alive | `{:failed, result}` |
-  | the port answers | whatever `fun.(%{url: "http://127.0.0.1:N", port: N})` returns |
+  | the port answers | whatever `fun.(%{url: url, port: N})` returns, `url` being `http://127.0.0.1:N` or, when only the IPv6 loopback answers, `http://[::1]:N` |
 
   `result` has the shape of a criterion result that `Factory.Conception.Phases` already records
   (`command`, `exit_status`, `output` with the tail of the app's log, `refusal`), plus `reason`.
@@ -139,7 +139,7 @@ defmodule Factory.Milestone.Server do
       {:ok, spec} ->
         # The app server is a heavy command of the machine (`Factory.Capacity.heavy/2`,
         # FAB-503.7): it holds its slot while up, and the criteria run inside it re-enter it.
-        if answers?(spec.port),
+        if answering_host(spec.port),
           do: {:inconclusive, port_in_use(spec)},
           else: heavy_start_and_run(root, spec, fun, opts)
     end
@@ -150,9 +150,10 @@ defmodule Factory.Milestone.Server do
   that need it, results in the criteria's order.
 
   The unmarked criteria run first, as always. The marked ones run inside ONE `with_server/3` on
-  `root` (the task's tree), with `FACTORY_APP_URL=http://127.0.0.1:<port>` added to each
-  command; the app goes down as soon as they are done. When the app cannot be put up, each
-  marked criterion gets the verdict without running:
+  `root` (the task's tree), with `FACTORY_APP_URL=http://127.0.0.1:<port>` (or
+  `http://[::1]:<port>`, when only the IPv6 loopback answers) added to each command; the app
+  goes down as soon as they are done. When the app cannot be put up, each marked criterion gets
+  the verdict without running:
 
   | the server | marked criterion |
   |---|---|
@@ -252,7 +253,7 @@ defmodule Factory.Milestone.Server do
       {:ok, handle} ->
         try do
           case await(handle, spec, deadline(spec), opts) do
-            :ready -> fun.(%{url: "http://127.0.0.1:#{spec.port}", port: spec.port})
+            {:ready, host} -> fun.(%{url: "http://#{host}:#{spec.port}", port: spec.port})
             {:failed, _result} = failed -> failed
             {:inconclusive, _result} = inconclusive -> inconclusive
           end
@@ -281,9 +282,11 @@ defmodule Factory.Milestone.Server do
         exited(handle, spec, code)
 
       :running ->
+        host = answering_host(spec.port)
+
         cond do
-          answers?(spec.port) ->
-            :ready
+          host ->
+            {:ready, host}
 
           System.monotonic_time(:millisecond) >= deadline ->
             line =
@@ -327,7 +330,7 @@ defmodule Factory.Milestone.Server do
 
   defp closed_by?(port, stop_at, probe_ms) do
     cond do
-      not answers?(port) ->
+      is_nil(answering_host(port)) ->
         true
 
       System.monotonic_time(:millisecond) >= stop_at ->
@@ -339,15 +342,22 @@ defmodule Factory.Milestone.Server do
     end
   end
 
-  defp answers?(port) do
-    case :gen_tcp.connect({127, 0, 0, 1}, port, [], @connect_ms) do
-      {:ok, socket} ->
-        :gen_tcp.close(socket)
-        true
+  # IPv4 first, so an app on both families gets the url it always got; `::1` because `localhost`
+  # resolves there on some machines (Node 24 on Windows), and a literal so the url means the same
+  # to every reader (R-Z20).
+  @loopbacks [{{127, 0, 0, 1}, [], "127.0.0.1"}, {{0, 0, 0, 0, 0, 0, 0, 1}, [:inet6], "[::1]"}]
 
-      {:error, _reason} ->
-        false
-    end
+  defp answering_host(port) do
+    Enum.find_value(@loopbacks, fn {ip, family, host} ->
+      case :gen_tcp.connect(ip, port, family, @connect_ms) do
+        {:ok, socket} ->
+          :gen_tcp.close(socket)
+          host
+
+        {:error, _reason} ->
+          nil
+      end
+    end)
   end
 
   # The log's tail first and the verdict last: the milestone record keeps only the LAST lines.
