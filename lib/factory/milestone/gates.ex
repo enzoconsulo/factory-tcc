@@ -115,7 +115,7 @@ defmodule Factory.Milestone.Gates do
     contract =
       if stage?(quality) do
         dir = screens_dir(root, entry["id"])
-        File.rm_rf!(dir)
+        _ = File.rm_rf!(dir)
         File.mkdir_p!(dir)
         Map.put(contract, "screens", %{"dir" => dir, "names" => quality["pages"]})
       else

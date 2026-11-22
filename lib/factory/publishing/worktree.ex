@@ -385,12 +385,13 @@ defmodule Factory.Publishing.Worktree do
   # 29k-file `node_modules` in 23 s against 968 s by `File.rm_rf/1`, FAB-503.5), and a junction
   # inside goes without its target. What `rd` leaves (a file open, cut at its limit): `File.rm_rf/1`.
   def discard(pending) do
-    if match?({:win32, _}, :os.type()) do
-      args = ["/c", "rd", "/s", "/q", String.replace(pending, "/", "\\")]
-      _ = Command.run(Path.dirname(pending), "cmd", args, timeout: @discard_timeout)
-    end
+    _ =
+      if match?({:win32, _}, :os.type()) do
+        args = ["/c", "rd", "/s", "/q", String.replace(pending, "/", "\\")]
+        Command.run(Path.dirname(pending), "cmd", args, timeout: @discard_timeout)
+      end
 
-    if File.exists?(pending), do: _ = File.rm_rf(pending)
+    _ = if File.exists?(pending), do: File.rm_rf(pending)
     :ok
   end
 
