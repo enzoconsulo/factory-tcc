@@ -635,7 +635,10 @@ defmodule Factory.Catalog.SelectionTest do
     {"README.md", []},
     {"src/hooks/useBooks.test.tsx", []},
     {"e2e/smoke.spec.ts", []},
-    {"test/ui/home_test.exs", []}
+    {"test/ui/home_test.exs", []},
+    {"__tests__/helpers/renderWithProviders.tsx", []},
+    {"src/components/__tests__/Button.tsx", []},
+    {"src/components/Button.tsx", @all}
   ]
 
   describe "a screen file per surface (FAB-707.37)" do

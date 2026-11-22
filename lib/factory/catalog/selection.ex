@@ -42,8 +42,9 @@ defmodule Factory.Catalog.Selection do
   @screen_folders ~w(screens views ui tui widgets components pages)
   @folder_surfaces [:mobile, :desktop, :terminal]
   @not_code ~w(.md .json .lock)
-  # A test file is never a screen file, on any surface, not even by its extension.
-  @test_globs ~w(test/** tests/**)
+  # A test file is never a screen file, on any surface, not even by its extension. `__tests__`
+  # at any level is Jest's folder (R-U9).
+  @test_globs ~w(test/** tests/** __tests__/** **/__tests__/**)
   @test_name ~r/(_test|\.test|\.spec)\.[^.\/]+\z/i
   # Where a command-line entry point lives: executables, `cmd/` mains, `cli/` packages and
   # Python `__main__` modules. Not `*cli*` file names: too many false hits. The `cli-design`
@@ -253,8 +254,8 @@ defmodule Factory.Catalog.Selection do
     * on `:terminal`, also a command-line entry point (the `cli-design` globs);
     * on `:none`, nothing.
 
-  A test file (`test/**`, `tests/**`, `*_test.*`, `*.test.*`, `*.spec.*`) never is, and a
-  `.md`, `.json` or `.lock` file is never one by its folder. The one definition: the ceiling
+  A test file (`test/**`, `tests/**`, any `__tests__/`, `*_test.*`, `*.test.*`, `*.spec.*`)
+  never is, and a `.md`, `.json` or `.lock` file is never one by its folder. The one definition: the ceiling
   (`area_limit/2`), the `interface` and `a11y-wcag` rules, the `DESIGN.md` injection
   (`Factory.Dispatch`), the interface gate (`Factory.InterfaceGate.screen_paths/2`) and the
   plan review of an interface phase (`Factory.Planner`) all ask it.
