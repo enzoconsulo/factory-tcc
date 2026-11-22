@@ -1489,6 +1489,101 @@ defmodule Factory.Autopilot.ServerTest do
     end
   end
 
+  describe "what the project spends while the autopilot is off still counts (FAB-704.8)" do
+    defp plan_usage!(task, cost) do
+      cycle =
+        Repo.insert!(%Factory.Tasks.Cycle{
+          task_id: task.id,
+          number: System.unique_integer([:positive]),
+          role: "plan"
+        })
+
+      dispatch =
+        Repo.insert!(%Factory.Tasks.Dispatch{cycle_id: cycle.id, provider: "p", model: "m"})
+
+      Repo.insert!(%Factory.Tasks.Usage{
+        dispatch_id: dispatch.id,
+        turn: 1,
+        cost_usd: Decimal.from_float(cost)
+      })
+    end
+
+    # Stopped on `:spend_cap` at once: the plan (2.0) is dearer than the cap (1.0).
+    defp stopped_on_cap!(project, directory) do
+      ready = task!(project, %{status: :ready, code: "T-680"})
+      plan_usage!(ready, 2.0)
+      pid = autopilot!(project, directory)
+      {:ok, public} = Server.enable(pid, 1.0, 10)
+      assert public.stop_reason == :spend_cap
+      {pid, ready}
+    end
+
+    test "a dispatch of a task of the project outside the set adds its spend with the autopilot stopped",
+         %{project: project, directory: directory} do
+      {pid, ready} = stopped_on_cap!(project, directory)
+      reviewer = task!(project, %{status: :in_progress, code: "T-681"})
+
+      Factory.Events.dispatch_stop(%{task_id: reviewer.id, outcome: :end_turn, spent_usd: 0.14})
+      :sys.get_state(pid)
+
+      public = Server.state(pid)
+      assert_in_delta public.total_spent, 2.14, 1.0e-9
+      assert public.rounds_done == 0
+      refute public.enabled?
+      assert Repo.get!(Task, ready.id).status == :ready
+      assert MapSet.size(:sys.get_state(pid).in_flight) == 0
+    end
+
+    test "a dispatch of another project, or without task_id, adds nothing with the autopilot stopped",
+         %{project: project, directory: directory} do
+      {pid, _ready} = stopped_on_cap!(project, directory)
+
+      other =
+        %Project{}
+        |> Project.changeset(%{name: "other-#{System.unique_integer([:positive])}", path: "C:/o"})
+        |> Repo.insert!()
+
+      other_task = task!(other, %{status: :in_progress, code: "T-682"})
+
+      Factory.Events.dispatch_stop(%{task_id: other_task.id, outcome: :end_turn, spent_usd: 9.0})
+      Factory.Events.dispatch_stop(%{task_id: nil, outcome: :end_turn, spent_usd: 9.0})
+      :sys.get_state(pid)
+
+      assert Process.alive?(pid)
+      assert_in_delta Server.state(pid).total_spent, 2.0, 1.0e-9
+    end
+
+    test "planning paid while stopped joins the total on the first look after enabling again",
+         %{project: project, directory: directory} do
+      first = task!(project, %{status: :in_progress, code: "T-683"})
+      plan_usage!(first, 0.75)
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      :ok = Server.disable(pid)
+
+      plan_usage!(first, 0.134)
+
+      {:ok, public} = Server.enable(pid, 50.0, 10)
+      assert_in_delta public.total_spent, 0.884, 1.0e-9
+    end
+
+    test "planning paid while stopped joins the total across a restart",
+         %{project: project, directory: directory} do
+      first = task!(project, %{status: :in_progress, code: "T-684"})
+      plan_usage!(first, 0.75)
+      pid = autopilot!(project, directory)
+      {:ok, _} = Server.enable(pid, 50.0, 10)
+      :ok = Server.disable(pid)
+      GenServer.stop(pid)
+
+      plan_usage!(first, 0.134)
+
+      after_pid = autopilot!(project, directory)
+      {:ok, public} = Server.enable(after_pid, 50.0, 10)
+      assert_in_delta public.total_spent, 0.884, 1.0e-9
+    end
+  end
+
   describe "wake_delay/2 — never schedules a delay <= 0" do
     test "time in the future: the delay is the real difference" do
       time = DateTime.add(DateTime.utc_now(), 10, :second)

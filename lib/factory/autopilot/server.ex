@@ -71,7 +71,14 @@ defmodule Factory.Autopilot.Server do
   the first round of each task. So a stop event for ANY other task of the SAME project (checked
   in the database, since the event carries only `task_id`) adds just its `spent_usd` to
   `total_spent` and persists, without touching `rounds_done` or re-deciding. Events of other
-  projects, or of a task that no longer exists, add nothing (and do not enter `task_spend`).
+  projects, of a task that no longer exists, or without a `task_id`, add nothing (and do not
+  enter `task_spend`).
+
+  This holds with the autopilot stopped too (FAB-704.8): `total_spent` survives a stop and a
+  restart, so what runs while it is off (a reviewer after `:spend_cap`, a replan) must be in it
+  when it is enabled again with the same cap. Planning, which emits no dispatch event, is read
+  by difference against the last look (`planning_seen`, persisted and kept by `enable/3` once
+  the project has spent), so what it cost while stopped joins on the first look after enabling.
 
   ## The in-flight set does not depend on never losing an event (FAB-704.3)
 
@@ -624,7 +631,7 @@ defmodule Factory.Autopilot.Server do
               task_spend: %{},
               sleeping_until: nil,
               total_spent: with_planning(state),
-              planning_seen: nil
+              planning_seen: planning_baseline(state)
           }
           |> evaluate_and_act()
 
@@ -685,7 +692,7 @@ defmodule Factory.Autopilot.Server do
           {:noreply, apply_round_finished(state, result)}
         end
 
-      state.enabled? and same_project_task?(state, task_id) ->
+      same_project_task?(state, task_id) ->
         state = record_task_spend(state, task_id, metadata)
         {:noreply, add_project_spend(state, metadata)}
 
@@ -769,6 +776,11 @@ defmodule Factory.Autopilot.Server do
     do: History.planning_spent(state.project_id)
 
   defp with_planning(state), do: state.total_spent
+
+  # Only where `with_planning/1` assigned the whole planning cost is the baseline retaken; any
+  # other enable keeps the last look, so planning paid while stopped joins on the first look.
+  defp planning_baseline(%{total_spent: 0, rounds_done: 0}), do: nil
+  defp planning_baseline(state), do: state.planning_seen
 
   # An environment wall while the foundation runs (FAB-704.8): counted for the verdict, persisted
   # here because the worker's streak lives only in `:persistent_term`. The task is checked to be of
@@ -878,6 +890,8 @@ defmodule Factory.Autopilot.Server do
     spent = Map.get(metadata, :spent_usd, 0)
     persist(%{state | total_spent: state.total_spent + spent})
   end
+
+  defp same_project_task?(_state, nil), do: false
 
   defp same_project_task?(state, task_id) do
     case Repo.get(Task, task_id) do
@@ -1110,8 +1124,10 @@ defmodule Factory.Autopilot.Server do
   end
 
   # The plan of the next phase is written while the autopilot waits and emits no dispatch event:
-  # the difference in what planning cost since the last look joins `total_spent`. The first look
-  # only takes the baseline (enabling already assigned what planning had cost).
+  # the difference in what planning cost since the last look joins `total_spent`. The last look
+  # is persisted and kept across a stop, so what planning cost while stopped joins on the first
+  # look after enabling again; only the first look of a project that has not spent yet takes the
+  # baseline (enabling already assigned what planning had cost).
   defp absorb_planning(%{enabled?: true, planning_seen: nil} = state),
     do: %{state | planning_seen: History.planning_spent(state.project_id)}
 
@@ -1384,6 +1400,7 @@ defmodule Factory.Autopilot.Server do
       room_streak: state.elastic.streak,
       limit_why: serialize_why(state.elastic.why),
       grow_back?: state.grow_back?,
+      planning_seen: state.planning_seen,
       vm: System.pid()
     }
   end
@@ -1426,7 +1443,9 @@ defmodule Factory.Autopilot.Server do
           why: data |> Map.get("limit_why") |> parse_why()
         },
         # Absent (a file older than the toggle): on, the default.
-        grow_back?: Map.get(data, "grow_back?") != false
+        grow_back?: Map.get(data, "grow_back?") != false,
+        # Absent (an older file): `nil`, the first look takes the baseline as before.
+        planning_seen: persisted_amount(Map.get(data, "planning_seen"))
     }
   end
 
@@ -1494,6 +1513,9 @@ defmodule Factory.Autopilot.Server do
 
   defp persisted_ids(ids) when is_list(ids), do: Enum.filter(ids, &is_integer/1)
   defp persisted_ids(_other), do: []
+
+  defp persisted_amount(amount) when is_number(amount), do: amount
+  defp persisted_amount(_other), do: nil
 
   defp persisted_count(count) when is_integer(count) and count >= 0, do: count
   defp persisted_count(_other), do: 0
