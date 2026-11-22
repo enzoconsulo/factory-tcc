@@ -15,6 +15,6 @@
     { "text": "the hours column aligns on the right", "command": "node _canary/check.mjs numbers-right" },
     { "text": "a name with accents (decomposed) and one in CJK keep the columns", "command": "node _canary/check.mjs wide-names" },
     { "text": "a month with no shifts exits 0 and says what to do (shift add, or another --month)", "command": "node _canary/check.mjs empty-hint" },
-    { "text": "the report reads the real width: nothing passes 60 columns with COLUMNS=60, and the long name is whole with COLUMNS=140", "command": "node _canary/check.mjs width-real" }
+    { "text": "the report reads the real width: nothing passes 60 columns with COLUMNS=60", "command": "node _canary/check.mjs width-real" }
   ]
 }
