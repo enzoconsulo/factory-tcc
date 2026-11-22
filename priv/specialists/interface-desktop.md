@@ -1,9 +1,9 @@
 ---
 id: interface-desktop
-version: 1
+version: 2
 origin: "written on 2026-11-21 from facts of the Apple Human Interface Guidelines for macOS (windows, menus, keyboard shortcuts, alerts) and WCAG 2.2 (1.4.3 contrast, 2.1.1 keyboard, 2.4.3 focus order, 2.4.7 focus visible, 2.5.8 target size, 4.1.2 name, role, value); no text copied"
 license: "facts of public platform guidelines and of WCAG 2.2 (W3C); no text copied"
-reviewed: 2026-11-21
+reviewed: 2026-11-22
 remove-when: "a read of desktop windows built with and without this entry shows no difference in resizing, keyboard reach, shortcuts, unsaved-change prompts and accessible names, or no active project ships a desktop app"
 proof: "read the window source: a minimum size and layout weights are declared, the save and close shortcuts are bound and shown in the menu, closing with a change asks first, long work leaves the UI thread; drive one full flow with the keyboard only"
 labels: interface-desktop
@@ -21,6 +21,10 @@ labels: interface-desktop
 - The window takes the system theme (light, dark, high contrast) and the system scale.
   Sizes are logical units, never fixed image pixels, so text and icons stay sharp at 150%
   and 200%.
+- Where the toolkit ships a themed (native) widget set beside a classic one, every widget
+  comes from the themed set, and colour and font go through its style mechanism.
+- No literal colour in the window code: a colour is the system's or a name from the
+  project's theme.
 
 ## Keyboard
 
