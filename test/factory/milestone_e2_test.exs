@@ -98,13 +98,14 @@ defmodule Factory.MilestoneE2Test do
       end
     end
 
-    test "the loopback probes connect to 127.0.0.1 and nowhere else" do
+    test "the loopback probes connect to 127.0.0.1 or ::1 and nowhere else" do
       for file <- @loopback_probes do
         connects = Regex.scan(~r/:gen_tcp\.connect\((\{[^}]*\}|[^,]+),/, code_only(file))
         assert connects != [], "#{file} is listed as a loopback probe and opens no socket"
 
         for [_, host] <- connects do
-          assert host == "{127, 0, 0, 1}", "#{file} connects to #{host}, not the loopback"
+          assert host in ["{127, 0, 0, 1}", "{0, 0, 0, 0, 0, 0, 0, 1}"],
+                 "#{file} connects to #{host}, not a loopback"
         end
       end
     end

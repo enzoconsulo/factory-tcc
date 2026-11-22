@@ -344,21 +344,17 @@ defmodule Factory.Milestone.Server do
 
   # IPv4 first, so an app on both families gets the url it always got; `::1` because `localhost`
   # resolves there on some machines (Node 24 on Windows), and a literal so the url means the same
-  # to every reader (R-Z20).
-  @loopbacks [{{127, 0, 0, 1}, [], "127.0.0.1"}, {{0, 0, 0, 0, 0, 0, 0, 1}, [:inet6], "[::1]"}]
-
+  # to every reader (R-Z20). Literal addresses in each call: the e2 guard reads them.
   defp answering_host(port) do
-    Enum.find_value(@loopbacks, fn {ip, family, host} ->
-      case :gen_tcp.connect(ip, port, family, @connect_ms) do
-        {:ok, socket} ->
-          :gen_tcp.close(socket)
-          host
-
-        {:error, _reason} ->
-          nil
-      end
-    end)
+    cond do
+      opened?(:gen_tcp.connect({127, 0, 0, 1}, port, [], @connect_ms)) -> "127.0.0.1"
+      opened?(:gen_tcp.connect({0, 0, 0, 0, 0, 0, 0, 1}, port, [:inet6], @connect_ms)) -> "[::1]"
+      true -> nil
+    end
   end
+
+  defp opened?({:ok, socket}), do: :gen_tcp.close(socket) == :ok
+  defp opened?({:error, _reason}), do: false
 
   # The log's tail first and the verdict last: the milestone record keeps only the LAST lines.
   defp with_tail(handle, line) do
