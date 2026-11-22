@@ -16,6 +16,7 @@ defmodule Factory.Conception.PhasesTest do
   alias Factory.Conception.Phases
   alias Factory.Conception.Phases.Worker
   alias Factory.Projects.Phase
+  alias Factory.Projects.PlanningRun
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
   alias Factory.Publishing.Git
@@ -1338,6 +1339,9 @@ exit 1
       assert Phases.state(project)["phases"]["P1"]["reassessed"] == true
     end
 
+    defp planning_runs(project),
+      do: Repo.all(from(r in PlanningRun, where: r.project_id == ^project.id))
+
     test "1. the reconciler does not close it again", %{project: project, phase: phase} do
       two_failures!(project, phase)
       assert {:ok, 0} = Phases.reconcile_closing(project.id)
@@ -1382,6 +1386,26 @@ exit 1
 
       assert Phases.stop_detail(project.id) =~
                "close (phase #{phase.id}, attempt 2) job discarded"
+    end
+
+    test "5. the critic's spend is a planning run, readable answer or not", %{project: project} do
+      needle = script([critic([entry("P2", ["P1"])], false)])
+
+      assert {:ok, %{scope_changed: false}} =
+               Phases.reassess(project, "P1", "test", needle: needle)
+
+      assert [%PlanningRun{reason: "roadmap reassessment, phase P1", responses: 1} = run] =
+               planning_runs(project)
+
+      assert run.model == "opus-5"
+      assert Decimal.compare(run.cost_usd, 0) == :gt
+
+      garbage = Fake.response(blocks: [%{type: :text, text: "no json here"}])
+
+      assert {:error, {:unreadable, :critic}} =
+               Phases.reassess(project, "P1", "test", needle: script([garbage]))
+
+      assert length(planning_runs(project)) == 2
     end
   end
 

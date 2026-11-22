@@ -80,6 +80,7 @@ defmodule Factory.Conception.Phases do
   alias Factory.Conception.Capture
   alias Factory.Conception.Phases.Worker
   alias Factory.Conception.Roadmap
+  alias Factory.Cost.Usage, as: CostUsage
   alias Factory.Criteria
   alias Factory.Criteria.Suite
   alias Factory.Delivery
@@ -94,6 +95,7 @@ defmodule Factory.Conception.Phases do
   alias Factory.Planner
   alias Factory.Projects.Milestone
   alias Factory.Projects.Phase
+  alias Factory.Projects.PlanningRun
   alias Factory.Projects.Project
   alias Factory.Provider
   alias Factory.Provider.Block
@@ -1489,7 +1491,7 @@ defmodule Factory.Conception.Phases do
       max_turns: 10
     }
 
-    with {:ok, response} <- chat(request, project, opts),
+    with {:ok, response} <- chat(request, project, phase_id, opts),
          raw = answer_text(response),
          :ok <- keep_raw(project, raw),
          {:ok, %{"phases" => new} = answer} <- decode(raw),
@@ -1523,13 +1525,40 @@ defmodule Factory.Conception.Phases do
     end
   end
 
-  defp chat(request, project, opts) do
+  # The critic's spend is a planning run (FAB-407.15), recorded BEFORE the answer is read: an
+  # unreadable answer and a session cut by the quota wall were paid all the same.
+  defp chat(request, project, phase_id, opts) do
     provider_opts = opts |> Keyword.take([:needle]) |> Keyword.put(:root, project.path)
 
-    case Provider.chat(request, provider_opts) do
-      {:ok, response} -> {:ok, response}
-      {:error, reason} -> {:error, {:provider, reason}}
+    case Provider.chat_paid(request, provider_opts) do
+      {:ok, response} ->
+        record_spend(project, phase_id, request.model, response.usage)
+        {:ok, response}
+
+      {:error, {:with_usage, reason, usage}} ->
+        record_spend(project, phase_id, request.model, usage)
+        {:error, {:provider, reason}}
+
+      {:error, reason} ->
+        {:error, {:provider, reason}}
     end
+  end
+
+  defp record_spend(project, phase_id, model, usage) do
+    {:ok, record} = CostUsage.to_record(model, usage, dispatch_id: 0, turn: 1)
+
+    _ =
+      %PlanningRun{}
+      |> PlanningRun.changeset(%{
+        project_id: project.id,
+        reason: "roadmap reassessment, phase #{phase_id}",
+        model: model,
+        responses: 1,
+        cost_usd: record.cost_usd
+      })
+      |> Repo.insert()
+
+    :ok
   end
 
   defp answer_text(response) do
