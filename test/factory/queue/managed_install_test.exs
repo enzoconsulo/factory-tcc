@@ -242,6 +242,56 @@ defmodule Factory.Queue.ManagedInstallTest do
     assert run_two.([one, two]), "different trees: the installs waited for each other"
   end
 
+  describe "a refused command, a dead install, one limit per request (R-U14)" do
+    # The trees of the project (`<wt>/<id>`): where a dead install's directory is set aside.
+    defp asides(ctx),
+      do:
+        for(
+          name <- File.ls!(Path.join(ctx.wt, to_string(ctx.id))),
+          name =~ ".removing-",
+          do: Path.join([ctx.wt, to_string(ctx.id), name])
+        )
+
+    test "a. a command refused before it started leaves no mark and nothing to clean", ctx do
+      tree = tree!(ctx, "T-001")
+      write(tree, "node_modules/own/a.js", "a")
+      refused = fn _dir, _program, _args, _opts -> {:error, {:shell_metacharacters, "x@^1"}} end
+
+      assert {:error, {:shell_metacharacters, "x@^1"}} =
+               ManagedInstall.run(tree, "npm", ["install", "x@^1"], runner: refused)
+
+      refute File.exists?(marker(tree)), "a refused command left the mark of a dead install"
+      test = self()
+
+      runner = fn dir, _program, _args, _opts ->
+        send(test, {:own, File.exists?(Path.join(dir, "node_modules/own/a.js"))})
+        ok()
+      end
+
+      assert {:ok, %{code: 0}} = ManagedInstall.run(tree, "npm", ["install"], runner: runner)
+      assert_received {:own, true}, "the next request cleaned a tree nothing had touched"
+      assert asides(ctx) == []
+    end
+
+    test "b. a dead install's node_modules is set aside by a rename, whole", ctx do
+      tree = tree!(ctx, "T-001")
+      for name <- ~w(a.js b.js), do: write(tree, "node_modules/own/" <> name, name)
+      File.write!(marker(tree), "")
+      test = self()
+
+      runner = fn dir, _program, _args, _opts ->
+        send(test, {:modules, File.exists?(Path.join(dir, "node_modules"))})
+        ok()
+      end
+
+      assert {:ok, %{code: 0}} = ManagedInstall.run(tree, "npm", ["install"], runner: runner)
+      assert_received {:modules, false}
+      assert [aside] = asides(ctx)
+      assert Path.basename(aside) =~ ~r/^T-001-node_modules\.removing-\d+-\d+$/
+      assert File.ls!(Path.join(aside, "own")) |> Enum.sort() == ~w(a.js b.js)
+    end
+  end
+
   describe "the tree the agent installed in is set up again (R-Z18)" do
     defp own_install(dir, _program, _args, _opts) do
       write(Path.join(dir, "node_modules"), "own/index.js", "own

@@ -639,24 +639,33 @@ defmodule Factory.Queue.Setup do
     end
   end
 
-  # The tree's own directory (an agent's install: tens of thousands of files) is renamed among the
-  # worktrees, a `*.removing-*` the sweep (`Worktree.discard_leftovers/2`) deletes: deleting it
-  # here would hold the dispatch for minutes. A refused rename deletes it now, as before.
+  # The tree's own directory (an agent's install: tens of thousands of files) is set aside, not
+  # deleted here: deleting it would hold the dispatch for minutes.
   defp clear(target, ctx) do
-    if real_dir?(target) and not shared?(target) do
-      aside =
-        Path.join(
-          Path.dirname(ctx.stores),
-          "#{ctx.code}-#{Path.basename(target)}.removing-#{System.pid()}-" <>
-            "#{System.unique_integer([:positive])}"
-        )
+    if real_dir?(target) and not shared?(target),
+      do: set_aside(target, Path.dirname(ctx.stores), ctx.code),
+      else: File.rm_rf(target)
+  end
 
-      with {:error, reason} <- File.rename(target, aside) do
-        Logger.info("setup: #{ctx.code} deletes its own #{target} now: #{inspect(reason)}")
-        File.rm_rf(target)
-      end
-    else
-      File.rm_rf(target)
+  @doc """
+  Renames `dir`, a directory of the tree `code`, to `<trees_dir>/<code>-<name>.removing-<pid>-<n>`,
+  among the worktrees, where the sweep (`Worktree.discard_leftovers/2`) deletes it later. A
+  refused rename (a file held open) deletes it now (`File.rm_rf/1`). Also the cleaning of a dead
+  install in `Factory.Queue.ManagedInstall`.
+  """
+  @spec set_aside(Path.t(), Path.t(), String.t()) ::
+          :ok | {:ok, [binary()]} | {:error, term(), binary()}
+  def set_aside(dir, trees_dir, code) do
+    aside =
+      Path.join(
+        trees_dir,
+        "#{code}-#{Path.basename(dir)}.removing-#{System.pid()}-" <>
+          "#{System.unique_integer([:positive])}"
+      )
+
+    with {:error, reason} <- File.rename(dir, aside) do
+      Logger.info("setup: #{code} deletes its own #{dir} now: #{inspect(reason)}")
+      File.rm_rf(dir)
     end
   end
 

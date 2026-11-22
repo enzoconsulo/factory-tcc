@@ -14,10 +14,12 @@ defmodule Factory.Queue.ManagedInstall do
        junction, and every tree of that digest loses its binaries.
     3. **A dead install leaves nothing that blocks the next one.** The mark `factory-installing`
        is written on git's side of the tree (`git rev-parse --git-path`, like `factory-setup`)
-       before the command and removed after a success. Found at the entry (the previous one was
+       before the command and removed after a success, or after a command refused before its
+       process opened (`{:error, _}`: nothing ran). Found at the entry (the previous one was
        killed, cut or failed half way): what the installer of the command's ecosystem writes in
-       the tree (its `install_dirs`: `.venv` too, which is never shared) is removed before
-       running. The agent never needs a cleaning command.
+       the tree (its `install_dirs`: `.venv` too, which is never shared) is set aside by a
+       rename (`Factory.Queue.Setup.set_aside/3`, which the sweep deletes later) before running.
+       The agent never needs a cleaning command.
     4. **The machine's limit**, `Factory.Ecosystems.installer_timeout/0`: on expiry
        `Factory.Tools.Command` kills the process tree and the result says `:timeout`, with the
        `limit_ms` applied; this module adds `installer: true` to it, so the sentence the agent
@@ -70,7 +72,8 @@ defmodule Factory.Queue.ManagedInstall do
         runner.(tree, program, args, timeout: Ecosystems.installer_timeout())
       end)
 
-    _ = if mark && success?(result), do: File.rm(mark)
+    # A success, or a command refused before its process opened: nothing is half installed.
+    _ = if mark && (success?(result) or match?({:error, _}, result)), do: File.rm(mark)
     mark_killed(result)
   end
 
@@ -86,8 +89,16 @@ defmodule Factory.Queue.ManagedInstall do
     tokens = split(program) ++ split(args)
 
     case Ecosystems.for_command(tokens) do
-      %{install_dirs: dirs} -> Enum.each(dirs, &File.rm_rf(Path.join(tree, &1)))
-      _none -> :ok
+      %{install_dirs: dirs} ->
+        for dir <- dirs,
+            path = Path.join(tree, dir),
+            File.exists?(path),
+            do: Setup.set_aside(path, Path.dirname(tree), Path.basename(tree))
+
+        :ok
+
+      _none ->
+        :ok
     end
   end
 
