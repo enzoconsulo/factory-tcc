@@ -456,9 +456,14 @@ defmodule Factory.Milestone.Review do
 
     ## Interface gate
 
-    #{if warnings ++ notes == [], do: "no finding", else: Enum.join(warnings ++ notes, "\n")}
+    #{gate_lines(warnings ++ notes, length(gate.blocking))}
     """
   end
+
+  # The blocking ones are listed under Findings: here only counted, never "no finding".
+  defp gate_lines([], 0), do: "no finding"
+  defp gate_lines([], blocking), do: "#{blocking} blocking finding(s), listed under Findings"
+  defp gate_lines(lines, _blocking), do: Enum.join(lines, "\n")
 
   defp gate_text(entry, screens, gate) do
     """

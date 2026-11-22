@@ -402,7 +402,11 @@ defmodule Factory.Milestone.ReviewTest do
       assert [fix] = fixes(ctx.project)
       assert [%{text: text}] = fix.criteria
       assert text =~ "overlap"
-      assert File.read!(review_path(ctx.project)) =~ "interface gate"
+      review_md = File.read!(review_path(ctx.project))
+      assert review_md =~ "interface gate"
+      # FAB-404.10 (R-U10): the section counts the blocking finding listed under Findings.
+      assert review_md =~ "1 blocking finding(s), listed under Findings"
+      refute review_md =~ "no finding"
     end
 
     # FAB-705.6 (R-Z8): the corrective the interface gate gave birth to owns the rendered page's
