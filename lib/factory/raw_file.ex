@@ -7,7 +7,8 @@ defmodule Factory.RawFile do
   (`File.Error`/`File.CopyError` with the same action): `mkdir_p/1` is `File.mkdir_p/1`'s walk
   over `:prim_file.make_dir/1` (`:file.make_dir/1` takes no `:raw`; `:prim_file` is what the
   server itself calls), `ls/1` lists with `:prim_file.list_dir/1`, `cp!/2` copies raw and
-  carries the mode over as `File.cp/2` does. Single files read and written raw need nothing
+  carries the mode over as `File.cp/2` does, `rm_rf/1` walks and removes
+  with `:prim_file`. Single files read and written raw need nothing
   here: `:file.read_file(path, [:raw])`, `File.write(path, content, [:raw])`,
   `File.exists?(path, [:raw])` and `File.dir?(path, [:raw])`.
   """
@@ -76,6 +77,78 @@ defmodule Factory.RawFile do
           destination: destination
     end
   end
+
+  @doc """
+  `File.rm_rf/1`, raw: the same walk (a link is removed, never followed; an entry that cannot be
+  removed does not stop its siblings), the same answer, and a read-only file on Windows is made
+  writable and removed, as `File.rm/1` does.
+  """
+  @spec rm_rf(Path.t()) :: {:ok, [binary()]} | {:error, File.posix() | :badarg, binary()}
+  def rm_rf(path), do: path |> IO.chardata_to_string() |> do_rm_rf([])
+
+  defp do_rm_rf(path, acc) do
+    case :prim_file.read_link_info(path) do
+      {:ok, info} when elem(info, 2) == :directory ->
+        acc = Enum.reduce(entries(path), acc, &rm_entry(Path.join(path, &1), &2))
+        removed(:prim_file.del_dir(path), path, acc)
+
+      # A link to a directory is a directory on Windows (`rmdir`), a file elsewhere.
+      {:ok, info} when elem(info, 2) == :symlink ->
+        case :prim_file.del_dir(path) do
+          :ok -> {:ok, [path | acc]}
+          {:error, _} -> removed(delete(path), path, acc)
+        end
+
+      {:ok, _info} ->
+        removed(delete(path), path, acc)
+
+      {:error, reason} when reason in [:enoent, :enotdir] ->
+        {:ok, acc}
+
+      {:error, reason} ->
+        {:error, reason, path}
+    end
+  end
+
+  defp entries(path) do
+    case ls(path) do
+      {:ok, names} -> names
+      {:error, _reason} -> []
+    end
+  end
+
+  defp rm_entry(path, acc) do
+    case do_rm_rf(path, acc) do
+      {:ok, acc} -> acc
+      {:error, _reason, _path} -> acc
+    end
+  end
+
+  defp removed(:ok, path, acc), do: {:ok, [path | acc]}
+  defp removed({:error, :enoent}, _path, acc), do: {:ok, acc}
+  defp removed({:error, reason}, path, _acc), do: {:error, reason, path}
+
+  # `File.rm/1`: on Windows a read-only file answers `:eacces`; it gets the write bit and goes.
+  defp delete(path) do
+    case :prim_file.delete(path) do
+      {:error, :eacces} = error -> writable_and_deleted(path, :os.type()) || error
+      other -> other
+    end
+  end
+
+  defp writable_and_deleted(path, {:win32, _}) do
+    case :prim_file.read_file_info(path) do
+      {:ok, info} when elem(info, 3) in [:read, :none] ->
+        # `:file.change_mode/2`: a `#file_info{}` with only the mode set.
+        mode = :erlang.make_tuple(14, :undefined, [{1, :file_info}, {8, elem(info, 7) + 0o200}])
+        with :ok <- :prim_file.write_file_info(path, mode), do: :prim_file.delete(path)
+
+      _other ->
+        nil
+    end
+  end
+
+  defp writable_and_deleted(_path, _os), do: nil
 
   # `File.mkdir_p/1` of Elixir 1.19: every level from the top is made, an existing one is fine
   # only when it is a directory.

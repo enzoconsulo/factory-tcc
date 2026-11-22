@@ -19,6 +19,7 @@ defmodule Factory.FileServerCallersTest do
   alias Factory.Projects.Project
   alias Factory.Publishing.Worktree
   alias Factory.Queue.Setup
+  alias Factory.RawFile
   alias Factory.Tools.Command
   alias Factory.Tools.Files
   alias Factory.Tools.ProcessTree
@@ -171,6 +172,29 @@ defmodule Factory.FileServerCallersTest do
     assert digests == List.duplicate(Setup.lock_digest(crlf), 3)
     refute hd(digests) == Setup.lock_digest(root)
     assert calls <= 2, "Setup.lock_digest made #{calls} file_server calls"
+  end
+
+  test "removing a git tree raw makes no file_server call and answers like File.rm_rf",
+       %{root: root} do
+    # A commit leaves read-only objects, the case `File.rm/1` makes writable on Windows.
+    [raw, twin] =
+      for side <- ["raw", "twin"] do
+        repo = Path.join(root, side)
+        write(repo, "a/b.txt", "b\n")
+        git!(repo, ["init", "-b", "main"])
+        git!(repo, ["-c", "user.email=f@t.local", "-c", "user.name=F", "add", "-A"])
+        git!(repo, ["-c", "user.email=f@t.local", "-c", "user.name=F", "commit", "-m", "init"])
+        repo
+      end
+
+    {calls, {:ok, removed}} = file_server_calls(fn -> RawFile.rm_rf(raw) end)
+    {:ok, expected} = File.rm_rf(twin)
+
+    # Same count, not same names: two commits a second apart get different object names.
+    assert length(removed) == length(expected)
+    assert Path.join(raw, ".git/HEAD") in removed and Path.join(raw, "a/b.txt") in removed
+    refute File.exists?(raw)
+    assert calls <= 2, "RawFile.rm_rf made #{calls} file_server calls"
   end
 
   defp write(root, path, content) do

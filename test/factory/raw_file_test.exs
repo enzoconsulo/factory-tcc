@@ -67,6 +67,34 @@ defmodule Factory.RawFileTest do
     File.chmod!(source, 0o644)
   end
 
+  test "rm_rf removes what File.rm_rf removes, read-only files included, with the same answer",
+       %{root: root} do
+    # Two twin trees: one goes raw, the other through File; the removed lists must match.
+    [raw, file] =
+      for side <- ["raw-tree", "file-tree"] do
+        tree = Path.join(root, side)
+        File.mkdir_p!(Path.join(tree, "a/b/empty"))
+        File.write!(Path.join(tree, "a/b/c.txt"), "c")
+        File.write!(Path.join(tree, ".hidden"), "h")
+        File.write!(Path.join(tree, "a/locked"), "l")
+        File.chmod!(Path.join(tree, "a/locked"), 0o444)
+        tree
+      end
+
+    relative = fn {:ok, paths}, tree ->
+      paths |> Enum.map(&Path.relative_to(&1, tree)) |> Enum.sort()
+    end
+
+    assert {:ok, removed} = RawFile.rm_rf(raw)
+    assert relative.({:ok, removed}, raw) == relative.(File.rm_rf(file), file)
+    assert length(removed) == 7
+    refute File.exists?(raw)
+
+    assert RawFile.rm_rf(raw) == File.rm_rf(raw)
+    single = Path.join(root, "file")
+    assert RawFile.rm_rf(single) == {:ok, [single]}
+  end
+
   defp error(fun) do
     fun.()
     flunk("expected an exception")

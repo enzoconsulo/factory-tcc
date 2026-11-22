@@ -21,6 +21,7 @@ defmodule Factory.Queue.VerifyBatchTest do
   alias Factory.Publishing.Worktree
   alias Factory.Queue.Worker
   alias Factory.Queue.Workspace
+  alias Factory.RawFile
   alias Factory.Tasks.Area
   alias Factory.Tasks.Criterion
   alias Factory.Tasks.Cycle
@@ -68,21 +69,22 @@ defmodule Factory.Queue.VerifyBatchTest do
 
   defp write(root, path, content) do
     absolute = Path.join(root, path)
-    File.mkdir_p!(Path.dirname(absolute))
-    File.write!(absolute, content)
+    RawFile.mkdir_p!(Path.dirname(absolute))
+    File.write!(absolute, content, [:raw])
   end
 
   setup do
     base = Path.join(System.tmp_dir!(), "vb-wt-#{unique()}")
     root = Path.join(System.tmp_dir!(), "vb-root-#{unique()}")
     counter = Path.join(System.tmp_dir!(), "vb-counter-#{unique()}.txt")
-    File.mkdir_p!(base)
-    File.mkdir_p!(root)
+    RawFile.mkdir_p!(base)
+    RawFile.mkdir_p!(root)
     File.write!(counter, "")
 
+    # Raw (FAB-503.5): two git trees with their worktrees per test, never queued on file_server_2.
     on_exit(fn ->
-      File.rm_rf(base)
-      File.rm_rf(root)
+      RawFile.rm_rf(base)
+      RawFile.rm_rf(root)
       File.rm(counter)
     end)
 
