@@ -78,6 +78,10 @@ defmodule Factory.Milestone.ServerTest do
         IO.puts("Error: listen EADDRINUSE: address already in use 127.0.0.1:" <> port)
         System.halt(1)
 
+      "taken_python" ->
+        IO.puts("OSError: [Errno 98] Address already in use")
+        System.halt(1)
+
       "typeerror" ->
         IO.puts("TypeError: x is not a function")
         System.halt(1)
@@ -519,6 +523,14 @@ defmodule Factory.Milestone.ServerTest do
 
       assert result.output =~ "EADDRINUSE"
       assert %{command: "elixir serve.exs " <> _, refusal: nil} = result
+    end
+
+    test "with Python's busy-port wording is inconclusive too", %{root: root} do
+      port = free_port()
+      ci_json(root, serve_stage(port, "taken_python"))
+
+      assert {:inconclusive, %{reason: :port_in_use, exit_status: 1}} =
+               Server.with_server(root, fn _ -> flunk("fun ran") end)
     end
 
     test "with any other message still fails the delivery", %{root: root} do

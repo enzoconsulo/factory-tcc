@@ -87,12 +87,15 @@ defmodule Factory.Criteria.FailureClass do
     ~r/\bEPERM\b/
   ]
 
-  # Each captures the code, which `port_in_use?/1` reads.
+  # Each names the code in the runtime's error format.
   @system_error_signals [
     ~r/\bError: (?:\w+ )?(E(?:ADDRINUSE|CONNRESET|TIMEDOUT|AGAIN|BUSY|PERM))\b/,
     ~r/\b(E(?:ADDRINUSE|CONNRESET|TIMEDOUT|AGAIN|BUSY|PERM)): [a-z]/,
     ~r/\bcode: ['"](E(?:ADDRINUSE|CONNRESET|TIMEDOUT|AGAIN|BUSY|PERM))['"]/
   ]
+
+  # A port held by someone else, in the wording of each stack (`port_in_use?/1`).
+  @port_in_use ~r/\beaddrinuse\b|address already in use|only one usage of each socket address|\bos error (?:98|48|10048)\b/i
 
   # The binary does not exist. These are SHELL messages (English and Portuguese Windows, and
   # `sh`/`dash`, which say `sh: 1: x: not found`). The accented letters are alternations, not
@@ -308,32 +311,37 @@ defmodule Factory.Criteria.FailureClass do
   end
 
   @doc """
-  Does the output say a port was held by someone else (`EADDRINUSE`)? The same reading
-  `classify/1` makes of a system error: in the runtime's error format on any line, as a bare
-  word only at the tail. `Factory.Milestone.Server` asks it about the log of an app that exited
-  before answering (FAB-503.8).
+  Does the output say a port was held by someone else? Any stack's wording, in any case:
+  `EADDRINUSE` (Node, Phoenix's `:eaddrinuse`), `address already in use` (Python, Go), .NET's
+  `only one usage of each socket address`, Rust's `os error 98`/`48`/`10048`.
+  `Factory.Milestone.Server` asks it about the log tail of an app that exited before answering
+  (FAB-503.8).
 
   ## Examples
 
       iex> Factory.Criteria.FailureClass.port_in_use?("Error: listen EADDRINUSE: address already in use")
       true
 
+      iex> Factory.Criteria.FailureClass.port_in_use?("OSError: [Errno 98] Address already in use")
+      true
+
+      iex> Factory.Criteria.FailureClass.port_in_use?("listen tcp :4173: bind: address already in use")
+      true
+
+      iex> Factory.Criteria.FailureClass.port_in_use?("** (Mix) Could not start Cowboy: :eaddrinuse")
+      true
+
+      iex> Factory.Criteria.FailureClass.port_in_use?("Only one usage of each socket address (protocol/network address/port) is normally permitted")
+      true
+
+      iex> Factory.Criteria.FailureClass.port_in_use?("Error: Os { code: 10048, kind: AddrInUse } (os error 10048)")
+      true
+
       iex> Factory.Criteria.FailureClass.port_in_use?("TypeError: x is not a function")
       false
   """
   @spec port_in_use?(String.t() | nil) :: boolean()
-  def port_in_use?(output), do: "EADDRINUSE" in system_errors(output)
-
-  # The codes the output reports. A pattern without a group yields the whole match (the word).
-  defp system_errors(output) do
-    scan(output, @system_error_signals) ++ scan(tail(output), @system_error_words)
-  end
-
-  defp scan(output, patterns) do
-    Enum.flat_map(patterns, fn pattern ->
-      pattern |> Regex.scan(output || "") |> Enum.map(&List.last/1)
-    end)
-  end
+  def port_in_use?(output), do: Regex.match?(@port_in_use, output || "")
 
   defp target_exists_but_fails_to_load?(context) do
     case first_target(context.output) do
