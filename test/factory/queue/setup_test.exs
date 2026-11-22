@@ -7,6 +7,8 @@ defmodule Factory.Queue.SetupTest do
 
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Factory.Publishing.Worktree
   alias Factory.Queue.Setup
   alias Factory.Tools.Command
@@ -56,6 +58,22 @@ defmodule Factory.Queue.SetupTest do
     assert [{_dir, "mix", ["deps.get"]}] = Agent.get(log, & &1)
     assert File.read!(Path.join(root, "deps/jason/mix.exs")) == "jason\n"
     assert File.read!(Path.join(root, "_build/test/lib/jason/ebin/x.beam")) == "beam\n"
+  end
+
+  describe "forget/1 (FAB-503.5)" do
+    test "a. a fingerprint that cannot be removed is said, with the tree, and is still :ok",
+         %{root: root} do
+      state = Path.expand(git!(root, ["rev-parse", "--git-path", "factory-setup"]), root)
+      File.mkdir_p!(Path.join(state, "inside"))
+
+      log = capture_log(fn -> assert Setup.forget(root) == :ok end)
+      assert log =~ "setup: could not forget the fingerprint of #{root}"
+    end
+
+    test "b. no fingerprint at all is :ok and says nothing", %{root: root} do
+      # Not `== ""`: an async neighbour's log may land in the capture (ExUnit.CaptureLog docs).
+      refute capture_log(fn -> assert Setup.forget(root) == :ok end) =~ "could not forget"
+    end
   end
 
   describe "an agent's own node_modules (FAB-503.5)" do

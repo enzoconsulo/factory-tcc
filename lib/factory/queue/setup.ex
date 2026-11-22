@@ -856,8 +856,12 @@ defmodule Factory.Queue.Setup do
   """
   @spec forget(Path.t()) :: :ok
   def forget(tree) do
-    with {:ok, file} <- state_file(tree), do: File.rm(file)
-    :ok
+    with {:ok, file} <- state_file(tree),
+         {:error, reason} when reason != :enoent <- File.rm(file) do
+      Logger.warning("setup: could not forget the fingerprint of #{tree}: #{inspect(reason)}")
+    else
+      _removed_or_not_git -> :ok
+    end
   end
 
   defp state_file(tree) do
