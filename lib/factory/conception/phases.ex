@@ -162,18 +162,44 @@ defmodule Factory.Conception.Phases do
   """
   @spec interface_corrective(Task.t()) :: {:corrective, map() | nil} | :none
   def interface_corrective(%Task{} = task) do
-    cited? =
-      Repo.exists?(
-        from(m in Milestone,
-          join: p in Phase,
-          on: p.id == m.phase_id,
-          where:
-            p.project_id == ^task.project_id and m.task_code == ^task.code and
-              m.title == @interface_fix
-        )
-      )
+    if citing_phase(task, @interface_fix),
+      do: {:corrective, quality(task.project)},
+      else: :none
+  end
 
-    if cited?, do: {:corrective, quality(task.project)}, else: :none
+  # The title `fix/3` gives the corrective of the `screens` gate (`"fix: gate " <> gate`).
+  @screens_fix "fix: gate screens"
+
+  @doc """
+  Whether `task` is the corrective of a milestone whose `gate:screens` failed (FAB-705.7): a
+  milestone row titled `fix: gate screens` cites it. `{:corrective, roadmap, entry}` with the
+  roadmap and the phase's entry, for `Factory.Milestone.Gates.missing_screens/3`; `:none`
+  otherwise (also with no `stage` roadmap or no such phase in it).
+  """
+  @spec screens_corrective(Task.t()) :: {:corrective, map(), map()} | :none
+  def screens_corrective(%Task{} = task) do
+    with version when is_binary(version) <- citing_phase(task, @screens_fix),
+         {:ok, %{"quality" => %{} = quality} = roadmap} <- roadmap(task.project),
+         true <- Gates.stage?(quality),
+         %{} = entry <- Enum.find(roadmap["phases"], &(&1["id"] == version)) do
+      {:corrective, roadmap, entry}
+    else
+      _ -> :none
+    end
+  end
+
+  # The version of the phase whose milestone row titled `title` cites `task`, or nil.
+  defp citing_phase(task, title) do
+    Repo.one(
+      from(m in Milestone,
+        join: p in Phase,
+        on: p.id == m.phase_id,
+        where:
+          p.project_id == ^task.project_id and m.task_code == ^task.code and m.title == ^title,
+        select: p.version,
+        limit: 1
+      )
+    )
   end
 
   defp quality(project) do

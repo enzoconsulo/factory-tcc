@@ -14,6 +14,7 @@ defmodule Factory.Queue.Worker.MechanicalPass do
   alias Factory.Criteria.Suite
   alias Factory.InterfaceGate
   alias Factory.InterfaceGate.Page
+  alias Factory.Milestone.Gates
   alias Factory.Milestone.Review
   alias Factory.Milestone.Server
   alias Factory.Publishing.Git
@@ -127,8 +128,31 @@ defmodule Factory.Queue.Worker.MechanicalPass do
   # In `:worktree` the battery (the criteria and the suite) takes the project's battery slot: a
   # builder's rehearsal of the same commands in another tree would share ports, databases and
   # caches with it. A slot that does not come free in time is a wall, not an attempt.
-  defp run_criteria(task, opts),
-    do: with_battery(task, opts, fn -> task |> run_criteria() |> interface_gate(task, opts) end)
+  defp run_criteria(task, opts) do
+    with_battery(task, opts, fn ->
+      task |> run_criteria() |> screens_delivered(task) |> interface_gate(task, opts)
+    end)
+  end
+
+  # The corrective of the milestone's `gate:screens` (FAB-705.7) proves itself with that same
+  # command, which exits 0 without writing the screens too: once it passed, the milestone's own
+  # check of the files runs in the task's tree, and a name without its file fails the criterion
+  # as a delivery, with the milestone's message.
+  defp screens_delivered(results, task) do
+    with {:corrective, roadmap, entry} <- Phases.screens_corrective(task),
+         [_ | _] = names <- Gates.missing_screens(roadmap, entry, task.project.path) do
+      Enum.map(results, &undelivered(&1, names))
+    else
+      _ -> results
+    end
+  end
+
+  defp undelivered(%{implicit: false, state: :passed} = result, names) do
+    output = "#{result[:output] || ""}\n" <> Gates.undelivered_screens(names)
+    Map.merge(result, %{state: :failed, class: :delivery, output: output})
+  end
+
+  defp undelivered(result, _names), do: result
 
   # A screen task also passes the interface gate (FAB-404.10): a blocking finding is one more
   # failed implicit criterion. Only the pattern detector runs here, over the task's screen files
