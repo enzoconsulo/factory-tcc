@@ -317,7 +317,8 @@ defmodule Factory.Queue.Worker.Settle do
   defp project_root(_task), do: nil
 
   # The path as it joins the areas (forward slashes, no `.` segment), `:owned` when the task's
-  # areas already cover it (it needs no grant), or `:refused`.
+  # areas already cover it (it needs no grant), or `:refused`. A directory is refused: an area
+  # covers everything below it, so `files: src` would grant a tree (a file not yet created is fine).
   defp grantable_path(path, root, own) do
     segments = path |> String.replace("\\", "/") |> String.split("/", trim: true)
     relative = segments |> Enum.reject(&(&1 == ".")) |> Enum.join("/")
@@ -325,6 +326,8 @@ defmodule Factory.Queue.Worker.Settle do
     cond do
       relative == "" or Path.type(path) != :relative -> :refused
       Enum.any?(segments, &(&1 in ["..", ".git"])) -> :refused
+      String.ends_with?(path, ["/", "\\"]) -> :refused
+      root != nil and File.dir?(Path.join(root, relative)) -> :refused
       AreaPath.covers?(@management, relative) -> :refused
       Enum.any?(own, &AreaPath.covers?(&1, relative)) -> :owned
       root != nil and not match?({:ok, _}, Confinement.resolve(root, relative)) -> :refused

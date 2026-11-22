@@ -213,6 +213,13 @@ defmodule Factory.Queue.Worker.AreaGrantTest do
       assert_granted!(task, needle, ["web/far.ts"])
     end
 
+    test "3a. a file that does not exist yet (`src/new_file.ex`) is granted as before" do
+      {task, root} = ready_task!([{"it runs", "node bad.js"}])
+      File.mkdir_p!(Path.join(root, "src"))
+      needle = refused_with!(task, scope(["src/new_file.ex"]))
+      assert_granted!(task, needle, ["src/new_file.ex"])
+    end
+
     test "3c. a path the areas already cover is dropped; the one outside is granted alone" do
       {task, _root} = ready_task!([{"it runs", "node bad.js"}])
       area!(task, "lib/mine.ex")
@@ -277,6 +284,19 @@ defmodule Factory.Queue.Worker.AreaGrantTest do
     test "a path under `.git`" do
       {task, _root} = ready_task!([{"it runs", "node bad.js"}])
       needle = refused_with!(task, scope([".git/config"]))
+      assert_replanned!(task, needle, [])
+    end
+
+    test "a directory that exists (`src`): an area would cover the whole tree" do
+      {task, root} = ready_task!([{"it runs", "node bad.js"}])
+      File.mkdir_p!(Path.join(root, "src"))
+      needle = refused_with!(task, scope(["src"]))
+      assert_replanned!(task, needle, [])
+    end
+
+    test "a path that ends in a slash (`src/`)" do
+      {task, _root} = ready_task!([{"it runs", "node bad.js"}])
+      needle = refused_with!(task, scope(["src/"]))
       assert_replanned!(task, needle, [])
     end
 
