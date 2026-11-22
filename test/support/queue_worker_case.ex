@@ -16,6 +16,7 @@ defmodule Factory.QueueWorkerCase do
   alias Factory.Queue.ProjectGate
   alias Factory.Queue.Worker
   alias Factory.Queue.Workspace
+  alias Factory.RawFile
   alias Factory.Repo
   alias Factory.Tasks.Area
   alias Factory.Tasks.Criterion
@@ -158,8 +159,9 @@ defmodule Factory.QueueWorkerCase do
   # an existing non-repository takes the already tested "no git repository" branch instead.
   def real_root! do
     root = Path.join(System.tmp_dir!(), "worker-#{System.unique_integer([:positive])}")
-    File.mkdir_p!(root)
-    on_exit(fn -> File.rm_rf(root) end)
+    # Raw (FAB-503.5): a root per test of the queue, never queued on file_server_2.
+    RawFile.mkdir_p!(root)
+    on_exit(fn -> RawFile.rm_rf(root) end)
     root
   end
 
@@ -180,12 +182,12 @@ defmodule Factory.QueueWorkerCase do
   def git_root! do
     root = Path.join(System.tmp_dir!(), "worker-git-#{System.unique_integer([:positive])}")
 
-    File.mkdir_p!(root)
+    RawFile.mkdir_p!(root)
     {:ok, _} = git(root, ["init"])
     {:ok, _} = git(root, ["config", "user.email", "factory@test.local"])
     {:ok, _} = git(root, ["config", "user.name", "Factory Test"])
 
-    on_exit(fn -> File.rm_rf(root) end)
+    on_exit(fn -> RawFile.rm_rf(root) end)
     root
   end
 
@@ -193,8 +195,8 @@ defmodule Factory.QueueWorkerCase do
 
   def write(root, path, content) do
     absolute = Path.join(root, path)
-    File.mkdir_p!(Path.dirname(absolute))
-    File.write!(absolute, content)
+    RawFile.mkdir_p!(Path.dirname(absolute))
+    File.write!(absolute, content, [:raw])
   end
 
   def last_commit_subject(root) do

@@ -19,6 +19,7 @@ defmodule Factory.FileServerCallersTest do
   alias Factory.Projects.Project
   alias Factory.Publishing.Worktree
   alias Factory.Queue.Setup
+  alias Factory.QueueWorkerCase
   alias Factory.RawFile
   alias Factory.Tools.Command
   alias Factory.Tools.Files
@@ -172,6 +173,16 @@ defmodule Factory.FileServerCallersTest do
     assert digests == List.duplicate(Setup.lock_digest(crlf), 3)
     refute hd(digests) == Setup.lock_digest(root)
     assert calls <= 2, "Setup.lock_digest made #{calls} file_server calls"
+  end
+
+  test "the queue tests' write helper makes no file_server call", %{root: root} do
+    {calls, _} =
+      file_server_calls(fn ->
+        for n <- 1..3, do: QueueWorkerCase.write(root, "d#{n}/deep/f.txt", "#{n}")
+      end)
+
+    assert File.read!(Path.join(root, "d3/deep/f.txt")) == "3"
+    assert calls <= 2, "QueueWorkerCase.write made #{calls} file_server calls"
   end
 
   test "removing a git tree raw makes no file_server call and answers like File.rm_rf",
