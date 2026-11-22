@@ -12,7 +12,7 @@ Each task is one package of the development plan. Below is a summary of every ta
 | **E2** System foundation | The test suite runs with no network access and without consuming the model service. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 5/5 |
 | **E3** The agent and its tools | An agent solves a real task with its cost recorded, and switching providers does not touch the core. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 6/6 |
 | **E4** Task production line | A task goes through the six states, is rejected on purpose, is reworked and completes. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 8/8 |
-| **E5** Parallelism and fault tolerance | Three tasks in parallel; killing one midway does not affect the others, and it returns to the queue. | ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/6 |
+| **E5** Parallelism and fault tolerance | Three tasks in parallel; killing one midway does not affect the others, and it returns to the queue. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 6/6 |
 | **E6** Project memory | The agent cites the earlier decision, with the right source, instead of deciding again. | ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/6 |
 | **E7** Dashboard and automation | A whole project followed on screen, from request to delivery, with live cost. | ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/8 |
 
@@ -74,6 +74,9 @@ Each task is one package of the development plan. Below is a summary of every ta
 | [FAB-403.3](E4-task-production-line/FAB-403.3-implicit-suite-does-not-run-twice.md) | **↳ The implicit suite does not run twice** | Subtask of FAB-403: When the task already declares a command that runs the suite (`mix factory.ci`), the implicit suite is not appended. | ✅ Done |
 | [FAB-404](E4-task-production-line/FAB-404-the-two-gates.md) | **The two gates** | Verifier (does it work?) and reviewer (is it what was asked? is it correct?). The reviewer gets no write tool. | ✅ Done |
 | [FAB-405](E4-task-production-line/FAB-405-rejection-diagnosis-and-response-ladder.md) | **Rejection diagnosis and response ladder** | Decide HOW to redo: stronger model, another specialist, replan and, if the replacement also exhausts its cycles, hand over to a human. | ✅ Done |
+| [FAB-405.1](E4-task-production-line/FAB-405.1-cycle-limit-enforced-on-every-worker-exit-path.md) | **↳ Cycle limit enforced on every worker exit path** | Subtask of FAB-405: A failed verifier or reviewer blocks the task when attempts reach the ladder maximum; an exception before the agent answers releases the task. | ✅ Done |
+| [FAB-405.2](E4-task-production-line/FAB-405.2-rework-escalates-the-model-through-the-ladder.md) | **↳ Rework escalates the model through the ladder, with the diagnosis in the queue** | Subtask of FAB-405: A rework builder asks the ladder: it moves to the reinforced model, swaps the specialist for the generic builder when due, and gets the scope and turns from the diagnosis of the last rejection. | ✅ Done |
+| [FAB-405.3](E4-task-production-line/FAB-405.3-replan-once-per-lineage.md) | **↳ Replan once per lineage when the cycles run out or the spend goes past the cap** | Subtask of FAB-405: A task that runs out of cycles, or spends above the redispatch cap, is split into replacements by the planner once; a replacement that fails again goes to `blocked`. | ✅ Done |
 | [FAB-406](E4-task-production-line/FAB-406-spending-ceiling-per-round-and-per-task.md) | **Spending ceiling per round and per task** | The system does not let work start if it does not fit the ceiling — and never cuts work midway. | ✅ Done |
 | [FAB-406.1](E4-task-production-line/FAB-406.1-default-per-task-estimate-recalibrated.md) | **↳ Default per-task estimate recalibrated** | Subtask of FAB-406: The starting per-completed-task estimate was recalibrated. | ✅ Done |
 | [FAB-407](E4-task-production-line/FAB-407-from-request-to-tasks-the-planner.md) | **From request to tasks: the planner** | Turn a natural-language request into a validated graph of 8 to 12 tasks, stored in one transaction, and publish tasks as markdown. | ✅ Done |
@@ -84,16 +87,17 @@ Each task is one package of the development plan. Below is a summary of every ta
 ## E5 — Parallelism and fault tolerance
 
 **Stage goal:** Three tasks in parallel; killing one midway does not affect the others, and it returns to the queue.  
-**Progress:** ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/6
+**Progress:** 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 6/6
 
 | Key | Title | What it did | Status |
 |---|---|---|---|
-| [FAB-501](E5-parallelism-and-fault-tolerance/FAB-501-one-supervised-process-per-task.md) | **One supervised process per task** | Supervision tree and registry of running agents; one crashing does not affect the others. | ⬜ To do |
-| [FAB-502](E5-parallelism-and-fault-tolerance/FAB-502-durable-queue-in-the-database.md) | **Durable queue in the database** | Enqueue work and change the task state in the same transaction (Oban). | ⬜ To do |
-| [FAB-503](E5-parallelism-and-fault-tolerance/FAB-503-parallel-tasks-without-file-contention.md) | **Parallel tasks without file contention** | Each task's declared areas act as mutual exclusion; the number in flight respects the 8 GB profile. | ⬜ To do |
-| [FAB-504](E5-parallelism-and-fault-tolerance/FAB-504-recognise-the-provider-usage-limit-and-resume.md) | **Recognise the provider usage limit and resume** | On hitting the quota, pause without losing anything, sleep until the announced reset and re-arm automatically. | ⬜ To do |
-| [FAB-505](E5-parallelism-and-fault-tolerance/FAB-505-recover-interrupted-work.md) | **Recover interrupted work** | After a crash, find orphan tasks, restore their state and commit their partial work on behalf of the task. | ⬜ To do |
-| [FAB-506](E5-parallelism-and-fault-tolerance/FAB-506-milestone-e5-three-in-parallel-killing-one-does-no.md) | **MILESTONE E5 — three in parallel, killing one does not bring down the others** | Permanent test with real processes: three agents in flight, one is killed, the others continue and the killed one returns to the queue. | ⬜ To do |
+| [FAB-501](E5-parallelism-and-fault-tolerance/FAB-501-one-supervised-process-per-task.md) | **One supervised process per task** | Supervision tree and registry of running agents; one crashing does not affect the others. | ✅ Done |
+| [FAB-502](E5-parallelism-and-fault-tolerance/FAB-502-durable-queue-in-the-database.md) | **Durable queue in the database** | Enqueue work and change the task state in the same transaction (Oban). | ✅ Done |
+| [FAB-502.1](E5-parallelism-and-fault-tolerance/FAB-502.1-crash-test-without-shutdown-wait.md) | **↳ Crash test without the shutdown wait** | Subtask of FAB-502: The two Oban instances of the crash test stop without the 15 s polite-shutdown grace period. | ✅ Done |
+| [FAB-503](E5-parallelism-and-fault-tolerance/FAB-503-parallel-tasks-without-file-contention.md) | **Parallel tasks without file contention** | Each task's declared areas act as mutual exclusion; the number in flight respects the 8 GB profile. | ✅ Done |
+| [FAB-504](E5-parallelism-and-fault-tolerance/FAB-504-recognise-the-provider-usage-limit-and-resume.md) | **Recognise the provider usage limit and resume** | On hitting the quota, pause without losing anything, sleep until the announced reset and re-arm automatically. | ✅ Done |
+| [FAB-505](E5-parallelism-and-fault-tolerance/FAB-505-recover-interrupted-work.md) | **Recover interrupted work** | After a crash, find orphan tasks, restore their state and commit their partial work on behalf of the task. | ✅ Done |
+| [FAB-506](E5-parallelism-and-fault-tolerance/FAB-506-milestone-e5-three-in-parallel-killing-one-does-no.md) | **MILESTONE E5 — three in parallel, killing one does not bring down the others** | Permanent test with real processes: three agents in flight, one is killed, the others continue and the killed one returns to the queue. | ✅ Done |
 
 ## E6 — Project memory
 

@@ -22,6 +22,38 @@ config :factory, FactoryWeb.Endpoint,
   pubsub_server: Factory.PubSub,
   live_view: [signing_salt: "tmUecKMb"]
 
+# Durable queue (Oban). The PG notifier and global peer use Erlang process groups instead of
+# Postgres LISTEN/NOTIFY: the system runs on a single node, and a separate Postgres connection
+# would live outside the Ecto sandbox used by the tests.
+#
+# `Factory.Queue.Rescue` returns jobs stuck in `executing` (the process died) to `available`.
+# `Oban.Lifeline` is not used because, with `max_attempts: 1`, it discards such jobs instead.
+#
+# The verifier queue is 1-wide: running the full suite on a tree that another agent is editing
+# produces false failures.
+#
+# `max_builders` is the single source of the builder concurrency limit: it sizes the Oban queue
+# here and is read at runtime by `Factory.Tasks.Scheduler.default_max_builders/0` (and,
+# through it, by `Factory.Queue.Exclusion`). The default targets an 8 GB machine; change only
+# this number on a larger one.
+max_builders = 2
+config :factory, :max_builders, max_builders
+
+config :factory, Oban,
+  repo: Factory.Repo,
+  notifier: Oban.Notifiers.PG,
+  peer: Oban.Peers.Global,
+  plugins: [Factory.Queue.Rescue],
+  queues: [builder: max_builders, verifier: 1, reviewer: 1]
+
+# Concrete model per role and ladder tier (`Factory.Rework.Ladder` says only base/reinforced).
+# Only the builder escalates; verifier and reviewer keep their own model.
+config :factory, :models, %{
+  builder: %{base: "sonnet-5", reinforced: "opus-5"},
+  verifier: %{base: "sonnet-5", reinforced: "sonnet-5"},
+  reviewer: %{base: "sonnet-5", reinforced: "sonnet-5"}
+}
+
 # Configure LiveView
 config :phoenix_live_view,
   # the attribute set on all root tags. Used for Phoenix.LiveView.ColocatedCSS.

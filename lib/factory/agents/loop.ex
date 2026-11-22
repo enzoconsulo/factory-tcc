@@ -15,8 +15,11 @@ defmodule Factory.Agents.Loop do
      `{:error, {:with_usage, reason, usage}}` and the usage is recorded before the loop ends
      with `:error`.
 
-  On a provider error the outcome is `:error`; the raw error term is kept in `error_reason` of
-  the summary so callers can tell a wall (quota, sandbox) from a work error.
+  A `{:error, {:quota, reopens_at}}` from the provider is turned into `Factory.Quota.hit/2`,
+  which pauses the queues and stores the reopening time. The outcome stays `:error`; the raw
+  error term is kept in `error_reason` of the summary so callers can tell a wall (quota,
+  sandbox) from a work error. The quota server is the `:quota` option of `run/1` (default
+  `Factory.Quota`; `nil` disables it); a missing server never breaks the loop.
 
   It is a GenServer so it can be killed from outside cleanly and supervised.
   """
@@ -31,6 +34,7 @@ defmodule Factory.Agents.Loop do
   alias Factory.Provider.Request
   alias Factory.Provider.Response
   alias Factory.Provider.Usage
+  alias Factory.Quota
 
   @tool_concurrency 4
   @tool_timeout :timer.minutes(2)
@@ -41,7 +45,8 @@ defmodule Factory.Agents.Loop do
   The call timeout is `:infinity` on purpose: the real limits are the caps in the state, and
   a short timeout would kill the loop mid-way and lose the record of what was spent.
 
-  `opts` are those of `Factory.Agents.State.new/1`.
+  `opts` are those of `Factory.Agents.State.new/1`, plus `:quota` (the `Factory.Quota` server
+  that receives the hit; default `Factory.Quota`, `nil` disables it).
   """
   @spec run(keyword()) :: {:ok, map()}
   def run(opts) do
@@ -50,17 +55,19 @@ defmodule Factory.Agents.Loop do
   end
 
   @impl GenServer
+  # `:quota` is removed before `State.new/1`, which uses `struct!/2` and would reject it.
   def init(opts) do
-    {:ok, State.new(opts)}
+    {quota, opts} = Keyword.pop(opts, :quota, Quota)
+    {:ok, {State.new(opts), quota}}
   end
 
   @impl GenServer
-  def handle_call(:run, _from, state) do
-    final = loop(state)
-    {:stop, :normal, {:ok, State.summary(final)}, final}
+  def handle_call(:run, _from, {state, quota}) do
+    final = loop(state, quota)
+    {:stop, :normal, {:ok, State.summary(final)}, {final, quota}}
   end
 
-  defp loop(state) do
+  defp loop(state, quota) do
     module = state.provider || Provider.configured()
     family = Provider.family(module)
 
@@ -72,7 +79,14 @@ defmodule Factory.Agents.Loop do
            tools: state.tools
          ) do
       {:ok, response} ->
-        handle_response(family, state, response)
+        handle_response(family, state, response, quota)
+
+      # A quota hit never carries the `:with_usage` envelope, so it is matched before the
+      # generic error clause.
+      {:error, {:quota, _reopens_at} = reason} = signal ->
+        Logger.warning("loop stopped by quota wall: #{inspect(signal)}")
+        :ok = report_hit(quota, signal)
+        %{state | outcome: :error, error_reason: reason}
 
       {:error, {:with_usage, reason, %Usage{} = usage}} ->
         Logger.warning(
@@ -92,29 +106,55 @@ defmodule Factory.Agents.Loop do
 
   # :full_agent family: the provider already executed its tools. `:tool_use` blocks are a
   # record of what it did, not requests for the loop. One turn, one outcome.
-  defp handle_response(:full_agent, state, %Response{} = response) do
+  defp handle_response(:full_agent, state, %Response{} = response, _quota) do
     state
     |> record_usage(response)
     |> Map.put(:outcome, response.stop_reason)
   end
 
-  defp handle_response(:model_endpoint, state, %Response{stop_reason: :tool_use} = response) do
+  defp handle_response(
+         :model_endpoint,
+         state,
+         %Response{stop_reason: :tool_use} = response,
+         quota
+       ) do
     state
     |> apply_turn(response)
-    |> continue_or_stop()
+    |> continue_or_stop(quota)
   end
 
-  defp handle_response(:model_endpoint, state, %Response{stop_reason: reason} = response) do
+  defp handle_response(
+         :model_endpoint,
+         state,
+         %Response{stop_reason: reason} = response,
+         _quota
+       ) do
     state
     |> record_usage(response)
     |> Map.put(:outcome, reason)
   end
 
-  defp continue_or_stop(state) do
+  defp continue_or_stop(state, quota) do
     case State.check_continue(state) do
-      :ok -> loop(state)
+      :ok -> loop(state, quota)
       {:stop, outcome} -> %{state | outcome: outcome}
     end
+  end
+
+  # Best effort: with no quota server (`nil`, unregistered name, process that died during the
+  # call) the hit stays only in the log. `GenServer.call/2` exits, so `catch :exit` covers all.
+  defp report_hit(nil, _signal), do: :ok
+
+  defp report_hit(quota, signal) do
+    Quota.hit(quota, signal)
+  catch
+    :exit, reason ->
+      Logger.warning(
+        "quota wall with no quota server to record it (#{inspect(quota)}): " <>
+          "#{inspect(reason)}; the wall stays only in the log"
+      )
+
+      :ok
   end
 
   # Rule 4: record usage BEFORE appending and deciding.

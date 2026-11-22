@@ -1,6 +1,6 @@
 # FAB-506 · MILESTONE E5 — three in parallel, killing one does not bring down the others
 
-> ⬜ To do · Stage **E5 — Parallelism and fault tolerance** · Package Milestone · Milestone · R6, R13
+> ✅ Done · Stage **E5 — Parallelism and fault tolerance** · Package Milestone · Milestone · R6, R13
 
 ## The idea
 
@@ -36,8 +36,8 @@ Proves R6 and R13 through composition: supervisor, area exclusion, recovery and 
 
 ## Acceptance criteria
 
-- [ ] `mix test test/factory/milestone_e5_test.exs` passes
-- [ ] The killed task returns to the queue with a reason, without losing usage
+- [x] `mix test test/factory/milestone_e5_test.exs` passes
+- [x] The killed task returns to the queue with a reason, without losing usage
 
 ## How to verify
 
@@ -48,3 +48,7 @@ mix test test/factory/milestone_e5_test.exs
 ## Where it lives in the code
 
 `Factory.Agents.Supervisor` · `Factory.Queue.Exclusion` · `Factory.Recovery` · `Factory.Quota` · `Factory.Queue.Worker`
+
+## Commits
+
+- test: prove three agents run in parallel and killing one spares the others (FAB-506)

@@ -17,6 +17,11 @@ config :factory, Factory.Repo,
   pool: Ecto.Adapters.SQL.Sandbox,
   pool_size: System.schedulers_online() * 2
 
+# `testing: :manual` disables queues, peer and plugins of the global Oban instance, so no
+# ordinary test runs background work by accident. Tests that need real processing start their
+# own named instance (see `test/factory/queue/worker_test.exs`).
+config :factory, Oban, testing: :manual
+
 # We don't run a server during test. If one is required,
 # you can enable the server option below.
 config :factory, FactoryWeb.Endpoint,

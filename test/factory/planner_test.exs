@@ -213,6 +213,156 @@ defmodule Factory.PlannerTest do
     end
   end
 
+  describe "replan/3 — replanning mode" do
+    alias Factory.Tasks.Cycle
+    alias Factory.Tasks.Dependency
+    alias Factory.Tasks.Usage
+
+    defp stuck_task!(project, attrs \\ %{}) do
+      %Task{}
+      |> Task.changeset(
+        Map.merge(
+          %{
+            project_id: project.id,
+            code: "T-020",
+            title: "too big",
+            status: :blocked,
+            attempts: 3
+          },
+          attrs
+        )
+      )
+      |> Repo.insert!()
+    end
+
+    defp replan_script(count, opts \\ []) do
+      tasks =
+        for id <- 1..count do
+          task_json(id, dependencies: if(id == 1, do: [], else: [id - 1]))
+          |> Map.merge(Map.new(opts))
+        end
+
+      script!(%{"tasks" => tasks})
+    end
+
+    test "2 to 4 substitutes: original cancelled, referenced, codes with suffix", %{
+      project: project
+    } do
+      original = stuck_task!(project, %{priority: :high})
+      needle = replan_script(3)
+
+      assert {:ok, %{cancelled: cancelled, tasks: tasks}} =
+               Planner.replan(original, "exhausted the 3 cycles", needle: needle)
+
+      assert cancelled.status == :cancelled
+      assert Enum.map(tasks, & &1.code) == ["T-020a", "T-020b", "T-020c"]
+      assert Enum.all?(tasks, &(&1.replanned_from_id == original.id and &1.priority == :high))
+      assert Enum.all?(tasks, &(&1.status == :backlog))
+    end
+
+    test "the request carries the reason, the task and the cycle reports", %{project: project} do
+      original = stuck_task!(project)
+
+      Repo.insert!(%Cycle{
+        task_id: original.id,
+        number: 2,
+        role: "verifier",
+        outcome: "failed",
+        report: "criterion 3 never passed"
+      })
+
+      needle = replan_script(2)
+      {:ok, _} = Planner.replan(original, "spent US$ 9", needle: needle)
+
+      [request] = Fake.seen(needle)
+      content = hd(request.messages).content
+      assert content =~ "REPLANNING MODE"
+      assert content =~ "spent US$ 9"
+      assert content =~ "too big"
+      assert content =~ "criterion 3 never passed"
+    end
+
+    test "dependencies: the chain's start inherits the original's, dependents are rewired", %{
+      project: project
+    } do
+      base = stuck_task!(project, %{code: "T-018", status: :done})
+      original = stuck_task!(project)
+      dependent = stuck_task!(project, %{code: "T-030", status: :backlog})
+      Repo.insert!(%Dependency{task_id: original.id, depends_on_id: base.id})
+      Repo.insert!(%Dependency{task_id: dependent.id, depends_on_id: original.id})
+
+      {:ok, %{tasks: [first, second]}} =
+        Planner.replan(original, "stuck", needle: replan_script(2))
+
+      deps = fn task ->
+        Repo.all(from(d in Dependency, where: d.task_id == ^task.id, select: d.depends_on_id))
+        |> Enum.sort()
+      end
+
+      assert deps.(first) == [base.id]
+      assert deps.(second) == [first.id]
+      assert deps.(dependent) == Enum.sort([first.id, second.id])
+    end
+
+    test "the planner's run is recorded against the original and counts as spend", %{
+      project: project
+    } do
+      original = stuck_task!(project)
+      {:ok, _} = Planner.replan(original, "stuck", needle: replan_script(2))
+
+      assert Repo.aggregate(
+               from(u in Usage,
+                 join: d in assoc(u, :dispatch),
+                 join: c in assoc(d, :cycle),
+                 where: c.task_id == ^original.id and c.role == "planner"
+               ),
+               :count
+             ) == 1
+    end
+
+    test "1 or 5 substitutes are refused: nothing is written, the original is untouched", %{
+      project: project
+    } do
+      original = stuck_task!(project)
+
+      for count <- [1, 5] do
+        assert {:error, {:task_count_out_of_range, ^count}} =
+                 Planner.replan(original, "stuck", needle: replan_script(count))
+      end
+
+      assert count_tasks(project) == 1
+      assert Repo.get!(Task, original.id).status == :blocked
+    end
+
+    test "invalid JSON writes no task (only the failed run's cost)", %{project: project} do
+      original = stuck_task!(project)
+      needle = script!("no plan here")
+
+      assert {:error, {:response_without_json, _}} =
+               Planner.replan(original, "stuck", needle: needle)
+
+      assert count_tasks(project) == 1
+      assert Repo.get!(Task, original.id).status == :blocked
+    end
+
+    test "a failure inside the write rolls back the cancellation too", %{project: project} do
+      original = stuck_task!(project)
+      stuck_task!(project, %{code: "T-020a", status: :done})
+
+      assert {:error, {:write_failed, _step, _}} =
+               Planner.replan(original, "stuck", needle: replan_script(2))
+
+      assert Repo.get!(Task, original.id).status == :blocked
+      assert count_tasks(project) == 2
+    end
+
+    test "the doctrine has a replanning mode section" do
+      text = File.read!(Path.join([:code.priv_dir(:factory), "doctrine", "planner.md"]))
+      assert text =~ "## Replanning mode"
+      assert text =~ "2 to 4 tasks"
+    end
+  end
+
   describe "the planner doctrine" do
     test "states the exact expected response format" do
       text =

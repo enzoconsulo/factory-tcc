@@ -1,6 +1,6 @@
 # FAB-501 · Um processo supervisionado por tarefa
 
-> ⬜ A fazer · Etapa **E5 — Paralelismo e tolerância a falhas** · Pacote 5.1 · História · R13
+> ✅ Concluída · Etapa **E5 — Paralelismo e tolerância a falhas** · Pacote 5.1 · História · R13
 
 ## A ideia
 
@@ -36,8 +36,8 @@ Garante R13 (tolerância a falhas): o estado do trabalho vive no banco, não no 
 
 ## Critérios de aceite
 
-- [ ] Cada agente é um processo isolado e supervisionado
-- [ ] Os agentes em voo podem ser listados pelo registro
+- [x] Cada agente é um processo isolado e supervisionado
+- [x] Os agentes em voo podem ser listados pelo registro
 
 ## Como verificar
 
@@ -48,3 +48,7 @@ mix test test/factory/agents/supervisor_test.exs
 ## Onde está no código
 
 `Factory.Agents.Supervisor`
+
+## Commits
+
+- feat(agents): supervise one agent process per task with a registry (FAB-501)

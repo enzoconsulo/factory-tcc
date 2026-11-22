@@ -1,6 +1,6 @@
 # FAB-505 · Recover interrupted work
 
-> ⬜ To do · Stage **E5 — Parallelism and fault tolerance** · Package 5.5 · Story · R13
+> ✅ Done · Stage **E5 — Parallelism and fault tolerance** · Package 5.5 · Story · R13
 
 ## The idea
 
@@ -37,8 +37,8 @@ Guarantees R13: nothing is lost silently. A gate that died left an unknown verdi
 
 ## Acceptance criteria
 
-- [ ] Recovery always reports, even with nothing to do
-- [ ] Partial work is committed on behalf of the right task
+- [x] Recovery always reports, even with nothing to do
+- [x] Partial work is committed on behalf of the right task
 
 ## How to verify
 
@@ -49,3 +49,7 @@ mix test test/factory/recovery_test.exs
 ## Where it lives in the code
 
 `Factory.Recovery`
+
+## Commits
+
+- feat(recovery): reconcile orphan tasks and commit their partial work on startup (FAB-505)

@@ -1,6 +1,6 @@
 # FAB-503 · Tarefas em paralelo sem disputar arquivo
 
-> ⬜ A fazer · Etapa **E5 — Paralelismo e tolerância a falhas** · Pacote 5.3 · História · R6, R9
+> ✅ Concluída · Etapa **E5 — Paralelismo e tolerância a falhas** · Pacote 5.3 · História · R6, R9
 
 ## A ideia
 
@@ -35,8 +35,8 @@ Garante R6 (paralelismo seguro) e R9 (cabe na máquina-alvo): a regra é do sist
 
 ## Critérios de aceite
 
-- [ ] Duas tarefas com áreas sobrepostas não rodam juntas
-- [ ] O limite de agentes em voo vem do perfil da máquina
+- [x] Duas tarefas com áreas sobrepostas não rodam juntas
+- [x] O limite de agentes em voo vem do perfil da máquina
 
 ## Como verificar
 
@@ -47,3 +47,8 @@ mix test test/factory/queue/exclusion_test.exs
 ## Onde está no código
 
 `Factory.Queue.Exclusion` · `Factory.Tasks.Scheduler` · `Factory.Tools.Files`
+
+## Commits
+
+- feat(queue): batch builders with disjoint areas under the machine's in-flight limit (FAB-503)
+- feat(tools): refuse writes outside the task areas (FAB-503)

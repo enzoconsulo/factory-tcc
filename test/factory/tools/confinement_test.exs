@@ -259,6 +259,7 @@ defmodule Factory.Tools.ConfinementTest do
     end
 
     test "normalize is unchanged for anything that is NOT the root" do
+      # `Factory.Queue.Exclusion` uses `normalize/1` to compare `areas`.
       assert Confinement.normalize("") == ""
       assert Confinement.normalize("a/b") == "a/b"
       assert Confinement.normalize("a/b/") == "a/b"

@@ -1870,7 +1870,7 @@ defmodule Factory.Provider.ClaudeCLITest do
                ClaudeCLI.build_response(%{stdout: stdout, stderr: "", reason: :timeout}, root)
     end
 
-    test "a quota hit is NOT wrapped: callers match {:error, {:quota, _}}", %{
+    test "a quota hit is NOT wrapped: Quota.hit/2 matches {:error, {:quota, _}}", %{
       root: root
     } do
       assert {:error, {:quota, _reopens_at}} =

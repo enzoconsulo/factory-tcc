@@ -1,6 +1,6 @@
 # FAB-502 · Durable queue in the database
 
-> ⬜ To do · Stage **E5 — Parallelism and fault tolerance** · Package 5.2 · Story
+> ✅ Done · Stage **E5 — Parallelism and fault tolerance** · Package 5.2 · Story
 
 ## The idea
 
@@ -34,8 +34,8 @@ Prevents the impossible state 'in progress with nobody running it': either the j
 
 ## Acceptance criteria
 
-- [ ] Enqueueing and changing state is atomic
-- [ ] Queued work survives a restart
+- [x] Enqueueing and changing state is atomic
+- [x] Queued work survives a restart
 
 ## How to verify
 
@@ -46,3 +46,8 @@ mix test test/factory/queue/worker_test.exs
 ## Where it lives in the code
 
 `Factory.Queue.Worker` · `Factory.Queue.Rescue`
+
+## Commits
+
+- feat(queue): add Oban on the same database with a rescue for stuck jobs (FAB-502)
+- feat(queue): enqueue and transition in one transaction and run the agent from the queue (FAB-502)

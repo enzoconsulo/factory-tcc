@@ -1,6 +1,6 @@
 # FAB-505 · Recuperar trabalho interrompido
 
-> ⬜ A fazer · Etapa **E5 — Paralelismo e tolerância a falhas** · Pacote 5.5 · História · R13
+> ✅ Concluída · Etapa **E5 — Paralelismo e tolerância a falhas** · Pacote 5.5 · História · R13
 
 ## A ideia
 
@@ -37,8 +37,8 @@ Garante R13: nada se perde em silêncio. Um portão que morreu deixou veredito d
 
 ## Critérios de aceite
 
-- [ ] O saneamento sempre reporta, mesmo sem nada a fazer
-- [ ] Trabalho parcial é commitado em nome da tarefa certa
+- [x] O saneamento sempre reporta, mesmo sem nada a fazer
+- [x] Trabalho parcial é commitado em nome da tarefa certa
 
 ## Como verificar
 
@@ -49,3 +49,7 @@ mix test test/factory/recovery_test.exs
 ## Onde está no código
 
 `Factory.Recovery`
+
+## Commits
+
+- feat(recovery): reconcile orphan tasks and commit their partial work on startup (FAB-505)

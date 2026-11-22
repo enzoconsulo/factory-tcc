@@ -1,6 +1,6 @@
 # FAB-504 · Recognise the provider usage limit and resume
 
-> ⬜ To do · Stage **E5 — Parallelism and fault tolerance** · Package 5.4 · Story
+> ✅ Done · Stage **E5 — Parallelism and fault tolerance** · Package 5.4 · Story
 
 ## The idea
 
@@ -37,9 +37,9 @@ Under a subscription the scarce resource is quota, not money; without this, ever
 
 ## Acceptance criteria
 
-- [ ] The quota wall is recognised from the structured event
-- [ ] Queued work is not cancelled
-- [ ] A dispatch that hit the wall is not judged as a rejection
+- [x] The quota wall is recognised from the structured event
+- [x] Queued work is not cancelled
+- [x] A dispatch that hit the wall is not judged as a rejection
 
 ## How to verify
 
@@ -50,3 +50,8 @@ mix test test/factory/quota_test.exs
 ## Where it lives in the code
 
 `Factory.Quota`
+
+## Commits
+
+- feat(quota): recognise the usage wall, pause the queues and re-arm on its own (FAB-504)
+- feat(queue): snooze a dispatch that hit the wall instead of judging it (FAB-504)

@@ -38,7 +38,7 @@ na `main`.
 
 - Elixir 1.19 / Erlang/OTP 28, Phoenix 1.8 + LiveView
 - PostgreSQL 18 (estado e contabilidade de custo)
-- Req (adaptador HTTP)
+- Oban (fila durável no mesmo banco), Req (adaptador HTTP)
 - Fornecedores do modelo: CLI do fornecedor (padrão), API por token e um falso determinístico para os testes
 
 ## Como rodar
@@ -74,10 +74,11 @@ o embedder configurados são falsos.
 | E2 | `mix test test/factory/milestone_e2_test.exs` — a suíte roda sem rede, sem cota e sem chave de API |
 | E3 | `mix run priv/probes/milestone_e3_agent.exs` — um agente real resolve uma tarefa real; uma linha de consumo por volta (gasta cota) |
 | E4 | `mix test test/factory/milestone_e4_test.exs` — seis estados, reprovada de propósito, refeita num modelo mais forte, concluída |
+| E5 | `mix test test/factory/milestone_e5_test.exs` — três agentes em voo; matar um não afeta os outros |
 
 ## Outras tarefas
 
+- `mix factory.plan "<pedido>" --project <nome>` — transforma um pedido em tarefas
 - `mix factory.db start | stop | status | init` — o cluster PostgreSQL local
 - `mix factory.backup` / `mix factory.restore --latest` — dump e restauração do banco
-- `mix factory.plan "<pedido>" --project <nome>` — transforma um pedido em tarefas
 - `mix factory.map` — gera o índice denso do projeto

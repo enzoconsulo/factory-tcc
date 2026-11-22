@@ -38,7 +38,7 @@ into `main`. Branch names keep the Portuguese word for stage (`etapa`).
 
 - Elixir 1.19 / Erlang/OTP 28, Phoenix 1.8 + LiveView
 - PostgreSQL 18 (state and cost accounting)
-- Req (HTTP adapter)
+- Oban (durable queue in the same database), Req (HTTP adapter)
 - Model providers: provider CLI (default), token API, and a deterministic fake for tests
 
 ## Running
@@ -74,10 +74,11 @@ provider and embedder are fakes.
 | E2 | `mix test test/factory/milestone_e2_test.exs` — the suite runs with no network, quota or API key |
 | E3 | `mix run priv/probes/milestone_e3_agent.exs` — a real agent solves a real task; one usage row per turn (uses quota) |
 | E4 | `mix test test/factory/milestone_e4_test.exs` — six states, rejected on purpose, reworked on a stronger model, done |
+| E5 | `mix test test/factory/milestone_e5_test.exs` — three agents in flight; killing one does not affect the others |
 
 ## Other tasks
 
+- `mix factory.plan "<request>" --project <name>` — turn a request into tasks
 - `mix factory.db start | stop | status | init` — the local PostgreSQL cluster
 - `mix factory.backup` / `mix factory.restore --latest` — database dump and restore
-- `mix factory.plan "<request>" --project <name>` — turn a request into tasks
 - `mix factory.map` — generate the dense project index

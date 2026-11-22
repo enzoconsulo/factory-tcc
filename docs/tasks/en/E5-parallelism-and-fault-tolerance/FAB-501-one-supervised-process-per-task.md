@@ -1,6 +1,6 @@
 # FAB-501 · One supervised process per task
 
-> ⬜ To do · Stage **E5 — Parallelism and fault tolerance** · Package 5.1 · Story · R13
+> ✅ Done · Stage **E5 — Parallelism and fault tolerance** · Package 5.1 · Story · R13
 
 ## The idea
 
@@ -36,8 +36,8 @@ Guarantees R13 (fault tolerance): work state lives in the database, not in the p
 
 ## Acceptance criteria
 
-- [ ] Each agent is an isolated, supervised process
-- [ ] Running agents can be listed through the registry
+- [x] Each agent is an isolated, supervised process
+- [x] Running agents can be listed through the registry
 
 ## How to verify
 
@@ -48,3 +48,7 @@ mix test test/factory/agents/supervisor_test.exs
 ## Where it lives in the code
 
 `Factory.Agents.Supervisor`
+
+## Commits
+
+- feat(agents): supervise one agent process per task with a registry (FAB-501)
