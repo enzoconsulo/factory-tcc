@@ -56,6 +56,11 @@ defmodule Factory.Conception.Phases do
   the interface gate checks the same pages and widths (`Review.page_gate/4`, FAB-705.5): a
   blocking finding fails the milestone with one `interface` corrective and no paid call.
 
+  Where the screen opens in no browser (`quality.screens` `"stage"`, FAB-705.7), the project's
+  `gate:screens` writes one file per screen name into that same folder: a `<name>.png` goes to
+  the reviewer as it is, a `<name>.txt` is rendered by `Factory.Milestone.TerminalScreen` and
+  `Capture.png/3` in the terminal frame. No server and no page gate are needed there.
+
   ## The end
 
   The milestone of the LAST phase of a software roadmap also checks the delivery package
@@ -85,6 +90,7 @@ defmodule Factory.Conception.Phases do
   alias Factory.Milestone.Gates
   alias Factory.Milestone.Review
   alias Factory.Milestone.Server
+  alias Factory.Milestone.TerminalScreen
   alias Factory.Planner
   alias Factory.Projects.Milestone
   alias Factory.Projects.Phase
@@ -671,7 +677,8 @@ defmodule Factory.Conception.Phases do
 
     case Server.with_server(project.path, run, Keyword.take(opts, [:probe_ms, :stop_wait_ms])) do
       {:verdict, {:screens, screens, gate}} ->
-        review(project, entry, screens, Keyword.put(opts, :page_gate, gate))
+        opts = Keyword.merge(opts, page_gate: gate, surface: Roadmap.surface(roadmap))
+        review(project, entry, screens, opts)
 
       {:verdict, verdict} ->
         verdict
@@ -726,12 +733,42 @@ defmodule Factory.Conception.Phases do
        ) do
     cond do
       not Review.enabled?() -> :passed
+      Gates.stage?(quality) -> stage_screens(project, quality, entry, opts)
       server == nil -> {:review_inconclusive, :no_server}
       true -> capture_screens(project, quality, entry, server.url, opts)
     end
   end
 
   defp screens(_project, _roadmap, _entry, _server, _opts), do: :passed
+
+  # The files the `gate:screens` stage wrote (it passed and left one per name, FAB-705.7): an
+  # image as it is, a terminal text rendered in the terminal frame. No page gate: no URL.
+  defp stage_screens(project, quality, entry, opts) do
+    capture = Keyword.get(opts, :capture, &Capture.png/3)
+    dir = Gates.screens_dir(project.path, entry["id"])
+
+    Enum.reduce_while(quality["pages"], {:screens, [], nil}, fn name, {:screens, done, nil} ->
+      case stage_screen(dir, name, capture) do
+        {:ok, png} -> {:cont, {:screens, done ++ [%{page: name, width: nil, path: png}], nil}}
+        {:error, reason} -> {:halt, {:review_inconclusive, {:capture, reason}}}
+      end
+    end)
+  end
+
+  defp stage_screen(dir, name, capture) do
+    png = Path.join(dir, name <> ".png")
+
+    with false <- File.regular?(png),
+         {:ok, text} <- File.read(Path.join(dir, name <> ".txt")) do
+      {page, viewport} = TerminalScreen.html(text)
+      html = Path.join(dir, name <> ".html")
+      File.write!(html, page)
+      capture.(html, png, viewport: viewport)
+    else
+      true -> {:ok, png}
+      {:error, _reason} = error -> error
+    end
+  end
 
   defp capture_screens(project, quality, entry, url, opts) do
     capture = Keyword.get(opts, :capture, &Capture.png/3)
@@ -778,7 +815,7 @@ defmodule Factory.Conception.Phases do
   # The paid review, with the app already down. Anchored findings fail the milestone through the
   # same path as a gate: at most two correctives, one per kind (visual first).
   defp review(project, entry, screens, opts) do
-    case Review.run(project, entry, screens, Keyword.take(opts, [:needle, :page_gate])) do
+    case Review.run(project, entry, screens, Keyword.take(opts, [:needle, :page_gate, :surface])) do
       :approved ->
         :passed
 
@@ -804,12 +841,40 @@ defmodule Factory.Conception.Phases do
         {[], []}
 
       criteria ->
-        _path = Gates.write_contract(roadmap, server && server.url, project.path)
+        _path = Gates.write_contract(roadmap, server && server.url, project.path, entry)
         _ = Conception.commit_artifacts(project, "quality gates")
-        results = run_gates(Enum.reject(criteria, & &1.missing), project.path)
+
+        results =
+          criteria
+          |> Enum.reject(& &1.missing)
+          |> run_gates(project.path)
+          |> screens_delivered(roadmap, entry, project.path)
+
         Enum.reduce(Enum.reverse(criteria), {[], []}, &gate_verdict(&1, &2, results))
     end
   end
+
+  # A `gate:screens` that passed and left a name without its file did not deliver (FAB-705.7).
+  defp screens_delivered(
+         %{"screens" => %{state: :passed} = result} = results,
+         roadmap,
+         entry,
+         root
+       ) do
+    case Gates.missing_screens(roadmap, entry, root) do
+      [] ->
+        results
+
+      names ->
+        output =
+          "#{result.output || ""}\nthe gate passed but wrote no <name>.png nor <name>.txt " <>
+            "for: #{Enum.join(names, ", ")}"
+
+        Map.put(results, "screens", %{result | state: :failed, class: :delivery, output: output})
+    end
+  end
+
+  defp screens_delivered(results, _roadmap, _entry, _root), do: results
 
   defp gate_verdict(criterion, {failures, unproven}, results) do
     case Map.get(results, criterion.gate) do
@@ -1118,7 +1183,7 @@ defmodule Factory.Conception.Phases do
 
     Screens:
     #{Enum.map_join(screens, "
-", &"- `#{&1.page}` at #{&1.width} px: #{&1.path}")}
+", &Review.screen_line/1)}
 
     ## Rubric
     #{Enum.map_join(findings, "

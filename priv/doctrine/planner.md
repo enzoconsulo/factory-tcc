@@ -97,7 +97,13 @@ foundation task ALSO:
    Lighthouse (or the stack's equivalent) declared in `devDependencies` - the factory installs
    nothing - and reads the URL, widths, pages, flows and limits from
    `_management/conception/quality-gates.json`, which the factory writes before every milestone.
-   A gate prints the violation and exits 1; a missing stage fails the milestone;
+   A gate prints the violation and exits 1; a missing stage fails the milestone. When the
+   roadmap's `quality` says `"screens": "stage"` (a terminal program, a native window: no URL),
+   the foundation declares only `gate:e2e` and `gate:screens` (not the other four, nor
+   `serve`); `gate:screens` is a command of the project that reads `screens.dir` and
+   `screens.names` from that contract and writes one `<name>.png` (the stack's screen test that
+   saves an image) or `<name>.txt` (the program run with `COLUMNS` and `LINES` fixed and colour
+   forced) per name;
 3. puts the gates' output in `.gitignore` (`test-results/`, `playwright-report/`,
    `.lighthouseci/`): otherwise the next task's commit is refused for a file outside its areas.
 

@@ -67,8 +67,11 @@ defmodule Factory.Milestone.Review do
   # Already a gate of the project (`Factory.Milestone.Gates`, `gate:overflow`): not repeated.
   @page_gate_skipped ~w(overflow-x)
 
-  @typedoc "A screen captured for the review."
-  @type screen :: %{page: String.t(), width: pos_integer(), path: Path.t()}
+  @typedoc """
+  A screen for the review: a page captured at a width, or (`width: nil`, FAB-705.7) a screen
+  name the project's `gate:screens` wrote, where there is no URL.
+  """
+  @type screen :: %{page: String.t(), width: pos_integer() | nil, path: Path.t()}
 
   @typedoc "What the rendered page said, from `page_gate/4` (`nil`: the gate is off)."
   @type page_gate :: %{blocking: [map()], warnings: [map()], notes: [String.t()]} | nil
@@ -98,7 +101,8 @@ defmodule Factory.Milestone.Review do
 
   @doc """
   Reviews the `screens` of the roadmap `entry` (see the moduledoc). Option `:needle` goes to the
-  provider (tests).
+  provider (tests); `:surface` (the roadmap's) adds, on `:terminal`, what the colours of a
+  rendered terminal text mean.
   """
   @spec run(Project.t(), map(), [screen()], keyword()) ::
           :approved | {:rejected, [finding()]} | {:inconclusive, term()}
@@ -179,7 +183,7 @@ defmodule Factory.Milestone.Review do
       model: config().model,
       role: @role,
       prefix: [%Block{text: doctrine(), cache_breakpoint: true}],
-      messages: [%{role: :user, content: message(project, entry, screens)}],
+      messages: [%{role: :user, content: message(project, entry, screens, opts[:surface])}],
       tools: [],
       max_turns: @max_turns
     }
@@ -281,12 +285,13 @@ defmodule Factory.Milestone.Review do
 
   # --- the message --------------------------------------------------------------------------
 
-  defp message(project, entry, screens) do
+  defp message(project, entry, screens, surface) do
     [
       "Review the milestone of phase #{entry["id"]} of the roadmap. Its mechanical checks " <>
         "already passed; judge the screens and the architecture against the rubrics.",
       "<roadmap-phase>\n#{Jason.encode!(entry, pretty: true)}\n</roadmap-phase>",
       "<screens>\n#{Enum.map_join(screens, "\n", &screen_line/1)}\n</screens>",
+      terminal_note(surface),
       section("chosen-tile", tile_text(project)),
       section("approval", read_conception(project, "APPROVAL.md")),
       section("map", read_management(project, Paths.map())),
@@ -319,7 +324,18 @@ defmodule Factory.Milestone.Review do
 
   defp design(project), do: read_management(project, Paths.design())
 
-  defp screen_line(screen), do: "- page `#{screen.page}` at #{screen.width} px: #{screen.path}"
+  defp terminal_note(:terminal),
+    do:
+      "These screens are the program's terminal output, rendered with the xterm default " <>
+        "palette: judge the ROLE each colour plays against the `DESIGN.md` (which colour marks " <>
+        "what), not its exact tone, which the user's terminal decides."
+
+  defp terminal_note(_surface), do: nil
+
+  @doc "The line of a screen in the review's message and report."
+  @spec screen_line(screen()) :: String.t()
+  def screen_line(%{width: nil} = screen), do: "- screen `#{screen.page}`: #{screen.path}"
+  def screen_line(screen), do: "- page `#{screen.page}` at #{screen.width} px: #{screen.path}"
 
   # The tile named in `APPROVAL.md` (the project's `conception_tile` when the file names none).
   defp tile_text(project) do

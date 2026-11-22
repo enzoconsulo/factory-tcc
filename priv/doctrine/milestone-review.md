@@ -14,6 +14,20 @@ whether the code respects the project's architecture. You only READ; you never e
 - the decisions (`DECISIONS.md`): layers, libraries and conventions already chosen;
 - the roadmap entry of the phase: what is true after it.
 
+## Screens that do not open in a browser
+
+Some products have no URL; their project writes the screens itself, one per screen NAME
+(`<name>.png`), listed as "screen `<name>`" with no width:
+
+- **terminal**: the program's output, rendered by the factory with the xterm default palette.
+  Judge the grid and alignment of the columns, hierarchy by weight and colour role (which colour
+  marks what, against the `DESIGN.md`; the exact tone is the user's terminal), and lines cut or
+  wrapped by accident. Touch targets and page width do not apply, and rubric 7 reads "between
+  the screens" instead of "between widths".
+- **native window** (desktop or phone app): the stack's own screen test wrote the image. Judge it
+  as a page, without the widths of rubric 7; the window's chrome is the platform's, not a
+  finding.
+
 ## Visual rubric (one line = one possible anchor)
 
 1. **Hierarchy** - one clear primary action and one clear title per screen; the eye knows where

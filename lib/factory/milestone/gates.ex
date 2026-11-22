@@ -21,13 +21,24 @@ defmodule Factory.Milestone.Gates do
   milestone FAILS it (the foundation owes the stage), it is never inconclusive.
 
   The scripts read what to check from `_management/conception/quality-gates.json`
-  (`write_contract/3`), rewritten before every milestone with the URL of the running app.
+  (`write_contract/4`), rewritten before every milestone with the URL of the running app.
+
+  ## Where there is no URL (FAB-705.7)
+
+  A roadmap whose `quality` says `"screens": "stage"` (a terminal program, a native window) gets
+  TWO criteria: `e2e` and `screens` (stage `gate:screens`, `screens: <names> written to
+  <folder>`). The other four need a web page. The contract then carries `"screens": {"dir",
+  "names"}`: the folder `screens_dir/2`, which `write_contract/4` EMPTIES, and in which the
+  project's command writes one `<name>.png` or `<name>.txt` per name; a name left without a file
+  fails the gate (`missing_screens/3`).
   """
 
   alias Factory.Management.CiFile
   alias Factory.Management.Json
 
   @gates ~w(contrast axe perf overflow e2e visual)
+  @stage_gates ~w(e2e screens)
+  @screen_files ~w(.png .txt)
   @contract "_management/conception/quality-gates.json"
 
   @typedoc "A quality gate turned into a milestone criterion."
@@ -48,24 +59,49 @@ defmodule Factory.Milestone.Gates do
 
   @doc """
   The gate criteria of a roadmap `entry`: `[]` when the phase has no interface or the roadmap no
-  `quality`; otherwise six, with the limits written in the text and the command of each stage.
+  `quality`; otherwise six (two in the `stage` mode), with the limits written in the text and
+  the command of each stage.
   """
   @spec criteria(map(), map(), Path.t()) :: [criterion()]
-  def criteria(%{"quality" => %{} = quality}, %{"interface" => true}, root) do
-    Enum.map(@gates, fn gate ->
+  def criteria(%{"quality" => %{} = quality}, %{"interface" => true} = entry, root) do
+    gates = if stage?(quality), do: @stage_gates, else: @gates
+
+    Enum.map(gates, fn gate ->
       command = command(root, gate)
-      %{gate: gate, text: text(gate, quality), command: command, missing: is_nil(command)}
+      text = if gate == "screens", do: screens_text(quality, entry), else: text(gate, quality)
+      %{gate: gate, text: text, command: command, missing: is_nil(command)}
     end)
   end
 
   def criteria(_roadmap, _entry, _root), do: []
 
+  @doc "Whether the project writes the screens itself (`quality.screens` is `\"stage\"`)."
+  @spec stage?(map()) :: boolean()
+  def stage?(quality), do: quality["screens"] == "stage"
+
+  @doc "The folder of the screens of phase `phase_id`, absolute."
+  @spec screens_dir(Path.t(), String.t()) :: Path.t()
+  def screens_dir(root, phase_id),
+    do: Path.join([root, "_management/conception/milestones", phase_id, "screens"])
+
+  @doc "The names of a `stage` roadmap that have neither `<name>.png` nor `<name>.txt`."
+  @spec missing_screens(map(), map(), Path.t()) :: [String.t()]
+  def missing_screens(%{"quality" => quality}, entry, root) do
+    dir = screens_dir(root, entry["id"])
+
+    Enum.reject(quality["pages"], fn name ->
+      Enum.any?(@screen_files, &File.regular?(Path.join(dir, name <> &1)))
+    end)
+  end
+
   @doc """
   Writes the contract the project's gate scripts read (`url`, `widths`, `pages`, `flows`,
-  `limits`) and returns its path. `url` is `nil` when the project declares no `serve` stage.
+  `limits`) and returns its path. `url` is `nil` when the project declares no `serve` stage. In
+  the `stage` mode it also carries `screens` (`dir` and `names`) and empties that folder, so a
+  file of an earlier run never stands for a screen the command did not write.
   """
-  @spec write_contract(map(), String.t() | nil, Path.t()) :: Path.t()
-  def write_contract(%{"quality" => quality}, url, root) do
+  @spec write_contract(map(), String.t() | nil, Path.t(), map()) :: Path.t()
+  def write_contract(%{"quality" => quality}, url, root, entry \\ %{}) do
     path = Path.join(root, @contract)
 
     contract = %{
@@ -75,6 +111,16 @@ defmodule Factory.Milestone.Gates do
       "flows" => quality["flows"],
       "limits" => Map.take(quality, ["contrast", "axe", "performance"])
     }
+
+    contract =
+      if stage?(quality) do
+        dir = screens_dir(root, entry["id"])
+        File.rm_rf!(dir)
+        File.mkdir_p!(dir)
+        Map.put(contract, "screens", %{"dir" => dir, "names" => quality["pages"]})
+      else
+        contract
+      end
 
     File.mkdir_p!(Path.dirname(path))
     File.write!(path, Json.encode!(contract))
@@ -110,6 +156,11 @@ defmodule Factory.Milestone.Gates do
 
   defp text("visual", _quality),
     do: "visual regression: screenshots match the committed baseline"
+
+  defp screens_text(quality, entry) do
+    "screens: one <name>.png or <name>.txt for #{Enum.join(quality["pages"], ", ")} " <>
+      "written to _management/conception/milestones/#{entry["id"]}/screens"
+  end
 
   defp ratios("AAA"), do: "7:1 text, 4.5:1 large"
   defp ratios(_aa), do: "4.5:1 text, 3:1 large"
