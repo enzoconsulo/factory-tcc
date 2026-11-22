@@ -12,10 +12,13 @@ defmodule Factory.InterfaceGate.Contract do
 
   @rule "colour-literal-outside-theme"
 
-  # Fallback for `config :factory, :visual_foundation_globs`: where the theme's tokens live.
+  # Fallback for `config :factory, :visual_foundation_globs`: where the theme's tokens live. No
+  # bare `**/tokens.*`: an `src/auth/tokens.ts` would take the foundation's place (R-U9).
   @default_foundation_globs ~w(**/tokens/** tokens/** **/tailwind* tailwind* **/theme* **/*.css
                                **/layout* **/components/ui/** **/styles* **/colors*
-                               **/palette* **/typography*)
+                               **/palette* **/typography* **/theme/** **/themes/**
+                               **/ui/tokens.* **/tui/tokens.* **/styles/tokens.*
+                               **/design/tokens.*)
 
   # Not after a word character or `&` (an HTML entity `&#1234;`), not before one: `#12345`, a
   # `#define` or `0x1F` is not a colour.

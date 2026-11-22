@@ -67,4 +67,25 @@ defmodule Factory.InterfaceGate.ContractTest do
     assert [%{file: "src/App.tsx"}] =
              Contract.findings(dir, ["src/theme/colors.ts", "src/App.tsx"])
   end
+
+  # R-U9: inside a theme folder, and a tokens file of a screen folder, is the theme; a tokens file
+  # anywhere else (`src/auth/tokens.ts`) is not, or it would take the foundation's place.
+  test "a theme folder and a screen folder's tokens file are the foundation; auth tokens are not" do
+    for path <- ~w(src/theme/tokens.ts src/theme/paperTheme.ts readlist/tui/tokens.py
+                   app/themes/dark.ts readlist/tui/theme.tcss src/tokens/colors.ts),
+        do: assert(Contract.foundation?(path), path)
+
+    for path <- ~w(src/auth/tokens.ts lib/thematic.ex),
+        do: refute(Contract.foundation?(path), path)
+  end
+
+  test "a literal in the terminal theme's tokens file is no finding", %{dir: dir} do
+    write!(dir, "readlist/tui/tokens.py", "ACCENT = \"#0E4A47\"
+")
+    write!(dir, "readlist/tui/list.py", "c = \"#0E4A47\"
+")
+
+    assert [%{file: "readlist/tui/list.py"}] =
+             Contract.findings(dir, ["readlist/tui/tokens.py", "readlist/tui/list.py"])
+  end
 end

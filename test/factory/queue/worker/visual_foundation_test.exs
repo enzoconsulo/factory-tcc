@@ -100,6 +100,17 @@ defmodule Factory.Queue.Worker.VisualFoundationTest do
         do: assert(glob in globs)
   end
 
+  # R-U9: a tokens file inside a theme folder is the foundation; an auth tokens file is not, and
+  # being lower it does not take the theme's place.
+  test "src/theme/tokens.ts is the foundation; src/auth/tokens.ts is not", %{project: project} do
+    root = with_areas!(project, "T-001", ~w(package.json), [])
+    auth = with_areas!(project, "T-002", ~w(src/auth/tokens.ts), [root])
+    theme = with_areas!(project, "T-003", ~w(src/theme/tokens.ts), [root])
+
+    refute Plan.visual_foundation?(load(auth))
+    assert Plan.visual_foundation?(load(theme))
+  end
+
   # FAB-707.37 (R-U3): the foundation in any stack, here a terminal app in Go.
   describe "a terminal project whose foundation is internal/ui/theme.go" do
     setup %{project: project} do
