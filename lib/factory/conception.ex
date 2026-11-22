@@ -1693,7 +1693,7 @@ defmodule Factory.Conception do
   def refusal_summary({:interface_without_screen, id, surface}),
     do:
       "phase #{id} of the roadmap has `\"interface\": true`, but the product's surface is " <>
-        "`#{surface}`, which has no screen that opens in a browser"
+        "`#{surface}`, which has no screen"
 
   def refusal_summary({:invalid_quality, field}),
     do: "the roadmap's quality block has a missing or invalid `#{field}`"
@@ -1747,7 +1747,7 @@ defmodule Factory.Conception do
 
   defp refusal_fix({:interface_without_screen, id, _surface}),
     do:
-      "Either the product has a screen (set `surface` to web, mobile or desktop) or phase " <>
+      "Either the product has a screen (set `surface` to web, mobile, desktop or terminal) or phase " <>
         "#{id} has none (drop its `\"interface\": true`)."
 
   defp refusal_fix({:invalid_json, _}), do: refusal_fix(:response_without_json)

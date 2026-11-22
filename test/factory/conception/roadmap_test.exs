@@ -128,19 +128,67 @@ defmodule Factory.Conception.RoadmapTest do
                Roadmap.validate(%{"surface" => " Mobile ", "phases" => [phase("P1")]})
     end
 
-    test "terminal or none with an interface phase is refused, naming the phase" do
-      for surface <- ~w(terminal none) do
-        roadmap = %{
-          "surface" => surface,
-          "quality" => quality(),
-          "phases" => [phase("P1"), phase("P2", %{"interface" => true, "depends_on" => ["P1"]})]
-        }
+    # FAB-705.7 changed this rule on purpose: a terminal product's screens come from its own
+    # `gate:screens` stage, so only `none` still refuses an interface phase.
+    test "none with an interface phase is refused, naming the phase" do
+      roadmap = %{
+        "surface" => "none",
+        "quality" => quality(),
+        "phases" => [phase("P1"), phase("P2", %{"interface" => true, "depends_on" => ["P1"]})]
+      }
 
-        assert {:error, {:interface_without_screen, "P2", ^surface}} = Roadmap.validate(roadmap)
+      assert {:error, {:interface_without_screen, "P2", "none"}} = Roadmap.validate(roadmap)
 
-        sentence = Factory.Conception.refusal_summary({:interface_without_screen, "P2", surface})
-        assert sentence =~ "P2"
-        assert sentence =~ surface
+      sentence = Factory.Conception.refusal_summary({:interface_without_screen, "P2", "none"})
+      assert sentence =~ "P2"
+      assert sentence =~ "none"
+    end
+
+    test "FAB-705.7 · terminal with an interface phase passes in `stage`, without performance" do
+      roadmap = with_screen("terminal") |> update_in(["quality"], &Map.delete(&1, "performance"))
+
+      assert {:ok, %{"surface" => "terminal", "quality" => q}} = Roadmap.validate(roadmap)
+      assert q["screens"] == "stage"
+      assert q["pages"] == ["main"]
+      assert q["performance"] == nil
+      assert q["widths"] == []
+      assert q["flows"] == ["sign up and see the dashboard"]
+
+      assert {:ok, %{"quality" => %{"widths" => [], "pages" => ["main", "detail-2"]}}} =
+               Roadmap.validate(
+                 with_screen("terminal", %{"widths" => [80], "pages" => ["main", "detail-2"]})
+               )
+    end
+
+    test "FAB-705.7 · the screens mode is limited by the surface" do
+      for {surface, mode} <- [{"terminal", "url"}, {"web", "stage"}, {"none", "stage"}] do
+        roadmap = with_screen(surface, %{"screens" => mode})
+        roadmap = if surface == "none", do: %{roadmap | "phases" => [phase("P1")]}, else: roadmap
+
+        assert {:error, {:invalid_quality, "screens"}} = Roadmap.validate(roadmap),
+               "#{surface} with #{mode}"
+      end
+
+      assert {:ok, %{"quality" => desktop}} = Roadmap.validate(with_screen("desktop"))
+      refute Map.has_key?(desktop, "screens"), "url mode keeps the block as it was"
+      assert desktop["widths"] == [1024, 1280]
+
+      for surface <- ~w(desktop mobile) do
+        assert {:ok, %{"quality" => %{"screens" => "stage", "pages" => ["main"]}}} =
+                 Roadmap.validate(with_screen(surface, %{"screens" => "stage"}))
+      end
+
+      assert {:ok, %{"quality" => web}} =
+               Roadmap.validate(with_screen("web", %{"screens" => "url"}))
+
+      refute Map.has_key?(web, "screens")
+    end
+
+    test "FAB-705.7 · a stage screen name becomes a file name: anything else is refused" do
+      for bad <- [["../x"], ["Main"], ["/"], ["a b"], []] do
+        assert {:error, {:invalid_quality, "pages"}} =
+                 Roadmap.validate(with_screen("terminal", %{"pages" => bad})),
+               inspect(bad)
       end
     end
 

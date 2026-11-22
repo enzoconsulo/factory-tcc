@@ -14,17 +14,27 @@ defmodule Factory.Conception.Roadmap do
     * a dependency on an unknown phase, or a cycle between phases (`:unknown_dependency`,
       `:phase_dependency_cycle`), checked by the planner's own graph walk;
     * a phase with `"interface": true` (it has a screen) in a roadmap without the top-level
-      `quality` limits, or limits without a numeric `performance.limit` or without one `flow`
-      (`{:invalid_quality, field}`, FAB-705.3);
+      `quality` limits, or limits without a numeric `performance.limit` (in the `url` mode) or
+      without one `flow` (`{:invalid_quality, field}`, FAB-705.3);
     * a top-level `surface` absent or outside `surfaces/0` (`{:invalid_surface, value}`), or a
-      phase with `"interface": true` in a product whose surface is `terminal` or `none`
-      (`{:interface_without_screen, phase_id, surface}`): a screen must open in a browser for
-      its milestone (web, Expo web, a webview), FAB-407.23.
+      phase with `"interface": true` in a product whose surface is `none`
+      (`{:interface_without_screen, phase_id, surface}`), FAB-407.23;
+    * a `quality.screens` the surface does not allow, or a `stage` screen name outside
+      `[a-z0-9-]+` (`{:invalid_quality, "screens" | "pages"}`, FAB-705.7).
 
   `quality` (`contrast`, `axe`, `performance`, `widths`, `pages`, `flows`; `widths` defaults to
   the surface's (`default_widths/1`) and `pages` to `["/"]`), `surface` and the phase's
   `interface` come out normalised: the milestone of an interface phase runs the gates generated
   from them (`Factory.Milestone.Gates`).
+
+  ## How the milestone gets the screens (FAB-705.7)
+
+  `quality.screens` is `"url"` (the milestone captures the running app of the `serve` stage) or
+  `"stage"` (the project writes them in its `gate:screens` stage: a native window, a terminal).
+  `web` allows `url` only, `mobile` and `desktop` `url` (the default) or `stage`, `terminal`
+  `stage` only. In `stage`, `performance` comes out `nil` and `widths` `[]`, `pages` are screen
+  NAMES (`[a-z0-9-]+`, default `["main"]`, each a file name) and the block carries
+  `"screens": "stage"`; in `url` the block is the one it always was, without the key.
 
   ## The surface (FAB-407.23)
 
@@ -112,7 +122,15 @@ defmodule Factory.Conception.Roadmap do
   def validate(_other), do: {:error, :phases_missing}
 
   @surfaces ~w(web mobile desktop terminal none)
-  @screen_surfaces ~w(web mobile desktop)
+  @screen_surfaces ~w(web mobile desktop terminal)
+  # The screens modes each surface allows; the first is the default (FAB-705.7).
+  @screen_modes %{
+    "web" => ["url"],
+    "mobile" => ["url", "stage"],
+    "desktop" => ["url", "stage"],
+    "terminal" => ["stage"],
+    "none" => ["url"]
+  }
   @surface_atoms Map.new(@surfaces, &{&1, String.to_atom(&1)})
 
   @doc "The surfaces a roadmap may declare, in the order the doctrine lists them."
@@ -147,7 +165,7 @@ defmodule Factory.Conception.Roadmap do
 
   defp normalise_surface(_other), do: nil
 
-  # Mandatory on a new roadmap; a screen needs a surface where it opens in a browser.
+  # Mandatory on a new roadmap; an interface phase needs a surface with a screen.
   defp validate_surface(value, phases) do
     surface = normalise_surface(value)
 
@@ -180,25 +198,37 @@ defmodule Factory.Conception.Roadmap do
   end
 
   defp validate_quality(%{} = quality, _phases, surface) do
-    with {:ok, contrast} <- contrast(quality["contrast"]),
+    with {:ok, mode} <- screens_mode(quality["screens"], surface),
+         {:ok, contrast} <- contrast(quality["contrast"]),
          {:ok, axe} <- axe(quality["axe"]),
-         {:ok, performance} <- performance(quality["performance"]),
-         {:ok, widths} <- widths(quality["widths"], surface),
-         {:ok, pages} <- pages(quality["pages"]),
+         {:ok, performance} <- performance(quality["performance"], mode),
+         {:ok, widths} <- widths(quality["widths"], surface, mode),
+         {:ok, pages} <- pages(quality["pages"], mode),
          {:ok, flows} <- flows(quality["flows"]) do
-      {:ok,
-       %{
-         "contrast" => contrast,
-         "axe" => axe,
-         "performance" => performance,
-         "widths" => widths,
-         "pages" => pages,
-         "flows" => flows
-       }}
+      quality = %{
+        "contrast" => contrast,
+        "axe" => axe,
+        "performance" => performance,
+        "widths" => widths,
+        "pages" => pages,
+        "flows" => flows
+      }
+
+      {:ok, if(mode == "stage", do: Map.put(quality, "screens", "stage"), else: quality)}
     end
   end
 
   defp validate_quality(_other, _phases, _surface), do: {:error, {:invalid_quality, "quality"}}
+
+  defp screens_mode(value, surface) do
+    modes = Map.fetch!(@screen_modes, surface)
+
+    cond do
+      value == nil -> {:ok, hd(modes)}
+      (mode = value |> text() |> String.downcase()) in modes -> {:ok, mode}
+      true -> {:error, {:invalid_quality, "screens"}}
+    end
+  end
 
   defp put_quality(roadmap, nil), do: roadmap
   defp put_quality(roadmap, quality), do: Map.put(roadmap, "quality", quality)
@@ -219,7 +249,9 @@ defmodule Factory.Conception.Roadmap do
     end
   end
 
-  defp performance(%{"limit" => limit} = performance) when is_number(limit) do
+  defp performance(_performance, "stage"), do: {:ok, nil}
+
+  defp performance(%{"limit" => limit} = performance, _url) when is_number(limit) do
     metric = text(performance["metric"])
 
     if metric in @metrics,
@@ -227,28 +259,39 @@ defmodule Factory.Conception.Roadmap do
       else: {:error, {:invalid_quality, "performance.metric"}}
   end
 
-  defp performance(_other), do: {:error, {:invalid_quality, "performance.limit"}}
+  defp performance(_other, _url), do: {:error, {:invalid_quality, "performance.limit"}}
 
-  defp widths(nil, surface), do: {:ok, default_widths(@surface_atoms[surface])}
+  defp widths(_widths, _surface, "stage"), do: {:ok, []}
+  defp widths(nil, surface, _url), do: {:ok, default_widths(@surface_atoms[surface])}
 
-  defp widths([_ | _] = widths, _surface) do
+  defp widths([_ | _] = widths, _surface, _url) do
     if Enum.all?(widths, &(is_integer(&1) and &1 > 0)),
       do: {:ok, widths},
       else: {:error, {:invalid_quality, "widths"}}
   end
 
-  defp widths(_other, _surface), do: {:error, {:invalid_quality, "widths"}}
+  defp widths(_other, _surface, _url), do: {:error, {:invalid_quality, "widths"}}
 
-  defp pages(nil), do: {:ok, @default_pages}
+  defp pages(nil, "stage"), do: {:ok, ["main"]}
+  defp pages(nil, _url), do: {:ok, @default_pages}
 
-  defp pages(list) when is_list(list) do
+  # A stage screen name is a file name in the `gate:screens` folder: nothing that leaves it.
+  defp pages(list, "stage") when is_list(list) do
+    names = Enum.map(list, &text/1)
+
+    if names != [] and Enum.all?(names, &(&1 =~ ~r/\A[a-z0-9-]+\z/)),
+      do: {:ok, names},
+      else: {:error, {:invalid_quality, "pages"}}
+  end
+
+  defp pages(list, _url) when is_list(list) do
     case list |> Enum.map(&text/1) |> Enum.reject(&(&1 == "")) do
       [] -> {:error, {:invalid_quality, "pages"}}
       pages -> {:ok, pages}
     end
   end
 
-  defp pages(_other), do: {:error, {:invalid_quality, "pages"}}
+  defp pages(_other, _mode), do: {:error, {:invalid_quality, "pages"}}
 
   defp flows(list) when is_list(list) do
     case list |> Enum.map(&text/1) |> Enum.reject(&(&1 == "")) do

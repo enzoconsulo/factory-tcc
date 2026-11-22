@@ -29,9 +29,9 @@ The code that reads it REFUSES the whole conception on any of these, so check ea
   app on a phone), `"desktop"` (a windowed app on a computer), `"terminal"` (a command-line
   program) or `"none"` (no screen: an API, a library, a data job); check it against the request
   and the platform research, never keep it by default;
-- a phase with a screen keeps `"interface": true` and the top-level `"quality"` block, and only
-  a `web`, `mobile` or `desktop` product has such a phase: with `terminal` or `none`, drop the
-  `"interface": true` or correct the surface.
+- a phase with a screen keeps `"interface": true` and the top-level `"quality"` block (with its
+  `"screens"`), and only a `web`, `mobile`, `desktop` or `terminal` product has such a phase:
+  with `none`, drop the `"interface": true` or correct the surface.
 
 A milestone you rewrite while fixing something else (performance, a flow, a test path) is held
 to the same rules: an `&&` slipped into a corrected command refuses the whole roadmap.
