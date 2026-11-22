@@ -7,18 +7,20 @@ defmodule Factory.Index.CodeMapTest do
   use ExUnit.Case, async: true
 
   alias Factory.Index.CodeMap
+  alias Factory.RawFile
 
   setup do
     root = Path.join(System.tmp_dir!(), "code-map-#{System.unique_integer([:positive])}")
-    File.mkdir_p!(Path.join(root, "lib"))
-    on_exit(fn -> File.rm_rf(root) end)
+    # Raw (FAB-503.5): a tree per test, never queued on file_server_2.
+    RawFile.mkdir_p!(Path.join(root, "lib"))
+    on_exit(fn -> RawFile.rm_rf(root) end)
     {:ok, root: root}
   end
 
   defp source(root, name, content) do
     path = Path.join([root, "lib", name])
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, content)
+    RawFile.mkdir_p!(Path.dirname(path))
+    File.write!(path, content, [:raw])
   end
 
   describe "determinism — the property the cache relies on" do
