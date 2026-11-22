@@ -10,6 +10,7 @@ pinned version in `Factory.InterfaceGate.Detector`.
 - The three rules of the rendered page (`priv/interface_gate/check.mjs`): `overflow-x`,
   `overlap` and `empty-area` (this one blocks only above 50% empty; 35% to 50% is a warning).
   They are layout defects a user hits, measured on the page itself at 1280x800 and 390x844.
+  The fourth rule of the page, `clipped-text`, is not in the list: a warning until it is measured.
 - From the detector, the rules of severity `error` only: `script-error` (the page throws on
   load) and `content-hidden-at-rest` (content invisible until an animation that may never
   run). Both are broken pages, not taste.
@@ -27,6 +28,7 @@ pinned version in `Factory.InterfaceGate.Detector`.
 | `overflow-x` | error | the page scrolls sideways at the viewport |
 | `overlap` | error | a control (`a`, `button`, `input`, `select`, `[role=button]`) covers text or another control that is neither its ancestor nor its descendant |
 | `empty-area` | error above 50%, warning from 35% to 50% | a top-level block (at least a quarter of the viewport) is that empty; a block out of the flow (`position` `absolute` or `fixed`) that paints nothing is skipped |
+| `clipped-text` | warning (not in the default list until it is measured) | a line of text is cut 8px or more on the right by its nearest ancestor with `overflow-x` `hidden` or `clip`, or by the viewport's edge on a page that does not scroll sideways; not when that ancestor scrolls (`auto`, `scroll`), not with `text-overflow: ellipsis`, not for text wholly out of sight; one finding per ancestor that cuts |
 
 ## The detector (impeccable 4.9.2)
 

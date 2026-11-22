@@ -62,6 +62,28 @@ defmodule Factory.InterfaceGate.PageTest do
       assert [%{severity: "error", blocking: true, detail: detail}] = rule(findings, "empty-area")
       assert detail =~ "section.hole"
     end
+
+    test "text cut on the right by a root that hides its overflow is a clipped-text warning" do
+      assert {:ok, %{findings: findings, unavailable: []}} = phone("clipped-cut.html")
+
+      assert [%{severity: "warning", blocking: false, detail: detail}] =
+               rule(findings, "clipped-text")
+
+      assert detail =~ ~s(text "Finished" is cut on the right: )
+      assert detail =~ "hidden by div#root"
+      assert rule(findings, "overflow-x") == []
+    end
+
+    for {name, why} <- [
+          {"clipped-ellipsis.html", "the label ends in an ellipsis"},
+          {"clipped-scroller.html", "the row is in a container that scrolls sideways"},
+          {"clipped-offscreen.html", "the whole panel is out of sight"}
+        ] do
+      test "no clipped-text when #{why}" do
+        assert {:ok, %{findings: findings, unavailable: []}} = phone(unquote(name))
+        assert rule(findings, "clipped-text") == []
+      end
+    end
   else
     test "without Edge or Chrome the rendered page is unavailable, never a failure" do
       assert {:ok, %{findings: [], unavailable: [reason]}} = check("checkout-sonnet.html")

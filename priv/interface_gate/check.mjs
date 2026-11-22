@@ -5,13 +5,21 @@
 // Only Node's own modules: the page is opened in the Edge/Chrome the factory's capture already
 // uses (`Factory.Conception.Capture.browser/0`), headless, through the DevTools protocol over the
 // WebSocket Node ships. Every target is loaded at every viewport (default 1280x800 and 390x844),
-// at scroll 0, and three things are measured:
+// at scroll 0, and four things are measured:
 //
 //   overflow-x  the page scrolls sideways;
 //   overlap     a control (a, button, input, select, [role=button]) covers text or another
 //               control that is neither its ancestor nor its descendant;
 //   empty-area  a top-level block more than 50% empty (severity error) or 35% to 50% (warning);
 //               a block out of the flow (absolute, fixed) that paints nothing is skipped.
+//
+// and one warning, never in `blocking` until it is measured:
+//
+//   clipped-text  a line of text cut 8px or more on the right, by its nearest ancestor that
+//                 hides the overflow sideways (hidden, clip) or by the viewport's edge on a page
+//                 that does not scroll sideways. Not when that ancestor scrolls (auto, scroll),
+//                 not with text-overflow: ellipsis, not for text wholly out of sight; one per
+//                 ancestor that cuts.
 //
 // Stdout is ONE json object: {"findings": [{target, viewport, rule, severity, detail}],
 // "unavailable": [reason]}. Exit 0 when it measured (findings or not), 3 when the browser could
@@ -180,13 +188,47 @@ function measure() {
 
   // --- overflow-x ---------------------------------------------------------------------------
   const scroll = Math.max(root.scrollWidth, document.body ? document.body.scrollWidth : 0);
-  if (scroll > root.clientWidth + 1) {
+  const sideways = scroll > root.clientWidth + 1;
+  if (sideways) {
     findings.push({
       rule: "overflow-x",
       severity: "error",
       detail: `the page scrolls sideways: ${scroll}px of content in ${root.clientWidth}px`,
     });
   }
+
+  // --- clipped-text ---------------------------------------------------------------------------
+  // The ancestor that cuts a text sideways, nearest first (the body and the root are the
+  // viewport's business).
+  const cutterOf = (el) => {
+    for (let at = el; at && at !== document.body && at !== root; at = at.parentElement) {
+      if (getComputedStyle(at).overflowX !== "visible") return at;
+    }
+    return null;
+  };
+  const cutReported = new Set();
+  const clippedText = (node, parent, raw, rect) => {
+    const cutter = cutterOf(parent);
+    const style = cutter && getComputedStyle(cutter);
+    if (style && !["hidden", "clip"].includes(style.overflowX)) return;
+    if (getComputedStyle(parent).textOverflow === "ellipsis" || (style && style.textOverflow === "ellipsis")) return;
+    // Without sideways scrolling, what passes the viewport's right edge is out of reach too.
+    const vis = rect && !sideways ? intersect(rect, { left: 0, top: rect.top, right: vw, bottom: rect.bottom }) : rect;
+    if (!vis || vis.width < 2 || raw.right - vis.right < 8) return;
+    const edge = cutter && Math.abs(cutter.getBoundingClientRect().right - vis.right) <= 1 ? cutter : null;
+    // The viewport cuts only what no ancestor already cut (a scroller at full width does not count).
+    const by = edge || (!sideways && rect.right > vw + 1 ? "the viewport" : null);
+    if (!by || cutReported.has(by)) return;
+    cutReported.add(by);
+    const words = node.textContent.trim().replace(/\s+/g, " ").slice(0, 40);
+    findings.push({
+      rule: "clipped-text",
+      severity: "warning",
+      detail: `text "${words}" is cut on the right: ${Math.round(raw.right - vis.right)}px hidden by ${
+        by === "the viewport" ? by : label(by)
+      }`,
+    });
+  };
 
   // --- the text, line by line -----------------------------------------------------------------
   const texts = [];
@@ -200,6 +242,7 @@ function measure() {
     range.selectNodeContents(node);
     for (const raw of range.getClientRects()) {
       const rect = clipped(raw, parent);
+      clippedText(node, parent, raw, rect);
       if (rect && rect.width >= 2 && rect.height >= 2) texts.push({ el: parent, rect });
     }
   }
