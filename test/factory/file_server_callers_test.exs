@@ -18,6 +18,7 @@ defmodule Factory.FileServerCallersTest do
   alias Factory.Profile
   alias Factory.Projects.Project
   alias Factory.Publishing.Worktree
+  alias Factory.Queue.Setup
   alias Factory.Tools.Command
   alias Factory.Tools.Files
   alias Factory.Tools.ProcessTree
@@ -154,6 +155,22 @@ defmodule Factory.FileServerCallersTest do
     assert length(files) == 12
     assert "lib/d2/m3.ex" in files
     assert calls <= 2, "Files.list made #{calls} file_server calls"
+  end
+
+  # R-CI20: the next three were the top of the census at 8258a17 (the dispatch's lockfile digest;
+  # the write and cleanup helpers of the queue, batch, code-map and dev-build tests).
+  test "the lockfile digest makes no file_server call", %{root: root} do
+    write(root, "lf/package-lock.json", ~s({"a": 1}\n))
+    write(root, "lf/mix.lock", "%{}\n")
+    write(root, "crlf/package-lock.json", ~s({"a": 1}\r\n))
+    write(root, "crlf/mix.lock", "%{}\r\n")
+    [lf, crlf] = [Path.join(root, "lf"), Path.join(root, "crlf")]
+
+    {calls, digests} = file_server_calls(fn -> for _ <- 1..3, do: Setup.lock_digest(lf) end)
+
+    assert digests == List.duplicate(Setup.lock_digest(crlf), 3)
+    refute hd(digests) == Setup.lock_digest(root)
+    assert calls <= 2, "Setup.lock_digest made #{calls} file_server calls"
   end
 
   defp write(root, path, content) do

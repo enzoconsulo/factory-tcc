@@ -815,7 +815,8 @@ defmodule Factory.Queue.Setup do
     |> Enum.uniq()
     |> Enum.sort()
     |> Enum.flat_map(fn name ->
-      case File.read(Path.join(dir, name)) do
+      # Raw (FAB-503.5): a digest per dispatch and per live tree, never queued on file_server_2.
+      case :file.read_file(Path.join(dir, name), [:raw]) do
         # A checkout may turn line endings (autocrlf): the same lockfile, the same digest.
         {:ok, content} -> [name, 0, String.replace(content, "\r\n", "\n"), 0]
         {:error, _} -> []
