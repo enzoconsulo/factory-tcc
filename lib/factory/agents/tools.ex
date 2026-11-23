@@ -27,13 +27,17 @@ defmodule Factory.Agents.Tools do
   `mix deps.get`) runs through `Factory.Queue.ManagedInstall` (one per tree, unlinked from the
   dependency store first, with the installer's limit); another installer of `Factory.Ecosystems`
   (`npx playwright install`) runs with the installer's limit; every other one keeps `Command`'s
-  default limit (FAB-503.5).
+  default limit (FAB-503.5). An official scaffold (`Factory.Ecosystems.scaffold?/1`: `npx
+  create-expo-app`, `mix new`) runs through `Factory.Queue.ManagedScaffold`, in a directory of its
+  own, and only the files inside the task `areas` reach the tree; a role other than the builder is
+  refused (R-U15).
   `opts[:runner]` is a `(root, program, argv, opts -> Command.run/4 result)` double for tests.
   """
 
   alias Factory.Catalog.Levers
   alias Factory.Ecosystems
   alias Factory.Queue.ManagedInstall
+  alias Factory.Queue.ManagedScaffold
   alias Factory.Queue.Setup
   alias Factory.Tasks.Area
   alias Factory.Tools.Catalog
@@ -60,6 +64,9 @@ defmodule Factory.Agents.Tools do
           {:ok, %{String.t() => tool()}} | {:error, :unknown_role}
   def build(role, root, areas, collector, opts \\ []) do
     with {:ok, role_tools} <- Catalog.for_role(role) do
+      # `run` routes a scaffold by the role (R-U15).
+      opts = Keyword.put(opts, :role, role)
+
       map =
         role_tools
         |> Map.keys()
@@ -150,10 +157,11 @@ defmodule Factory.Agents.Tools do
     fn args, _root -> CatalogEntry.fetch(fetch(args, "id"), log, catalog_opts) end
   end
 
-  defp build_tool("run", root, _areas, _collector, opts) do
+  defp build_tool("run", root, areas, _collector, opts) do
     battery = Keyword.get(opts, :battery)
     runner = Keyword.get(opts, :runner) || (&Command.run/4)
-    execute = fn root, program, argv -> execute(runner, root, program, argv) end
+    scaffold = {Keyword.get(opts, :role), areas}
+    execute = fn root, program, argv -> execute(runner, root, program, argv, scaffold) end
 
     fn args, _root ->
       program = fetch(args, "program")
@@ -203,10 +211,22 @@ defmodule Factory.Agents.Tools do
   defp split(text) when is_binary(text), do: OptionParser.split(text)
   defp split(list) when is_list(list), do: Enum.map(list, &to_string/1)
 
-  defp execute(runner, root, program, argv) do
-    if Ecosystems.dependency_command?(split(program) ++ split(argv)),
-      do: root |> ManagedInstall.run(program, argv, runner: runner) |> for_model(),
-      else: root |> runner.(program, argv, limit(program, argv)) |> for_model()
+  defp execute(runner, root, program, argv, {role, areas}) do
+    tokens = split(program) ++ split(argv)
+
+    cond do
+      Ecosystems.scaffold?(tokens) and role != "builder" ->
+        {:error, "refused: only a builder runs a scaffold"}
+
+      Ecosystems.scaffold?(tokens) ->
+        root |> ManagedScaffold.run(program, argv, areas, runner: runner) |> for_model()
+
+      Ecosystems.dependency_command?(tokens) ->
+        root |> ManagedInstall.run(program, argv, runner: runner) |> for_model()
+
+      true ->
+        root |> runner.(program, argv, limit(program, argv)) |> for_model()
+    end
   end
 
   # An installer downloads: the two minutes of a rehearsal would kill it on a slow network and

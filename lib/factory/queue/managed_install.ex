@@ -62,13 +62,16 @@ defmodule Factory.Queue.ManagedInstall do
     floor = Keyword.get(opts, :floor_ms) || min(@floor_ms, div(limit, 2))
     deadline = System.monotonic_time(:millisecond) + limit
 
-    :global.trans(
-      {{:factory_managed_install, key(tree)}, self()},
-      fn -> locked(tree, program, args, runner, {deadline, floor}) end,
-      [node()],
-      :infinity
-    )
+    exclusive(tree, fn -> locked(tree, program, args, runner, {deadline, floor}) end)
   end
+
+  @doc """
+  Runs `fun` holding the tree's lock of step 1, the one `Factory.Queue.ManagedScaffold` takes too:
+  an install and a scaffold of the same tree never run side by side.
+  """
+  @spec exclusive(Path.t(), (-> result)) :: result when result: term()
+  def exclusive(tree, fun),
+    do: :global.trans({{:factory_managed_install, key(tree)}, self()}, fun, [node()], :infinity)
 
   defp locked(tree, program, args, runner, {deadline, floor}) do
     :ok = Setup.forget(tree)

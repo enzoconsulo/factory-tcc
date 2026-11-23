@@ -206,8 +206,14 @@ defmodule Factory.Tools.Files do
     end
   end
 
-  # The refusal carries the task's areas, so the model sees what it may write instead.
-  defp allow(areas, path) do
+  @doc """
+  The area rule of `write/4` and `edit/5`: `:ok` when `path` is inside `areas` (empty areas allow
+  any path); the refusal carries the task's areas, so the model sees what it may write instead.
+  Also what `Factory.Queue.ManagedScaffold` copies into the tree (R-U15).
+  """
+  @spec allow([Factory.Tasks.Area.t()], Path.t()) ::
+          :ok | {:error, {:outside_areas, [String.t()]}}
+  def allow(areas, path) do
     case Exclusion.allow?(areas, path) do
       :ok -> :ok
       {:error, :outside_areas} -> {:error, {:outside_areas, Enum.map(areas, & &1.path)}}

@@ -394,6 +394,50 @@ defmodule Factory.Agents.ToolsTest do
     end
   end
 
+  describe "run — a scaffold goes through Factory.Queue.ManagedScaffold, a builder's only (R-U15)" do
+    setup %{root: root, collector: collector} do
+      test = self()
+
+      runner = fn dir, program, argv, opts ->
+        send(test, {:ran, dir, program, argv, opts})
+        File.write!(Path.join(dir, "package.json"), "{}")
+        {:ok, %{code: 0, stdout: "", stderr: "", duration_ms: 1, reason: :normal}}
+      end
+
+      # The scaffold's directory, set aside next to the tree, is swept by the factory later.
+      on_exit(fn ->
+        for leftover <- Path.wildcard(Path.join(Path.dirname(root), Path.basename(root) <> "-*")),
+            do: File.rm_rf(leftover)
+      end)
+
+      {:ok,
+       runner: runner, areas: [%Area{path: "package.json"}], collector: collector, root: root}
+    end
+
+    test "f. as a builder it runs in the scaffold's own directory and the file reaches the tree",
+         %{root: root, runner: runner, areas: areas, collector: collector} do
+      {:ok, tools} = Tools.build("builder", root, areas, collector, runner: runner)
+
+      assert {:ok, %{code: 0, stdout: out}} =
+               tools["run"].(%{"program" => "npx", "args" => ["create-expo-app", "."]}, root)
+
+      assert_received {:ran, dir, "npx", ["create-expo-app", "."], _opts}
+      assert dir == Path.join([Path.dirname(root), "_scaffold", Path.basename(root)])
+      assert File.read!(Path.join(root, "package.json")) == "{}"
+      assert out =~ "copied into the tree (1):"
+    end
+
+    test "f. as a verifier it is refused with the sentence",
+         %{root: root, runner: runner, areas: areas, collector: collector} do
+      {:ok, tools} = Tools.build("verifier", root, areas, collector, runner: runner)
+
+      assert {:error, "refused: only a builder runs a scaffold"} =
+               tools["run"].(%{"program" => "npx", "args" => ["create-expo-app", "."]}, root)
+
+      refute_received {:ran, _, _, _, _}
+    end
+  end
+
   describe "run output cap, read window and refusals" do
     test "a 100 KB output reaches the model as head + marker + tail", %{
       root: root,
