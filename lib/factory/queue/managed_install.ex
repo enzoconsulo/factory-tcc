@@ -113,10 +113,11 @@ defmodule Factory.Queue.ManagedInstall do
 
     case Ecosystems.for_command(tokens) do
       %{install_dirs: dirs} ->
+        # The installer runs next over what is left, and its exit code is what speaks.
         for dir <- dirs,
             path = Path.join(tree, dir),
             File.exists?(path),
-            do: Setup.set_aside(path, Path.dirname(tree), Path.basename(tree))
+            do: _ = Setup.set_aside(path, Path.dirname(tree), Path.basename(tree))
 
         :ok
 
