@@ -212,10 +212,12 @@ defmodule Factory.Agents.Tools do
   # An installer downloads: the two minutes of a rehearsal would kill it on a slow network and
   # hand the agent the same blocker the approval was meant to remove (FAB-305.4). What is left
   # here is the installer that does not change the dependencies (`npx playwright install`).
+  # Every command runs with the tree's tools first on the PATH, as the verifier's criteria do: the
+  # builder rehearses with what the verifier runs (R-U16).
   defp limit(program, argv) do
     if Ecosystems.installer?(split(program) ++ split(argv)),
-      do: [timeout: Ecosystems.installer_timeout()],
-      else: []
+      do: [timeout: Ecosystems.installer_timeout(), activate: true],
+      else: [activate: true]
   end
 
   # Only what goes back to the model is capped; `Command.run/4` itself is untouched.

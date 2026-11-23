@@ -383,6 +383,15 @@ defmodule Factory.Agents.ToolsTest do
         assert Keyword.get(opts, :timeout, 120_000) == 120_000
       end
     end
+
+    test "h. every command reaches the runner with the tree's tools first (R-U16)", %{
+      run: run,
+      root: root
+    } do
+      assert {:ok, _} = run.(%{"program" => "python", "args" => ["-m", "pytest"]}, root)
+      assert_received {:ran, ^root, "python", ["-m", "pytest"], opts}
+      assert opts[:activate] == true
+    end
   end
 
   describe "run output cap, read window and refusals" do
