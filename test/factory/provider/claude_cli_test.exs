@@ -1543,7 +1543,9 @@ No findings."
       line
     end
 
-    test "one Bash(<prefix>:*) rule per command: ci.json stages + installer + git", %{root: root} do
+    test "one Bash(<prefix>:*) rule per command: ci.json stages + installer + scaffolds + git", %{
+      root: root
+    } do
       line = windows_line!(builder(), root)
       prefixes = ClaudeCLI.windows_bash_prefixes(root)
 
@@ -1551,6 +1553,8 @@ No findings."
                "mix format --check-formatted",
                "mix test",
                "mix deps.get",
+               "mix new",
+               "mix phx.new",
                "git status",
                "git diff",
                "git log",
@@ -1661,6 +1665,15 @@ No findings."
                )
     end
 
+    test "g. run_prefixes/2: a vouched toolchain command brings the scaffolds of its stack (R-U15)" do
+      empty = tmp_root("cli-prefixes-scaffold")
+      File.mkdir_p!(empty)
+      on_exit(fn -> File.rm_rf(empty) end)
+
+      assert "npx create-expo-app" in ClaudeCLI.run_prefixes(empty, run_prefixes: ["npm test"])
+      refute "npx create-expo-app" in ClaudeCLI.run_prefixes(empty, run_prefixes: ["mix test"])
+    end
+
     test "run_prefixes/2: the installer comes from the ecosystems table, in any ecosystem (FAB-305.4)" do
       empty = tmp_root("cli-prefixes-ecosystems")
       File.mkdir_p!(empty)
@@ -1674,7 +1687,8 @@ No findings."
       end
 
       assert ClaudeCLI.run_prefixes(empty, run_prefixes: ["cargo test"]) --
-               (git ++ ["cargo test"]) == Factory.Ecosystems.installers(:rust)
+               (git ++ ["cargo test"]) ==
+               Factory.Ecosystems.installers(:rust) ++ Factory.Ecosystems.scaffolds(:rust)
 
       assert ClaudeCLI.run_prefixes(empty, run_prefixes: ["make test"]) == git ++ ["make test"]
     end

@@ -166,6 +166,24 @@ defmodule Factory.EcosystemsTest do
     end
   end
 
+  describe "the official scaffolds of each stack (R-U15)" do
+    test "scaffold?/1 matches token by token, never a command that runs the project" do
+      assert Ecosystems.scaffold?(~w(npx create-expo-app . --template blank))
+      assert Ecosystems.scaffold?(~w(npm create vite@latest app))
+      refute Ecosystems.scaffold?(~w(npx expo start))
+      refute Ecosystems.scaffold?(~w(npm install))
+      refute Ecosystems.scaffold?([])
+    end
+
+    test "scaffolds/1 answers by id and scaffolds/0 lists them all" do
+      assert "npx create-expo-app" in Ecosystems.scaffolds(:node)
+      assert Ecosystems.scaffolds("elixir") == ["mix new", "mix phx.new"]
+      assert Ecosystems.scaffolds("cobol") == []
+      assert "uv init" in Ecosystems.scaffolds()
+      assert "dotnet new" in Ecosystems.scaffolds()
+    end
+  end
+
   describe "dependency commands: the route of an agent's installer (FAB-503.5)" do
     test "dependency_command?/1 is what changes the installed dependencies, token by token" do
       for line <- ["npm install", "npm ci", "npm i foo", "pnpm add x", "mix deps.get", "uv sync"] do

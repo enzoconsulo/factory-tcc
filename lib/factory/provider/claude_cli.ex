@@ -782,10 +782,11 @@ defmodule Factory.Provider.ClaudeCLI do
   # The installers of an ecosystem DECLARED in `ci.json` or implied by a vouched program (the
   # declaration, not detection by marker file: the same source `Factory.Criteria.Suite` prefers
   # over a guess). The list itself lives in `Factory.Ecosystems`, which `Factory.Agents.Tools`
-  # reads for the time limit: dependencies, and for Node the browser of the test runner.
+  # reads for the time limit: dependencies, and for Node the browser of the test runner. The
+  # scaffolds of the stack come with them (R-U15): `Factory.Queue.ManagedScaffold` runs them.
   defp installers(ecosystem)
        when is_binary(ecosystem) or (is_atom(ecosystem) and ecosystem != nil),
-       do: Ecosystems.installers(ecosystem)
+       do: Ecosystems.installers(ecosystem) ++ Ecosystems.scaffolds(ecosystem)
 
   defp installers(_none), do: []
 

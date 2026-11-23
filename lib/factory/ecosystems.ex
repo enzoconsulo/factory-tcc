@@ -37,6 +37,12 @@ defmodule Factory.Ecosystems do
   asks for (`npx playwright install chromium`). They are matched token by token, so
   `npx playwright install` never approves `npx playwright test` (FAB-305.4).
 
+  `scaffolds` are the official generators of a new project of the stack (`npx create-expo-app`,
+  `mix new`, `cargo init`), matched token by token like `installers`. Approved to a builder with
+  the installers (`Factory.Provider.ClaudeCLI`), they never run in the tree:
+  `Factory.Queue.ManagedScaffold` runs them in an empty directory of their own and copies into the
+  tree only the files inside the task's areas (R-U15).
+
   `mutators` are the command prefixes that CHANGE the installed dependencies, approved to an
   agent or not (`npm install`, `npm uninstall`, `mix deps.clean`, `uv add`), matched token by
   token like `installers`: `dependency_command?/1` is the ROUTE of an agent's command (through
@@ -65,6 +71,7 @@ defmodule Factory.Ecosystems do
           lockfiles: [String.t()],
           setup: [{String.t(), String.t()}],
           installers: [String.t()],
+          scaffolds: [String.t()],
           provision: [{String.t(), String.t()}],
           share: {:link | :copy, [String.t()]} | :none,
           install_dirs: [String.t()],
@@ -83,6 +90,7 @@ defmodule Factory.Ecosystems do
       lockfiles: ["mix.lock"],
       setup: [{"mix.lock", "mix deps.get"}],
       installers: ["mix deps.get"],
+      scaffolds: ["mix new", "mix phx.new"],
       provision: [],
       share: {:copy, ["deps", "_build"]},
       install_dirs: ["deps", "_build"],
@@ -107,6 +115,13 @@ defmodule Factory.Ecosystems do
         {"pnpm-lock.yaml", "pnpm install --frozen-lockfile"}
       ],
       installers: ["npm install", "npm ci", "npx playwright install"],
+      scaffolds: [
+        "npm create",
+        "npm init",
+        "npx create-expo-app",
+        "npx create-next-app",
+        "npx create-vite"
+      ],
       provision: [
         {"node_modules/@playwright/test", "npx playwright install"},
         {"node_modules/playwright", "npx playwright install"}
@@ -174,6 +189,7 @@ defmodule Factory.Ecosystems do
         "pip install",
         "python -m pip install"
       ],
+      scaffolds: ["uv init"],
       provision: [],
       share: :none,
       install_dirs: [".venv"],
@@ -205,6 +221,7 @@ defmodule Factory.Ecosystems do
       lockfiles: ["Cargo.lock"],
       setup: [],
       installers: [],
+      scaffolds: ["cargo new", "cargo init"],
       provision: [],
       share: :none,
       install_dirs: [],
@@ -226,6 +243,7 @@ defmodule Factory.Ecosystems do
       lockfiles: ["go.sum"],
       setup: [],
       installers: [],
+      scaffolds: ["go mod init"],
       provision: [],
       share: :none,
       install_dirs: [],
@@ -246,6 +264,7 @@ defmodule Factory.Ecosystems do
       lockfiles: ["packages.lock.json"],
       setup: [],
       installers: [],
+      scaffolds: ["dotnet new"],
       provision: [],
       share: :none,
       install_dirs: [],
@@ -293,6 +312,36 @@ defmodule Factory.Ecosystems do
       %{installers: installers} -> installers
       nil -> []
     end
+  end
+
+  @doc """
+  The scaffold prefixes of the ecosystem with this id (the atom or the string a `ci.json`
+  declares), `[]` for an unknown one; without an id, every scaffold of the catalog (R-U15).
+  """
+  @spec scaffolds() :: [String.t()]
+  def scaffolds, do: Enum.flat_map(@catalog, & &1.scaffolds)
+
+  @spec scaffolds(atom() | String.t()) :: [String.t()]
+  def scaffolds(id) do
+    case Enum.find(@catalog, &(to_string(&1.id) == to_string(id))) do
+      %{scaffolds: scaffolds} -> scaffolds
+      nil -> []
+    end
+  end
+
+  @doc """
+  Whether the command, as its list of tokens, starts with a scaffold of any ecosystem, token by
+  token: `["npx", "create-expo-app", "."]` does, `["npx", "expo", "start"]` does not (R-U15).
+  """
+  @spec scaffold?([String.t()]) :: boolean()
+  def scaffold?(tokens), do: for_scaffold(tokens) != nil
+
+  @doc "The ecosystem whose `scaffolds` the command starts with, or `nil`."
+  @spec for_scaffold([String.t()]) :: t() | nil
+  def for_scaffold(tokens) do
+    Enum.find(@catalog, fn ecosystem ->
+      Enum.any?(ecosystem.scaffolds, &List.starts_with?(tokens, String.split(&1)))
+    end)
   end
 
   @doc """
