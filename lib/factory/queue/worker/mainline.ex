@@ -16,6 +16,7 @@ defmodule Factory.Queue.Worker.Mainline do
   alias Factory.Queue.Worker.MechanicalPass
   alias Factory.Queue.Worker.Walls
   alias Factory.Queue.Workspace
+  alias Factory.Tools.Command
 
   # `:worktree` integration: how often the main may be caught up with before giving up, and the
   # waits for a main that moved in a way that needs a new verification (a wall) or for git failing.
@@ -98,13 +99,24 @@ defmodule Factory.Queue.Worker.Mainline do
 
   # An approved verification is only approved once the task is ON the main: with the gate in
   # exclusive mode, the loose management files are committed and the main fast-forwards to the
-  # task's branch (already rebased and verified). The main may have moved since the rebase, but
-  # only by management commits (the verifier queue is 1-wide): then the branch is rebased again
-  # and the fast-forward retried without verifying again. Anything else is a wall.
+  # task's branch (already rebased and verified). The main moves under the verifier by management
+  # commits, and in code too: a reviewer's refusal reverts the main from the reviewer's queue
+  # (R-W2b). Moved only in `_management/`, the branch is rebased again and the fast-forward retried
+  # without verifying again. Moved in code, the verdict was paid for the task's tree, so it is kept
+  # ONCE per job (`@reprove_rounds`), out of the gate: a main that moved in files the task changes
+  # is a wall; otherwise the mechanical pass runs again on the rebased branch and, landing where the
+  # verdict saw it criterion by criterion, the fast-forward is tried once more, with no new
+  # session. Every other way of not getting through is a wall counted by `counted_wall/2`.
+  @reprove_rounds 1
+
   @doc false
   def integrate(task, opts) do
     {:ok, main_root} = Keyword.fetch(opts, :main_root)
     opts = Keyword.put_new(opts, :gate_attempts, @integration_gate_attempts)
+    integrate_round(task, main_root, opts, 0)
+  end
+
+  defp integrate_round(task, main_root, opts, round) do
     # `:integration_attempts` is a seam for tests: how many catch-ups before giving up.
     attempts = Keyword.get(opts, :integration_attempts, @integration_attempts)
 
@@ -121,14 +133,26 @@ defmodule Factory.Queue.Worker.Mainline do
       end)
 
     case result do
-      {:ok, hash} ->
+      {:ok, hash} when round == 0 ->
         {:ok, "Integrated into #{main_name(main_root)}: `#{hash}`"}
+
+      {:ok, hash} ->
+        {:ok,
+         "Integrated into #{main_name(main_root)}: `#{hash}` (the main had moved in code " <>
+           "outside the task's files: rebased and the mechanical pass repeated, no new session)"}
 
       {:wait, :gate_busy, seconds} ->
         {:wall, seconds}
 
+      {:moved, paths} when round < @reprove_rounds ->
+        reprove(task, main_root, opts, round, paths)
+
       {:moved, paths} ->
-        counted_wall(task, "the main moved in code: " <> Enum.join(paths, ", "))
+        counted_wall(
+          task,
+          "the main moved in code again while the mechanical pass was repeated: " <>
+            Enum.join(paths, ", ")
+        )
 
       :exhausted ->
         counted_wall(
@@ -147,6 +171,74 @@ defmodule Factory.Queue.Worker.Mainline do
         )
     end
   end
+
+  # The main moved in code (`moved`) since the verified rebase. Crossing the task's own files, the
+  # verdict is of a tree that no longer exists; apart from them, the rebase and the mechanical pass
+  # the next job would run for free say whether it still stands.
+  defp reprove(task, main_root, opts, round, moved) do
+    case crossing(main_root, task.code, moved) do
+      {:ok, []} ->
+        repeat_pass(task, main_root, opts, round)
+
+      {:ok, crossed} ->
+        counted_wall(
+          task,
+          "the main moved in files the task changes: " <> Enum.join(crossed, ", ")
+        )
+
+      {:error, reason} ->
+        counted_wall(task, "the files the task changes could not be read: " <> inspect(reason))
+    end
+  end
+
+  defp crossing(main_root, code, moved) do
+    branch = Worktree.branch(code)
+
+    with {:ok, fork} <- merge_base(main_root, branch),
+         {:ok, changed} <- Integration.moved_paths(main_root, fork, branch) do
+      {:ok, Enum.filter(moved, &(&1 in changed))}
+    end
+  end
+
+  defp merge_base(main_root, branch) do
+    case Command.run(main_root, "git", ["merge-base", "HEAD", branch]) do
+      {:ok, %{code: 0, stdout: out}} -> {:ok, String.trim(out)}
+      other -> {:error, other}
+    end
+  end
+
+  # The battery slot of always, out of the gate (R-W2b: the proof outside, the fast-forward inside).
+  # A git failure of the rebase was already counted by `rebase_on_main/2` and is counted once more
+  # here: it only reaches the cap one wall sooner.
+  defp repeat_pass(task, main_root, opts, round) do
+    case MechanicalPass.mechanical_pass(task, :verifier, opts) do
+      {:halt, motive} ->
+        {:halt, motive}
+
+      {:wall, _seconds} ->
+        counted_wall(task, "the mechanical pass could not be repeated on the moved main")
+
+      {:retried, _note, results, _opts} ->
+        same_verdict(task, main_root, opts, round, results)
+
+      results ->
+        same_verdict(task, main_root, opts, round, results)
+    end
+  end
+
+  defp same_verdict(task, main_root, opts, round, results) do
+    if states(results) == states(Keyword.get(opts, :mechanical) || []) do
+      integrate_round(task, main_root, opts, round + 1)
+    else
+      counted_wall(
+        task,
+        "the mechanical pass on the moved main is not the one the verdict judged: " <>
+          Enum.map_join(results, ", ", &"`#{&1.command}` #{&1.state}")
+      )
+    end
+  end
+
+  defp states(results), do: Enum.map(results, &{&1.command, &1.state})
 
   # A wall of the integration that is not git failing (the main moved under it): counted against
   # the cap of `Walls.integration_wall/4` like git's, and logged, so it neither repeats a paid

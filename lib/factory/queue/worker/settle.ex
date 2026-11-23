@@ -56,7 +56,7 @@ defmodule Factory.Queue.Worker.Settle do
         Judge.suite_road(task, role, summary, road)
 
       {to, gate_reason, gate_report} ->
-        case gate_git(task, role, to, opts) do
+        case gate_git(task, role, to, Keyword.put(opts, :mechanical, summary[:mechanical])) do
           {:ok, note} ->
             report = join_reports(join_reports(gate_report, opts[:commit_retry_note]), note)
             verdict = {to, gate_reason, report, false}

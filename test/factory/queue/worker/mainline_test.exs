@@ -767,6 +767,128 @@ defmodule Factory.Queue.Worker.MainlineTest do
       assert counter |> File.read!() |> String.split("\n", trim: true) |> length() == 1
     end
 
+    # R-Z26: the main moves in code between the verifier's session and its fast-forward, as a
+    # reviewer's revert does from the other queue. The criterion is the mover (`mover!/5`).
+    defp moving_task!(project, code, area) do
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: code, title: "add a"},
+          area,
+          "node tools/move.js"
+        )
+
+      quiet_verifier()
+      {task, Application.get_env(:factory, :test_needle)}
+    end
+
+    # The verifier's session runs even though the machine alone decides: the double counts it.
+    defp with_session(opts), do: Keyword.put(opts, :verifier_agent, :always)
+
+    @reprove_note "the main had moved in code outside the task's files: rebased and the " <>
+                    "mechanical pass repeated, no new session"
+
+    test "R-Z26 a: the main moved in code outside the task's files: integrated without a new session",
+         %{root: root, project: project, opts: opts, base: base} do
+      counter = mover!(root, base, "other.txt", [0])
+      {task, needle} = moving_task!(project, "T-591", "lib/a.ex")
+      built!(project, task, opts, "lib/a.ex", "code")
+
+      assert :ok = Worker.execute(task.id, :verifier, with_session(opts))
+
+      assert Repo.get!(TaskSchema, task.id).status == :in_review
+      assert length(Fake.seen(needle)) == 1
+      assert runs(counter) == 2
+      assert tracked?(root, "HEAD", "other.txt")
+      assert tracked?(root, "HEAD", "lib/a.ex")
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.report =~ @reprove_note
+    end
+
+    # The task changes the first line of `lib/config.txt`; the mover, the last one.
+    defp crossing!(root, base, project, opts, code, moves) do
+      lines = Enum.map_join(1..10, "\n", &"line #{&1}")
+      write(root, "lib/config.txt", lines)
+      counter = mover!(root, base, "lib/config.txt", moves)
+      {task, needle} = moving_task!(project, code, "lib/config.txt")
+      built!(project, task, opts, "lib/config.txt", String.replace(lines, "line 1\n", "task\n"))
+      {task, counter, needle}
+    end
+
+    test "R-Z26 b: the main moved in a file the task changes: a counted wall naming it, one pass",
+         %{root: root, project: project, opts: opts, base: base} do
+      {task, counter, _needle} = crossing!(root, base, project, opts, "T-592", [0])
+
+      {result, log} = with_log(fn -> Worker.execute(task.id, :verifier, opts) end)
+
+      assert result == {:wall, 5}
+      assert integration_walls(task) == 1
+
+      assert log =~
+               "the integration hit a wall: the main moved in files the task changes: " <>
+                 "lib/config.txt"
+
+      assert runs(counter) == 1
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+    end
+
+    test "R-Z26 c: the main's commit breaks the criterion after the rebase: a counted wall, the task untouched",
+         %{root: root, project: project, opts: opts, base: base} do
+      # Every run after the first fails: a failed criterion is run again before it counts.
+      mover!(root, base, "other.txt", [0], Enum.to_list(1..9))
+      {task, _needle} = moving_task!(project, "T-593", "lib/a.ex")
+      built!(project, task, opts, "lib/a.ex", "code")
+      before = Repo.get!(TaskSchema, task.id)
+
+      {result, log} = with_log(fn -> Worker.execute(task.id, :verifier, opts) end)
+
+      assert result == {:wall, 5}
+      assert integration_walls(task) == 1
+      assert log =~ "the integration hit a wall: the mechanical pass"
+      after_wall = Repo.get!(TaskSchema, task.id)
+      assert {after_wall.status, after_wall.attempts} == {:in_testing, before.attempts}
+      assert Repo.all(from(c in Cycle, where: c.task_id == ^task.id)) == []
+      refute tracked?(root, "HEAD", "lib/a.ex")
+    end
+
+    test "R-Z26 d: the main moves in code again during the repeated pass: a counted wall, one round",
+         %{root: root, project: project, opts: opts, base: base} do
+      counter = mover!(root, base, "other.txt", [0, 1])
+      {task, needle} = moving_task!(project, "T-594", "lib/a.ex")
+      built!(project, task, opts, "lib/a.ex", "code")
+
+      {result, log} = with_log(fn -> Worker.execute(task.id, :verifier, with_session(opts)) end)
+
+      assert result == {:wall, 5}
+      assert integration_walls(task) == 1
+      assert runs(counter) == 2
+      assert length(Fake.seen(needle)) == 1
+      assert log =~ "the main moved in code again"
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+      refute tracked?(root, "HEAD", "lib/a.ex")
+    end
+
+    # Six builds of the same verification on Windows: slow, not stuck.
+    @tag timeout: 240_000
+    test "R-Z26 e: six walls in a row of case b block the task with what kept it out",
+         %{root: root, project: project, opts: opts, base: base} do
+      {task, _counter, _needle} =
+        crossing!(root, base, project, opts, "T-597", Enum.to_list(0..9))
+
+      for _ <- 1..5 do
+        assert {:wall, 5} = Worker.execute(task.id, :verifier, opts)
+        quiet_verifier()
+      end
+
+      assert :ok = Worker.execute(task.id, :verifier, opts)
+
+      assert Repo.get!(TaskSchema, task.id).status == :blocked
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.report =~ "the integration did not go through (5 walls in a row)"
+      assert cycle.report =~ "the main moved"
+      refute cycle.report =~ "git kept failing"
+    end
+
     test "R-Z26 f: a fast-forward that runs out of catch-ups is a counted wall, with a log",
          %{root: root, project: project, opts: opts} do
       loose = Path.join(root, "_management/tasks/T-099-loose.md")
