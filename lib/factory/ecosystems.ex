@@ -28,7 +28,9 @@ defmodule Factory.Ecosystems do
   `:none` (FAB-503.5). `install_dirs` is what the installer WRITES in the tree, shared or not
   (`[".venv"]` for Python, `[]` for a `:toolchain` ecosystem): what a dead install leaves behind
   and `Factory.Queue.ManagedInstall` removes before the next one; it holds every `share`
-  directory (FAB-503.5).
+  directory (FAB-503.5). `env` is `{dir, command}` when an installer of the ecosystem installs
+  into an environment of the tree that must exist before it (`.venv`, created by `uv venv --seed`:
+  `--seed` so that `pip` is in it), `nil` otherwise (R-U16).
 
   `installers` are the command prefixes that install what the toolchain needs and that an agent
   may run by hand: the dependencies of the manifest and, for Node, the browser a test runner
@@ -66,6 +68,7 @@ defmodule Factory.Ecosystems do
           provision: [{String.t(), String.t()}],
           share: {:link | :copy, [String.t()]} | :none,
           install_dirs: [String.t()],
+          env: {String.t(), String.t()} | nil,
           mutators: [String.t()],
           deps: :managed | :toolchain,
           lock_check: {String.t(), String.t()} | nil
@@ -83,6 +86,7 @@ defmodule Factory.Ecosystems do
       provision: [],
       share: {:copy, ["deps", "_build"]},
       install_dirs: ["deps", "_build"],
+      env: nil,
       mutators: [
         "mix deps.get",
         "mix deps.update",
@@ -109,6 +113,7 @@ defmodule Factory.Ecosystems do
       ],
       share: {:link, ["node_modules"]},
       install_dirs: ["node_modules"],
+      env: nil,
       mutators: [
         "npm install",
         "npm i",
@@ -160,18 +165,30 @@ defmodule Factory.Ecosystems do
       test_command: "pytest",
       lockfiles: ["uv.lock", "poetry.lock"],
       setup: [{"uv.lock", "uv sync"}],
-      installers: ["uv sync", "uv lock", "uv add"],
+      installers: [
+        "uv sync",
+        "uv lock",
+        "uv add",
+        "uv venv",
+        "uv pip install",
+        "pip install",
+        "python -m pip install"
+      ],
       provision: [],
       share: :none,
       install_dirs: [".venv"],
+      env: {".venv", "uv venv --seed"},
       mutators: [
         "uv sync",
         "uv lock",
         "uv add",
         "uv remove",
+        "uv venv",
         "uv pip install",
         "pip install",
         "pip uninstall",
+        "python -m pip install",
+        "python -m pip uninstall",
         "poetry install",
         "poetry add",
         "poetry remove",
@@ -191,6 +208,7 @@ defmodule Factory.Ecosystems do
       provision: [],
       share: :none,
       install_dirs: [],
+      env: nil,
       mutators: [
         "cargo add",
         "cargo remove",
@@ -211,6 +229,7 @@ defmodule Factory.Ecosystems do
       provision: [],
       share: :none,
       install_dirs: [],
+      env: nil,
       mutators: [
         "go get",
         "go mod tidy",
@@ -230,6 +249,7 @@ defmodule Factory.Ecosystems do
       provision: [],
       share: :none,
       install_dirs: [],
+      env: nil,
       mutators: [
         "dotnet restore",
         "dotnet add"
@@ -319,9 +339,38 @@ defmodule Factory.Ecosystems do
     end)
   end
 
+  # Flags that make an installer write outside the tree's environment (R-U16).
+  @env_escapes ~w(--system --user --target -t --prefix --root --break-system-packages)
+  # In the `pip` forms only: `uv venv --python 3.12` picks the interpreter of the tree's own.
+  @pip_env_escapes ~w(--python -p)
+
+  @doc """
+  Whether a command of an ecosystem with an `env` carries a flag that installs outside that
+  environment (`uv pip install --system x`, `pip install --user x`, `pip install -t d x`);
+  `uv venv --python 3.12` and `npm install --prefix x` do not (R-U16).
+  """
+  @spec escapes_env?([String.t()]) :: boolean()
+  def escapes_env?(tokens), do: env_escape(tokens) != nil
+
+  @doc "The flag that makes `escapes_env?/1` true (`\"--system\"`), or `nil`."
+  @spec env_escape([String.t()]) :: String.t() | nil
+  def env_escape(tokens) do
+    case for_command(tokens) do
+      %{env: {_dir, _create}} ->
+        flags = if "pip" in tokens, do: @env_escapes ++ @pip_env_escapes, else: @env_escapes
+
+        Enum.find(flags, fn flag ->
+          Enum.any?(tokens, &(&1 == flag or String.starts_with?(&1, flag <> "=")))
+        end)
+
+      _no_env ->
+        nil
+    end
+  end
+
   @doc """
   The `mutators` of each ecosystem that no `installers` prefix of the same ecosystem approves,
-  token by token, as `{id, phrase}`: what an agent can never run (`{:python, "pip install"}`,
+  token by token, as `{id, phrase}`: what an agent can never run (`{:python, "poetry add"}`,
   `{:node, "npm i"}`), read by the plan review (FAB-305.9).
   """
   @spec unapproved_mutators() :: [{atom(), String.t()}]

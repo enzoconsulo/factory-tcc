@@ -1784,13 +1784,13 @@ and {braces} too"
 
     test "an unapproved installer in the context goes back naming the approved ones",
          %{project: project} do
-      pip = plan_with(context: "run python -m pip install -r requirements-dev.txt first")
-      needle = answers!([pip, valid_plan(8)])
+      poetry = plan_with(context: "run poetry add pytest first")
+      needle = answers!([poetry, valid_plan(8)])
 
       assert {:ok, %{width_left: 0}} = Planner.plan("build", project, needle: needle)
 
       text = feedback(needle)
-      assert text =~ "- task 5 names `pip install`, which no builder can run"
+      assert text =~ "- task 5 names `poetry add`, which no builder can run"
       assert text =~ "the approved installers of Python are `uv sync`"
       assert text =~ "Declare the dependencies in the manifest and lockfile those read"
     end

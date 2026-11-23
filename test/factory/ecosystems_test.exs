@@ -190,6 +190,33 @@ defmodule Factory.EcosystemsTest do
     end
   end
 
+  describe "Python installs only in the tree's environment (R-U16)" do
+    test "pip, in its two spellings, and uv pip are approved installers that change the deps" do
+      for line <- [
+            "python -m pip install -r r.txt",
+            "uv pip install x",
+            "pip install x",
+            "uv venv"
+          ] do
+        assert Ecosystems.installer?(String.split(line)), line
+        assert Ecosystems.dependency_command?(String.split(line)), line
+      end
+
+      assert Ecosystems.by_id(:python).env == {".venv", "uv venv --seed"}
+      assert Ecosystems.by_id(:node).env == nil
+    end
+
+    test "escapes_env?/1: a flag that installs outside the tree's environment" do
+      for line <- ["uv pip install --system x", "pip install --user x", "pip install -t d x"] do
+        assert Ecosystems.escapes_env?(String.split(line)), line
+      end
+
+      for line <- ["uv venv --python 3.12", "npm install --prefix x", "uv pip install x"] do
+        refute Ecosystems.escapes_env?(String.split(line)), line
+      end
+    end
+  end
+
   describe "missing_lock/2 — a manifest that declares dependencies needs its lockfile (FAB-407.16)" do
     setup do
       tree = Path.join(System.tmp_dir!(), "missing-lock-#{System.unique_integer([:positive])}")
@@ -241,7 +268,7 @@ defmodule Factory.EcosystemsTest do
         end
       end
 
-      assert Ecosystems.installers(:python) == ["uv sync", "uv lock", "uv add"]
+      assert "python -m pip install" in Ecosystems.installers(:python)
       assert Ecosystems.by_id(:rust).deps == :toolchain
     end
   end
@@ -250,7 +277,6 @@ defmodule Factory.EcosystemsTest do
     test "the mutators no builder may run are the ones no installer of their ecosystem prefixes" do
       unapproved = Ecosystems.unapproved_mutators()
 
-      assert {:python, "pip install"} in unapproved
       assert {:python, "poetry add"} in unapproved
 
       for ecosystem <- Ecosystems.catalog(), installer <- ecosystem.installers do
