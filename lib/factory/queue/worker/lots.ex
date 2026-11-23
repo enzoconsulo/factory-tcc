@@ -365,7 +365,8 @@ defmodule Factory.Queue.Worker.Lots do
 
   # Under the exclusive gate: the loose management files are committed; if the main moved only in
   # `_management/` since the bench was built, the chain is rebuilt on it WITHOUT a new battery;
-  # moved in code, the lot starts over (a wall). Then the main fast-forwards to the top.
+  # moved in code, the lot starts over (a wall counted on the lead). Then the main fast-forwards
+  # to the top.
   defp integrate_lot(proven, built, opts) do
     main_root = opts[:main_root]
     lead = Keyword.fetch!(opts, :lot_lead)
@@ -398,6 +399,10 @@ defmodule Factory.Queue.Worker.Lots do
       {:error, :not_fast_forward} ->
         lot_wall(Mainline.integration_wall_seconds(), opts)
 
+      {:moved, motive} ->
+        Logger.warning("queue: task #{lead.id} - the integration hit a wall: " <> motive)
+        lot_failure(Mainline.integration_wall_seconds(), motive, opts)
+
       {:error, reason} ->
         lot_error("the integration of the lot failed: " <> inspect(reason), opts)
     end
@@ -425,7 +430,7 @@ defmodule Factory.Queue.Worker.Lots do
           rebuild_chain(proven, lead, opts)
 
         true ->
-          {:wall, Mainline.integration_wall_seconds()}
+          {:moved, "the main moved in code since the lot's chain was built"}
       end
     end
   end

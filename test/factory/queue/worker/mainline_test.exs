@@ -8,6 +8,8 @@ defmodule Factory.Queue.Worker.MainlineTest do
   # (and, in `Factory.Queue.WorkerTest`, with a REAL Oban), which is global to the Repo.
   use Factory.QueueWorkerCase, async: false
 
+  import ExUnit.CaptureLog
+
   alias Factory.Provider.Fake
   alias Factory.Publishing.Worktree
   alias Factory.Queue.ProjectGate
@@ -763,6 +765,43 @@ defmodule Factory.Queue.Worker.MainlineTest do
 
       assert Repo.get!(TaskSchema, task.id).status == :in_review
       assert counter |> File.read!() |> String.split("\n", trim: true) |> length() == 1
+    end
+
+    test "R-Z26 f: a fast-forward that runs out of catch-ups is a counted wall, with a log",
+         %{root: root, project: project, opts: opts} do
+      loose = Path.join(root, "_management/tasks/T-099-loose.md")
+
+      write(
+        root,
+        "tools/touch.js",
+        "const fs = require('fs');\n" <>
+          "fs.mkdirSync(require('path').dirname(#{Jason.encode!(loose)}), {recursive: true});\n" <>
+          "fs.writeFileSync(#{Jason.encode!(loose)}, 'loose');\n"
+      )
+
+      {:ok, _} = git(root, ["add", "-A"])
+      {:ok, %{code: 0}} = git(root, ["commit", "-m", "the writer"])
+
+      task =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-590", title: "add a"},
+          "lib/a.ex",
+          "node tools/touch.js"
+        )
+
+      built!(project, task, opts, "lib/a.ex", "code")
+      quiet_verifier()
+
+      {result, log} =
+        with_log(fn ->
+          Worker.execute(task.id, :verifier, Keyword.put(opts, :integration_attempts, 0))
+        end)
+
+      assert result == {:wall, 5}
+      assert integration_walls(task) == 1
+      assert log =~ "the integration hit a wall: the main kept moving"
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
     end
   end
 end

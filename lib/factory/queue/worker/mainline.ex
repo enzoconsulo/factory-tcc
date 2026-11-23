@@ -105,6 +105,8 @@ defmodule Factory.Queue.Worker.Mainline do
   def integrate(task, opts) do
     {:ok, main_root} = Keyword.fetch(opts, :main_root)
     opts = Keyword.put_new(opts, :gate_attempts, @integration_gate_attempts)
+    # `:integration_attempts` is a seam for tests: how many catch-ups before giving up.
+    attempts = Keyword.get(opts, :integration_attempts, @integration_attempts)
 
     result =
       Workspace.exclusively(task.project_id, opts, fn ->
@@ -112,8 +114,7 @@ defmodule Factory.Queue.Worker.Mainline do
 
         with :ok <- Workspace.sync_management(main_root),
              {:ok, from} <- Lots.main_head(main_root),
-             {:ok, hash} <-
-               fast_forward(main_root, task, Workspace.worktree_opts(opts), @integration_attempts) do
+             {:ok, hash} <- fast_forward(main_root, task, Workspace.worktree_opts(opts), attempts) do
           record_range(main_root, task.code, from, hash)
           {:ok, hash}
         end
@@ -126,8 +127,14 @@ defmodule Factory.Queue.Worker.Mainline do
       {:wait, :gate_busy, seconds} ->
         {:wall, seconds}
 
-      {:wall, seconds} ->
-        {:wall, seconds}
+      {:moved, paths} ->
+        counted_wall(task, "the main moved in code: " <> Enum.join(paths, ", "))
+
+      :exhausted ->
+        counted_wall(
+          task,
+          "the main kept moving in management files: #{attempts} catch-ups did not reach it"
+        )
 
       {:error, reason} ->
         Logger.warning("queue: task #{task.id} - the integration failed: #{inspect(reason)}")
@@ -139,6 +146,15 @@ defmodule Factory.Queue.Worker.Mainline do
           "the integration failed: " <> inspect(reason)
         )
     end
+  end
+
+  # A wall of the integration that is not git failing (the main moved under it): counted against
+  # the cap of `Walls.integration_wall/4` like git's, and logged, so it neither repeats a paid
+  # verification without end nor goes unseen. The lot counts it on its lead.
+  @doc false
+  def counted_wall(task, motive) do
+    Logger.warning("queue: task #{task.id} - the integration hit a wall: " <> motive)
+    Walls.integration_wall(task, :verifier, @integration_wall_seconds, motive)
   end
 
   # Which of the main's commits are the task's, for a reviewer that refuses it (`revert/2`). A
@@ -341,7 +357,7 @@ defmodule Factory.Queue.Worker.Mainline do
         catch_up(main_root, task, wt_opts, attempts)
 
       {:error, :not_fast_forward} ->
-        {:wall, @integration_wall_seconds}
+        :exhausted
 
       {:error, reason} ->
         {:error, reason}
@@ -354,8 +370,15 @@ defmodule Factory.Queue.Worker.Mainline do
          {:ok, _} <- Worktree.rebase(main_root, task.project_id, task.code, wt_opts) do
       fast_forward(main_root, task, wt_opts, attempts - 1)
     else
-      # The main moved in more than management files: only a new verification can tell.
-      false -> {:wall, @integration_wall_seconds}
+      false -> moved_in_code(main_root, task)
+      error -> error
+    end
+  end
+
+  # The main moved in more than management files: the paths, for the motive.
+  defp moved_in_code(main_root, task) do
+    case Worktree.ahead_paths(main_root, task.code) do
+      {:ok, paths} -> {:moved, paths}
       error -> error
     end
   end

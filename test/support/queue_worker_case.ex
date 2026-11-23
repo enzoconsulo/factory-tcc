@@ -432,6 +432,46 @@ defmodule Factory.QueueWorkerCase do
     lock
   end
 
+  # R-Z26: how many integration walls in a row the verifier of `task` carries.
+  def integration_walls(task),
+    do: :persistent_term.get({Worker, :integration_walls, task.id, :verifier}, 0)
+
+  # The criterion `node tools/move.js`: counts its runs in the returned file; on the runs listed
+  # in `moves` it commits `file` on the main (its last line changed), as another task landing
+  # between the session and the fast-forward would; on the runs in `fails` it exits 1.
+  def mover!(root, base, file, moves, fails \\ []) do
+    counter = Path.join(base, "mover-#{System.unique_integer([:positive])}.count")
+
+    write(
+      root,
+      "tools/move.js",
+      """
+      const fs = require('fs');
+      const path = require('path');
+      const { execFileSync } = require('child_process');
+      const root = #{Jason.encode!(root)};
+      const counter = #{Jason.encode!(counter)};
+      const n = fs.existsSync(counter) ? Number(fs.readFileSync(counter, 'utf8')) : 0;
+      fs.writeFileSync(counter, String(n + 1));
+      if (#{Jason.encode!(moves)}.includes(n)) {
+        const file = path.join(root, #{Jason.encode!(file)});
+        const lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').split('\\n') : [''];
+        lines[lines.length - 1] = 'main ' + n;
+        fs.writeFileSync(file, lines.join('\\n'));
+        execFileSync('git', ['-C', root, 'add', #{Jason.encode!(file)}]);
+        execFileSync('git', ['-C', root, 'commit', '-q', '-m', 'T-599: landed meanwhile']);
+      }
+      if (#{Jason.encode!(fails)}.includes(n)) process.exit(1);
+      """
+    )
+
+    {:ok, _} = git(root, ["add", "-A"])
+    {:ok, %{code: 0}} = git(root, ["commit", "-m", "the mover"])
+    counter
+  end
+
+  def runs(counter), do: counter |> File.read!() |> String.to_integer()
+
   def main_moves!(root) do
     write(root, "lib/other-#{System.unique_integer([:positive])}.txt", "o")
     {:ok, _} = git(root, ["add", "-A"])

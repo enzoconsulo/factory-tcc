@@ -21,11 +21,11 @@ defmodule Factory.Queue.Worker.Walls do
 
   # Consecutive unreadable-output walls the same job takes before falling through to judgement.
   @unreadable_output_wall_limit 3
-  # How many walls in a row a GIT failure of the integration may take (the rebase of the
-  # verifier, `integrate/2`, the workspace): the next one blocks the task with git's reason.
+  # How many walls in a row the integration may take (git failing on the rebase of the verifier,
+  # `integrate/2` or the workspace; a main that moved under it): the next one blocks the task.
   @integration_retries 5
 
-  # Counts the consecutive walls that come from GIT failing, per `{task_id, role}`, in the mould
+  # Counts the consecutive walls of the integration, per `{task_id, role}`, in the mould
   # of `retry_environment/4`: up to `@integration_retries` the job goes back to the queue; the
   # next one is `{:halt, motive}` (the caller blocks the task: no planner, no cycle, no model
   # step). Any outcome that is not such a wall zeroes it (`forget_integration_walls/2`).
@@ -39,7 +39,9 @@ defmodule Factory.Queue.Worker.Walls do
       {:wall, seconds}
     else
       forget_integration_walls(task.id, role)
-      {:halt, "git kept failing on the integration (#{@integration_retries} walls): " <> motive}
+
+      {:halt,
+       "the integration did not go through (#{@integration_retries} walls in a row): " <> motive}
     end
   end
 

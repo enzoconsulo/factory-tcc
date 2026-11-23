@@ -8,6 +8,8 @@ defmodule Factory.Queue.Worker.LotsTest do
   # (and, in `Factory.Queue.WorkerTest`, with a REAL Oban), which is global to the Repo.
   use Factory.QueueWorkerCase, async: false
 
+  import ExUnit.CaptureLog
+
   alias Factory.Queue.Worker
   alias Factory.Tasks.Task, as: TaskSchema
 
@@ -92,6 +94,42 @@ defmodule Factory.Queue.Worker.LotsTest do
       refute tracked?(root, "HEAD", "lib/b.ex")
       assert tracked?(root, "HEAD", "lib/c.ex")
       assert tracked?(root, "task/T-543", "lib/b.ex")
+    end
+
+    # R-Z26 g: the main moved in code while the lot was proven: a counted wall on the lead.
+    @tag timeout: 240_000
+    test "a lot whose main moved in code meanwhile is a counted wall of the lead, with a log",
+         %{root: root, project: project, opts: opts, base: base} do
+      counter = mover!(root, base, "lib/other.txt", [0])
+
+      a =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-595", title: "add a"},
+          "lib/a.ex",
+          "node tools/move.js"
+        )
+
+      b =
+        wt_task!(
+          project,
+          %{status: :in_testing, code: "T-596", title: "add b"},
+          "lib/b.ex",
+          "ls lib/b.ex"
+        )
+
+      for {task, path} <- [{a, "lib/a.ex"}, {b, "lib/b.ex"}],
+          do: built!(project, task, opts, path, "code")
+
+      lot = Keyword.put(opts, :verify_batch, 8)
+      {result, log} = with_log(fn -> Worker.execute(a.id, :verifier, lot) end)
+
+      assert result == {:wall, 5}
+      assert runs(counter) == 1
+      assert integration_walls(a) == 1
+      assert integration_walls(b) == 0
+      assert log =~ "queue: task #{a.id} - the integration hit a wall: the main moved in code"
+      assert Enum.map([a, b], &Repo.get!(TaskSchema, &1.id).status) == [:in_testing, :in_testing]
     end
   end
 end
