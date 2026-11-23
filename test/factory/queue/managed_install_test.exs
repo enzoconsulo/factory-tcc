@@ -16,6 +16,7 @@ defmodule Factory.Queue.ManagedInstallTest do
   alias Factory.Queue.ManagedInstall
   alias Factory.Queue.Setup
   alias Factory.Tools.Command
+  alias Factory.Tools.Refusal
   alias Factory.Tools.ReportResult
 
   setup do
@@ -426,6 +427,65 @@ defmodule Factory.Queue.ManagedInstallTest do
       assert refresh.() == :installed
       assert refresh.() == :fresh
       assert Agent.get(log, & &1) == 2
+    end
+  end
+
+  describe "a Python installer runs in the tree's own environment (R-U16)" do
+    # Every call as `{program, args, activate}`; `uv venv` answers `venv_code`, the rest succeed.
+    defp recorded(tree, program, args, venv_code \\ 0) do
+      {:ok, log} = Agent.start_link(fn -> [] end)
+
+      runner = fn _dir, p, a, opts ->
+        Agent.update(log, &(&1 ++ [{p, a, opts[:activate]}]))
+        {:ok, result} = ok()
+        if [p | a] == ~w(uv venv --seed), do: {:ok, %{result | code: venv_code}}, else: ok()
+      end
+
+      {ManagedInstall.run(tree, program, args, runner: runner), Agent.get(log, & &1)}
+    end
+
+    test "a. no .venv: the environment is created first, both calls activated", ctx do
+      tree = tree!(ctx, "T-001")
+      pip = ~w(-m pip install -r r.txt)
+
+      assert {{:ok, %{code: 0}}, calls} = recorded(tree, "python", pip)
+      assert calls == [{"uv", ["venv", "--seed"], true}, {"python", pip, true}]
+    end
+
+    test "b. with a .venv: only the command", ctx do
+      tree = tree!(ctx, "T-001")
+      write(tree, ".venv/pyvenv.cfg", "home = x\n")
+
+      assert {{:ok, %{code: 0}}, [{"python", _, true}]} =
+               recorded(tree, "python", ~w(-m pip install -r r.txt))
+    end
+
+    test "c. the environment cannot be created: the command does not run, the failure returns",
+         ctx do
+      tree = tree!(ctx, "T-001")
+
+      assert {{:ok, %{code: 1}}, [{"uv", ["venv", "--seed"], true}]} =
+               recorded(tree, "python", ~w(-m pip install x), 1)
+    end
+
+    test "d. a flag that installs outside the tree is refused: no call, no mark", ctx do
+      tree = tree!(ctx, "T-001")
+
+      assert {{:error, {:outside_env, "--system"} = reason}, []} =
+               recorded(tree, "uv", ~w(pip install --system x))
+
+      refute File.exists?(marker(tree)), "a refused command left the mark of a dead install"
+
+      assert Refusal.message(reason) ==
+               "this installs outside the tree's environment (--system); " <>
+                 "install into the tree: drop the flag"
+    end
+
+    test "e. npm install runs as before, now activated", ctx do
+      tree = tree!(ctx, "T-001")
+
+      assert {{:ok, %{code: 0}}, [{"npm", ["install"], true}]} =
+               recorded(tree, "npm", ["install"])
     end
   end
 end

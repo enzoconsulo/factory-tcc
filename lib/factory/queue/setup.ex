@@ -81,8 +81,9 @@ defmodule Factory.Queue.Setup do
   Options: `:touched` (paths, or `:unknown`, which counts as owning the manifest), `:share`,
   `:stores` (the directory of the stores; by default `_deps` beside `tree`), `:runner` (a
   `(tree, program, args -> Command.run/4 result)` double, or one of four arguments that also
-  receives `[timeout: installer_timeout]`; the default runs the command through
-  `Factory.Tools.Command`).
+  receives `[timeout: installer_timeout, activate: true]`: the tree's `.venv` and
+  `node_modules/.bin` first on the PATH, for the installers and the provision; the default
+  runs the command through `Factory.Tools.Command`).
   """
 
   require Logger
@@ -94,6 +95,7 @@ defmodule Factory.Queue.Setup do
   alias Factory.Publishing.Git
   alias Factory.Tasks.AreaPath
   alias Factory.Tools.Command
+  alias Factory.Tools.Refusal
 
   @state_file "factory-setup"
   # Written by the battery, the rehearsals, `prisma generate` and `tsc -b`: copied, never linked.
@@ -525,12 +527,40 @@ defmodule Factory.Queue.Setup do
     unlink(step, dir)
 
     with [program | args] <- String.split(command, " ", trim: true),
+         :ok <- ensure_env(dir, [program | args], &runner.(dir, &1, &2)),
          {:ok, %{code: 0}} <- runner.(dir, program, args) do
       :installed
     else
+      {:error, {:outside_env, _flag} = reason} ->
+        Logger.warning("setup: setup of #{code} failed (#{command}): #{Refusal.message(reason)}")
+        :failed
+
       other ->
         Logger.warning("setup: setup of #{code} failed (#{command}): #{inspect(other)}")
         :failed
+    end
+  end
+
+  @doc false
+  # The one place an installer of an ecosystem with an environment of the tree (`.venv`) is made
+  # to install in it (R-U16), for `install/3` and `Factory.Queue.ManagedInstall`: a flag that
+  # installs outside it is refused before anything runs; a missing environment is created first
+  # through `run` (`(program, args -> Command.run/4 result)`, the caller's lock and limit). `:ok`
+  # means the command may run; anything else is what the caller returns instead of running it.
+  @spec ensure_env(Path.t(), [String.t()], (String.t(), [String.t()] -> term())) :: term()
+  def ensure_env(tree, tokens, run) do
+    with %{env: {dir, create}} <- Ecosystems.for_command(tokens),
+         nil <- Ecosystems.env_escape(tokens),
+         false <- File.dir?(Path.join(tree, dir)),
+         [program | args] = creator <- String.split(create),
+         false <- List.starts_with?(tokens, Enum.reject(creator, &String.starts_with?(&1, "-"))) do
+      case run.(program, args) do
+        {:ok, %{code: 0}} -> :ok
+        failed -> failed
+      end
+    else
+      flag when is_binary(flag) -> {:error, {:outside_env, flag}}
+      _no_env_to_create -> :ok
     end
   end
 
@@ -549,7 +579,9 @@ defmodule Factory.Queue.Setup do
 
   defp heavy_install(run, tree, program, args) when is_function(run, 4),
     do:
-      Capacity.heavy(fn -> run.(tree, program, args, timeout: Ecosystems.installer_timeout()) end)
+      Capacity.heavy(fn ->
+        run.(tree, program, args, timeout: Ecosystems.installer_timeout(), activate: true)
+      end)
 
   defp heavy_install(run, tree, program, args),
     do: Capacity.heavy(fn -> run.(tree, program, args) end)

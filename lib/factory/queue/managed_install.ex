@@ -93,12 +93,21 @@ defmodule Factory.Queue.ManagedInstall do
       {:error, :install_busy}
     else
       _ = if mark, do: File.write(mark, "")
-      result = runner.(tree, program, args, timeout: left)
+      # With the tree's tools first on the PATH, the verifier's (R-U16); the environment an
+      # installer needs is created first, against the same limit.
+      run = fn p, a -> runner.(tree, p, a, timeout: left(deadline), activate: true) end
+
+      result =
+        with :ok <- Setup.ensure_env(tree, split(program) ++ split(args), run),
+             do: run.(program, args)
+
       # A success, or a command refused before its process opened: nothing is half installed.
       _ = if mark && (success?(result) or match?({:error, _}, result)), do: File.rm(mark)
       result
     end
   end
+
+  defp left(deadline), do: max(deadline - System.monotonic_time(:millisecond), 1)
 
   defp mark_killed({:ok, %{reason: :timeout} = result}),
     do: {:ok, Map.put(result, :installer, true)}

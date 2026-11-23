@@ -44,6 +44,10 @@ defmodule Factory.Tools.Refusal do
   def message(:install_busy, _root),
     do: "another install was running in this tree and took the whole limit; ask again"
 
+  def message({:outside_env, flag}, _root),
+    do:
+      "this installs outside the tree's environment (#{flag}); install into the tree: drop the flag"
+
   def message({:binary_file, size}, _root), do: "binary file, #{size} bytes; not shown"
 
   def message({:not_utf8, encoding}, _root),

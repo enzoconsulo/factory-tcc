@@ -214,7 +214,11 @@ defmodule Factory.Queue.SetupTest do
 
     test "a. the root has no ci.json: the tree's own setup runs in the tree", ctx do
       declare(ctx.tree, "python -m pip install -r requirements-dev.txt")
-      assert ran(ctx) == [{"python", ~w(-m pip install -r requirements-dev.txt)}]
+
+      assert ran(ctx) == [
+               {"uv", ~w(venv --seed)},
+               {"python", ~w(-m pip install -r requirements-dev.txt)}
+             ]
     end
 
     test "b. the root and the tree declare different setups: the tree's runs", ctx do
@@ -233,5 +237,36 @@ defmodule Factory.Queue.SetupTest do
       write(ctx.tree, "_management/ci.json", ~s({"stages": "x"}))
       capture_log(fn -> assert ran(ctx) == [{"mix", ["deps.get"]}] end)
     end
+
+    test "f. a declared pip setup in a tree with no .venv: the environment first, all activated",
+         ctx do
+      declare(ctx.tree, "python -m pip install -r requirements-dev.txt")
+
+      runner = fn dir, program, args, opts ->
+        Agent.update(ctx.log, &(&1 ++ [{Path.expand(dir), program, args, opts[:activate]}]))
+        {:ok, %{code: 0, stdout: ""}}
+      end
+
+      assert Setup.refresh(ctx.root, ctx.tree, "T-001", touched: [], runner: runner) == :installed
+
+      assert [
+               {_, "uv", ["venv", "--seed"], true},
+               {_, "python", ~w(-m pip install -r requirements-dev.txt), true}
+             ] = Agent.get(ctx.log, & &1)
+    end
+
+    test "g. a declared setup that installs outside the tree fails with the sentence", ctx do
+      declare(ctx.tree, "uv pip install --system -r requirements-dev.txt")
+
+      log =
+        capture_log(fn ->
+          assert Setup.refresh(ctx.root, ctx.tree, "T-001", touched: [], runner: &unexpected/3) ==
+                   :failed
+        end)
+
+      assert log =~ "this installs outside the tree's environment (--system)"
+    end
+
+    defp unexpected(_dir, program, args), do: flunk("ran #{program} #{inspect(args)}")
   end
 end

@@ -79,3 +79,6 @@ the dependencies. The installer you ask through the tool is executed by the fact
 own time (minutes), on a copy of the dependencies that belongs to your tree: do not delete
 `node_modules` nor repeat the request in parallel; if it fails, the error that comes back is
 the installer's.
+Python dependencies are installed in the tree's own environment (.venv), which the factory
+creates and puts first on the PATH: uv or pip both land there; never pass --system, --user or
+--target.
