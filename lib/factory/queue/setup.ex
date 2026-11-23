@@ -12,7 +12,8 @@ defmodule Factory.Queue.Setup do
   run the installer itself), and the next dispatch tries again.
 
   **When.** `refresh/4` computes a fingerprint of the commands and of the lockfiles of the tree
-  and compares it with the one kept on git's side of the worktree
+  (a declared setup also covers the files it names and, with no lockfile of its ecosystem, the
+  root manifests: R-U17) and compares it with the one kept on git's side of the worktree
   (`git rev-parse --git-path factory-setup`, never in the tree itself): the same fingerprint is
   nothing to do; a different one (a new tree, a rebase that brought a new lockfile, a lot whose
   top carries one) installs again, and the fingerprint is written only after a success.
@@ -140,7 +141,7 @@ defmodule Factory.Queue.Setup do
 
         {kind, steps} ->
           state = %{
-            fingerprint: fingerprint(digest, steps),
+            fingerprint: fingerprint(digest, steps, covered(kind, steps, tree)),
             file: state_file(tree),
             digest: digest
           }
@@ -857,7 +858,13 @@ defmodule Factory.Queue.Setup do
     Ecosystems.lockfiles()
     |> Enum.uniq()
     |> Enum.sort()
-    |> Enum.flat_map(fn name ->
+    |> entries(dir)
+    |> sha256()
+  end
+
+  # Each file of `names` in `dir`, by name and content; a missing one is nothing.
+  defp entries(names, dir) do
+    Enum.flat_map(names, fn name ->
       # Raw (FAB-503.5): a digest per dispatch and per live tree, never queued on file_server_2.
       case :file.read_file(Path.join(dir, name), [:raw]) do
         # A checkout may turn line endings (autocrlf): the same lockfile, the same digest.
@@ -865,11 +872,45 @@ defmodule Factory.Queue.Setup do
         {:error, _} -> []
       end
     end)
-    |> sha256()
   end
 
-  defp fingerprint(digest, steps),
+  # Nothing covered: the fingerprint of before R-U17, so no live tree installs again for it.
+  defp fingerprint(digest, steps, []),
     do: sha256([Enum.map_join(steps, "\n", & &1.command), 0, digest])
+
+  defp fingerprint(digest, steps, covered),
+    do: sha256([Enum.map_join(steps, "\n", & &1.command), 0, digest, 0, covered])
+
+  # What a declared setup reads beyond the lockfiles (R-U17): each argument that is a file of the
+  # tree (`-r requirements-dev.txt`), and the root manifests of its ecosystem when none of that
+  # ecosystem's lockfiles is at the root (`pip install -e .` reads `pyproject.toml`). Bytes only.
+  defp covered(:declared, [%{command: command}], tree) do
+    tokens = String.split(command, " ", trim: true)
+
+    (Enum.filter(tokens, &tree_file?(tree, &1)) ++ manifests(tokens, tree))
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> entries(tree)
+  end
+
+  defp covered(_default, _steps, _tree), do: []
+
+  defp tree_file?(tree, arg),
+    do:
+      Path.type(arg) == :relative and ".." not in Path.split(arg) and
+        File.regular?(Path.join(tree, arg))
+
+  defp manifests(tokens, tree) do
+    case Ecosystems.for_command(tokens) do
+      %{markers: markers, lockfiles: locks} ->
+        if Enum.any?(locks, &File.regular?(Path.join(tree, &1))),
+          do: [],
+          else: Enum.reject(markers, &String.starts_with?(&1, "."))
+
+      nil ->
+        []
+    end
+  end
 
   defp sha256(iodata), do: :sha256 |> :crypto.hash(iodata) |> Base.encode16(case: :lower)
 

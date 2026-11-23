@@ -269,4 +269,84 @@ defmodule Factory.Queue.SetupTest do
 
     defp unexpected(_dir, program, args), do: flunk("ran #{program} #{inspect(args)}")
   end
+
+  describe "a declared setup with no lockfile (R-U17)" do
+    setup %{root: root} do
+      wt = root <> "-wt"
+      File.mkdir_p!(wt)
+      on_exit(fn -> File.rm_rf(wt) end)
+
+      opts = [base: wt, free_mb: fn _ -> {:ok, 100_000} end]
+      {:ok, tree} = Worktree.ensure(root, System.unique_integer([:positive]), "T-001", opts)
+      %{tree: tree}
+    end
+
+    # `{outcome, the programs that ran}`; every run succeeds.
+    defp again(%{root: root, tree: tree}) do
+      {:ok, log} = Agent.start_link(fn -> [] end)
+
+      runner = fn _dir, program, _args ->
+        Agent.update(log, &(&1 ++ [program]))
+        {:ok, %{code: 0, stdout: ""}}
+      end
+
+      {Setup.refresh(root, tree, "T-001", touched: [], runner: runner), Agent.get(log, & &1)}
+    end
+
+    test "a. the requirements file the command names: changed, installed again", ctx do
+      declare(ctx.tree, "python -m pip install -r requirements-dev.txt")
+      write(ctx.tree, "requirements-dev.txt", "pytest\n")
+
+      assert {:installed, [_ | _]} = again(ctx)
+      assert again(ctx) == {:fresh, []}
+      write(ctx.tree, "requirements-dev.txt", "pytest\nhttpx\n")
+      assert {:installed, [_ | _]} = again(ctx)
+    end
+
+    test "b. `pip install -e .` with no uv.lock: the pyproject.toml it reads", ctx do
+      declare(ctx.tree, "python -m pip install -e .")
+      write(ctx.tree, "pyproject.toml", "[project]\nname = \"x\"\n")
+
+      assert {:installed, [_ | _]} = again(ctx)
+      assert again(ctx) == {:fresh, []}
+      write(ctx.tree, "pyproject.toml", "[project]\nname = \"x\"\ndependencies = [\"httpx\"]\n")
+      assert {:installed, [_ | _]} = again(ctx)
+    end
+
+    test "c. `npm ci` with its lockfile: package.json alone changes nothing", ctx do
+      declare(ctx.tree, "npm ci")
+      write(ctx.tree, "package-lock.json", "{}\n")
+      write(ctx.tree, "package.json", "{}\n")
+
+      assert {:installed, ["npm"]} = again(ctx)
+      write(ctx.tree, "package.json", ~s({"name": "x"}\n))
+      assert again(ctx) == {:fresh, []}
+    end
+
+    test "d. the default `uv sync`: pyproject.toml alone changes nothing", ctx do
+      write(ctx.tree, "uv.lock", "version = 1\n")
+      write(ctx.tree, "pyproject.toml", "[project]\nname = \"x\"\n")
+
+      assert {:installed, [_ | _]} = again(ctx)
+      write(ctx.tree, "pyproject.toml", "[project]\nname = \"y\"\n")
+      assert again(ctx) == {:fresh, []}
+    end
+
+    test "e. a fingerprint kept by the formula before R-U17 still holds for `c`", ctx do
+      declare(ctx.tree, "npm ci")
+      write(ctx.tree, "package-lock.json", "{}\n")
+      write(ctx.tree, "package.json", "{}\n")
+
+      before =
+        :sha256
+        |> :crypto.hash(["npm ci", 0, Setup.lock_digest(ctx.tree)])
+        |> Base.encode16(case: :lower)
+
+      state = Path.expand(git!(ctx.tree, ["rev-parse", "--git-path", "factory-setup"]), ctx.tree)
+      File.mkdir_p!(Path.dirname(state))
+      File.write!(state, before)
+
+      assert again(ctx) == {:fresh, []}
+    end
+  end
 end
