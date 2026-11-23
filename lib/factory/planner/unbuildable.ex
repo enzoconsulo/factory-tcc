@@ -4,8 +4,10 @@ defmodule Factory.Planner.Unbuildable do
   text and runs only the approved commands: an `areas` path that is a binary file (the PNGs of
   the Expo template in R-U7c) and a dependency command no ecosystem approves
   (`pip install -r requirements-dev.txt` in R-U7b, `Factory.Ecosystems.unapproved_mutators/0`)
-  never pass, and the reviewer refuses them by conformity. Only the paths and the text of the
-  plan are read, never a file.
+  never pass, and the reviewer refuses them by conformity. A binary area is no finding when the
+  task generates it (a script of its own run by a criterion) or names the official scaffold that
+  produces it (`Factory.Ecosystems.scaffolds/0`, R-U15). Only the paths and the text of the plan
+  are read, never a file.
   """
 
   alias Factory.Ecosystems
@@ -49,20 +51,31 @@ defmodule Factory.Planner.Unbuildable do
       |> Enum.filter(&is_binary/1)
       |> Enum.flat_map(&script/1)
 
-    if Enum.any?(text, &(&1 in run)),
+    if Enum.any?(text, &(&1 in run)) or scaffolded?(task),
       do: [],
       else: Enum.map(binary, &%{task: task["id"], path: &1})
   end
 
+  # A task that names an official scaffold (`npx create-expo-app`, as whole words) gets its
+  # binaries from it: `Factory.Queue.ManagedScaffold` copies them into the areas (R-U15).
+  defp scaffolded?(task) do
+    text = text(task)
+    Enum.any?(Ecosystems.scaffolds(), &Regex.match?(pattern(&1), text))
+  end
+
   defp installers(task, phrases) do
-    text =
-      [task["title"], task["context"] | Enum.map(List.wrap(task["criteria"]), &command/1)]
-      |> Enum.filter(&is_binary/1)
-      |> Enum.join("\n")
+    text = text(task)
 
     for {id, regex, phrase} <- phrases,
         Regex.match?(regex, text),
         do: %{task: task["id"], phrase: phrase, ecosystem: id}
+  end
+
+  # The title, the context and the criterion commands: where a plan names a command.
+  defp text(task) do
+    [task["title"], task["context"] | Enum.map(List.wrap(task["criteria"]), &command/1)]
+    |> Enum.filter(&is_binary/1)
+    |> Enum.join("\n")
   end
 
   # The file a command runs as its first argument: `node ./scripts/a.js` runs `scripts/a.js`;

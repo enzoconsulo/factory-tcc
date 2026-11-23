@@ -1808,6 +1808,33 @@ and {braces} too"
       assert [_] = Fake.seen(needle)
     end
 
+    test "h. a binary area the task's official scaffold produces is no finding (R-U15)",
+         %{project: project} do
+      scaffolded =
+        plan_with(
+          context: "start from `npx create-expo-app . --template blank`",
+          areas: ["package.json", "test/example_5_test.exs", "assets/icon.png"]
+        )
+
+      needle = answers!([scaffolded])
+
+      assert {:ok, %{width_left: 0}} = Planner.plan("build", project, needle: needle)
+      assert [_] = Fake.seen(needle)
+    end
+
+    test "i. without the scaffold named, the binary area goes back offering it (R-U15)",
+         %{project: project} do
+      binary = plan_with(areas: ["package.json", "test/example_5_test.exs", "assets/icon.png"])
+      needle = answers!([binary, valid_plan(8)])
+
+      assert {:ok, %{width_left: 0}} = Planner.plan("build", project, needle: needle)
+
+      assert feedback(needle) =~
+               "Leave it out, have the task run the official scaffold that produces it and " <>
+                 "name that command in the context, or have the task write the script that " <>
+                 "generates it and name that command in a criterion."
+    end
+
     test "a binary that a criterion generates with a script of the task is no finding",
          %{project: project} do
       generated =

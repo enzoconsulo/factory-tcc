@@ -35,6 +35,7 @@ it. The factory takes the implicit suite command and the command prefixes the ag
 Windows (including the installer — `npm install`/`mix deps.get`) from that file; without it the
 next agent cannot even install a dependency. The foundation installs too, through the toolchain
 of its own criteria (`npm test` brings `npm install`); `ci.json` serves the agents after it.
+A foundation built from an official scaffold names the scaffold command in the task context and lists in its areas every file of the scaffold the project keeps, binary assets included.
 
 The file declares:
 - `"ecosystem"`: `"node"`, `"elixir"`, `"python"`, `"rust"`, `"go"` or `"dotnet"`;

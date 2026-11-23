@@ -491,8 +491,9 @@ defmodule Factory.Planner do
 
   defp unbuildable_line(%{task: task, path: path}) do
     "- `#{path}` (task #{task}) is a binary file: a builder writes text and runs only the " <>
-      "approved commands, it cannot copy it from a template. Leave it out, or have the task " <>
-      "write the script that generates it and name that command in a criterion."
+      "approved commands, it cannot copy it from a template. Leave it out, have the task run " <>
+      "the official scaffold that produces it and name that command in the context, or have " <>
+      "the task write the script that generates it and name that command in a criterion."
   end
 
   defp unbuildable_line(%{task: task, phrase: phrase, ecosystem: id}) do

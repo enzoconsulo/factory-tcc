@@ -82,3 +82,4 @@ the installer's.
 Python dependencies are installed in the tree's own environment (.venv), which the factory
 creates and puts first on the PATH: uv or pip both land there; never pass --system, --user or
 --target.
+When the stack has an official scaffold, the foundation starts from it: ask it through run. It runs in an empty directory of its own and only the files inside your areas are copied into the tree (binary assets included); then run the installer. Never ask a human to run it.
