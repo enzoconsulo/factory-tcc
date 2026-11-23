@@ -75,14 +75,11 @@ defmodule Factory.Queue.ManagedScaffold do
       {:error, :install_busy}
     else
       case runner.(own, program, argv, timeout: left, env: [{"CI", "1"}]) do
-        {:ok, %{code: 0, stdout: out} = result} = ran ->
-          if Map.get(result, :reason, :normal) == :normal do
-            tokens = split(program) ++ split(argv)
-            {:ok, %{result | stdout: out <> "\n" <> copy(tree, own, tokens, areas)}}
-          else
-            ran
-          end
+        {:ok, %{code: 0, reason: :normal, stdout: out} = result} ->
+          tokens = split(program) ++ split(argv)
+          {:ok, %{result | stdout: out <> "\n" <> copy(tree, own, tokens, areas)}}
 
+        # Killed by the limit: the sentence the agent reads is the installer's.
         {:ok, %{reason: :timeout} = result} ->
           {:ok, Map.put(result, :installer, true)}
 
