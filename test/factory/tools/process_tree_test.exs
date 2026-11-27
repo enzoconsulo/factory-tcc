@@ -58,11 +58,13 @@ defmodule Factory.Tools.ProcessTreeTest do
   # The first `taskkill` (the root's tree) answers `code` and kills nothing, as when the root had
   # already left, with `:output` as its text; the next ones kill the pids they name, except the
   # `:immortal`. `table: :lost` makes every process-table query come back empty, as
-  # `System.cmd/3` does under load.
+  # `System.cmd/3` does under load. `lingers: %{pid => n}` keeps a killed pid answering alive to
+  # `tasklist` for n more reads, as a process on its way out of the table.
   defp windows(processes, code, opts \\ []) do
     immortal = Keyword.get(opts, :immortal, [])
     lost? = Keyword.get(opts, :table) == :lost
     first_output = Keyword.get(opts, :output, "")
+    lingers = Keyword.get(opts, :lingers, %{})
     agent = start_supervised!({Agent, fn -> %{alive: processes, first?: true, kills: []} end})
 
     run = fn
@@ -79,15 +81,30 @@ defmodule Factory.Tools.ProcessTreeTest do
         end)
 
       "tasklist", ["/FI", "PID eq " <> pid, "/NH"], [stderr_to_stdout: true] ->
-        if Map.has_key?(Agent.get(agent, & &1.alive), String.to_integer(pid)),
-          do: {"x.exe   #{pid} Console   1   1.000 K\r\n", 0},
-          else: {@none, 0}
+        Agent.get_and_update(agent, &tasklist(&1, String.to_integer(pid), lingers))
 
       "powershell", _args, [stderr_to_stdout: true] ->
         if lost?, do: {"", 0}, else: {table(Agent.get(agent, & &1.alive)), 0}
     end
 
     {run, fn -> Agent.get(agent, & &1) end}
+  end
+
+  # A killed pid named in `lingers` reads alive for that many reads after its kill.
+  defp tasklist(state, pid, lingers) do
+    read = Map.get(state, {:read, pid}, 0)
+    row = {"x.exe   #{pid} Console   1   1.000 K\r\n", 0}
+
+    cond do
+      Map.has_key?(state.alive, pid) ->
+        {row, state}
+
+      pid in state.kills and read < Map.get(lingers, pid, 0) ->
+        {row, Map.put(state, {:read, pid}, read + 1)}
+
+      true ->
+        {{@none, 0}, state}
+    end
   end
 
   defp named_pids(["/PID", pid | rest]), do: [String.to_integer(pid) | named_pids(rest)]
@@ -167,6 +184,24 @@ defmodule Factory.Tools.ProcessTreeTest do
       assert log =~ "process table not read"
     end
 
+    test "a killed pid still in the table for two reads is waited for, and that is :ok" do
+      {run, _state} = windows(%{4243 => {4242, 2000}}, 128, lingers: %{4243 => 2})
+
+      assert ProcessTree.kill_windows(4242, run, @since) == :ok
+    end
+
+    test "a killed pid that never leaves the table is an error once the wait runs out" do
+      {run, _state} = windows(%{4243 => {4242, 2000}}, 128, immortal: [4243])
+      started = System.monotonic_time(:millisecond)
+
+      capture_log(fn ->
+        assert ProcessTree.kill_windows(4242, run, @since) == {:error, {:taskkill, 128}}
+      end)
+
+      # The wait is 2 s; a second of slack for the reads themselves.
+      assert System.monotonic_time(:millisecond) - started < 3_000
+    end
+
     test "a process older than the launch is not a descendant: its parent pid was reused" do
       # 4243 points at 4242, but was created before the VM launched anything, so its parent was
       # an earlier owner of the pid; and 4245, created before its own parent 4244, likewise.
@@ -186,6 +221,7 @@ defmodule Factory.Tools.ProcessTreeTest do
 
     test "a root that left before the kill: kill/1 is :ok and the grandchild it left dies" do
       cmd = System.find_executable("cmd")
+
       line = "start /b ping -n 60 127.0.0.1 >nul"
       port = Port.open({:spawn_executable, cmd}, [:exit_status, args: ["/c", line]])
       {:os_pid, root} = Port.info(port, :os_pid)

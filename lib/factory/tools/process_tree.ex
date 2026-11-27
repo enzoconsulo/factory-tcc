@@ -19,6 +19,10 @@ defmodule Factory.Tools.ProcessTree do
   # How many times an EMPTY `tasklist` output is asked again before it reads as "dead".
   @tasklist_attempts 5
 
+  # How long, in total, a pid just killed may still read as alive, and the pause between reads.
+  @kill_wait_ms 2_000
+  @kill_wait_step_ms 100
+
   @doc "The platform, so tests know which branch they exercise."
   @spec platform() :: :windows | :unix
   def platform do
@@ -99,13 +103,30 @@ defmodule Factory.Tools.ProcessTree do
     end
   end
 
-  # Kills what the root left behind and answers which of those pids are still alive.
+  # Kills what the root left behind and answers which of those pids are still alive. A killed
+  # process may still be in the table for a moment after `taskkill` returns, so its liveness is
+  # read again until none is alive or `@kill_wait_ms` is over.
   defp kill_left([], _run), do: []
 
   defp kill_left(left, run) do
     kill_args = Enum.flat_map(left, &["/PID", to_string(&1)]) ++ ["/T", "/F"]
     _ = run.("taskkill", kill_args, stderr_to_stdout: true)
-    Enum.filter(left, &tasklist_alive?(&1, run))
+    still_alive(left, run, System.monotonic_time(:millisecond) + @kill_wait_ms)
+  end
+
+  defp still_alive(pids, run, deadline) do
+    case Enum.filter(pids, &tasklist_alive?(&1, run)) do
+      [] ->
+        []
+
+      alive ->
+        if System.monotonic_time(:millisecond) >= deadline do
+          alive
+        else
+          Process.sleep(@kill_wait_step_ms)
+          still_alive(alive, run, deadline)
+        end
+    end
   end
 
   # `path` names which check failed, so a warning tells the paths apart. The output comes in the
