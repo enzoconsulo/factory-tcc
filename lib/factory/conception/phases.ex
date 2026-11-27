@@ -931,28 +931,62 @@ defmodule Factory.Conception.Phases do
   # paid review. A page entry runs only with the app up (no `serve`: it is skipped), with the
   # app's URL; a terminal entry (one with a `command`, FAB-705.9) launches its program itself,
   # with or without a server. A replay that fails is a `{:usage, criterion, result}` (its
-  # corrective proves itself with that replay); a `tasks.json` that does not read is a
-  # `{:usage_file, file, problems}`, inspected. No file or no entry to run: nothing runs.
+  # corrective proves itself with that replay); a `tasks.json` that does not read, or that lost
+  # an entry a `done` task replayed (the script never shrinks unnoticed), is a `{:usage_file,
+  # file, problems}`, inspected. No file and no entry a done task replayed: nothing runs.
   defp usage_script(project, server) do
     file =
       Path.join(Path.relative_to(SimulatedUsers.directory(project), project.path), "tasks.json")
+
+    planned = replayed_by_done_tasks(project)
 
     case SimulatedUsers.read_tasks(project) do
       {:ok, %{tasks: tasks}} ->
         tasks = Enum.filter(tasks, &match?(%{"id" => id} when is_binary(id), &1))
 
-        tasks
-        |> Enum.map(&{&1, if(Map.has_key?(&1, "command"), do: :terminal, else: :page)})
-        |> Enum.reject(fn {_task, driver} -> driver == :page and server == nil end)
-        |> replay_usage(project, server, file)
+        {failures, unproven} =
+          tasks
+          |> Enum.map(&{&1, if(Map.has_key?(&1, "command"), do: :terminal, else: :page)})
+          |> Enum.reject(fn {_task, driver} -> driver == :page and server == nil end)
+          |> replay_usage(project, server, file)
+
+        {failures ++ lost_entries(file, planned -- Enum.map(tasks, & &1["id"])), unproven}
 
       {:error, :enoent} ->
-        {[], []}
+        {lost_entries(file, planned), []}
 
       {:error, reason} ->
         detail = "does not read as a list of usage tasks (#{inspect(reason)})"
         {[{:usage_file, file, [%{item: file, detail: detail}]}], []}
     end
+  end
+
+  defp lost_entries(_file, []), do: []
+
+  defp lost_entries(file, ids) do
+    detail =
+      "misses #{Enum.join(ids, ", ")}, replayed by a done task: put them back (an entry is " <>
+        "never deleted)"
+
+    [{:usage_file, file, [%{item: file, detail: detail}]}]
+  end
+
+  # The ids the executed criteria of the project's `done` tasks replayed, by either driver.
+  defp replayed_by_done_tasks(project) do
+    from(c in Criterion,
+      join: t in Task,
+      on: t.id == c.task_id,
+      where: t.project_id == ^project.id and t.status == :done and c.level == :executed,
+      select: c.command
+    )
+    |> Repo.all()
+    |> Enum.flat_map(fn command ->
+      case SimulatedUsers.replay_id(command) do
+        {:ok, id} -> [id]
+        :error -> []
+      end
+    end)
+    |> Enum.uniq()
   end
 
   defp replay_usage([], _project, _server, _file), do: {[], []}

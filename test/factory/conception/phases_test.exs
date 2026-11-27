@@ -1977,6 +1977,51 @@ exit 1
       refute "DEPLOY.md" in areas
     end
 
+    # A done task of P1 whose executed criteria replayed `ids` (`status` of that task).
+    defp replayed!(project, ids, status) do
+      [task | _] = tasks_of(project, "P1 ")
+
+      for id <- ids do
+        Repo.insert!(
+          Factory.Tasks.Criterion.changeset(%Factory.Tasks.Criterion{}, %{
+            task_id: task.id,
+            text: "replay #{id}",
+            command: Factory.SimulatedUsers.replay_command(id),
+            level: :executed
+          })
+        )
+      end
+
+      Repo.update_all(from(t in Task, where: t.id == ^task.id), set: [status: status])
+    end
+
+    test "c. an entry a done task replayed and the file lost fails the milestone, naming it",
+         ctx do
+      root = ctx.project.path
+      replayed!(ctx.project, ["P1-U1", "P1-U2"], :done)
+      usage!(root, [usage_entry("P1-U1", "Done")])
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([]))
+
+      assert order(root) == ["milestone", "replay P1-U1 http://127.0.0.1:#{ctx.port}"]
+      assert [fix] = usage_fixes(ctx.project)
+      assert fix.title == "P1 fix: usage script file"
+      assert [%{text: text, level: :inspected}] = fix.criteria
+      assert text =~ "P1-U2" and text =~ "put them back"
+      refute text =~ "P1-U1"
+    end
+
+    test "c. an entry only a cancelled task replayed is not claimed", ctx do
+      replayed!(ctx.project, ["P1-U1", "P1-U2"], :cancelled)
+      usage!(ctx.project.path, [usage_entry("P1-U1", "Done")])
+
+      assert {:ok, :planned, %{phase: "P2"}} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([plan_answer("P2")]))
+
+      assert usage_fixes(ctx.project) == []
+    end
+
     test "h. an inconclusive replay leaves the milestone unproven, no failure counted", ctx do
       root = ctx.project.path
       usage!(root, [usage_entry("P1-U1", "Done")])
