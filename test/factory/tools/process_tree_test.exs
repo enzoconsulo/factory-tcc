@@ -222,7 +222,9 @@ defmodule Factory.Tools.ProcessTreeTest do
     test "a root that left before the kill: kill/1 is :ok and the grandchild it left dies" do
       cmd = System.find_executable("cmd")
 
-      line = "start /b ping -n 60 127.0.0.1 >nul"
+      # The short ping keeps the root alive long enough for `Port.info/2` to read its pid; the root
+      # still leaves before the kill, with only the long ping under it.
+      line = "start /b ping -n 60 127.0.0.1 >nul & ping -n 2 127.0.0.1 >nul"
       port = Port.open({:spawn_executable, cmd}, [:exit_status, args: ["/c", line]])
       {:os_pid, root} = Port.info(port, :os_pid)
       assert_receive {^port, {:exit_status, _}}, 10_000
