@@ -391,6 +391,38 @@ defmodule Factory.Tools.CommandTest do
     end
   end
 
+  # FAB-503.5: `pip` refuses to install outside a virtual environment in every child.
+  describe "PIP_REQUIRE_VIRTUALENV in the child (FAB-503.5)" do
+    defp read_pip_var(root, opts) do
+      {program, args} =
+        if windows?(),
+          do: {"cmd", ["/c", "echo", "%PIP_REQUIRE_VIRTUALENV%"]},
+          else: {"sh", ["-c", "echo $PIP_REQUIRE_VIRTUALENV"]}
+
+      assert {:ok, %{stdout: out, code: 0}} = Command.run(root, program, args, opts)
+      String.trim(out)
+    end
+
+    test "a child without env: reads 1", %{root: root} do
+      assert read_pip_var(root, []) == "1"
+
+      line =
+        if windows?(), do: "echo %PIP_REQUIRE_VIRTUALENV%", else: "echo $PIP_REQUIRE_VIRTUALENV"
+
+      assert {:ok, %{stdout: out}} = Command.run_split_streams(root, line)
+      assert String.trim(out) == "1"
+    end
+
+    test "with activate: true, the same", %{root: root} do
+      File.mkdir_p!(Path.join(root, if(windows?(), do: ".venv/Scripts", else: ".venv/bin")))
+      assert read_pip_var(root, activate: true) == "1"
+    end
+
+    test "the caller's env: wins", %{root: root} do
+      assert read_pip_var(root, env: [{"PIP_REQUIRE_VIRTUALENV", "0"}]) == "0"
+    end
+  end
+
   # FAB-403.7: on Windows the pipe loses the end of the output under load, so `git log
   # --format=%H %s` (the reviewer's commit list) and accented paths must not ride it.
   describe "percent signs and non-ASCII go through the output file (FAB-403.7)" do

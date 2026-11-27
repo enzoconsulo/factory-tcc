@@ -521,8 +521,16 @@ defmodule Factory.Tools.Command do
     do: if(match?({:win32, _}, :os.type()), do: String.replace(dir, "/", "\\"), else: dir)
 
   # Extra variables for the child (`env:` of `run_split_streams/3`), as the port wants them.
-  defp port_env(env),
-    do: for({name, value} <- env, do: {String.to_charlist(name), String.to_charlist(value)})
+  # Every child gets `PIP_REQUIRE_VIRTUALENV=1` (FAB-503.5): `pip install` outside a virtual
+  # environment refuses instead of installing into the system Python. A caller's key wins.
+  defp port_env(env) do
+    env =
+      if List.keymember?(env, "PIP_REQUIRE_VIRTUALENV", 0),
+        do: env,
+        else: [{"PIP_REQUIRE_VIRTUALENV", "1"} | env]
+
+    for {name, value} <- env, do: {String.to_charlist(name), String.to_charlist(value)}
+  end
 
   defp env_for(nil), do: []
   defp env_for(path), do: [{~c"PATH", String.to_charlist(path)}]
