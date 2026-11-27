@@ -1086,12 +1086,6 @@ mix test
   end
 
   describe "the doctrine sent to the agent follows the project track" do
-    defp prefix_text(needle) do
-      [request] = Fake.seen(needle)
-      Enum.map_join(request.prefix, "
-", & &1.text)
-    end
-
     test "a generic domain gets priv/doctrine/generic/planner.md" do
       project = generic_project!()
       needle = script!(valid_plan(8))
