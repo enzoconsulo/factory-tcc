@@ -173,20 +173,34 @@ defmodule Factory.Queue.Worker.BuilderBlockerTest do
     end
   end
 
-  describe "a blocker of the ENVIRONMENT (FAB-405.5): the machine, not the plan" do
+  describe "a blocker of the ENVIRONMENT (FAB-405.5, R-Z28): once to the planner, then a human" do
     defp ladder_cycles(task),
       do: Repo.all(from(c in Cycle, where: c.task_id == ^task.id and c.role == "ladder"))
 
-    defp refused_with_blocker!(blocker) do
-      {task, _root} = ready_task!([{"it runs", "node bad.js"}])
+    @env_text "npm install times out on the shared disk"
+    @env_blocker "kind: environment\n" <> @env_text
+
+    defp refused_with_blocker!(blocker, attrs \\ %{}, planner \\ [plan_response(2)]) do
+      {task, _root} = ready_task!([{"it runs", "node bad.js"}], attrs)
       build!(task, [blocker_report("1", blocker)])
 
-      needle = script!([plan_response(2)])
+      needle = script!(planner)
       assert :ok = Worker.execute(task.id, :verifier)
       {task, needle}
     end
 
-    defp assert_blocked_by_environment!(task, needle, text) do
+    defp assert_replanned_by_environment!(task, needle, text) do
+      assert Repo.get!(TaskSchema, task.id).status == :cancelled
+      assert [_, _] = substitutes(task), "the substitutes are born with replanned_from"
+      assert builder_dispatches(task) == 1
+
+      message = inspect(List.last(Fake.seen(needle)).messages)
+      # the builder's report (cycle reports) still carries its `kind:` line; the reason does not
+      assert message =~ "Reason: environment: " <> text
+      refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+    end
+
+    defp assert_blocked_by_environment!(task, text) do
       blocked = Repo.get!(TaskSchema, task.id)
       assert blocked.status == :blocked
       assert blocked.attempts == 1, "only the entry in in_progress counted an attempt"
@@ -196,23 +210,43 @@ defmodule Factory.Queue.Worker.BuilderBlockerTest do
       assert ladder.report =~ text
       refute ladder.report =~ "kind:"
 
-      assert planner_cycles(task) == []
       assert substitutes(task) == []
-      assert Fake.seen(needle) == [], "the planner was never asked"
       refute_enqueued(worker: Worker, args: %{task_id: task.id, role: "builder"})
+      ladder.report
     end
 
-    test "1. `kind: environment`: blocked at once, no planner, no substitute, no extra attempt" do
-      {task, needle} =
-        refused_with_blocker!("kind: environment\nnpm install times out on the shared disk")
-
-      assert_blocked_by_environment!(task, needle, "npm install times out on the shared disk")
+    test "a. `kind: environment`, first of its lineage: the planner replans with the motive" do
+      {task, needle} = refused_with_blocker!(@env_blocker)
+      assert_replanned_by_environment!(task, needle, @env_text)
     end
 
-    test "2a. no `kind:` line and a text the machine wrote (EBUSY): the environment" do
+    test "a2. no `kind:` line and a text the machine wrote (EBUSY): the environment, replanned" do
       {task, needle} = refused_with_blocker!("npm error code EBUSY")
-      assert_blocked_by_environment!(task, needle, "npm error code EBUSY")
+      assert_replanned_by_environment!(task, needle, "npm error code EBUSY")
     end
+
+    test "b. already the result of a replan: blocked, the planner is never asked" do
+      origin = task!(generic_project!("software"), %{status: :cancelled})
+
+      {task, needle} = refused_with_blocker!(@env_blocker, %{replanned_from_id: origin.id})
+
+      report = assert_blocked_by_environment!(task, @env_text)
+      assert report =~ "once per lineage"
+      assert planner_cycles(task) == []
+      assert Fake.seen(needle) == [], "the planner was never asked"
+    end
+
+    test "c. the planner refuses (invalid JSON): blocked, the motive opens with `environment: `" do
+      {task, _needle} =
+        refused_with_blocker!(@env_blocker, %{}, [
+          Fake.response(blocks: [text("I would rather not.")])
+        ])
+
+      report = assert_blocked_by_environment!(task, @env_text)
+      assert report =~ "replanning refused"
+    end
+
+    # d. `kind: scope` + `files:` keeps its area grant: `area_grant_test.exs`, tests 2 to 3d.
 
     test "2b. no `kind:` line and a file outside the areas: scope, the planner splits it" do
       {task, needle} = refused_with_blocker!("the fix needs src/api.ts, outside my areas")
@@ -223,7 +257,8 @@ defmodule Factory.Queue.Worker.BuilderBlockerTest do
     end
 
     test "2c. `kind: scope` with words the machine also writes: still the planner's" do
-      {task, _needle} = refused_with_blocker!("kind: scope\nEBUSY is in the spec of src/api.ts")
+      {task, _needle} = refused_with_blocker!("kind: scope
+EBUSY is in the spec of src/api.ts")
 
       assert Repo.get!(TaskSchema, task.id).status == :cancelled
       assert length(substitutes(task)) == 2

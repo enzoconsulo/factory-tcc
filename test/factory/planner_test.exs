@@ -1007,6 +1007,7 @@ mix test
       text = File.read!(Path.join([:code.priv_dir(:factory), "doctrine", "planner.md"]))
       assert text =~ "## Replanning mode"
       assert text =~ "2 to 4 tasks"
+      assert text =~ "A replan whose motive starts with `environment:`"
     end
   end
 

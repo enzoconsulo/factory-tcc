@@ -462,8 +462,9 @@ defmodule Factory.Queue.Worker.Plan do
   # cycle with a blocker instead of sending it back to the builder (FAB-405.5), and by `Settle`,
   # which may answer one of `:scope` with an area grant (FAB-405.9). Returns `{kind, text, files}`
   # (`text` without the `kind:` line; `files` from the `files:` line right after `kind: scope`,
-  # `[]` otherwise) or `nil`. A blocker of the `:environment` is the machine's (it blocks,
-  # straight); one of `:scope` goes to the planner, or to an area grant. Without the `kind:` line,
+  # `[]` otherwise) or `nil`. A blocker of the `:environment` goes to the planner as
+  # `environment: <text>`, once per lineage, then to a human (R-Z28); one of `:scope` goes to the
+  # planner, or to an area grant. Without the `kind:` line,
   # the text decides: what `Criteria.FailureClass` reads as the environment is; the rest is scope.
   # A blocker an area grant already answered (a `ladder` cycle `areas_granted` after it) is spent.
   @doc false

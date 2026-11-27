@@ -214,15 +214,16 @@ defmodule Factory.Queue.Worker.Settle do
   end
 
   # The blocker the builder declared, when the task is stopping for anything but a secret: it is
-  # the reason `exhausted/3` gives the planner, or, of the environment, the motive of the block
-  # (FAB-405.5).
+  # the reason `exhausted/3` gives the planner; one of the environment as `environment: <text>`
+  # (FAB-405.5). With the builder confined to the approved commands, "environment" is nearly
+  # always a plan asking what no approved command does: the planner's, once per lineage (R-Z28).
   defp blocker_behind(:blocked, commit_status, task) when commit_status != :leaked,
     do: Plan.declared_blocker(task)
 
   defp blocker_behind(_to, _commit_status, _task), do: nil
 
-  defp stop(blocked, {_reason, _report, false}, {:environment, text, _files}, _task, _opts),
-    do: block(blocked, environment_motive(text))
+  defp stop(blocked, {_reason, _report, false}, {:environment, text, _files}, task, opts),
+    do: exhausted(blocked, environment_motive(text), preserve_opts(task, opts))
 
   defp stop(blocked, {gate_reason, gate_report, plan_defect?}, blocker, task, opts) do
     reason = Judge.stop_reason(gate_reason, gate_report, plan_defect?, Plan.blocker_text(blocker))

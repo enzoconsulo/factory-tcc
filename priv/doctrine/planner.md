@@ -36,6 +36,7 @@ Windows (including the installer — `npm install`/`mix deps.get`) from that fil
 next agent cannot even install a dependency. The foundation installs too, through the toolchain
 of its own criteria (`npm test` brings `npm install`); `ci.json` serves the agents after it.
 A foundation built from an official scaffold names the scaffold command in the task context and lists in its areas every file of the scaffold the project keeps, binary assets included.
+A replan whose motive starts with `environment:` means the builder could not do or prove what the task asks with the approved commands: the substitutes reach the objective with criteria a command or a file proves, and what only a person at a console, a window or a device does leaves the criteria and is named in the context as a human check.
 
 The file declares:
 - `"ecosystem"`: `"node"`, `"elixir"`, `"python"`, `"rust"`, `"go"` or `"dotnet"`;
