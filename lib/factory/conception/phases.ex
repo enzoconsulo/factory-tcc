@@ -1004,26 +1004,30 @@ defmodule Factory.Conception.Phases do
   defp failed(project, entry, failures, opts) do
     records = Enum.map(failures, &failure_record(entry, &1))
     record = Map.put(hd(records), "failures", records)
+    before = Map.get(state(project)["phases"], entry["id"], %{})
+    below? = Map.get(before, "milestone_failures", 0) + 1 < config().milestone_failure_limit
 
-    state =
+    # The correctives exist BEFORE the failure counts: in between, the phase would be all `done`
+    # at the next attempt with no job, and the reconciler would run that milestone without them.
+    if below? do
+      failures
+      |> Enum.zip(records)
+      |> Enum.each(fn {failure, rec} -> corrective(project, entry, fix(entry, failure, rec)) end)
+    end
+
+    _ =
       update_phase(project, entry["id"], fn e ->
         e
         |> Map.update("milestone_failures", 1, &(&1 + 1))
         |> Map.put("last_milestone_failure", record)
       end)
 
-    %{"milestone_failures" => count} = phase = state["phases"][entry["id"]]
-
     _ =
       cond do
-        count < config().milestone_failure_limit ->
-          failures
-          |> Enum.zip(records)
-          |> Enum.each(fn {failure, rec} ->
-            corrective(project, entry, fix(entry, failure, rec))
-          end)
+        below? ->
+          :corrected
 
-        phase["reassessed"] ->
+        before["reassessed"] ->
           :already_reassessed
 
         true ->

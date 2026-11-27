@@ -1338,6 +1338,69 @@ exit 1
     end
   end
 
+  describe "FAB-407.15 · a failed milestone counts only after its corrective exists (R-Z27)" do
+    setup %{project: project} do
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      %{project: approved, phase: finish!(approved, "P1")}
+    end
+
+    # Reports, synchronously from the process that writes it, the phase's failure count at the
+    # instant a `milestones` row is inserted.
+    defp watch_milestone_insert(project) do
+      id = "phases-test-#{System.unique_integer([:positive])}"
+      pid = self()
+
+      handler = fn _n, _m, meta, _c ->
+        if meta.source == "milestones" and String.starts_with?(meta.query, "INSERT") do
+          send(
+            pid,
+            {:failures_at_insert, Phases.state(project)["phases"]["P1"]["milestone_failures"]}
+          )
+        end
+      end
+
+      :telemetry.attach(id, [:factory, :repo, :query], handler, nil)
+      on_exit(fn -> :telemetry.detach(id) end)
+    end
+
+    test "a. the corrective is written before the failure counts", %{
+      project: project,
+      phase: phase
+    } do
+      closing!(phase, 0, "completed")
+      watch_milestone_insert(project)
+      assert {:ok, :milestone_failed} = Phases.close_phase(project, phase, milestone: &boom/2)
+
+      assert_received {:failures_at_insert, failures}
+      assert (failures || 0) == 0
+      assert [%{status: :ready}] = fixes(project)
+      assert Phases.state(project)["phases"]["P1"]["milestone_failures"] == 1
+      assert {:ok, 0} = Phases.reconcile_closing(project.id)
+    end
+
+    test "b. the whole sequence: corrective, its done, second failure at the limit", %{
+      project: project,
+      phase: phase
+    } do
+      closing!(phase, 0, "completed")
+      assert {:ok, :milestone_failed} = Phases.close_phase(project, phase, milestone: &boom/2)
+      assert [fix] = fixes(project)
+
+      {:ok, fix} = fix |> Ecto.Changeset.change(status: :done) |> Repo.update()
+      assert {:ok, 1} = Phases.maybe_enqueue(fix)
+      assert [_one] = closing_jobs(phase, 1)
+
+      assert {:ok, :milestone_failed} = Phases.close_phase(project, phase, milestone: &boom/2)
+      assert Phases.state(project)["phases"]["P1"]["milestone_failures"] == 2
+      assert [_only] = fixes(project)
+      assert_enqueued(worker: Worker, args: %{project_id: project.id, reassess: "P1"})
+
+      assert {:ok, 0} = Phases.reconcile_closing(project.id)
+      assert closing_jobs(phase, 2) == []
+    end
+  end
+
   describe "FAB-407.15 · a phase at the milestone failure limit waits for the human" do
     setup %{project: project} do
       approved = approve!(project)
