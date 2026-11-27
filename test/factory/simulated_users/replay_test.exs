@@ -1,7 +1,7 @@
 defmodule Factory.SimulatedUsers.ReplayTest do
   @moduledoc """
-  FAB-705.4 (R-E4d): the replay criterion of a usage task. `replay_id/1` reads the id back from
-  its command, `required_in_plan?/2` says when a phase plan must carry the usage task, and
+  FAB-705.4 (R-E4d), FAB-705.9: the replay criterion of a usage task. `replay_id/1` reads the id
+  back from its command (the page's or the terminal's driver), `required_in_plan?/2` says when a phase plan must carry the usage task, and
   `driver.mjs replay <id>` refuses an incomplete simulated task BEFORE looking for the app.
 
   `async: false`: the test changes the application env.
@@ -34,6 +34,23 @@ defmodule Factory.SimulatedUsers.ReplayTest do
       assert SimulatedUsers.replay_id(SimulatedUsers.replay_command("")) == :error
       assert SimulatedUsers.replay_id("mix test test/x_test.exs") == :error
     end
+
+    # FAB-705.9: the terminal driver's command is a replay too, and only the page's needs the app.
+    test "reads both drivers back; only the page replay needs the app up" do
+      page = SimulatedUsers.replay_command("P1-U1")
+      terminal = SimulatedUsers.replay_command("P1-U1", :terminal)
+
+      assert terminal == "uv run --script _management/simulated_users/terminal.py replay P1-U1"
+      assert SimulatedUsers.replay_id(terminal) == {:ok, "P1-U1"}
+      assert SimulatedUsers.replay_driver(page) == :page
+      assert SimulatedUsers.replay_driver(terminal) == :terminal
+      assert SimulatedUsers.replay_driver("uv run --script x.py replay P1-U1") == nil
+      assert SimulatedUsers.replay_id(SimulatedUsers.replay_command("a b", :terminal)) == :error
+
+      assert SimulatedUsers.replay_needs_app?(page)
+      refute SimulatedUsers.replay_needs_app?(terminal)
+      refute SimulatedUsers.replay_needs_app?("mix test")
+    end
   end
 
   describe "required_in_plan?/2" do
@@ -58,10 +75,22 @@ defmodule Factory.SimulatedUsers.ReplayTest do
       refute SimulatedUsers.required_in_plan?(@url, %{"id" => "P1", "interface" => false})
     end
 
-    test "a terminal (stage screens) does not need it" do
+    test "a terminal needs it with the factory on Windows, where its driver runs (FAB-705.9)" do
+      Application.put_env(:factory, :simulated_users, %{enabled: false, script: true})
+      assert SimulatedUsers.required_in_plan?(@terminal, @screen, {:win32, :nt})
+      assert SimulatedUsers.required_in_plan?(%{"surface" => "terminal"}, @screen, {:win32, :nt})
+      refute SimulatedUsers.required_in_plan?(@terminal, @screen, {:unix, :linux})
+      refute SimulatedUsers.required_in_plan?(@terminal, %{"id" => "P1"}, {:win32, :nt})
+    end
+
+    test "a stage screen of a phone or a desktop window does not need it: no driver" do
       Application.put_env(:factory, :simulated_users, %{enabled: true, script: true})
-      refute SimulatedUsers.required_in_plan?(@terminal, @screen)
-      refute SimulatedUsers.required_in_plan?(%{"surface" => "terminal"}, @screen)
+
+      for surface <- ["mobile", "desktop"] do
+        stage = %{"surface" => surface, "quality" => %{"screens" => "stage"}}
+        refute SimulatedUsers.required_in_plan?(stage, @screen, {:win32, :nt})
+        assert SimulatedUsers.required_in_plan?(%{"surface" => surface}, @screen, {:win32, :nt})
+      end
     end
 
     test "both keys off: no usage task" do

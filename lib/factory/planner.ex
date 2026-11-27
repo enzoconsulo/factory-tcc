@@ -761,7 +761,8 @@ Put the file in the `areas` of the " <>
         " ONE task has `#{@usage_tasks_file}` in its `areas`, reads the screens it names " <>
         "(`reads` or `dependencies`), is cited by a milestone of phase #{version} and has 3 " <>
         "to 5 executed criteria, one per entry, each command exactly " <>
-        "`#{SimulatedUsers.replay_command("#{version}-U<n>")}`."
+        "`#{SimulatedUsers.replay_command("#{version}-U<n>")}` (a terminal program: " <>
+        "`#{SimulatedUsers.replay_command("#{version}-U<n>", :terminal)}`)."
 
   defp describe(other, _range), do: inspect(other)
 
@@ -790,6 +791,12 @@ Put the file in the `areas` of the " <>
 
   defp usage_reason(version, :not_a_milestone),
     do: "no milestone of phase #{version} cites the usage task."
+
+  defp usage_reason(version, {:driver, id, driver}),
+    do:
+      "the replay of #{inspect(id)} is not the #{driver} driver's, the one this phase's " <>
+        "program runs in: its command is exactly " <>
+        "`#{SimulatedUsers.replay_command("#{version}-U<n>", driver)}`."
 
   @refusal_atoms [:incomplete_specialist, :duplicate_identifier, :incomplete_phase] ++
                    [:duplicate_phase_version]
@@ -1458,11 +1465,17 @@ Put the file in the `areas` of the " <>
   # Only with `usage_tasks: true` (`Factory.Conception.Phases.plan_phase/3`); otherwise `:ok`.
   defp validate_usage_tasks(tasks, phases, opts) do
     if Keyword.get(opts, :usage_tasks) == true,
-      do: usage_owner(tasks, phases, Keyword.get(opts, :require_phase)),
+      do:
+        usage_owner(
+          tasks,
+          phases,
+          Keyword.get(opts, :require_phase),
+          SimulatedUsers.driver(Keyword.get(opts, :surface))
+        ),
       else: :ok
   end
 
-  defp usage_owner(tasks, phases, version) do
+  defp usage_owner(tasks, phases, version, driver) do
     owners =
       Enum.filter(
         tasks,
@@ -1471,19 +1484,26 @@ Put the file in the `areas` of the " <>
 
     case owners do
       [] -> {:error, {:usage_tasks_invalid, version, :missing}}
-      [task] -> usage_task(task, phases, version)
+      [task] -> usage_task(task, phases, version, driver)
       [_ | _] -> {:error, {:usage_tasks_invalid, version, :several}}
     end
   end
 
-  defp usage_task(task, phases, version) do
-    ids =
+  # A replay of the other driver (a page replay in a terminal plan, or the reverse) is refused
+  # first: it can never run the program of this phase (FAB-705.9).
+  defp usage_task(task, phases, version, driver) do
+    replays =
       for criterion <- task["criteria"],
           command = command_or_nil(criterion["command"]),
           {:ok, id} <- [SimulatedUsers.replay_id(command)],
-          do: id
+          do: {id, SimulatedUsers.replay_driver(command)}
 
-    case replay_ids_reason(ids, version) || usage_task_reason(task, phases, version) do
+    ids = Enum.map(replays, &elem(&1, 0))
+
+    wrong =
+      Enum.find_value(replays, fn {id, other} -> if other != driver, do: {:driver, id, driver} end)
+
+    case wrong || replay_ids_reason(ids, version) || usage_task_reason(task, phases, version) do
       nil -> :ok
       reason -> {:error, {:usage_tasks_invalid, version, reason}}
     end
@@ -1616,8 +1636,9 @@ Put the file in the `areas` of the " <>
         true -> :inspected
       end
 
-    # A replay of a simulated task proves itself only with the app up (R-E3e, FAB-705.4).
-    needs_app = command != nil and match?({:ok, _id}, SimulatedUsers.replay_id(command))
+    # A page replay proves itself only with the app up (R-E3e, FAB-705.4); the terminal replay
+    # launches its own program (FAB-705.9).
+    needs_app = command != nil and SimulatedUsers.replay_needs_app?(command)
 
     %{text: String.trim(criterion["text"]), command: command, level: level, needs_app: needs_app}
   end

@@ -96,4 +96,28 @@ defmodule Factory.Criteria.AllowlistTest do
       assert rule =~ "knip --include files,dependencies"
     end
   end
+
+  describe "uv run --script (FAB-705.9)" do
+    test "runs the terminal driver the factory installs, and nothing else" do
+      driver = Factory.SimulatedUsers.replay_command("P1-U1", :terminal)
+      assert {:ok, ["uv", "run", "--script", _path, "replay", "P1-U1"]} = Allowlist.check(driver)
+
+      for command <- [
+            "uv run --script outro.py replay P1-U1",
+            "uv run --script=outro.py",
+            "uv run --script ../_management/simulated_users/terminal.py replay P1-U1",
+            "uv run -s outro.py",
+            "uv run --with pkg --script outro.py"
+          ] do
+        assert {:refused, :uv_subcommand_not_allowed} = Allowlist.check(command),
+               "#{command} should be refused"
+      end
+    end
+
+    test "the project's own uv commands still pass" do
+      for command <- ["uv run pytest -s tests", "uv run pytest", "uv sync"] do
+        assert {:ok, _argv} = Allowlist.check(command), "#{command} should be allowed"
+      end
+    end
+  end
 end

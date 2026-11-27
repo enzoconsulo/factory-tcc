@@ -7,10 +7,12 @@ defmodule Factory.SimulatedUsers do
 
   Config, `config :factory, :simulated_users` over the defaults. Two keys turn things on:
 
-    * `script` (on by default, free: no model): the plan of every phase with a page carries the
-      usage task that writes `tasks.json` (`required_in_plan?/2`, `planning_brief/2`), and the
-      driver is installed; its replay runs in that task's verifier and at every milestone with
-      a `serve` stage (`Factory.Conception.Phases`).
+    * `script` (on by default, free: no model): the plan of every phase with a page, or with a
+      terminal screen when the factory runs on Windows (FAB-705.9), carries the usage task that
+      writes `tasks.json` (`required_in_plan?/3`, `planning_brief/3`), and the surface's driver
+      is installed (`driver.mjs` for a page, `terminal.py` for a console); its replay runs in
+      that task's verifier and at every milestone (`Factory.Conception.Phases`): a page entry
+      with a `serve` stage, a terminal entry with or without one.
     * `enabled` (off by default: each milestone costs an estimated US$ 4-10): the personas run
       after an approved milestone (`maybe_enqueue/3`); it also plans the usage task.
 
@@ -51,6 +53,7 @@ defmodule Factory.SimulatedUsers do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Factory.Conception.Roadmap
   alias Factory.Cost.Usage, as: CostUsage
   alias Factory.Milestone.Server
   alias Factory.Projects.Milestone
@@ -86,7 +89,8 @@ defmodule Factory.SimulatedUsers do
   }
 
   @dir ["_management", "simulated_users"]
-  @driver "priv/simulated_users/driver.mjs"
+  # The replay driver of each kind of entry, by the program it drives (FAB-705.9).
+  @drivers %{page: "driver.mjs", terminal: "terminal.py"}
 
   @typedoc "What `run/3` did: `status`, the report's `path`, the corrective `tasks`, `reason`."
   @type result :: %{
@@ -109,20 +113,32 @@ defmodule Factory.SimulatedUsers do
   @spec directory(Project.t()) :: Path.t()
   def directory(%Project{path: path}), do: Path.join([path | @dir])
 
+  @typedoc "Which driver replays an entry: a page in the browser, or a program in a console."
+  @type driver :: :page | :terminal
+
   @doc """
-  The criterion command of a corrective: replays the reference path of the simulated task `id`.
+  The criterion command that replays the reference path of the simulated task `id` with
+  `driver` (FAB-705.9): the browser's for a page, the pseudoconsole's for a terminal program.
 
   ## Examples
 
       iex> Factory.SimulatedUsers.replay_command("T1")
       "node _management/simulated_users/driver.mjs replay T1"
+
+      iex> Factory.SimulatedUsers.replay_command("T1", :terminal)
+      "uv run --script _management/simulated_users/terminal.py replay T1"
   """
-  @spec replay_command(String.t()) :: String.t()
-  def replay_command(id), do: "node " <> Path.join(@dir ++ ["driver.mjs"]) <> " replay #{id}"
+  @spec replay_command(String.t(), driver()) :: String.t()
+  def replay_command(id, driver \\ :page)
+
+  def replay_command(id, :page), do: "node " <> driver_path(:page) <> " replay #{id}"
+
+  def replay_command(id, :terminal),
+    do: "uv run --script " <> driver_path(:terminal) <> " replay #{id}"
 
   @doc """
-  The id of a replay criterion command, the inverse of `replay_command/1` (exact match, one id
-  without spaces); `:error` for any other command.
+  The id of a replay criterion command of either driver, the inverse of `replay_command/2`
+  (exact match, one id without spaces); `:error` for any other command.
 
   ## Examples
 
@@ -133,44 +149,86 @@ defmodule Factory.SimulatedUsers do
       :error
   """
   @spec replay_id(String.t()) :: {:ok, String.t()} | :error
-  def replay_id(command) when is_binary(command) do
-    prefix = replay_command("")
-
-    with true <- String.starts_with?(command, prefix),
-         id = String.replace_prefix(command, prefix, ""),
-         true <- id =~ ~r/^\S+$/ do
-      {:ok, id}
-    else
-      _other -> :error
+  def replay_id(command) do
+    case parse_replay(command) do
+      {_driver, id} -> {:ok, id}
+      nil -> :error
     end
   end
 
-  def replay_id(_command), do: :error
+  @doc "The driver of a replay criterion command (`replay_command/2`), `nil` for any other."
+  @spec replay_driver(String.t()) :: driver() | nil
+  def replay_driver(command) do
+    case parse_replay(command) do
+      {driver, _id} -> driver
+      nil -> nil
+    end
+  end
+
+  @doc """
+  Whether a criterion command proves itself only with the app up: the page replay does (it
+  drives the running app's URL); the terminal replay launches its program itself.
+  """
+  @spec replay_needs_app?(String.t()) :: boolean()
+  def replay_needs_app?(command), do: replay_driver(command) == :page
+
+  @doc "The driver that replays the entries of a roadmap `surface` (`Roadmap.surface/1`)."
+  @spec driver(atom()) :: driver()
+  def driver(:terminal), do: :terminal
+  def driver(_surface), do: :page
+
+  defp parse_replay(command) when is_binary(command) do
+    Enum.find_value(Map.keys(@drivers), fn driver ->
+      prefix = replay_command("", driver)
+
+      with true <- String.starts_with?(command, prefix),
+           id = String.replace_prefix(command, prefix, ""),
+           true <- id =~ ~r/^\S+$/ do
+        {driver, id}
+      else
+        _other -> nil
+      end
+    end)
+  end
+
+  defp parse_replay(_command), do: nil
+
+  defp driver_path(driver), do: Path.join(@dir ++ [Map.fetch!(@drivers, driver)])
 
   @doc """
   Whether the plan of the roadmap phase `entry` must carry the task that writes its usage tasks
-  (FAB-705.4, FAB-705.8): the usage script or the personas are on (`script`, `enabled`), the
-  phase has a screen (`"interface": true`) and `roadmap` captures it by URL (`quality.screens`
-  not `"stage"`, the surface not `terminal`): the replay drives a page.
+  (FAB-705.4, FAB-705.8, FAB-705.9): the usage script or the personas are on (`script`,
+  `enabled`), the phase has a screen (`"interface": true`) and a driver replays it: `roadmap`
+  captures it by URL (`quality.screens` not `"stage"`: the browser driver), or its surface is
+  `terminal` and the factory runs on Windows (`os_type`, `:os.type/0`: the pseudoconsole
+  driver). A phone or desktop `stage` screen has no driver.
   """
-  @spec required_in_plan?(map(), map()) :: boolean()
-  def required_in_plan?(roadmap, entry) when is_map(roadmap) and is_map(entry) do
-    cfg = config()
+  @spec required_in_plan?(map(), map(), {atom(), atom()}) :: boolean()
+  def required_in_plan?(roadmap, entry, os_type \\ :os.type())
 
-    (cfg.script == true or cfg.enabled == true) and entry["interface"] == true and
-      get_in(roadmap, ["quality", "screens"]) != "stage" and roadmap["surface"] != "terminal"
+  def required_in_plan?(roadmap, entry, os_type) when is_map(roadmap) and is_map(entry) do
+    cfg = config()
+    terminal? = Roadmap.surface(roadmap) == :terminal
+
+    replayed? =
+      if terminal?,
+        do: match?({:win32, _}, os_type),
+        else: get_in(roadmap, ["quality", "screens"]) != "stage"
+
+    (cfg.script == true or cfg.enabled == true) and entry["interface"] == true and replayed?
   end
 
-  def required_in_plan?(_roadmap, _entry), do: false
+  def required_in_plan?(_roadmap, _entry, _os_type), do: false
 
   @doc """
   The body of the `<usage-tasks>` section of the request of an interface phase plan
   (`version`, wrapped by `Factory.Conception.Phases`): the task
   that writes 3 to 5 simulated tasks to `tasks.json`, each `goal` from one of the roadmap's
-  `flows` (`quality.flows`), each proved by its replay criterion with the app up.
+  `flows` (`quality.flows`), each proved by its replay criterion: with the app up for a page,
+  in a pseudoconsole for a terminal program (`driver`, FAB-705.9).
   """
-  @spec planning_brief(String.t(), [String.t()] | nil) :: String.t()
-  def planning_brief(version, flows) do
+  @spec planning_brief(String.t(), [String.t()] | nil, driver()) :: String.t()
+  def planning_brief(version, flows, driver \\ :page) do
     file = Path.join(@dir ++ ["tasks.json"])
 
     flow_lines =
@@ -179,44 +237,79 @@ defmodule Factory.SimulatedUsers do
         list -> Enum.map(list, &("- " <> &1))
       end
 
+    {replayed, entry_lines, builder} = brief_parts(version, driver)
+
     Enum.join(
       [
-        "This phase's usage script is replayed, with the app up, in this task and at every " <>
+        "This phase's usage script is replayed, #{replayed}, in this task and at every " <>
           "milestone from here on. Plan ONE task " <>
           "(and only one) with `#{file}` in its `areas`: it writes 3 to 5 NEW entries to " <>
           "that file and keeps every entry already in it. An entry is",
-        "",
-        ~s(    {"id": "#{version}-U<n>", "goal": "...", "start_path": "/...", ) <>
-          ~s("success": {"role": "...", "name": "..."}, "reference": [action, ...]}),
-        "",
-        ~s(and an action is `{"kind": "click"|"fill"|"press"|"type", "role": "...", ) <>
-          ~s("name": "...", "value": "..."}`. Each `goal` comes from one of these flows of ) <>
-          "the roadmap:",
         ""
       ] ++
+        entry_lines ++
+        ["Each `goal` comes from one of these flows of the roadmap:", ""] ++
         flow_lines ++
         [
           "",
-          "Its builder writes the roles and names READING the screens already built (real " <>
-            "accessible names, nothing invented): give the task `reads` with the files of " <>
+          builder <>
+            " give the task `reads` with the files of " <>
             "those screens (or `dependencies` on the tasks that build them). One `executed` " <>
-            "criterion per entry, whose command is exactly `#{replay_command("<id>")}` " <>
-            "(e.g. `#{replay_command("#{version}-U1")}`). A milestone of phase #{version} " <>
-            "cites this task. Put the entry format above in the task's `context`."
+            "criterion per entry, whose command is exactly `#{replay_command("<id>", driver)}` " <>
+            "(e.g. `#{replay_command("#{version}-U1", driver)}`). A milestone of phase " <>
+            "#{version} cites this task. Put the entry format above in the task's `context`."
         ],
       "\n"
     )
   end
 
+  defp brief_parts(version, :page) do
+    {"with the app up",
+     [
+       ~s(    {"id": "#{version}-U<n>", "goal": "...", "start_path": "/...", ) <>
+         ~s("success": {"role": "...", "name": "..."}, "reference": [action, ...]}),
+       "",
+       ~s(and an action is `{"kind": "click"|"fill"|"press"|"type", "role": "...", ) <>
+         ~s("name": "...", "value": "..."}`.)
+     ],
+     "Its builder writes the roles and names READING the screens already built (real " <>
+       "accessible names, nothing invented):"}
+  end
+
+  # The entry format is the one `priv/simulated_users/terminal.py` reads (its docstring).
+  defp brief_parts(version, :terminal) do
+    {"in the real program inside a pseudoconsole",
+     [
+       ~s(    {"id": "#{version}-U<n>", "goal": "...", "command": ["<program>", "<arg>", ...], ) <>
+         ~s("size": [80, 24], "success": {"text": "..."}, "reference": [action, ...]}),
+       "",
+       "run from the project root (`{tmp}` in an argument becomes a new empty directory, " <>
+         "removed at the end; `size` is optional), and an action is " <>
+         ~s(`{"kind": "press"|"type", "value": "..."}`: `type` sends its text; `press` sends ) <>
+         "one character, `ctrl+<letter>` or a key: up, down, left, right, enter, escape, tab, backspace, delete, home, end, " <>
+         "pageup, pagedown, space, f1 to f12. The keys arrive as VT input: a program in VT " <>
+         "input mode (Textual) reads them all; one that reads raw key records (crossterm, " <>
+         "bubbletea, `msvcrt.getwch`) gets the typed characters but not arrows, `escape` or " <>
+         "function keys, so script its paths with `type` and single characters. What a person " <>
+         "would check pressing keys in a real console is an entry of this script (the replay " <>
+         "hands the keys to the real program through a pseudoconsole), never a criterion " <>
+         "that waits for a person."
+     ],
+     "Its builder writes the keys and the success text READING the screens already built " <>
+       "(the program's real text, nothing invented):"}
+  end
+
   @doc """
-  Installs the browser driver in the project (`_management/simulated_users/driver.mjs`) and
-  returns its path: the run uses it, and so does the replay criterion of a usage task.
+  Installs the replay `driver` in the project (`_management/simulated_users/driver.mjs` for a
+  page, `terminal.py` for a terminal program, FAB-705.9) and returns its path: the run uses the
+  browser's, and the replay criterion of a usage task its own.
   """
-  @spec install_driver(Project.t()) :: Path.t()
-  def install_driver(%Project{} = project) do
-    target = Path.join(directory(project), "driver.mjs")
+  @spec install_driver(Project.t(), driver()) :: Path.t()
+  def install_driver(%Project{} = project, driver \\ :page) do
+    name = Map.fetch!(@drivers, driver)
+    target = Path.join(directory(project), name)
     File.mkdir_p!(Path.dirname(target))
-    File.cp!(Application.app_dir(:factory, @driver), target)
+    File.cp!(Application.app_dir(:factory, "priv/simulated_users/" <> name), target)
     target
   end
 

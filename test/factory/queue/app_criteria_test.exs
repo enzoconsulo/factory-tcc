@@ -267,6 +267,43 @@ defmodule Factory.Queue.AppCriteriaTest do
     refute File.exists?(Path.join(root, "touched.txt"))
   end
 
+  # FAB-705.9 (h): the terminal driver's replay, marked as the plan marks it, passes the
+  # mechanical pass with no app: the real `uv`, the real driver, the console fixture of R-U23.
+  @tag timeout: 300_000
+  if is_nil(System.find_executable("uv")) or not match?({:win32, _}, :os.type()),
+    do: @tag(skip: "needs uv on Windows: the driver drives a Windows pseudoconsole")
+
+  test "h. a terminal replay runs in the verifier without the app and is approved",
+       %{root: root} do
+    SimulatedUsers.install_driver(%Project{path: root}, :terminal)
+    fixture = Path.expand("../../support/fixtures/simulated_users/console_app.py", __DIR__)
+
+    write(
+      root,
+      "_management/simulated_users/tasks.json",
+      Jason.encode!([
+        %{
+          "id" => "P1-U1",
+          "goal" => "type a key",
+          "command" => ["python", fixture, "keys"],
+          "success" => %{"text" => "keys: x"},
+          "reference" => [%{"kind" => "type", "value" => "x"}]
+        }
+      ])
+    )
+
+    command = SimulatedUsers.replay_command("P1-U1", :terminal)
+
+    task =
+      task!(root, [{"P1-U1 reaches its text", command, SimulatedUsers.replay_needs_app?(command)}])
+
+    assert :ok = Worker.execute(task.id, :verifier)
+
+    cycle = cycle!(task)
+    assert cycle.outcome == "approved", cycle.report
+    assert cycle.report =~ "terminal.py replay P1-U1` → **PASSED**"
+  end
+
   test "an app that does not start fails the marked criteria with the app's own output",
        %{root: root, port: port} do
     write(root, "app.js", ~s|console.log("boom at boot"); process.exit(3);|)

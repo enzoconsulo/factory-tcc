@@ -11,8 +11,8 @@ defmodule Factory.Planner.ManagementFiles do
   A cited path is no finding when it is in the project tree at plan time (`_management/DESIGN.md`,
   `_management/ci.json` of an existing project), when the `areas` of some task cover it or fall
   inside it (the foundation's `_management/ci.json`, the usage task's
-  `_management/simulated_users/tasks.json`), or when it is the browser driver the factory
-  installs right after the phase is planned (`Factory.SimulatedUsers.replay_command/1`). A bare
+  `_management/simulated_users/tasks.json`), or when it is a replay driver the factory
+  installs right after the phase is planned (`Factory.SimulatedUsers.replay_command/2`). A bare
   `_management/` (the directory itself) is no path.
   """
 
@@ -66,11 +66,12 @@ defmodule Factory.Planner.ManagementFiles do
 
   def cited(_other), do: []
 
-  # What the factory itself puts in the project after the plan and before the build.
+  # What the factory itself puts in the project after the plan and before the build: the replay
+  # driver of a page and of a terminal program (FAB-705.9).
   defp installed do
-    ""
-    |> SimulatedUsers.replay_command()
-    |> String.split()
-    |> Enum.filter(&String.starts_with?(&1, "_management/"))
+    for driver <- [:page, :terminal],
+        token <- String.split(SimulatedUsers.replay_command("", driver)),
+        String.starts_with?(token, "_management/"),
+        do: token
   end
 end

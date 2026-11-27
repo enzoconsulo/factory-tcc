@@ -57,7 +57,10 @@ defmodule Factory.Planner.UsageTasksTest do
       "criteria" =>
         Enum.map(
           ids,
-          &%{"text" => "#{&1} replays", "command" => SimulatedUsers.replay_command(&1)}
+          &%{
+            "text" => "#{&1} replays",
+            "command" => SimulatedUsers.replay_command(&1, Keyword.get(opts, :driver, :page))
+          }
         ),
       "dependencies" => Keyword.get(opts, :dependencies, [1]),
       "reads" => Keyword.get(opts, :reads, ["lib/screen_1.ex"])
@@ -183,6 +186,45 @@ defmodule Factory.Planner.UsageTasksTest do
   test "two tasks with the tasks.json area", %{project: project} do
     second = usage_task(id: 10, dependencies: [9], reads: [])
     assert refused(project, [usage_task(), second]) == :several
+  end
+
+  describe "a terminal program (FAB-705.9)" do
+    @terminal [usage_tasks: true, surface: :terminal]
+
+    test "its replays are the terminal driver's, accepted without the app", %{project: project} do
+      {result, _needle} = plan_phase(project, [plan([usage_task(driver: :terminal)])], @terminal)
+
+      assert {:ok, _} = result
+
+      replays =
+        Repo.all(
+          from(c in Criterion,
+            join: t in Task,
+            on: t.id == c.task_id,
+            where: t.project_id == ^project.id and like(c.command, "%terminal.py replay%")
+          )
+        )
+
+      assert length(replays) == 3
+      refute Enum.any?(replays, & &1.needs_app)
+    end
+
+    test "a page replay in a terminal plan is refused, naming the driver", %{project: project} do
+      {result, needle} =
+        plan_phase(project, [plan([usage_task()]), plan([usage_task()])], @terminal)
+
+      assert {:error, {:usage_tasks_invalid, "P1", {:driver, "P1-U1", :terminal}}} = result
+      assert count_tasks(project) == 0
+
+      [_first, second] = Fake.seen(needle)
+      retry = second.messages |> List.last() |> Map.fetch!(:content)
+      assert retry =~ "terminal driver"
+      assert retry =~ SimulatedUsers.replay_command("P1-U<n>", :terminal)
+    end
+
+    test "a terminal replay in a page plan is refused", %{project: project} do
+      assert refused(project, [usage_task(driver: :terminal)]) == {:driver, "P1-U1", :page}
+    end
   end
 
   test "without usage_tasks a plan without the usage task is written", %{project: project} do

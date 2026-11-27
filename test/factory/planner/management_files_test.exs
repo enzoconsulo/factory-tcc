@@ -155,9 +155,14 @@ defmodule Factory.Planner.ManagementFilesTest do
         "command" => "node _management/simulated_users/driver.mjs replay 1-U1"
       }
 
+      terminal = %{
+        "text" => "replays U2 in a console",
+        "command" => "uv run --script _management/simulated_users/terminal.py replay 1-U2"
+      }
+
       bare = %{"text" => "formatters ignore `_management/`."}
       owner = task_json(1, areas: ["_management/ci.json"])
-      tasks = [owner, task_json(2, criteria: [ci, replay, bare])]
+      tasks = [owner, task_json(2, criteria: [ci, replay, terminal, bare])]
 
       assert ManagementFiles.unwritten(tasks, tasks, root) == []
     end

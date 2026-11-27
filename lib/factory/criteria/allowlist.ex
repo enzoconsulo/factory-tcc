@@ -7,7 +7,9 @@ defmodule Factory.Criteria.Allowlist do
   delete. `git` is allowed only in read-only mode (`status`, `log`, `diff`, ...); `push`,
   `reset` and `clean` are refused by subcommand. `uv` (the Python project runner) is allowed
   only to `run` the project's own commands and to `sync`/`lock` its environment; `uv tool`,
-  `uv pip` and the like can install outside the project and are refused.
+  `uv pip` and the like can install outside the project and are refused. `uv run --script`
+  builds an environment outside the project too: it runs only the terminal replay driver the
+  factory installs (`_management/simulated_users/terminal.py`, FAB-705.9).
 
   `npx` is deliberately excluded: it downloads and runs code that is not in the project, which
   would turn any allowed binary into a door to any other. A criterion that needs an external
@@ -52,6 +54,9 @@ defmodule Factory.Criteria.Allowlist do
   # Chaining, redirection and substitution. A criterion needs ONE command, not a script: a
   # script belongs in a versioned project alias that the criterion calls.
   @uv_allowed ~w[run sync lock tree]
+
+  # The one script `uv run --script` may run: the factory's terminal replay driver (FAB-705.9).
+  @uv_script "_management/simulated_users/terminal.py"
 
   @dangerous ~r/[;&|`$><\n\r]|\$\(/
 
@@ -143,8 +148,21 @@ defmodule Factory.Criteria.Allowlist do
     end
   end
 
-  defp uv_allowed?([subcommand | _]), do: String.downcase(subcommand) in @uv_allowed
+  defp uv_allowed?(["run", "--script", @uv_script | _]), do: true
+
+  defp uv_allowed?([subcommand | rest]),
+    do: String.downcase(subcommand) in @uv_allowed and not script?(rest)
+
   defp uv_allowed?([]), do: false
+
+  # `--script` anywhere fails closed; `-s` only among uv's own leading options, since after the
+  # command it is that command's (`uv run pytest -s`).
+  # shortcut: a leading option with a value (`--with pkg -s x.py`) hides a later `-s`; parse
+  # uv's options if a criterion ever needs one.
+  defp script?(args) do
+    Enum.any?(args, &String.starts_with?(&1, "--script")) or
+      "-s" in Enum.take_while(args, &String.starts_with?(&1, "-"))
+  end
 
   defp git_read_only?([subcommand | _]), do: String.downcase(subcommand) in @git_read_only
   defp git_read_only?([]), do: false

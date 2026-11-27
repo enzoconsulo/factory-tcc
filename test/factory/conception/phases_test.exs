@@ -1988,6 +1988,88 @@ exit 1
     end
   end
 
+  describe "FAB-705.9 · the milestone replays the terminal entries, with or without a server" do
+    @describetag timeout: 300_000
+    @describetag if System.find_executable("uv") && match?({:win32, _}, :os.type()),
+                   do: [],
+                   else: [skip: "needs uv on Windows: the driver drives a Windows pseudoconsole"]
+
+    # A console program: logs that it ran, draws, and shows the key it reads.
+    @console_app ~S"""
+    import msvcrt, sys, time
+    with open("order.log", "a", newline="") as log:
+        log.write("replay " + sys.argv[1] + "\n")
+    sys.stdout.write("ready " + sys.argv[1])
+    sys.stdout.flush()
+    key = msvcrt.getwch()
+    sys.stdout.write("\r\ngot " + key)
+    sys.stdout.flush()
+    time.sleep(60)
+    """
+
+    defp terminal_entry(id, success) do
+      %{
+        "id" => id,
+        "goal" => "show #{success}",
+        "command" => ["python", "console_app.py", id],
+        "success" => %{"text" => success},
+        "reference" => [%{"kind" => "type", "value" => "a"}]
+      }
+    end
+
+    setup %{project: project, dir: dir} do
+      root = project.path
+      put_file(root, "mark.js", ~s|require("fs").appendFileSync("order.log", "milestone\\n");|)
+      put_file(root, "console_app.py", @console_app)
+      ci!(root, [%{"name" => "tests", "command" => "mix test"}])
+      usage_roadmap!(dir, marked("P1", []), entry("P2", ["P1"]))
+
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      %{project: approved, phase: finish!(approved, "P1")}
+    end
+
+    test "f. with no serve stage both terminal entries replay after the command", ctx do
+      root = ctx.project.path
+      usage!(root, [terminal_entry("P1-U1", "got a"), terminal_entry("P1-U2", "got a")])
+
+      assert {:ok, :planned, %{phase: "P2"}} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([plan_answer("P2")]))
+
+      assert order(root) == ["milestone", "replay P1-U1", "replay P1-U2"]
+      assert Phases.state(ctx.project)["phases"]["P1"]["status"] == "done"
+
+      driver = Application.app_dir(:factory, "priv/simulated_users/terminal.py")
+
+      assert File.read!(Path.join(root, "_management/simulated_users/terminal.py")) ==
+               File.read!(driver)
+    end
+
+    test "f. an entry that exits 1 fails the milestone, its corrective without the app", ctx do
+      root = ctx.project.path
+      usage!(root, [terminal_entry("P1-U1", "got a"), terminal_entry("P1-U2", "got z")])
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([]))
+
+      assert order(root) == ["milestone", "replay P1-U1", "replay P1-U2"]
+      assert [fix] = usage_fixes(ctx.project)
+      replay = Factory.SimulatedUsers.replay_command("P1-U2", :terminal)
+      assert [%{command: ^replay, level: :executed, needs_app: false}] = fix.criteria
+    end
+
+    test "f. a mixed tasks.json without a server replays only the terminal entries", ctx do
+      root = ctx.project.path
+      usage!(root, [usage_entry("P1-U1", "Done"), terminal_entry("P1-U2", "got a")])
+
+      assert {:ok, :planned, %{phase: "P2"}} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([plan_answer("P2")]))
+
+      assert order(root) == ["milestone", "replay P1-U2"]
+      refute File.exists?(Path.join(root, "_management/simulated_users/driver.mjs"))
+    end
+  end
+
   describe "FAB-705.3 · the critic neither changes nor loses the quality limits" do
     test "after a reassessment roadmap.json keeps the same quality", %{
       project: project,

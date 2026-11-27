@@ -20,6 +20,12 @@ defmodule Factory.Conception.UsageTasksPlanTest do
 
   @tasks_file "_management/simulated_users/tasks.json"
 
+  # The terminal's usage script is planned only where its driver runs (FAB-705.9).
+  @windows_only if(match?({:win32, _}, :os.type()),
+                  do: [],
+                  else: [skip: "the terminal driver runs on Windows only"]
+                )
+
   setup do
     previous = Application.get_env(:factory, :simulated_users)
 
@@ -90,7 +96,7 @@ defmodule Factory.Conception.UsageTasksPlanTest do
     }
   end
 
-  defp usage_task do
+  defp usage_task(driver \\ :page) do
     %{
       "id" => 9,
       "title" => "usage tasks",
@@ -100,7 +106,10 @@ defmodule Factory.Conception.UsageTasksPlanTest do
       "criteria" =>
         for(
           n <- 1..3,
-          do: %{"text" => "U#{n}", "command" => SimulatedUsers.replay_command("P1-U#{n}")}
+          do: %{
+            "text" => "U#{n}",
+            "command" => SimulatedUsers.replay_command("P1-U#{n}", driver)
+          }
         ),
       "dependencies" => [1],
       "reads" => ["lib/p1_1.ex"]
@@ -133,6 +142,9 @@ defmodule Factory.Conception.UsageTasksPlanTest do
   end
 
   defp driver(root), do: Path.join([root, "_management", "simulated_users", "driver.mjs"])
+
+  defp terminal_driver(root),
+    do: Path.join([root, "_management", "simulated_users", "terminal.py"])
 
   test "on, an interface phase asks for the usage task and installs the driver", %{root: root} do
     Application.put_env(:factory, :simulated_users, %{enabled: true})
@@ -198,19 +210,36 @@ defmodule Factory.Conception.UsageTasksPlanTest do
       assert first_message(needle) =~ "<usage-tasks>"
     end
 
-    test "a terminal phase gets no brief and its plan without the usage task is written",
-         %{root: root} do
-      terminal = %{
-        "surface" => "terminal",
-        "quality" => %{"screens" => "stage", "pages" => ["main"], "flows" => ["FLOW-ONE"]}
-      }
+    @terminal %{
+      "surface" => "terminal",
+      "quality" => %{"screens" => "stage", "pages" => ["main"], "flows" => ["FLOW-ONE"]}
+    }
 
-      project = project!(root, true, terminal)
-      needle = script([answer([], [1])])
+    @tag @windows_only
+    test "c. a terminal phase asks for the terminal usage task and installs its driver",
+         %{root: root} do
+      project = project!(root, true, @terminal)
+      needle = script([answer([usage_task(:terminal)], [1, 9])])
 
       assert {:ok, %{phase: "P1"}} = Phases.plan_phase(project, "P1", needle: needle)
-      refute first_message(needle) =~ "<usage-tasks>"
+
+      message = first_message(needle)
+      assert message =~ "<usage-tasks>"
+      assert message =~ ~s("command": [)
+      assert message =~ "uv run --script _management/simulated_users/terminal.py replay P1-U"
+      assert message =~ "pseudoconsole"
+      refute message =~ "start_path"
+      assert File.regular?(terminal_driver(root))
       refute File.exists?(driver(root))
+    end
+
+    @tag @windows_only
+    test "c. a terminal plan whose replays are the page's is refused", %{root: root} do
+      project = project!(root, true, @terminal)
+      needle = script([answer([usage_task()], [1, 9]), answer([usage_task()], [1, 9])])
+
+      assert {:error, {:usage_tasks_invalid, "P1", {:driver, "P1-U1", :terminal}}} =
+               Phases.plan_phase(project, "P1", needle: needle)
     end
   end
 
@@ -222,6 +251,15 @@ defmodule Factory.Conception.UsageTasksPlanTest do
 
     test "g. a task tree born after the plan has the driver; the main tree lists nothing",
          %{root: root} do
+      tree_has_driver(root, %{}, &driver/1, "driver.mjs")
+    end
+
+    @tag @windows_only
+    test "g. a terminal phase's task tree has terminal.py (FAB-705.9)", %{root: root} do
+      tree_has_driver(root, @terminal, &terminal_driver/1, "terminal.py")
+    end
+
+    defp tree_has_driver(root, roadmap, path_of, name) do
       Application.delete_env(:factory, :simulated_users)
       git!(root, ["init", "-b", "main"])
       git!(root, ["config", "user.email", "factory@test.local"])
@@ -231,8 +269,9 @@ defmodule Factory.Conception.UsageTasksPlanTest do
       git!(root, ["add", "-A"])
       git!(root, ["commit", "-m", "initial"])
 
-      project = project!(root, true)
-      needle = script([answer([usage_task()], [1, 9])])
+      project = project!(root, true, roadmap)
+      driver = if roadmap == %{}, do: :page, else: :terminal
+      needle = script([answer([usage_task(driver)], [1, 9])])
       assert {:ok, %{phase: "P1"}} = Phases.plan_phase(project, "P1", needle: needle)
 
       wt = Path.join(root <> "-wt", "trees")
@@ -250,10 +289,10 @@ defmodule Factory.Conception.UsageTasksPlanTest do
 
       assert {:ok, %{root: tree, mode: :worktree}} = Workspace.for_task(task, :builder, opts)
 
-      driver = Application.app_dir(:factory, "priv/simulated_users/driver.mjs")
+      installed = Application.app_dir(:factory, "priv/simulated_users/" <> name)
       # git may check files out with CRLF on Windows.
       same = &(&1 |> File.read!() |> String.replace("\r\n", "\n"))
-      assert same.(driver(tree)) == same.(driver)
+      assert same.(path_of.(tree)) == same.(installed)
 
       assert git!(root, ["status", "--porcelain", "--", "_management/simulated_users"]) == ""
     end

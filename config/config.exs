@@ -104,9 +104,10 @@ config :factory, :gate_retry_seconds, 10
 # refuter pass over the code of a finished phase. Set `enabled: false` to turn it off.
 config :factory, :security_audit, enabled: true
 
-# Simulated users (`Factory.SimulatedUsers`, FAB-705.4, FAB-705.8). Two keys:
-# `script` (on, free: no model) plans the usage task of every phase with a page and its replay
-# runs, with the app up, in that task and at every milestone; `enabled` (off: each milestone costs
+# Simulated users (`Factory.SimulatedUsers`, FAB-705.4, FAB-705.8, FAB-705.9). Two keys:
+# `script` (on, free: no model) plans the usage task of every phase with a page (or a terminal
+# screen, on Windows) and its replay runs, with the app up or in a pseudoconsole, in that task and
+# at every milestone; `enabled` (off: each milestone costs
 # an estimated US$ 4-10) runs the personas after an approved milestone, and what they trip on
 # becomes corrective tasks. `at:` picks the roadmap's first and/or last phase for the personas;
 # layer (b) runs only with `_management/simulated_users/variants.json`.

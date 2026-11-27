@@ -502,7 +502,7 @@ defmodule Factory.Conception.Phases do
 
       with {:ok, %{tasks: tasks} = planned} <-
              Planner.plan(request(project, roadmap, entry, state, usage?), project, plan_opts) do
-        _ = install_driver(project, usage?)
+        _ = install_driver(project, usage?, SimulatedUsers.driver(Roadmap.surface(roadmap)))
         record_planned(project, phase_id, model, tasks, planned)
         promote_ready(project)
         {:ok, %{phase: phase_id, model: model, tasks: tasks}}
@@ -579,13 +579,19 @@ defmodule Factory.Conception.Phases do
     |> Enum.join("\n\n")
   end
 
-  # The replay criteria of the usage task run the driver from the project (FAB-705.4).
-  defp install_driver(project, true), do: SimulatedUsers.install_driver(project)
-  defp install_driver(_project, false), do: nil
+  # The replay criteria of the usage task run the surface's driver from the project (FAB-705.4,
+  # FAB-705.9).
+  defp install_driver(project, true, driver), do: SimulatedUsers.install_driver(project, driver)
+  defp install_driver(_project, false, _driver), do: nil
 
   # FAB-705.4: the usage task of an interface phase, each goal from the roadmap's flows.
   defp usage_brief(roadmap, entry),
-    do: SimulatedUsers.planning_brief(entry["id"], get_in(roadmap, ["quality", "flows"]))
+    do:
+      SimulatedUsers.planning_brief(
+        entry["id"],
+        get_in(roadmap, ["quality", "flows"]),
+        SimulatedUsers.driver(Roadmap.surface(roadmap))
+      )
 
   # The last phase to be planned: every other phase of the roadmap is already planned or done.
   defp last_planned?(roadmap, entry, state) do
@@ -920,18 +926,20 @@ defmodule Factory.Conception.Phases do
     end
   end
 
-  # FAB-705.8: every milestone with the app up replays the WHOLE usage script, in the file's
-  # order, through the same runner as the gates and with the app's URL: a later task or phase
-  # that breaks a flow fails here, before the paid review. A replay that fails is a gate failure
-  # (its corrective proves itself with that replay); a `tasks.json` that does not read is an
-  # inspected problem naming the file. No `serve`, no file or no entry: nothing runs.
-  defp usage_script(_project, nil), do: {[], []}
-
+  # FAB-705.8: every milestone replays the WHOLE usage script, in the file's order, through the
+  # same runner as the gates: a later task or phase that breaks a flow fails here, before the
+  # paid review. A page entry runs only with the app up (no `serve`: it is skipped), with the
+  # app's URL; a terminal entry (one with a `command`, FAB-705.9) launches its program itself,
+  # with or without a server. A replay that fails is a gate failure (its corrective proves
+  # itself with that replay); a `tasks.json` that does not read is an inspected problem naming
+  # the file. No file or no entry to run: nothing runs.
   defp usage_script(project, server) do
     case SimulatedUsers.read_tasks(project) do
       {:ok, %{tasks: tasks}} ->
         tasks
         |> Enum.filter(&match?(%{"id" => id} when is_binary(id), &1))
+        |> Enum.map(&{&1, if(Map.has_key?(&1, "command"), do: :terminal, else: :page)})
+        |> Enum.reject(fn {_task, driver} -> driver == :page and server == nil end)
         |> replay_usage(project, server)
 
       {:error, :enoent} ->
@@ -956,26 +964,26 @@ defmodule Factory.Conception.Phases do
   defp replay_usage([], _project, _server), do: {[], []}
 
   defp replay_usage(tasks, project, server) do
-    _driver = SimulatedUsers.install_driver(project)
+    for driver <- tasks |> Enum.map(&elem(&1, 1)) |> Enum.uniq(),
+        do: SimulatedUsers.install_driver(project, driver)
 
     criteria =
-      Enum.map(tasks, fn task ->
+      Enum.map(tasks, fn {task, driver} ->
         %{
           gate: "usage:" <> task["id"],
           text: "usage script: #{task["goal"]} (#{task["id"]})",
-          command: SimulatedUsers.replay_command(task["id"]),
+          command: SimulatedUsers.replay_command(task["id"], driver),
           checked: false
         }
       end)
+
+    env = if server, do: [{"FACTORY_APP_URL", server.url}], else: []
 
     results =
       criteria
       |> Enum.map(&Map.take(&1, [:text, :command, :checked]))
       |> Suite.with_stage_timeouts(project.path)
-      |> Criteria.run(project.path,
-        timeout: Suite.default_timeout(),
-        env: [{"FACTORY_APP_URL", server.url}]
-      )
+      |> Criteria.run(project.path, timeout: Suite.default_timeout(), env: env)
 
     criteria
     |> Enum.zip(results)
@@ -1255,7 +1263,7 @@ defmodule Factory.Conception.Phases do
 
   # The milestone ran its commands with the app of the `serve` stage up: a corrective that proves
   # itself with one of them (the roadmap command, a gate) runs with the app up too, in the task's
-  # verifier (`needs_app`, R-E3e).
+  # verifier (`needs_app`, R-E3e); a terminal replay launches its own program (FAB-705.9).
   defp insert_corrective(project, phase, fix, cited, areas) do
     code = next_code(project)
 
@@ -1281,7 +1289,11 @@ defmodule Factory.Conception.Phases do
       attrs =
         criterion
         |> Map.put(:task_id, task.id)
-        |> Map.put(:needs_app, needs_app and criterion.level == :executed)
+        |> Map.put(
+          :needs_app,
+          needs_app and criterion.level == :executed and
+            SimulatedUsers.replay_driver(Map.get(criterion, :command)) != :terminal
+        )
 
       Repo.insert!(Criterion.changeset(%Criterion{}, attrs))
     end
