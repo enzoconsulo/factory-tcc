@@ -28,7 +28,7 @@ pinned version in `Factory.InterfaceGate.Detector`.
 | `overflow-x` | error | the page scrolls sideways at the viewport |
 | `overlap` | error | a control (`a`, `button`, `input`, `select`, `[role=button]`) covers text or another control that is neither its ancestor nor its descendant |
 | `empty-area` | error above 50%, warning from 35% to 50% | a top-level block (at least a quarter of the viewport) is that empty; a block out of the flow (`position` `absolute` or `fixed`) that paints nothing is skipped |
-| `clipped-text` | warning (not in the default list until it is measured) | a line of text is cut 8px or more on the right by its nearest ancestor with `overflow-x` `hidden` or `clip`, or by the viewport's edge on a page that does not scroll sideways; not when that ancestor scrolls (`auto`, `scroll`), not with `text-overflow: ellipsis`, not for text wholly out of sight; one finding per ancestor that cuts |
+| `clipped-text` | warning (not in the default list until it is measured) | a line of text is cut 8px or more on the right by an ancestor with `overflow-x` `hidden` or `clip` (the nearest or one further up), or by the viewport's edge on a page that does not scroll sideways; not when the nearest ancestor that clips sideways scrolls (`auto`, `scroll`), not with `text-overflow: ellipsis`, not for text wholly out of sight; one finding per ancestor that cuts |
 
 ## The detector (impeccable 4.9.2)
 

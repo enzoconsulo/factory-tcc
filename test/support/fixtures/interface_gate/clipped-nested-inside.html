@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>React Native Web: the same column inside the screen (nested-inside)</title>
+<style>
+  body { margin: 0; font-family: sans-serif; font-size: 24px; }
+  #root { width: 100%; overflow: hidden; }
+  .column { overflow: hidden; width: 100%; max-width: 390px; }
+  .row { display: flex; white-space: nowrap; }
+  .row span { flex: none; width: 85px; }
+</style>
+</head>
+<body>
+  <div id="root"><div class="column"><div class="row"><span>All</span><span>To read</span><span>Reading</span><span>Finished</span></div></div></div>
+</body>
+</html>

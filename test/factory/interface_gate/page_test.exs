@@ -74,6 +74,34 @@ defmodule Factory.InterfaceGate.PageTest do
       assert rule(findings, "overflow-x") == []
     end
 
+    # R-U18: the nearest ancestor that hides the overflow is wider than the screen; the root,
+    # further up, is the one that cuts.
+    test "text cut by an ancestor that is not the nearest one is a clipped-text warning" do
+      assert {:ok, %{findings: findings, unavailable: []}} =
+               InterfaceGate.check(page("clipped-nested-cut.html"),
+                 root: @fixtures,
+                 detector: false,
+                 widths: [360]
+               )
+
+      assert [%{severity: "warning", blocking: false, detail: detail}] =
+               rule(findings, "clipped-text")
+
+      assert detail =~ ~s(text "Finished" is cut on the right: )
+      assert detail =~ "hidden by div#root"
+    end
+
+    test "no clipped-text when the same column fits the screen" do
+      assert {:ok, %{findings: findings, unavailable: []}} =
+               InterfaceGate.check(page("clipped-nested-inside.html"),
+                 root: @fixtures,
+                 detector: false,
+                 widths: [360]
+               )
+
+      assert rule(findings, "clipped-text") == []
+    end
+
     for {name, why} <- [
           {"clipped-ellipsis.html", "the label ends in an ellipsis"},
           {"clipped-scroller.html", "the row is in a container that scrolls sideways"},

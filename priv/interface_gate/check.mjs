@@ -15,9 +15,10 @@
 //
 // and one warning, never in `blocking` until it is measured:
 //
-//   clipped-text  a line of text cut 8px or more on the right, by its nearest ancestor that
-//                 hides the overflow sideways (hidden, clip) or by the viewport's edge on a page
-//                 that does not scroll sideways. Not when that ancestor scrolls (auto, scroll),
+//   clipped-text  a line of text cut 8px or more on the right, by an ancestor that hides the
+//                 overflow sideways (hidden, clip; the nearest or one further up) or by the
+//                 viewport's edge on a page that does not scroll sideways. Not when the nearest
+//                 ancestor that clips sideways scrolls (auto, scroll),
 //                 not with text-overflow: ellipsis, not for text wholly out of sight; one per
 //                 ancestor that cuts.
 //
@@ -206,6 +207,15 @@ function measure() {
     }
     return null;
   };
+  // The ancestor that hides the overflow (hidden, clip) whose right edge is where the painted text
+  // ends: the nearest one may be wider than the one further up that cuts.
+  const edgeOf = (el, right) => {
+    for (let at = el; at && at !== document.body && at !== root; at = at.parentElement) {
+      const cuts = ["hidden", "clip"].includes(getComputedStyle(at).overflowX);
+      if (cuts && Math.abs(at.getBoundingClientRect().right - right) <= 1) return at;
+    }
+    return null;
+  };
   const cutReported = new Set();
   const clippedText = (node, parent, raw, rect) => {
     const cutter = cutterOf(parent);
@@ -215,7 +225,7 @@ function measure() {
     // Without sideways scrolling, what passes the viewport's right edge is out of reach too.
     const vis = rect && !sideways ? intersect(rect, { left: 0, top: rect.top, right: vw, bottom: rect.bottom }) : rect;
     if (!vis || vis.width < 2 || raw.right - vis.right < 8) return;
-    const edge = cutter && Math.abs(cutter.getBoundingClientRect().right - vis.right) <= 1 ? cutter : null;
+    const edge = cutter && edgeOf(cutter, vis.right);
     // The viewport cuts only what no ancestor already cut (a scroller at full width does not count).
     const by = edge || (!sideways && rect.right > vw + 1 ? "the viewport" : null);
     if (!by || cutReported.has(by)) return;
