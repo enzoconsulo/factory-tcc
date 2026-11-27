@@ -6,8 +6,9 @@ defmodule Factory.Queue.ManagedScaffold do
   directory that is not empty (`_management/`), and it would write outside the task's areas. So:
 
     1. **The tree's lock and one limit**, those of `Factory.Queue.ManagedInstall`
-       (`ManagedInstall.exclusive/2`, `Factory.Ecosystems.installer_timeout/0` counted from the
-       request's start, the heavy slot of `Factory.Capacity.heavy/2`): with less than 30 s left
+       (`ManagedInstall.exclusive/3`, `Factory.Ecosystems.installer_timeout/0` counted from the
+       request's start and spent by the wait for the lock too, the heavy slot of
+       `Factory.Capacity.heavy/2`): with less than 30 s left
        (half the limit, if that is less) nothing runs and the request returns
        `{:error, :install_busy}`.
     2. **An empty directory of its own**, `<parent of the tree>/_scaffold/<tree name>`; a leftover
@@ -48,7 +49,9 @@ defmodule Factory.Queue.ManagedScaffold do
     deadline = System.monotonic_time(:millisecond) + limit
     command = {program, argv, areas, runner}
 
-    ManagedInstall.exclusive(tree, fn -> locked(tree, command, {deadline, floor}) end)
+    ManagedInstall.exclusive(tree, deadline - floor, fn ->
+      locked(tree, command, {deadline, floor})
+    end)
   end
 
   defp locked(tree, command, {deadline, floor}) do

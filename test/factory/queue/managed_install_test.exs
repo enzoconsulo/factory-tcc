@@ -244,6 +244,28 @@ defmodule Factory.Queue.ManagedInstallTest do
     assert run_two.([one, two]), "different trees: the installs waited for each other"
   end
 
+  test "5b. a caller holding the tree's lock enters again without waiting and keeps it", ctx do
+    test = self()
+    now = System.monotonic_time(:millisecond)
+
+    assert :inner =
+             ManagedInstall.exclusive(ctx.base, now, fn ->
+               :inner = ManagedInstall.exclusive(ctx.base, now, fn -> :inner end)
+
+               other =
+                 Task.async(fn ->
+                   ManagedInstall.exclusive(ctx.base, now + 200, fn -> send(test, :other) end)
+                 end)
+
+               assert Task.await(other) == {:error, :install_busy},
+                      "the inner call let the lock go"
+
+               :inner
+             end)
+
+    refute_received :other
+  end
+
   describe "a refused command, a dead install, one limit per request (R-U14)" do
     # The trees of the project (`<wt>/<id>`): where a dead install's directory is set aside.
     defp asides(ctx),
@@ -332,6 +354,39 @@ defmodule Factory.Queue.ManagedInstallTest do
       assert length(calls) == 1, "the second runner was called with #{inspect(calls)}"
       assert {:error, :install_busy} in results, inspect(results)
       refute File.exists?(marker(tree))
+    end
+
+    test "e. a request that cannot get the tree within its limit answers busy, never running",
+         ctx do
+      tree = tree!(ctx, "T-001")
+      test = self()
+
+      holder = fn _dir, _program, _args, _opts ->
+        send(test, :holding)
+        Process.sleep(3_000)
+        ok()
+      end
+
+      first =
+        Task.async(fn ->
+          ManagedInstall.run(tree, "npm", ["ci"], runner: holder, limit_ms: 10_000, floor_ms: 100)
+        end)
+
+      assert_receive :holding, 10_000, "the first request never got the tree"
+      second = fn _dir, _program, _args, _opts -> send(test, :second_ran) && ok() end
+      started = System.monotonic_time(:millisecond)
+
+      assert {:error, :install_busy} =
+               ManagedInstall.run(tree, "npm", ["ci"],
+                 runner: second,
+                 limit_ms: 1_000,
+                 floor_ms: 100
+               )
+
+      took = System.monotonic_time(:millisecond) - started
+      assert took < 2_000, "busy after #{took} ms: the second one waited for the holder"
+      refute_received :second_ran
+      assert {:ok, %{code: 0}} = Task.await(first, 10_000)
     end
   end
 

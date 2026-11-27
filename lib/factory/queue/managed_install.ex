@@ -5,8 +5,11 @@ defmodule Factory.Queue.ManagedInstall do
   tool of `Factory.Agents.Tools` (FAB-503.5). The request stays the agent's, inside its session;
   what this module adds is HOW it runs:
 
-    1. **One per tree.** A lock per tree (`:global.trans`, owned by the caller): two requests for
-       the same tree run one after the other, never side by side on the same `node_modules`.
+    1. **One per tree.** A lock per tree (a `:global` lock owned by the caller, so its death
+       frees it): two requests for the same tree run one after the other, never side by side on
+       the same `node_modules`. The one that waits tries the lock every 100 ms, within its own
+       limit (step 4): not taken by then, nothing runs (no mark, no `forget`, no `detach`) and it
+       returns `{:error, :install_busy}`.
     2. **Unlinked from the store BEFORE.** `Factory.Queue.Setup.detach/1` removes a shared
        dependency directory of the tree (its links, never what they point to): the installer
        runs on a directory of the tree's own, from scratch. Otherwise `npm install` with a
@@ -24,10 +27,10 @@ defmodule Factory.Queue.ManagedInstall do
        request's own start: the wait for the lock, the cleaning and the wait for the heavy slot
        spend it, and the installer gets what is left. With less than 30 s left (half the limit,
        if that is less) the installer is not run, no mark is written, and the request returns
-       `{:error, :install_busy}`. So every request ends within the limit of its own start, below
-       the client's (`ToolServer.call_timeout_ms/0`), and the agent reads an answer. Whoever is
-       ahead started earlier, so it ends earlier. On expiry `Factory.Tools.Command`
-       kills the process tree and the result says `:timeout`, with the `limit_ms` applied; this
+       `{:error, :install_busy}`; the wait for the lock itself gives up at that same point. So
+       every request ends within the limit of its own start, whoever is ahead, below the
+       client's (`ToolServer.call_timeout_ms/0`), and the agent reads an answer. On expiry
+       `Factory.Tools.Command` kills the process tree and the result says `:timeout`, with the `limit_ms` applied; this
        module adds `installer: true` to it, so the sentence the agent reads
        (`Factory.Tools.Refusal.killed/1`) is the installer's, not the narrower-command one.
     5. **The tree is set up again after it.** `Factory.Queue.Setup.forget/1` removes the
@@ -51,6 +54,8 @@ defmodule Factory.Queue.ManagedInstall do
   @mark "factory-installing"
   # Less than this left of the request's limit: the installer is not started.
   @floor_ms 30_000
+  # How often a request waiting for its tree tries the tree's lock again.
+  @poll_ms 100
 
   @doc "Runs the dependency command `program args` in `tree` (see the moduledoc)."
   @spec run(Path.t(), String.t(), [String.t()], keyword()) ::
@@ -62,16 +67,59 @@ defmodule Factory.Queue.ManagedInstall do
     floor = Keyword.get(opts, :floor_ms) || min(@floor_ms, div(limit, 2))
     deadline = System.monotonic_time(:millisecond) + limit
 
-    exclusive(tree, fn -> locked(tree, program, args, runner, {deadline, floor}) end)
+    exclusive(tree, deadline - floor, fn ->
+      locked(tree, program, args, runner, {deadline, floor})
+    end)
   end
 
   @doc """
   Runs `fun` holding the tree's lock of step 1, the one `Factory.Queue.ManagedScaffold` takes too:
-  an install and a scaffold of the same tree never run side by side.
+  an install and a scaffold of the same tree never run side by side. The lock is tried every
+  #{@poll_ms} ms until `until` (a `System.monotonic_time(:millisecond)`); not taken by then,
+  `fun` does not run and the answer is `{:error, :install_busy}`. A caller that already holds the
+  tree's lock enters without waiting and leaves it held.
   """
-  @spec exclusive(Path.t(), (-> result)) :: result when result: term()
-  def exclusive(tree, fun),
-    do: :global.trans({{:factory_managed_install, key(tree)}, self()}, fun, [node()], :infinity)
+  @spec exclusive(Path.t(), integer(), (-> result)) :: result | {:error, :install_busy}
+        when result: term()
+  def exclusive(tree, until, fun) do
+    lock = {{:factory_managed_install, key(tree)}, self()}
+
+    cond do
+      Process.get(lock) ->
+        fun.()
+
+      take(lock, until) ->
+        Process.put(lock, true)
+
+        try do
+          fun.()
+        after
+          Process.delete(lock)
+          :global.del_lock(lock, [node()])
+        end
+
+      true ->
+        {:error, :install_busy}
+    end
+  end
+
+  # One try at a time (`:global.trans` would sleep a random, growing while between tries, up to
+  # 8 s, and wake past the limit): a fixed step, the last try at `until`.
+  defp take(lock, until) do
+    left = until - System.monotonic_time(:millisecond)
+
+    cond do
+      :global.set_lock(lock, [node()], 0) ->
+        true
+
+      left <= 0 ->
+        false
+
+      true ->
+        Process.sleep(min(@poll_ms, left))
+        take(lock, until)
+    end
+  end
 
   defp locked(tree, program, args, runner, {deadline, floor}) do
     :ok = Setup.forget(tree)

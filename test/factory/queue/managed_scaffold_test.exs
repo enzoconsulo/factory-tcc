@@ -134,4 +134,33 @@ defmodule Factory.Queue.ManagedScaffoldTest do
     assert File.exists?(Path.join(tree, "lib/x.ex"))
     assert out =~ "copied into the tree (2):"
   end
+
+  test "f. a scaffold that cannot get the tree within its limit answers busy, never running", %{
+    tree: tree
+  } do
+    test = self()
+
+    holder = fn _dir, _program, _argv, _opts ->
+      send(test, :holding)
+      Process.sleep(3_000)
+      {:ok, %{code: 1, stdout: "", stderr: "", duration_ms: 1, reason: :normal}}
+    end
+
+    run = fn runner, limit ->
+      ManagedScaffold.run(tree, "npx", ["create-expo-app", "app"], areas(["package.json"]),
+        runner: runner,
+        limit_ms: limit,
+        floor_ms: 100
+      )
+    end
+
+    first = Task.async(fn -> run.(holder, 10_000) end)
+    assert_receive :holding, 10_000, "the first scaffold never got the tree"
+    started = System.monotonic_time(:millisecond)
+    assert {:error, :install_busy} = run.(fn _, _, _, _ -> send(test, :second_ran) end, 1_000)
+    took = System.monotonic_time(:millisecond) - started
+    assert took < 2_000, "busy after #{took} ms: the second one waited for the holder"
+    refute_received :second_ran
+    assert {:ok, %{code: 1}} = Task.await(first, 10_000)
+  end
 end
