@@ -186,20 +186,22 @@ defmodule Factory.Criteria.FailureClass do
   defp delivery_by_force?(context),
     do: Map.get(context, :output_cap, false) or hung_by_open_handle?(context)
 
-  # Our own timeout, a killing signal, an error NTSTATUS, or a terminal driver that never started:
-  # none of these is a matter of opinion.
+  # Our own timeout, a killing signal, an error NTSTATUS, or a terminal driver that could not
+  # run: none of these is a matter of opinion.
   defp unambiguous_environment?(context) do
-    context.timed_out or driver_never_started?(context) or
+    context.timed_out or terminal_driver_could_not_run?(context) or
       (Map.get(context, :signal) || "") != "" or
       (is_integer(context.code) and context.code >= @ntstatus_floor)
   end
 
   # FAB-705.9: the terminal replay driver prints its start line before anything else; a replay
   # that failed without it never reached the driver (`uv` could not build its environment: no
-  # network the first time, a broken cache), which is the machine's, not the delivery's.
-  defp driver_never_started?(context) do
+  # network the first time, a broken cache), which is the machine's, not the delivery's. So is
+  # its exit 2, after that line: not Windows, or winpty/pyte does not load.
+  defp terminal_driver_could_not_run?(context) do
     SimulatedUsers.replay_driver(Enum.join(context.argv, " ")) == :terminal and
-      not String.contains?(context.output || "", "terminal-driver: started")
+      (context.code == 2 or
+         not String.contains?(context.output || "", "terminal-driver: started"))
   end
 
   defp missing_binary?(context) do

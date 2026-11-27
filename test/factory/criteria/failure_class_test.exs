@@ -441,6 +441,14 @@ defmodule Factory.Criteria.FailureClassTest do
       assert FailureClass.classify(context(argv: @replay, output: output, code: 1)) == :delivery
     end
 
+    test "with the start line and exit 2 the driver could not run: environment" do
+      output = "terminal-driver: started
+terminal.py: winpty or pyte does not load"
+
+      assert FailureClass.classify(context(argv: @replay, output: output, code: 2)) ==
+               :environment
+    end
+
     test "another script without the line is judged as before" do
       argv = ~w(uv run pytest tests)
       assert FailureClass.classify(context(argv: argv, output: "boom", code: 1)) == :delivery
