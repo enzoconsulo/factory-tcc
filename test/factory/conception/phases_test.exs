@@ -21,6 +21,7 @@ defmodule Factory.Conception.PhasesTest do
   alias Factory.Provider.Fake
   alias Factory.Publishing.Git
   alias Factory.Security.Audit
+  alias Factory.Tasks.Criterion
   alias Factory.Tasks.Task
   alias Factory.Tools.ProcessTree
 
@@ -1983,7 +1984,7 @@ exit 1
 
       for id <- ids do
         Repo.insert!(
-          Factory.Tasks.Criterion.changeset(%Factory.Tasks.Criterion{}, %{
+          Criterion.changeset(%Criterion{}, %{
             task_id: task.id,
             text: "replay #{id}",
             command: Factory.SimulatedUsers.replay_command(id),
