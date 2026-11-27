@@ -1,6 +1,11 @@
 // The rendered-page half of the interface gate (FAB-404.10, `Factory.InterfaceGate.Page`).
 //
 //   node check.mjs --browser <exe> [--viewport WxH]... [--timeout ms] <file-or-url>...
+//   node check.mjs --browser <exe> --screenshot <png> [--viewport WxH] [--font-wait ms] [--timeout ms] <target>
+//
+// The second form is the capture (`Factory.Conception.Capture`, R-U20): the one target laid out at
+// exactly the viewport (default 1280x800), the web fonts awaited up to `--font-wait`, and the
+// viewport written to <png>. Exit 0 with the PNG, 3 without it.
 //
 // Only Node's own modules: the page is opened in the Edge/Chrome the factory's capture already
 // uses (`Factory.Conception.Capture.browser/0`), headless, through the DevTools protocol over the
@@ -26,7 +31,7 @@
 // "unavailable": [reason]}. Exit 0 when it measured (findings or not), 3 when the browser could
 // not be used (the reason is in "unavailable"), 64 for bad arguments.
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -36,15 +41,17 @@ const LOAD_MS = 20000;
 const SETTLE_MS = 300;
 
 function parseArgs(argv) {
-  const args = { browser: null, viewports: [], timeout: 90000, targets: [] };
+  const args = { browser: null, viewports: [], timeout: 90000, targets: [], screenshot: null, fontWait: null };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--browser") args.browser = argv[++i];
     else if (arg === "--viewport") args.viewports.push(argv[++i]);
     else if (arg === "--timeout") args.timeout = Number(argv[++i]);
+    else if (arg === "--screenshot") args.screenshot = argv[++i];
+    else if (arg === "--font-wait") args.fontWait = Number(argv[++i]);
     else args.targets.push(arg);
   }
-  if (args.viewports.length === 0) args.viewports = DEFAULT_VIEWPORTS;
+  if (args.viewports.length === 0) args.viewports = args.screenshot ? ["1280x800"] : DEFAULT_VIEWPORTS;
   return args;
 }
 
@@ -382,7 +389,9 @@ function measure() {
   return findings;
 }
 
-async function check(cdp, target, size) {
+// Opens `target` in a new tab laid out at `size`, waits for its load and its fonts (up to
+// `fontWait` ms when given), and gives `work(sessionId, loaded)` the tab before closing it.
+async function visit(cdp, target, size, fontWait, work) {
   const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
   try {
@@ -395,13 +404,25 @@ async function check(cdp, target, size) {
     const loaded = cdp.once("Page.loadEventFired", sessionId, LOAD_MS);
     const navigation = await cdp.send("Page.navigate", { url: location(target) }, sessionId);
     if (navigation.errorText) throw new Error(`${target} did not load: ${navigation.errorText}`);
-    await loaded;
+    const fired = await loaded;
+    const fonts = "document.fonts ? document.fonts.ready.then(() => true) : true";
     await cdp.send(
       "Runtime.evaluate",
-      { expression: "document.fonts ? document.fonts.ready.then(() => true) : true", awaitPromise: true },
+      {
+        expression: fontWait == null ? fonts : `Promise.race([${fonts}, new Promise((ok) => setTimeout(ok, ${fontWait}))])`,
+        awaitPromise: true,
+      },
       sessionId
     );
     await sleep(SETTLE_MS);
+    return await work(sessionId, fired);
+  } finally {
+    await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
+  }
+}
+
+function check(cdp, target, size) {
+  return visit(cdp, target, size, null, async (sessionId) => {
     const { result, exceptionDetails } = await cdp.send(
       "Runtime.evaluate",
       { expression: `(${measure.toString()})()`, returnByValue: true },
@@ -409,15 +430,22 @@ async function check(cdp, target, size) {
     );
     if (exceptionDetails) throw new Error(`the measurement failed on ${target}: ${exceptionDetails.text}`);
     return result.value;
-  } finally {
-    await cdp.send("Target.closeTarget", { targetId }).catch(() => {});
-  }
+  });
+}
+
+// The viewport only (not the whole page), at the size the page was laid out at.
+function screenshot(cdp, target, size, fontWait, png) {
+  return visit(cdp, target, size, fontWait, async (sessionId, loaded) => {
+    if (!loaded) throw new Error(`${target} did not fire its load event in ${LOAD_MS} ms`);
+    const { data } = await cdp.send("Page.captureScreenshot", { format: "png" }, sessionId);
+    writeFileSync(png, Buffer.from(data, "base64"));
+  });
 }
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const sizes = args.viewports.map(viewport);
-  if (!args.browser || args.targets.length === 0 || sizes.includes(null)) {
+  if (!args.browser || args.targets.length === 0 || sizes.includes(null) || (args.screenshot && args.targets.length !== 1)) {
     return print({ findings: [], unavailable: ["usage: check.mjs --browser <exe> [--viewport WxH] <target>..."] }, 64);
   }
   if (!existsSync(args.browser)) {
@@ -447,6 +475,10 @@ async function main() {
   let cdp = null;
   try {
     cdp = await connect(await devtoolsEndpoint(profile, child, deadline));
+    if (args.screenshot) {
+      await screenshot(cdp, args.targets[0], sizes[0], args.fontWait, args.screenshot);
+      return print({ findings, unavailable }, 0);
+    }
     for (const target of args.targets) {
       for (let i = 0; i < sizes.length; i++) {
         try {

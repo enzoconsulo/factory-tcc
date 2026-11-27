@@ -40,9 +40,20 @@ defmodule Factory.Conception.CaptureTest do
   end
 
   defp shot(test_pid, args, timeout_ms) do
-    budget = Enum.find_value(args, 0, &budget_of/1)
-    "--screenshot=" <> png = Enum.find(args, &String.starts_with?(&1, "--screenshot="))
-    send(test_pid, {:browser, %{budget: budget, clock_at_png: budget, timeout: timeout_ms}})
+    budget = option(args, "--font-wait") || 0
+    png = option(args, "--screenshot")
+
+    send(
+      test_pid,
+      {:browser,
+       %{
+         budget: budget,
+         clock_at_png: budget,
+         timeout: timeout_ms,
+         script_timeout: option(args, "--timeout")
+       }}
+    )
+
     File.write!(png, "png")
     {"", 0}
   end
@@ -55,6 +66,21 @@ defmodule Factory.Conception.CaptureTest do
       :up -> {~s(<html data-fonts="loaded"><head></head><body></body></html>), 0}
       :down -> {~s(<html data-fonts="failed"><head></head><body></body></html>), 0}
       :mute -> {"", 1}
+    end
+  end
+
+  # The value after `name` in the script's arguments (`--font-wait 7000`), as an integer when it
+  # is one.
+  defp option(args, name) do
+    case Enum.drop_while(args, &(&1 != name)) do
+      [_, value | _] ->
+        case Integer.parse(value) do
+          {n, ""} -> n
+          _ -> value
+        end
+
+      _ ->
+        nil
     end
   end
 
@@ -81,9 +107,12 @@ defmodule Factory.Conception.CaptureTest do
     assert {:ok, png, []} = capture(html, font_wait_ms: 7_000)
     assert File.exists?(png)
 
-    assert_received {:browser, %{budget: 7_000, clock_at_png: at, timeout: timeout}}
+    assert_received {:browser,
+                     %{budget: 7_000, clock_at_png: at, timeout: timeout, script_timeout: script}}
+
     assert at >= 7_000, "the PNG came out before the font budget ran out"
     assert timeout > 7_000, "the session would be killed before the budget"
+    assert script == timeout, "the script's own deadline is not the capture's"
   end
 
   test "a page without web fonts is captured with no wait and no probe", %{root: root} do
@@ -144,8 +173,77 @@ defmodule Factory.Conception.CaptureTest do
     assert File.exists?(png)
   end
 
-  test "args/3 carries the budget only when one is given" do
-    assert "--virtual-time-budget=5000" in Capture.args("t.html", "t.png", font_wait_ms: 5_000)
-    refute Enum.any?(Capture.args("t.html", "t.png", []), &(&1 =~ "virtual-time"))
+  test "args/3 carries the font wait only when one is given, and the deadline grows by it" do
+    args = Capture.args("t.html", "t.png", font_wait_ms: 5_000)
+
+    assert ["--font-wait", "5000"] ==
+             Enum.drop_while(args, &(&1 != "--font-wait")) |> Enum.take(2)
+
+    assert ["--timeout", "65000"] == Enum.drop_while(args, &(&1 != "--timeout")) |> Enum.take(2)
+    refute "--font-wait" in Capture.args("t.html", "t.png", [])
+  end
+
+  # R-U20: the page is laid out at the viewport asked (DevTools), never cropped from a wider
+  # window; a failure is an error and no image.
+  test "no node: the capture fails and leaves no PNG", %{root: root} do
+    html = page(root, "")
+    png = Path.rootname(html) <> ".png"
+    File.write!(png, "stale")
+
+    assert {:error, {:capture_failed, _reason}} =
+             Capture.png(html, png, browser: "C:/any/browser.exe", node: "no-such-node-r-u20")
+
+    refute File.exists?(png)
+  end
+
+  if Capture.browser() do
+    # The first pixel of a PNG and its size: IHDR, then the IDAT inflated; the first pixel of
+    # the first row is raw in every filter (it has no neighbour).
+    defp png_info(path) do
+      <<137, 80, 78, 71, 13, 10, 26, 10, rest::binary>> = File.read!(path)
+      chunks = png_chunks(rest)
+      <<width::32, height::32, _::binary>> = :proplists.get_value("IHDR", chunks)
+      idat = for {"IDAT", data} <- chunks, into: "", do: data
+      <<_filter, r, g, b, _::binary>> = :zlib.uncompress(idat)
+      {width, height, {r, g, b}}
+    end
+
+    defp png_chunks(
+           <<size::32, type::binary-4, data::binary-size(size), _crc::32, rest::binary>>
+         ),
+         do: [{type, data} | png_chunks(rest)]
+
+    defp png_chunks(_end), do: []
+
+    for {width, height} <- [{360, 640}, {768, 640}, {1280, 800}] do
+      test "the page is laid out at exactly #{width}x#{height}", %{root: root} do
+        {width, height} = {unquote(width), unquote(height)}
+        html = Path.join(root, "media.html")
+
+        File.write!(
+          html,
+          "<style>html{background:#f00} @media (width:#{width}px) and (height:#{height}px)" <>
+            "{html{background:#0f0}}</style>"
+        )
+
+        png = Path.join(root, "media.png")
+        assert {:ok, ^png} = Capture.png(html, png, viewport: {width, height})
+        assert {^width, ^height, {0, 255, 0}} = png_info(png)
+      end
+    end
+
+    test "a URL that does not answer fails within the deadline and leaves no PNG", %{root: root} do
+      {:ok, socket} = :gen_tcp.listen(0, [])
+      {:ok, port} = :inet.port(socket)
+      :ok = :gen_tcp.close(socket)
+      png = Path.join(root, "closed.png")
+
+      {micros, result} =
+        :timer.tc(fn -> Capture.png("http://127.0.0.1:#{port}/", png, viewport: {375, 900}) end)
+
+      assert {:error, {:capture_failed, _reason}} = result
+      assert micros < 60_000_000
+      refute File.exists?(png)
+    end
   end
 end

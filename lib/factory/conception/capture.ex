@@ -5,9 +5,12 @@ defmodule Factory.Conception.Capture do
   at a given viewport: the milestone review captures the running app at every width of the
   roadmap's `quality` (FAB-705.3).
 
-  The project had no capture tool of its own (the only browser use is the Playwright canary,
-  which is a fixture, not a service), so this is the smallest one that works with what a
-  developer machine already has: no dependency, one `System.cmd/3` call.
+  The screenshot goes through the DevTools script of the interface gate
+  (`priv/interface_gate/check.mjs --screenshot`, run by `node` through `Factory.Tools.Command`,
+  R-U20): the page is laid out at EXACTLY the viewport asked (`Emulation.setDeviceMetricsOverride`)
+  and the PNG has that size. A headless `--window-size` window does not go below ~492 px and
+  takes 24 px off the width above that, so a 375 capture was a 492 page cropped. A capture that
+  fails is an error and no image, never the old window's.
 
   The browser is looked up in `config :factory, :conception_browser` (an explicit path, or
   `nil`/absent for auto-detection), then in the usual install locations, then in `PATH`.
@@ -18,9 +21,8 @@ defmodule Factory.Conception.Capture do
   ## Web fonts (FAB-407.19)
 
   A style tile may load its families from Google Fonts, and the page is only ready once the
-  font is. `png_with_notes/3` gives such a page a wait budget (`:font_wait_ms`), passed to the
-  browser as `--virtual-time-budget`: the browser's clock runs through it, fetching what the
-  page asks for, before the screenshot. Without network the capture does not fail: the PNG
+  font is. `png_with_notes/3` gives such a page a wait budget (`:font_wait_ms`): the script waits
+  for `document.fonts.ready` up to it, after the load event, before the screenshot. Without network the capture does not fail: the PNG
   comes out with the fallback font and the note `:font_fallback` says so.
 
   Whether the font arrived is the browser's answer, never a socket of the factory's (no
@@ -31,8 +33,11 @@ defmodule Factory.Conception.Capture do
   loaded: the note is absent only when the browser confirmed the font.
   """
 
+  alias Factory.Tools.Command
+
   @viewport {1280, 800}
   @timeout_ms 60_000
+  @margin_ms 5_000
   @font_wait_ms 8_000
   @font_hosts ["fonts.googleapis.com", "fonts.gstatic.com"]
   @font_url ~r{https://fonts\.(?:googleapis|gstatic)\.com/[^"'()\s<>]+}
@@ -105,8 +110,9 @@ defmodule Factory.Conception.Capture do
   A local page that links Google Fonts gets the wait budget `:font_wait_ms` (default
   #{@font_wait_ms}) and, after the screenshot, the font probe (see the module doc).
 
-  Options for tests: `:browser` (the executable, skipping the lookup) and `:runner` (a
-  function `(exe, args, timeout_ms)` running the browser, answering as `System.cmd/3` does).
+  Options for tests: `:browser` (the executable, skipping the lookup), `:node` (default
+  `"node"`) and `:runner` (a function `(exe, args, timeout_ms)` answering as `System.cmd/3`
+  does; it runs both the screenshot, `exe` being `node`, and the font probe, `exe` the browser).
   """
   @spec png_with_notes(Path.t() | String.t(), Path.t(), keyword()) ::
           {:ok, Path.t(), [atom()]} | {:error, term()}
@@ -202,26 +208,29 @@ defmodule Factory.Conception.Capture do
   end
 
   @doc """
-  The browser's arguments to render `target` to `png_path` (pure, for tests). Options:
-  `viewport: {width, height}` (default `{1280, 800}`), `profile`, the throwaway user-data
-  directory, and `font_wait_ms`, the wait budget of a page with web fonts (absent: no wait).
+  The `node` arguments to render `target` to `png_path` through the DevTools script (pure, for
+  tests). Options: `browser`, `viewport: {width, height}` (default `{1280, 800}`) and
+  `font_wait_ms`, the wait budget of a page with web fonts (absent: no wait); the script's
+  deadline grows by it.
   """
   @spec args(Path.t() | String.t(), Path.t(), keyword()) :: [String.t()]
   def args(target, png_path, opts) do
     {width, height} = Keyword.get(opts, :viewport, @viewport)
+    wait = Keyword.get(opts, :font_wait_ms)
 
     [
-      "--headless",
-      "--disable-gpu",
-      "--hide-scrollbars",
-      "--no-first-run",
-      "--window-size=#{width},#{height}",
-      "--user-data-dir=#{Keyword.get(opts, :profile, "")}",
-      "--screenshot=#{Path.expand(png_path)}"
-    ] ++ font_wait(Keyword.get(opts, :font_wait_ms)) ++ [location(target)]
+      script(),
+      "--browser",
+      Keyword.get(opts, :browser, ""),
+      "--screenshot",
+      Path.expand(png_path)
+    ] ++
+      ["--viewport", "#{width}x#{height}", "--timeout", to_string(@timeout_ms + (wait || 0))] ++
+      if(wait, do: ["--font-wait", to_string(wait)], else: []) ++ [location(target)]
   end
 
-  defp font_wait(nil), do: []
+  defp script, do: Application.app_dir(:factory, "priv/interface_gate/check.mjs")
+
   defp font_wait(ms), do: ["--virtual-time-budget=#{ms}"]
 
   defp location("http://" <> _ = url), do: url
@@ -233,20 +242,23 @@ defmodule Factory.Conception.Capture do
         (path |> Path.expand() |> String.replace("\\", "/") |> String.trim_leading("/"))
 
   defp render(exe, target, png_path, opts) do
-    profile =
-      Path.join(System.tmp_dir!(), "factory-capture-#{System.unique_integer([:positive])}")
-
     _ = File.rm(png_path)
-    args = args(target, png_path, Keyword.put(opts, :profile, profile))
+    args = args(target, png_path, Keyword.put(opts, :browser, exe))
+    opts = Keyword.put_new(opts, :runner, &run_node/3)
 
-    outcome =
-      case run(exe, args, Keyword.get(opts, :font_wait_ms), opts) do
-        {:ok, _ran} -> check(png_path)
-        {:error, reason} -> {:error, {:capture_failed, reason}}
-      end
+    case run(Keyword.get(opts, :node, "node"), args, Keyword.get(opts, :font_wait_ms), opts) do
+      {:ok, {_output, 0}} ->
+        check(png_path)
 
-    _ = File.rm_rf(profile)
-    outcome
+      {:ok, {output, code}} ->
+        _ = File.rm(png_path)
+        {:error, {:capture_failed, {code, output |> String.trim() |> String.split("
+") |> List.last()}}}
+
+      {:error, reason} ->
+        _ = File.rm(png_path)
+        {:error, {:capture_failed, reason}}
+    end
   end
 
   # One run of the browser: `{:ok, what the runner returned}` or `{:error, reason}`. The wait
@@ -256,7 +268,8 @@ defmodule Factory.Conception.Capture do
     runner = Keyword.get(opts, :runner, &run_browser/3)
     task = Task.async(fn -> runner.(exe, args, timeout_ms) end)
 
-    case Task.yield(task, timeout_ms) || Task.shutdown(task, :brutal_kill) do
+    # The margin lets `Factory.Tools.Command` kill the script's tree at its own deadline first.
+    case Task.yield(task, timeout_ms + @margin_ms) || Task.shutdown(task, :brutal_kill) do
       {:ok, ran} -> {:ok, ran}
       {:exit, reason} -> {:error, reason}
       nil -> {:error, :timeout}
@@ -266,6 +279,15 @@ defmodule Factory.Conception.Capture do
   end
 
   defp run_browser(exe, args, _timeout_ms), do: System.cmd(exe, args, stderr_to_stdout: true)
+
+  # The screenshot: the DevTools script under `node`, killed with its tree at the deadline.
+  defp run_node(node, args, timeout_ms) do
+    case Command.run(System.tmp_dir!(), node, args, timeout: timeout_ms) do
+      {:ok, %{reason: :normal, code: code, stdout: out, stderr: err}} -> {out <> err, code}
+      {:ok, %{reason: reason}} -> {to_string(reason), 1}
+      {:error, reason} -> {inspect(reason), 127}
+    end
+  end
 
   defp check(png_path) do
     case File.stat(png_path) do

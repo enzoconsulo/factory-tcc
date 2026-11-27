@@ -41,25 +41,27 @@ defmodule Factory.Milestone.ReviewTest do
   describe "Capture.args/3" do
     test "a URL goes as it is, with the viewport asked for" do
       url = "http://127.0.0.1:4173/settings?tab=1"
-      args = Capture.args(url, "shot.png", viewport: {375, 900}, profile: "prof")
+      args = Capture.args(url, "shot.png", viewport: {375, 900}, browser: "edge")
 
-      assert "--window-size=375,900" in args
+      assert ["--viewport", "375x900"] in Enum.chunk_every(args, 2, 1)
       assert List.last(args) == url
-      assert "--user-data-dir=prof" in args
+      assert ["--browser", "edge"] in Enum.chunk_every(args, 2, 1)
     end
 
-    test "a file keeps the arguments png/2 always used (1280x800, file:///)" do
+    test "a file is laid out at 1280x800 by the DevTools script, as a file:/// URL" do
       html = Path.join(System.tmp_dir!(), "tile-1.html")
       png = Path.join(System.tmp_dir!(), "tile-1.png")
 
-      assert Capture.args(html, png, profile: "prof") == [
-               "--headless",
-               "--disable-gpu",
-               "--hide-scrollbars",
-               "--no-first-run",
-               "--window-size=1280,800",
-               "--user-data-dir=prof",
-               "--screenshot=#{Path.expand(png)}",
+      assert Capture.args(html, png, browser: "edge") == [
+               Application.app_dir(:factory, "priv/interface_gate/check.mjs"),
+               "--browser",
+               "edge",
+               "--screenshot",
+               Path.expand(png),
+               "--viewport",
+               "1280x800",
+               "--timeout",
+               "60000",
                "file:///" <>
                  (html |> Path.expand() |> String.replace("\\", "/") |> String.trim_leading("/"))
              ]
