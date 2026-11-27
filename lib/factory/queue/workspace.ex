@@ -24,7 +24,8 @@ defmodule Factory.Queue.Workspace do
        main.
     4. only for the builder of a replanned task (`replanned_from`), `Factory.Queue.Inheritance`:
        a tree with no work of its own yet takes the work the original left on `task/<origin>`,
-       replayed onto the main; the result carries `inheritance:`, the note for the builder's
+       replayed onto the main, less the files the areas of its siblings (the other substitutes)
+       claim and its own do not; the result carries `inheritance:`, the note for the builder's
        message saying where its tree starts (with the original's work, or from the main without
        it, and why).
 
@@ -65,6 +66,7 @@ defmodule Factory.Queue.Workspace do
   alias Factory.Queue.Setup
   alias Factory.Recovery
   alias Factory.Repo
+  alias Factory.Tasks.Area
   alias Factory.Tasks.Task
   alias Factory.Tools.Command
 
@@ -196,7 +198,7 @@ defmodule Factory.Queue.Workspace do
         {:ok, %{}}
 
       %{code: code} = origin ->
-        case Inheritance.adopt(root, tree, task.code, origin) do
+        case Inheritance.adopt(root, tree, task.code, Map.merge(origin, claims(task))) do
           {:error, _} = error -> error
           result -> {:ok, %{inheritance: Inheritance.note(code, task.code, result)}}
         end
@@ -223,15 +225,42 @@ defmodule Factory.Queue.Workspace do
 
   defp origin(_task), do: nil
 
-  defp origin_of(%{code: code} = original) do
-    areas =
-      case Map.get(original, :areas) do
-        areas when is_list(areas) -> Enum.map(areas, & &1.path)
-        _none -> []
-      end
+  defp origin_of(%{code: code} = original), do: %{code: code, areas: area_paths(original)}
 
-    %{code: code, areas: areas}
+  defp area_paths(record) do
+    case Map.get(record, :areas) do
+      areas when is_list(areas) -> Enum.map(areas, & &1.path)
+      _none -> []
+    end
   end
+
+  # The areas of the task that inherits (`own`) and of the other substitutes of its original, in
+  # any state (`siblings`): a file of the original that only a sibling claims stays for it (R-Z29).
+  defp claims(task), do: %{own: own_areas(task), siblings: sibling_areas(task)}
+
+  defp own_areas(%Task{} = task), do: task |> Repo.preload(:areas) |> area_paths()
+  defp own_areas(task), do: area_paths(task)
+
+  defp sibling_areas(task) do
+    case original_id(task) do
+      nil ->
+        []
+
+      id ->
+        Repo.all(
+          from(a in Area,
+            join: t in Task,
+            on: a.task_id == t.id,
+            where: t.replanned_from_id == ^id and t.code != ^task.code,
+            select: a.path
+          )
+        )
+    end
+  end
+
+  defp original_id(%{replanned_from_id: id}) when is_integer(id), do: id
+  defp original_id(%{replanned_from: %{id: id}}) when is_integer(id), do: id
+  defp original_id(_task), do: nil
 
   defp wait_for({:low_disk, free}, task) do
     Logger.warning("workspace: task #{task.code} waits, #{free} MB free on the worktrees disk")

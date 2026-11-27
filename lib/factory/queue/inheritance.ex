@@ -17,8 +17,10 @@ defmodule Factory.Queue.Inheritance do
 
   It is adopted once: `refs/factory/inherited/<code>` keeps the original's tip it came from. A replay
   that conflicts with the main leaves the tree on the main, as it was, and `note/3` tells the builder
-  where the original's work is. Every substitute of the original adopts the same work; the first one
-  integrated takes it to the main, and the others' copy of it drops out of their rebase. From then
+  where the original's work is. Every substitute of the original adopts that work less the files a
+  sibling's areas claim and its own do not (R-Z29: they stay for that sibling); the first one
+  integrated takes the common part to the main, and the others' copy of it drops out of their
+  rebase, leaving in their commit only what is theirs. From then
   on it is the ground the siblings stand on, not the work of the one that took it there: `subject/2`
   and `adopted?/2` are how `Factory.Queue.Integration.undo/3` tells that commit from the task's own.
   """
@@ -32,8 +34,18 @@ defmodule Factory.Queue.Inheritance do
           | :nothing
           | {:error, term()}
 
-  @typedoc "The original: its code, or its code and its areas (paths)."
-  @type origin :: String.t() | %{required(:code) => String.t(), optional(:areas) => [String.t()]}
+  @typedoc """
+  The original: its code, or its code and its areas (paths); `own` and `siblings` are the areas
+  (paths) of the task that inherits and of the other substitutes of the same original.
+  """
+  @type origin ::
+          String.t()
+          | %{
+              required(:code) => String.t(),
+              optional(:areas) => [String.t()],
+              optional(:own) => [String.t()],
+              optional(:siblings) => [String.t()]
+            }
 
   @management "_management/"
   @inherited "refs/factory/inherited/"
@@ -62,7 +74,9 @@ defmodule Factory.Queue.Inheritance do
   Brings the work `origin` left on `task/<origin>` into `tree` (the worktree of `code`, on
   `task/<code>`, already rebased onto the main of `root`). `origin` is the original's code, or
   `%{code: code, areas: paths}`: its areas say which `_management/` files are its work (a bare
-  code has none). Results:
+  code has none). `own` and `siblings` (R-Z29): a file of the original that an area of `siblings`
+  covers and none of `own` does stays on `task/<origin>` for that sibling; what no substitute
+  claims comes along. Results:
 
     * `{:adopted, files}` — the tree has it (now, or since an earlier dispatch);
     * `{:apart, files, conflicted}` — the original left `files` but they are not in the tree: the
@@ -76,19 +90,20 @@ defmodule Factory.Queue.Inheritance do
     do: adopt(root, tree, code, %{code: origin, areas: []})
 
   def adopt(root, tree, code, %{code: origin} = from) do
-    areas = Map.get(from, :areas, [])
+    scope =
+      Map.merge(%{areas: [], own: [], siblings: []}, Map.take(from, [:areas, :own, :siblings]))
 
     case rev(root, @inherited <> code) do
-      {:ok, adopted} -> {:adopted, left_files(tree, adopted, areas)}
-      :none -> from_branch(root, tree, code, origin, areas)
+      {:ok, adopted} -> {:adopted, left_files(tree, adopted, scope)}
+      :none -> from_branch(root, tree, code, origin, scope)
     end
   end
 
-  defp from_branch(root, tree, code, origin, areas) do
+  defp from_branch(root, tree, code, origin, scope) do
     with {:ok, tip} <- rev(root, "refs/heads/task/" <> origin),
          {:ok, head} <- git(tree, ["rev-parse", "HEAD"]),
          {:ok, base} <- git(tree, ["merge-base", "HEAD", tip]),
-         {:ok, files} <- changed(tree, base, tip, areas) do
+         {:ok, files} <- changed(tree, base, tip, scope) do
       cond do
         files == [] ->
           :nothing
@@ -186,22 +201,25 @@ defmodule Factory.Queue.Inheritance do
   end
 
   # What the original changed since it forked from the main: outside `_management/`, and inside it
-  # within the original's `areas`. No rename detection: a renamed file is its old path (removed) and
-  # its new one.
-  defp changed(tree, base, tip, areas) do
+  # within the original's `areas` (`scope.areas`); then, less what a sibling's areas claim and the
+  # task's own do not. No rename detection: a renamed file is its old path (removed) and its new one.
+  defp changed(tree, base, tip, scope) do
     args = ["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", base, tip]
 
     with {:ok, out} <- git(tree, args),
-         do: {:ok, out |> lines() |> Enum.filter(&original_work?(&1, areas))}
+         do: {:ok, out |> lines() |> Enum.filter(&original_work?(&1, scope))}
   end
 
-  defp original_work?(path, areas),
-    do:
-      not String.starts_with?(path, @management) or Enum.any?(areas, &AreaPath.covers?(&1, path))
+  defp original_work?(path, scope) do
+    (not String.starts_with?(path, @management) or covered?(scope.areas, path)) and
+      (covered?(scope.own, path) or not covered?(scope.siblings, path))
+  end
 
-  defp left_files(tree, tip, areas) do
+  defp covered?(areas, path), do: Enum.any?(areas, &AreaPath.covers?(&1, path))
+
+  defp left_files(tree, tip, scope) do
     with {:ok, base} <- git(tree, ["merge-base", "HEAD", tip]),
-         {:ok, files} <- changed(tree, base, tip, areas) do
+         {:ok, files} <- changed(tree, base, tip, scope) do
       files
     else
       _ -> []
