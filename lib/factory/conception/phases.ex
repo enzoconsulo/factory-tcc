@@ -964,8 +964,10 @@ defmodule Factory.Conception.Phases do
   defp replay_usage([], _project, _server), do: {[], []}
 
   defp replay_usage(tasks, project, server) do
-    for driver <- tasks |> Enum.map(&elem(&1, 1)) |> Enum.uniq(),
-        do: SimulatedUsers.install_driver(project, driver)
+    tasks
+    |> Enum.map(&elem(&1, 1))
+    |> Enum.uniq()
+    |> Enum.each(&SimulatedUsers.install_driver(project, &1))
 
     criteria =
       Enum.map(tasks, fn {task, driver} ->
