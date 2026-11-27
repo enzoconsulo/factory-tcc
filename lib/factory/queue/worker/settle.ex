@@ -188,8 +188,8 @@ defmodule Factory.Queue.Worker.Settle do
       # fix: it goes through the single exit `exhausted/3` like any task that cannot go on, with
       # the gate's motive as the reason (first in its lineage: replanned, so the planner rewrites
       # the criterion; already replanned: `blocked`). A blocker of the ENVIRONMENT the builder
-      # declared is the machine's (FAB-405.5): no planner, no ladder, no model step — it stays
-      # blocked with the motive, for a human to fix the machine and reopen it.
+      # declared takes the same exit with the motive `environment: <text>`, no ladder, no model
+      # step (FAB-405.5, R-Z28): the planner once, then a human fixes the machine and reopens it.
       {:ok, %Task{status: :blocked} = blocked} ->
         _ = stop(blocked, {gate_reason, gate_report, plan_defect?}, builder_blocker, task, opts)
         Walls.emit_stop(task, summary.outcome, summary)

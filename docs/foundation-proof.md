@@ -27,7 +27,7 @@ And once for the whole factory:
 |---|---|
 | P5 | A `_management/ci.json` with a wrong shape (`stages` as an object, a missing key, broken JSON) is refused by the builder's `write` tool with the schema's message; put there past the tools, the commit is refused in one line; already on the main branch, a whole cycle builder then verifier ends with no exception and no discarded job. |
 | P6 | A substitute replanned again gets unique codes, the planner's cost is recorded, and it inherits the `_management/ci.json` its original wrote. |
-| P7 | A builder that declares `kind: environment` blocks the task with no planner and no model step; "Reopen" on the board creates a clone that finishes once the environment is fixed. |
+| P7 | A builder that declares `kind: environment` sends the task once to the planner (motive `environment: <text>`, no model step); a substitute that declares it again blocks for a human with the planner unasked; "Reopen" on the board creates a clone that finishes once the environment is fixed. |
 | P8 | A project created by the factory under `core.autocrlf=true`, with the JSON the factory writes in `_management/`, passes a format check in a task's tree. |
 | P10 | The autopilot with `foundation_only` concludes the foundation layer, stops with `:foundation_done` and leaves the next layer untouched. |
 

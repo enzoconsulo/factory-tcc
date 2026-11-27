@@ -257,8 +257,7 @@ defmodule Factory.Queue.Worker.BuilderBlockerTest do
     end
 
     test "2c. `kind: scope` with words the machine also writes: still the planner's" do
-      {task, _needle} = refused_with_blocker!("kind: scope
-EBUSY is in the spec of src/api.ts")
+      {task, _needle} = refused_with_blocker!("kind: scope\nEBUSY is in the spec of src/api.ts")
 
       assert Repo.get!(TaskSchema, task.id).status == :cancelled
       assert length(substitutes(task)) == 2

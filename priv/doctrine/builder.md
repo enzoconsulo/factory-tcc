@@ -37,8 +37,8 @@ declare it only when no change inside your areas can meet the criteria.
 
 Start the blocker with one line, `kind: environment` or `kind: scope`: environment when the
 machine did not deliver what the task needs (an install that fails, a missing tool, a command
-not approved, disk, network) — the task stops for a human to fix the machine, without the
-planner; scope when the fix needs a file outside your areas or a different criterion.
+not approved, disk, network) — the planner rewrites the task once, then it stops for a human
+to fix the machine; scope when the fix needs a file outside your areas or a different criterion.
 
 When the blocker is "I need a file outside my areas" (existing or new), add one line right after
 `kind: scope`: `files: path, path` — the files the fix needs, relative to the project root, at
