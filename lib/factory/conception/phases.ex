@@ -930,40 +930,34 @@ defmodule Factory.Conception.Phases do
   # same runner as the gates: a later task or phase that breaks a flow fails here, before the
   # paid review. A page entry runs only with the app up (no `serve`: it is skipped), with the
   # app's URL; a terminal entry (one with a `command`, FAB-705.9) launches its program itself,
-  # with or without a server. A replay that fails is a gate failure (its corrective proves
-  # itself with that replay); a `tasks.json` that does not read is an inspected problem naming
-  # the file. No file or no entry to run: nothing runs.
+  # with or without a server. A replay that fails is a `{:usage, criterion, result}` (its
+  # corrective proves itself with that replay); a `tasks.json` that does not read is a
+  # `{:usage_file, file, problems}`, inspected. No file or no entry to run: nothing runs.
   defp usage_script(project, server) do
+    file =
+      Path.join(Path.relative_to(SimulatedUsers.directory(project), project.path), "tasks.json")
+
     case SimulatedUsers.read_tasks(project) do
       {:ok, %{tasks: tasks}} ->
+        tasks = Enum.filter(tasks, &match?(%{"id" => id} when is_binary(id), &1))
+
         tasks
-        |> Enum.filter(&match?(%{"id" => id} when is_binary(id), &1))
         |> Enum.map(&{&1, if(Map.has_key?(&1, "command"), do: :terminal, else: :page)})
         |> Enum.reject(fn {_task, driver} -> driver == :page and server == nil end)
-        |> replay_usage(project, server)
+        |> replay_usage(project, server, file)
 
       {:error, :enoent} ->
         {[], []}
 
       {:error, reason} ->
-        file =
-          Path.join(
-            Path.relative_to(SimulatedUsers.directory(project), project.path),
-            "tasks.json"
-          )
-
-        problem = %{
-          item: file,
-          detail: "does not read as a list of usage tasks (#{inspect(reason)})"
-        }
-
-        {[{:delivery, [problem]}], []}
+        detail = "does not read as a list of usage tasks (#{inspect(reason)})"
+        {[{:usage_file, file, [%{item: file, detail: detail}]}], []}
     end
   end
 
-  defp replay_usage([], _project, _server), do: {[], []}
+  defp replay_usage([], _project, _server, _file), do: {[], []}
 
-  defp replay_usage(tasks, project, server) do
+  defp replay_usage(tasks, project, server, file) do
     tasks
     |> Enum.map(&elem(&1, 1))
     |> Enum.uniq()
@@ -975,7 +969,11 @@ defmodule Factory.Conception.Phases do
           gate: "usage:" <> task["id"],
           text: "usage script: #{task["goal"]} (#{task["id"]})",
           command: SimulatedUsers.replay_command(task["id"], driver),
-          checked: false
+          checked: false,
+          id: task["id"],
+          goal: task["goal"],
+          driver: driver,
+          file: file
         }
       end)
 
@@ -991,7 +989,7 @@ defmodule Factory.Conception.Phases do
     |> Enum.zip(results)
     |> Enum.reduce({[], []}, fn
       {_criterion, %{state: :passed}}, acc -> acc
-      {criterion, %{state: :failed} = result}, {f, u} -> {f ++ [{:gate, criterion, result}], u}
+      {criterion, %{state: :failed} = result}, {f, u} -> {f ++ [{:usage, criterion, result}], u}
       {_criterion, result}, {f, u} -> {f, u ++ [result]}
     end)
   end
@@ -1077,8 +1075,9 @@ defmodule Factory.Conception.Phases do
   # `reassessed` pays no second critic, FAB-407.15) and no corrective is born. The reassessment
   # is a queued job, not an inline call: a quota wall waits instead of dropping it (FAB-407.15).
   # A failure is the roadmap command's verdict (`{:failed, result}` / `:failed`), `{:server,
-  # result}`, `{:gate, criterion, result}`, `{:missing_gate, criterion}` or `{:delivery,
-  # problems}`.
+  # result}`, `{:gate, criterion, result}`, `{:missing_gate, criterion}`, `{:delivery,
+  # problems}`, `{:usage, criterion, result}` (a usage script replay), `{:usage_file, file,
+  # problems}` or the review's `{:review, kind, findings, screens}`.
   defp failed(project, entry, failures, opts) do
     records = Enum.map(failures, &failure_record(entry, &1))
     record = Map.put(hd(records), "failures", records)
@@ -1146,6 +1145,40 @@ defmodule Factory.Conception.Phases do
       context: gate_context(entry, criterion, record),
       criteria: [%{text: criterion.text, command: criterion.command, level: :executed}],
       extra_areas: []
+    }
+  end
+
+  # A replay is an entry of the usage script repeated by the factory's driver, not a stage of
+  # the project: its corrective proves itself with the same replay and owns the script file.
+  defp fix(entry, {:usage, criterion, _result}, record) do
+    %{
+      title: "#{entry["id"]} fix: usage #{criterion.id}",
+      milestone_title: "fix: usage #{criterion.id}",
+      goal:
+        "Make the entry #{criterion.id} of the usage script pass again at the milestone of " <>
+          "phase #{entry["id"]}: #{criterion.goal}.",
+      context: usage_context(entry, criterion, record),
+      criteria: [%{text: criterion.text, command: criterion.command, level: :executed}],
+      extra_areas: [criterion.file]
+    }
+  end
+
+  defp fix(entry, {:usage_file, file, problems}, record) do
+    %{
+      title: "#{entry["id"]} fix: usage script file",
+      milestone_title: "fix: usage script file",
+      goal: "Make the usage script #{file} of phase #{entry["id"]} whole again.",
+      context: """
+      The milestone of phase #{entry["id"]} replays every entry of the usage script `#{file}`,
+      and that file is wrong:
+
+      #{record["output_tail"]}
+
+      An entry a closed task replayed stays in the file: it is never deleted nor emptied.
+      """,
+      criteria:
+        Enum.map(problems, &%{text: "#{&1.item}: #{&1.detail}", command: nil, level: :inspected}),
+      extra_areas: [file]
     }
   end
 
@@ -1368,6 +1401,30 @@ defmodule Factory.Conception.Phases do
     """
   end
 
+  defp usage_context(entry, criterion, record) do
+    where =
+      case criterion.driver do
+        :terminal -> "in the real program, inside a pseudoconsole"
+        :page -> "on the running app"
+      end
+
+    """
+    The entry `#{criterion.id}` of the usage script `#{criterion.file}` ("#{criterion.goal}")
+    failed at the milestone of phase #{entry["id"]}. The factory's driver replays it #{where}.
+    It passed when its task closed and fails now.
+
+    Fix the program when the flow broke. Change the entry ONLY when the screen it reads changed
+    on purpose, by a task of the plan. The entry is never deleted nor emptied, and the driver
+    file is not edited.
+
+    Command: `#{record["command"]}`
+    Exit status: #{inspect(record["exit_status"])}
+
+    Last output:
+    #{record["output_tail"]}
+    """
+  end
+
   defp package_context(entry, record) do
     """
     The milestone of phase #{entry["id"]}, the last of the roadmap, passed its command, but the
@@ -1429,6 +1486,12 @@ defmodule Factory.Conception.Phases do
 
   # What the next reader needs to know WHY the milestone failed: the state file used to show
   # only the counter.
+  defp failure_record(entry, {:usage_file, _file, problems}),
+    do: entry |> failure_record({:delivery, problems}) |> Map.put("gate", "usage")
+
+  defp failure_record(entry, {:usage, criterion, result}),
+    do: entry |> failure_record({:failed, result}) |> Map.put("gate", criterion.gate)
+
   defp failure_record(_entry, {:delivery, problems}) do
     %{
       "gate" => "delivery",

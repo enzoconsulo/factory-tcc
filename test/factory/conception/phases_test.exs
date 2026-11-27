@@ -1924,9 +1924,15 @@ exit 1
       assert Fake.seen(needle) == []
 
       assert [fix] = usage_fixes(ctx.project)
+      assert fix.title == "P1 fix: usage P1-U2"
       replay = Factory.SimulatedUsers.replay_command("P1-U2")
       assert [%{command: ^replay, level: :executed, needs_app: true}] = fix.criteria
-      assert fix.goal =~ "usage script: reach Nowhere (P1-U2)"
+      assert fix.goal =~ "P1-U2" and fix.goal =~ "reach Nowhere"
+      assert fix.context =~ "P1-U2" and fix.context =~ "_management/simulated_users/tasks.json"
+      refute fix.context =~ "ci.json" or fix.context =~ "gate:usage"
+      assert "_management/simulated_users/tasks.json" in Enum.map(fix.areas, & &1.path)
+      milestone_titles = Repo.all(from(m in Factory.Projects.Milestone, select: m.title))
+      assert "fix: usage P1-U2" in milestone_titles
 
       state = Phases.state(ctx.project)["phases"]["P1"]
       assert state["milestone_failures"] == 1
@@ -1960,9 +1966,15 @@ exit 1
                Phases.close_phase(ctx.project, ctx.phase, needle: script([]))
 
       assert [fix] = usage_fixes(ctx.project)
-      assert [%{text: text}] = fix.criteria
+      assert fix.title == "P1 fix: usage script file"
+      assert [%{text: text, level: :inspected}] = fix.criteria
       assert text =~ "_management/simulated_users/tasks.json"
       assert text =~ "invalid_json"
+      refute fix.title =~ "delivery package" or fix.context =~ "delivery package"
+      assert fix.context =~ "_management/simulated_users/tasks.json"
+      areas = Enum.map(fix.areas, & &1.path)
+      assert "_management/simulated_users/tasks.json" in areas
+      refute "DEPLOY.md" in areas
     end
 
     test "h. an inconclusive replay leaves the milestone unproven, no failure counted", ctx do
@@ -2056,6 +2068,35 @@ exit 1
       assert [fix] = usage_fixes(ctx.project)
       replay = Factory.SimulatedUsers.replay_command("P1-U2", :terminal)
       assert [%{command: ^replay, level: :executed, needs_app: false}] = fix.criteria
+    end
+
+    test "d. with a serve stage, a terminal replay's corrective still runs without the app",
+         ctx do
+      root = ctx.project.path
+
+      put_file(root, "app.js", """
+      require("fs").writeFileSync("app.pid", String(process.pid));
+      require("http").createServer((_q, r) => r.end("up")).listen(Number(process.env.PORT));
+      """)
+
+      on_exit(fn ->
+        with {:ok, text} <- File.read(Path.join(root, "app.pid")),
+             {pid, _} <- Integer.parse(String.trim(text)),
+             do: ProcessTree.kill(pid)
+      end)
+
+      serve = %{"name" => "serve", "command" => "node app.js", "port" => free_port()}
+      ci!(root, [%{"name" => "tests", "command" => "mix test"}, serve])
+      usage!(root, [terminal_entry("P1-U1", "got z")])
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([]))
+
+      assert [fix] = usage_fixes(ctx.project)
+      assert fix.title == "P1 fix: usage P1-U1"
+      replay = Factory.SimulatedUsers.replay_command("P1-U1", :terminal)
+      assert [%{command: ^replay, level: :executed, needs_app: false}] = fix.criteria
+      assert fix.context =~ "pseudoconsole"
     end
 
     test "f. a mixed tasks.json without a server replays only the terminal entries", ctx do
