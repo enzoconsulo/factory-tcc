@@ -213,26 +213,21 @@ defmodule Factory.Queue.ManagedInstallTest do
   end
 
   test "5. one install per tree at a time; different trees run side by side", ctx do
-    {:ok, spans} = Agent.start_link(fn -> [] end)
+    test = self()
 
+    # Each runner tells the test it is inside and waits for a "go": proved by order, not by time.
     runner = fn dir, _program, _args, _opts ->
-      started = System.monotonic_time(:millisecond)
-      Process.sleep(300)
-      Agent.update(spans, &[{dir, started, System.monotonic_time(:millisecond)} | &1])
-      ok()
+      send(test, {:inside, dir, self()})
+
+      receive do
+        :go -> ok()
+      after
+        10_000 -> flunk("the runner of #{dir} never got its go")
+      end
     end
 
-    run_two = fn trees ->
-      Agent.update(spans, fn _ -> [] end)
-
-      trees
-      |> Enum.map(
-        &Task.async(fn -> ManagedInstall.run(&1, "npm", ["install"], runner: runner) end)
-      )
-      |> Task.await_many(30_000)
-
-      [{_, a0, a1}, {_, b0, b1}] = Agent.get(spans, & &1)
-      a0 < b1 and b0 < a1
+    start = fn tree ->
+      Task.async(fn -> ManagedInstall.run(tree, "npm", ["install"], runner: runner) end)
     end
 
     one = Path.join(ctx.base, "one")
@@ -240,8 +235,23 @@ defmodule Factory.Queue.ManagedInstallTest do
     File.mkdir_p!(one)
     File.mkdir_p!(two)
 
-    refute run_two.([one, one]), "the same tree: the two installs overlapped"
-    assert run_two.([one, two]), "different trees: the installs waited for each other"
+    tasks = [start.(one), start.(two)]
+    assert_receive {:inside, ^one, a}, 10_000, "different trees: the first never got inside"
+
+    assert_receive {:inside, ^two, b},
+                   10_000,
+                   "different trees: the installs waited for each other"
+
+    for pid <- [a, b], do: send(pid, :go)
+    Task.await_many(tasks, 30_000)
+
+    tasks = [start.(one), start.(one)]
+    assert_receive {:inside, ^one, first}, 10_000, "the same tree: neither install got inside"
+    refute_receive {:inside, _, _}, 500, "the same tree: the two installs overlapped"
+    send(first, :go)
+    assert_receive {:inside, ^one, second}, 10_000, "the same tree: the second never got inside"
+    send(second, :go)
+    Task.await_many(tasks, 30_000)
   end
 
   test "5b. a caller holding the tree's lock enters again without waiting and keeps it", ctx do
@@ -318,8 +328,7 @@ defmodule Factory.Queue.ManagedInstallTest do
     # Two requests for the same tree at once, with a limit of `limit` ms; the first runner to be
     # called sleeps `first_ms`. Returns the results and the `timeout:` each called runner got, in
     # call order. Seconds, not the card's 600 ms: on Windows the git calls before the runner take
-    # ~250 ms per request, and `:global.trans` looks at a held lock again after a growing random
-    # sleep (up to seconds), so the second one wakes late.
+    # ~250 ms per request.
     defp two_requests(ctx, limit, first_ms) do
       tree = tree!(ctx, "T-001")
       {:ok, calls} = Agent.start_link(fn -> [] end)
