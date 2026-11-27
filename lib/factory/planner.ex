@@ -756,7 +756,7 @@ Put the file in the `areas` of the " <>
 
   defp describe({:usage_tasks_invalid, version, reason}, _range),
     do:
-      "phase #{version} has a screen and the simulated users are on: " <>
+      "phase #{version} has a screen and its usage script is replayed: " <>
         usage_reason(version, reason) <>
         " ONE task has `#{@usage_tasks_file}` in its `areas`, reads the screens it names " <>
         "(`reads` or `dependencies`), is cited by a milestone of phase #{version} and has 3 " <>

@@ -14,7 +14,9 @@ defmodule Factory.Conception.UsageTasksPlanTest do
   alias Factory.Conception.Phases
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
+  alias Factory.Queue.Workspace
   alias Factory.SimulatedUsers
+  alias Factory.Tools.Command
 
   @tasks_file "_management/simulated_users/tasks.json"
 
@@ -33,7 +35,7 @@ defmodule Factory.Conception.UsageTasksPlanTest do
     %{root: root}
   end
 
-  defp project!(root, interface?) do
+  defp project!(root, interface?, extra \\ %{}) do
     project =
       %Project{}
       |> Project.changeset(%{
@@ -58,13 +60,17 @@ defmodule Factory.Conception.UsageTasksPlanTest do
 
     phase = if interface?, do: Map.put(phase, "interface", true), else: phase
 
-    roadmap = %{
-      "phases" => [phase],
-      "quality" => %{
-        "performance" => %{"metric" => "lcp_ms", "limit" => 2500},
-        "flows" => ["FLOW-ONE: create a board", "FLOW-TWO: move a card"]
-      }
-    }
+    roadmap =
+      Map.merge(
+        %{
+          "phases" => [phase],
+          "quality" => %{
+            "performance" => %{"metric" => "lcp_ms", "limit" => 2500},
+            "flows" => ["FLOW-ONE: create a board", "FLOW-TWO: move a card"]
+          }
+        },
+        extra
+      )
 
     File.write!(Path.join(dir, "roadmap.json"), Jason.encode!(roadmap))
     {:ok, approved} = Conception.approve(project)
@@ -156,7 +162,7 @@ defmodule Factory.Conception.UsageTasksPlanTest do
 
   test "off, the request has no usage tasks and the plan without one is written",
        %{root: root} do
-    Application.put_env(:factory, :simulated_users, %{enabled: false})
+    Application.put_env(:factory, :simulated_users, %{enabled: false, script: false})
     project = project!(root, true)
     needle = script([answer([], [1])])
 
@@ -173,5 +179,83 @@ defmodule Factory.Conception.UsageTasksPlanTest do
     assert {:ok, %{phase: "P1"}} = Phases.plan_phase(project, "P1", needle: needle)
     refute first_message(needle) =~ "<usage-tasks>"
     refute File.exists?(driver(root))
+  end
+
+  describe "the default config: the usage script on, the personas off (FAB-705.8)" do
+    setup do
+      Application.delete_env(:factory, :simulated_users)
+      :ok
+    end
+
+    test "a phase with a page asks for the usage task and refuses a plan without it",
+         %{root: root} do
+      project = project!(root, true)
+      needle = script([answer([], [1]), answer([], [1])])
+
+      assert {:error, {:usage_tasks_invalid, "P1", :missing}} =
+               Phases.plan_phase(project, "P1", needle: needle)
+
+      assert first_message(needle) =~ "<usage-tasks>"
+    end
+
+    test "a terminal phase gets no brief and its plan without the usage task is written",
+         %{root: root} do
+      terminal = %{
+        "surface" => "terminal",
+        "quality" => %{"screens" => "stage", "pages" => ["main"], "flows" => ["FLOW-ONE"]}
+      }
+
+      project = project!(root, true, terminal)
+      needle = script([answer([], [1])])
+
+      assert {:ok, %{phase: "P1"}} = Phases.plan_phase(project, "P1", needle: needle)
+      refute first_message(needle) =~ "<usage-tasks>"
+      refute File.exists?(driver(root))
+    end
+  end
+
+  describe "the driver is where the replay runs (FAB-705.8)" do
+    defp git!(dir, args) do
+      {:ok, %{code: 0, stdout: out}} = Command.run(dir, "git", args)
+      String.trim(out)
+    end
+
+    test "g. a task tree born after the plan has the driver; the main tree lists nothing",
+         %{root: root} do
+      Application.delete_env(:factory, :simulated_users)
+      git!(root, ["init", "-b", "main"])
+      git!(root, ["config", "user.email", "factory@test.local"])
+      git!(root, ["config", "user.name", "Factory Test"])
+      File.write!(Path.join(root, "README.md"), "hello
+")
+      git!(root, ["add", "-A"])
+      git!(root, ["commit", "-m", "initial"])
+
+      project = project!(root, true)
+      needle = script([answer([usage_task()], [1, 9])])
+      assert {:ok, %{phase: "P1"}} = Phases.plan_phase(project, "P1", needle: needle)
+
+      wt = Path.join(root <> "-wt", "trees")
+      File.mkdir_p!(wt)
+      on_exit(fn -> File.rm_rf(root <> "-wt") end)
+      task = %{code: "T-001", project: %{id: project.id, path: root}}
+
+      opts = [
+        isolation: :worktree,
+        worktree_base: wt,
+        free_mb: fn _ -> {:ok, 100_000} end,
+        gate_attempts: 2,
+        gate_sleep_ms: 5
+      ]
+
+      assert {:ok, %{root: tree, mode: :worktree}} = Workspace.for_task(task, :builder, opts)
+
+      driver = Application.app_dir(:factory, "priv/simulated_users/driver.mjs")
+      # git may check files out with CRLF on Windows.
+      same = &(&1 |> File.read!() |> String.replace("\r\n", "\n"))
+      assert same.(driver(tree)) == same.(driver)
+
+      assert git!(root, ["status", "--porcelain", "--", "_management/simulated_users"]) == ""
+    end
   end
 end

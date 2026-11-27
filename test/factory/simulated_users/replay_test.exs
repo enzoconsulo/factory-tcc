@@ -1,7 +1,7 @@
 defmodule Factory.SimulatedUsers.ReplayTest do
   @moduledoc """
   FAB-705.4 (R-E4d): the replay criterion of a usage task. `replay_id/1` reads the id back from
-  its command, `required_in_plan?/1` says when a phase plan must carry the usage task, and
+  its command, `required_in_plan?/2` says when a phase plan must carry the usage task, and
   `driver.mjs replay <id>` refuses an incomplete simulated task BEFORE looking for the app.
 
   `async: false`: the test changes the application env.
@@ -36,21 +36,42 @@ defmodule Factory.SimulatedUsers.ReplayTest do
     end
   end
 
-  describe "required_in_plan?/1" do
-    test "off, an interface phase does not need the usage task" do
-      Application.put_env(:factory, :simulated_users, %{enabled: false})
-      refute SimulatedUsers.required_in_plan?(%{"id" => "P1", "interface" => true})
+  describe "required_in_plan?/2" do
+    @url %{"quality" => %{"flows" => ["sign up"]}}
+    @terminal %{"surface" => "terminal", "quality" => %{"screens" => "stage"}}
+    @screen %{"id" => "P1", "interface" => true}
+
+    test "the default: the script on, the personas off (FAB-705.8)" do
+      Application.delete_env(:factory, :simulated_users)
+      assert %{script: true, enabled: false} = SimulatedUsers.config()
+      assert SimulatedUsers.required_in_plan?(@url, @screen)
     end
 
-    test "on, a phase without interface does not need it" do
-      Application.put_env(:factory, :simulated_users, %{enabled: true})
-      refute SimulatedUsers.required_in_plan?(%{"id" => "P1"})
-      refute SimulatedUsers.required_in_plan?(%{"id" => "P1", "interface" => false})
+    test "the script alone: a phase with a page needs the usage task" do
+      Application.put_env(:factory, :simulated_users, %{enabled: false, script: true})
+      assert SimulatedUsers.required_in_plan?(@url, @screen)
     end
 
-    test "on, an interface phase needs it" do
-      Application.put_env(:factory, :simulated_users, %{enabled: true})
-      assert SimulatedUsers.required_in_plan?(%{"id" => "P1", "interface" => true})
+    test "a phase without interface does not need it" do
+      Application.put_env(:factory, :simulated_users, %{enabled: true, script: true})
+      refute SimulatedUsers.required_in_plan?(@url, %{"id" => "P1"})
+      refute SimulatedUsers.required_in_plan?(@url, %{"id" => "P1", "interface" => false})
+    end
+
+    test "a terminal (stage screens) does not need it" do
+      Application.put_env(:factory, :simulated_users, %{enabled: true, script: true})
+      refute SimulatedUsers.required_in_plan?(@terminal, @screen)
+      refute SimulatedUsers.required_in_plan?(%{"surface" => "terminal"}, @screen)
+    end
+
+    test "both keys off: no usage task" do
+      Application.put_env(:factory, :simulated_users, %{enabled: false, script: false})
+      refute SimulatedUsers.required_in_plan?(@url, @screen)
+    end
+
+    test "the personas alone still need it" do
+      Application.put_env(:factory, :simulated_users, %{enabled: true, script: false})
+      assert SimulatedUsers.required_in_plan?(@url, @screen)
     end
   end
 

@@ -488,7 +488,7 @@ defmodule Factory.Conception.Phases do
          :ok <- no_scope_review(state),
          :ok <- dependencies_done(state, entry) do
       model = Keyword.get(opts, :model) || model_for(roadmap, phase_id)
-      usage? = SimulatedUsers.required_in_plan?(entry)
+      usage? = SimulatedUsers.required_in_plan?(roadmap, entry)
 
       plan_opts =
         Keyword.merge(Keyword.take(opts, [:needle, :root]),

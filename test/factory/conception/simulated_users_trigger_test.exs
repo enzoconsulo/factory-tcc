@@ -17,6 +17,7 @@ defmodule Factory.Conception.SimulatedUsersTriggerTest do
   alias Factory.Projects.Phase
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
+  alias Factory.SimulatedUsers
   alias Factory.SimulatedUsers.Worker
   alias Factory.Tasks.Task
 
@@ -122,6 +123,22 @@ defmodule Factory.Conception.SimulatedUsersTriggerTest do
              Phases.close_phase(project, phase,
                needle: script([]),
                milestone: fn _, _ -> :failed end
+             )
+
+    refute_enqueued(worker: Worker)
+  end
+
+  test "the default config (the script on, the personas off) enqueues nothing (FAB-705.8)",
+       %{project: project, phase: phase} do
+    Application.delete_env(:factory, :simulated_users)
+    {:ok, roadmap} = Phases.roadmap(project)
+
+    assert SimulatedUsers.maybe_enqueue(project, roadmap, hd(roadmap["phases"])) == :disabled
+
+    assert {:ok, :planned, %{phase: "P2"}} =
+             Phases.close_phase(project, phase,
+               needle: script([plan_answer("P2")]),
+               milestone: fn _, _ -> :passed end
              )
 
     refute_enqueued(worker: Worker)

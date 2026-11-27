@@ -5,10 +5,18 @@ defmodule Factory.SimulatedUsers do
   tasks. Evidence, never a gate: the closing only ENQUEUES the run (`maybe_enqueue/3`, called
   from the `:passed` branch of `Factory.Conception.Phases`) and goes on planning.
 
-  Config, `config :factory, :simulated_users` over the defaults (off by default: each milestone
-  costs an estimated US$ 4-10): `enabled`, `at` (`[:first, :last]`: which phases of the roadmap),
-  `personas`, `tasks_per_persona`, `usability_model`, `scale_models`, `sessions_per_variant`,
-  `max_steps`, `max_tokens_per_persona`.
+  Config, `config :factory, :simulated_users` over the defaults. Two keys turn things on:
+
+    * `script` (on by default, free: no model): the plan of every phase with a page carries the
+      usage task that writes `tasks.json` (`required_in_plan?/2`, `planning_brief/2`), and the
+      driver is installed; its replay runs in that task's verifier and at every milestone with
+      a `serve` stage (`Factory.Conception.Phases`).
+    * `enabled` (off by default: each milestone costs an estimated US$ 4-10): the personas run
+      after an approved milestone (`maybe_enqueue/3`); it also plans the usage task.
+
+  The personas' knobs: `at` (`[:first, :last]`: which phases of the roadmap), `personas`,
+  `tasks_per_persona`, `usability_model`, `scale_models`, `sessions_per_variant`, `max_steps`,
+  `max_tokens_per_persona`.
 
   The project declares what to try in `_management/simulated_users/tasks.json`, a list (or
   `%{"tasks" => list, "product" => prose, "base_url" => url}`) of
@@ -65,6 +73,7 @@ defmodule Factory.SimulatedUsers do
   alias Factory.Tasks.Task
 
   @defaults %{
+    script: true,
     enabled: false,
     at: [:first, :last],
     personas: 6,
@@ -140,13 +149,19 @@ defmodule Factory.SimulatedUsers do
 
   @doc """
   Whether the plan of the roadmap phase `entry` must carry the task that writes its usage tasks
-  (FAB-705.4): the simulation is on and the phase has a screen (`"interface": true`).
+  (FAB-705.4, FAB-705.8): the usage script or the personas are on (`script`, `enabled`), the
+  phase has a screen (`"interface": true`) and `roadmap` captures it by URL (`quality.screens`
+  not `"stage"`, the surface not `terminal`): the replay drives a page.
   """
-  @spec required_in_plan?(map()) :: boolean()
-  def required_in_plan?(entry) when is_map(entry),
-    do: enabled?() and entry["interface"] == true
+  @spec required_in_plan?(map(), map()) :: boolean()
+  def required_in_plan?(roadmap, entry) when is_map(roadmap) and is_map(entry) do
+    cfg = config()
 
-  def required_in_plan?(_entry), do: false
+    (cfg.script == true or cfg.enabled == true) and entry["interface"] == true and
+      get_in(roadmap, ["quality", "screens"]) != "stage" and roadmap["surface"] != "terminal"
+  end
+
+  def required_in_plan?(_roadmap, _entry), do: false
 
   @doc """
   The body of the `<usage-tasks>` section of the request of an interface phase plan
@@ -166,7 +181,8 @@ defmodule Factory.SimulatedUsers do
 
     Enum.join(
       [
-        "The simulated users drive this phase's screens after its milestone. Plan ONE task " <>
+        "This phase's usage script is replayed, with the app up, in this task and at every " <>
+          "milestone from here on. Plan ONE task " <>
           "(and only one) with `#{file}` in its `areas`: it writes 3 to 5 NEW entries to " <>
           "that file and keeps every entry already in it. An entry is",
         "",
