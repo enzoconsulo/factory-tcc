@@ -123,6 +123,18 @@ defmodule Factory.SimulatedUsers.TerminalReplayTest do
     for pid <- pids, do: refute(alive?(pid), "fixture process #{pid} is still running")
   end
 
+  test "d2: a program that exits mid-script exits 1 naming the step it did not reach",
+       %{root: root} do
+    keys = for value <- ~w(x y z), do: %{"kind" => "press", "value" => value}
+
+    result =
+      replay(root, entry(%{"command" => ["python", @fixture, "once"], "reference" => keys}))
+
+    assert result.code == 1, inspect(result)
+    assert result.stderr =~ "exited before step 2"
+    assert started?(result)
+  end
+
   test "e: {tmp} arrives as a new empty directory and is gone at the end", %{root: root} do
     assert replay(root, entry()).code == 0
     %{"tmp" => tmp, "tmp_entries" => entries} = seen(root)

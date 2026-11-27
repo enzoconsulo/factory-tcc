@@ -2,6 +2,7 @@
 
     python console_app.py keys [<dir>]   draws, then redraws the keys it reads: `keys: <up>x<enter>...`
     python console_app.py hang           starts a child and waits without drawing anything
+    python console_app.py once           draws, then exits at the first key it reads
 
 It reads like a program in VT input mode (the form the driver sends, R-U23 step 0b): an
 escape sequence arrives as characters, and a lone ESC glues to the next key (`<alt+x>`).
@@ -52,6 +53,11 @@ def draw(text):
     sys.stdout.write(text)
     sys.stdout.flush()
 
+
+if mode == "once":
+    draw("fixture ready")
+    key()
+    sys.exit(0)
 
 # The kitty keyboard push, as Textual writes it; the driver must not let it reach the screen.
 draw("\x1b[?1049h\x1b[>1u\x1b[2J\x1b[1;1Hfixture ready\x1b[3;1Hctrl+q quits")
