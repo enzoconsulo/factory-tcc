@@ -304,7 +304,12 @@ defmodule Factory.SimulatedUsers do
     {:ok, finish(ctx, outcome)}
   end
 
-  defp read_tasks(project) do
+  @doc """
+  The project's `tasks.json` (`directory/1`), read: `{:ok, %{tasks: list, product: prose | nil}}`,
+  or `{:error, reason}` (`:enoent` when there is none, `:invalid_json`, `:not_a_task_list`).
+  """
+  @spec read_tasks(Project.t()) :: {:ok, %{tasks: list(), product: term()}} | {:error, term()}
+  def read_tasks(project) do
     with {:ok, text} <- File.read(tasks_file(project)),
          {:ok, decoded} <- Jason.decode(text) do
       shape(decoded)

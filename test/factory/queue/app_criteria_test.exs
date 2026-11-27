@@ -9,12 +9,18 @@ defmodule Factory.Queue.AppCriteriaTest do
   `node _management/simulated_users/driver.mjs replay T1`, and Playwright is a stand-in package
   in the project's `node_modules` whose page is the HTML the app really serves. Without the app
   up the driver exits 2 with "app not reachable" (`playwright_test.exs` proves that side).
+
+  FAB-705.8 (`i.`): the milestone replays the same usage script with the same app up.
   """
 
   # Not async: each test boots `node` processes and probes real ports.
   use Factory.DataCase, async: false
 
+  alias Factory.Conception
+  alias Factory.Conception.Phases
+  alias Factory.Projects.Phase
   alias Factory.Projects.Project
+  alias Factory.Provider.Fake
   alias Factory.Queue.Worker
   alias Factory.SimulatedUsers
   alias Factory.Tasks.Criterion
@@ -273,5 +279,109 @@ defmodule Factory.Queue.AppCriteriaTest do
     assert cycle.outcome == "criterion_failed", cycle.report
     assert cycle.report =~ "boom at boot"
     refute File.exists?(Path.join(root, "touched.txt"))
+  end
+
+  # --- the milestone (FAB-705.8) -------------------------------------------------------------
+
+  # A one-phase roadmap planned with the fake provider, its tasks done: the milestone is next.
+  defp milestone!(root) do
+    Application.put_env(:factory, :provider, Fake)
+    write(root, "ok.js", "")
+
+    project =
+      %Project{}
+      |> Project.changeset(%{
+        name: "app-milestone-#{System.unique_integer([:positive])}",
+        path: root,
+        conception_state: "awaiting_approval"
+      })
+      |> Repo.insert!()
+
+    p1 = %{
+      "id" => "P1",
+      "title" => "phase P1",
+      "objective" => "the done screen",
+      "deliverables" => ["done"],
+      "milestone" => %{"criterion" => "P1 works", "command" => "node ok.js"},
+      "planned_tasks" => Enum.map(1..8, &"task #{&1}"),
+      "depends_on" => []
+    }
+
+    write(root, "_management/conception/roadmap.json", Jason.encode!(%{"phases" => [p1]}))
+    {:ok, approved} = Conception.approve(project)
+
+    tasks =
+      for id <- 1..8 do
+        %{
+          "id" => id,
+          "title" => "P1 task #{id}",
+          "goal" => "part #{id}",
+          "context" => "c",
+          "areas" => ["lib/p1_#{id}.js"],
+          "criteria" => [%{"text" => "ok", "command" => "node ok.js"}],
+          "dependencies" => [],
+          "reads" => []
+        }
+      end
+
+    plan = %{
+      "tasks" => tasks,
+      "phases" => [
+        %{"version" => "P1", "title" => "P1", "milestones" => [%{"title" => "m", "task" => 1}]}
+      ]
+    }
+
+    answer = Fake.response(blocks: [%{type: :text, text: "```json
+#{Jason.encode!(plan)}
+```"}])
+    {:ok, needle} = Fake.start(script: [answer])
+    {:ok, _} = Phases.plan_phase(approved, "P1", needle: needle)
+
+    from(t in TaskSchema, where: t.project_id == ^approved.id)
+    |> Repo.update_all(set: [status: :done])
+
+    {approved, Repo.get_by!(Phase, project_id: approved.id, version: "P1")}
+  end
+
+  defp close!(project, phase) do
+    {:ok, needle} = Fake.start(script: [])
+    Phases.close_phase(project, phase, needle: needle, delivery: fn _root -> :ok end)
+  end
+
+  test "i. a milestone whose usage script reaches its success passes", %{root: root, port: port} do
+    serve!(root, port)
+    {project, phase} = milestone!(root)
+
+    assert {:ok, _closed} = close!(project, phase)
+    assert Phases.state(project)["phases"]["P1"]["status"] == "done"
+    refute answers?(port)
+  end
+
+  test "i. a milestone whose success never shows fails, with the replay as the corrective",
+       %{root: root, port: port} do
+    write(
+      root,
+      "app.js",
+      File.read!(Path.join(root, "app.js")) |> String.replace("Done", "Other")
+    )
+
+    serve!(root, port)
+    {project, phase} = milestone!(root)
+
+    assert {:ok, :milestone_failed} = close!(project, phase)
+
+    [fix] =
+      Repo.all(
+        from(t in TaskSchema,
+          where: t.project_id == ^project.id and like(t.title, "P1 fix%"),
+          preload: :criteria
+        )
+      )
+
+    assert [%{command: "node _management/simulated_users/driver.mjs replay T1", needs_app: true}] =
+             fix.criteria
+
+    assert Phases.state(project)["phases"]["P1"]["last_milestone_failure"]["output_tail"] =~
+             "ends without"
   end
 end

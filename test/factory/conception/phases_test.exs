@@ -1769,6 +1769,225 @@ exit 1
     end
   end
 
+  describe "FAB-705.8 · the milestone replays the usage script with the app up" do
+    @describetag timeout: 300_000
+
+    @usage_driver Path.expand("../../../priv/simulated_users/driver.mjs", __DIR__)
+
+    defp put_file(root, path, content) do
+      absolute = Path.join(root, path)
+      File.mkdir_p!(Path.dirname(absolute))
+      File.write!(absolute, content)
+    end
+
+    defp usage!(root, entries),
+      do: put_file(root, "_management/simulated_users/tasks.json", Jason.encode!(entries))
+
+    defp usage_entry(id, success) do
+      %{
+        "id" => id,
+        "goal" => "reach #{success}",
+        "start_path" => "/",
+        "reference" => [%{"kind" => "click", "role" => "button", "name" => "Go"}],
+        "success" => %{"role" => "heading", "name" => success}
+      }
+    end
+
+    defp order(root) do
+      case File.read(Path.join(root, "order.log")) do
+        {:ok, text} -> String.split(text, "\n", trim: true)
+        _none -> []
+      end
+    end
+
+    defp ci!(root, stages),
+      do: put_file(root, "_management/ci.json", Jason.encode!(%{"stages" => stages}))
+
+    defp usage_fixes(project) do
+      Repo.all(
+        from(t in Task,
+          where: t.project_id == ^project.id and like(t.title, "P1 fix%"),
+          preload: [:areas, :criteria]
+        )
+      )
+    end
+
+    defp usage_roadmap!(dir, p1, p2),
+      do: File.write!(Path.join(dir, "roadmap.json"), Jason.encode!(%{"phases" => [p1, p2]}))
+
+    defp marked(id, deps), do: put_in(entry(id, deps), ["milestone", "command"], "node mark.js")
+
+    setup %{project: project, dir: dir} do
+      root = project.path
+
+      put_file(root, "app.js", """
+      require("fs").writeFileSync("app.pid", String(process.pid));
+      require("http")
+        .createServer((_request, response) => response.end("<h1>Done</h1>"))
+        .listen(Number(process.env.PORT), "127.0.0.1");
+      """)
+
+      put_file(root, "mark.js", ~s|require("fs").appendFileSync("order.log", "milestone\\n");|)
+      put_file(root, "ok.js", "")
+
+      put_file(
+        root,
+        "node_modules/playwright/package.json",
+        ~s({"name": "playwright", "main": "index.js"})
+      )
+
+      # A stand-in for Playwright that logs which replay ran and the URL it was given; the page
+      # is the HTML the app really serves. With `slow.txt`, the browser never opens.
+      put_file(root, "node_modules/playwright/index.js", """
+      const fs = require("fs");
+      fs.appendFileSync("order.log", `replay ${process.argv[3]} ${process.env.FACTORY_APP_URL}\\n`);
+      let html = "";
+      const locator = (name) => ({
+        first: () => locator(name),
+        or: () => locator(name),
+        click: async () => {},
+        fill: async () => {},
+        focus: async () => {},
+        count: async () => (html.includes(name) ? 1 : 0),
+      });
+      const page = {
+        goto: async (url) => { html = await (await fetch(url)).text(); },
+        getByRole: (_role, options) => locator(options.name),
+        getByLabel: (name) => locator(name),
+        getByText: (name) => locator(name),
+        keyboard: { press: async () => {}, type: async () => {} },
+      };
+      exports.chromium = {
+        launch: async () => {
+          if (fs.existsSync("slow.txt")) await new Promise((r) => setTimeout(r, 60000));
+          return { newPage: async () => page, close: async () => {} };
+        },
+      };
+      """)
+
+      port = free_port()
+
+      serve = %{
+        "name" => "serve",
+        "command" => "node app.js",
+        "port" => port,
+        "ready_timeout_ms" => 30_000
+      }
+
+      ci!(root, [%{"name" => "tests", "command" => "mix test"}, serve])
+      usage_roadmap!(dir, marked("P1", []), entry("P2", ["P1"]))
+
+      on_exit(fn ->
+        with {:ok, text} <- File.read(Path.join(root, "app.pid")),
+             {pid, _} <- Integer.parse(String.trim(text)),
+             do: ProcessTree.kill(pid)
+      end)
+
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      %{project: approved, phase: finish!(approved, "P1"), port: port, serve: serve}
+    end
+
+    test "d. every entry replays inside the server, with its URL, after the command", ctx do
+      root = ctx.project.path
+      usage!(root, [usage_entry("P1-U1", "Done"), usage_entry("P1-U2", "Done")])
+
+      assert {:ok, :planned, %{phase: "P2"}} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([plan_answer("P2")]))
+
+      url = "http://127.0.0.1:#{ctx.port}"
+      assert order(root) == ["milestone", "replay P1-U1 #{url}", "replay P1-U2 #{url}"]
+      assert Phases.state(ctx.project)["phases"]["P1"]["status"] == "done"
+
+      assert File.read!(Path.join(root, "_management/simulated_users/driver.mjs")) ==
+               File.read!(@usage_driver)
+    end
+
+    test "e. a replay that does not arrive fails with ONE corrective, before the paid review",
+         ctx do
+      root = ctx.project.path
+      usage!(root, [usage_entry("P1-U1", "Done"), usage_entry("P1-U2", "Nowhere")])
+
+      # An interface phase whose gates pass: only the replay stands between it and the review.
+      p1 = Map.put(marked("P1", []), "interface", true)
+
+      File.write!(
+        Path.join(ctx.dir, "roadmap.json"),
+        Jason.encode!(%{"quality" => @quality, "phases" => [p1, entry("P2", ["P1"])]})
+      )
+
+      gates = Enum.map(@quality_gates, &%{"name" => "gate:#{&1}", "command" => "node ok.js"})
+      ci!(root, [ctx.serve | gates])
+
+      needle = script([])
+      assert {:ok, :milestone_failed} = Phases.close_phase(ctx.project, ctx.phase, needle: needle)
+      assert Fake.seen(needle) == []
+
+      assert [fix] = usage_fixes(ctx.project)
+      replay = Factory.SimulatedUsers.replay_command("P1-U2")
+      assert [%{command: ^replay, level: :executed, needs_app: true}] = fix.criteria
+      assert fix.goal =~ "usage script: reach Nowhere (P1-U2)"
+
+      state = Phases.state(ctx.project)["phases"]["P1"]
+      assert state["milestone_failures"] == 1
+      assert state["last_milestone_failure"]["command"] == replay
+    end
+
+    test "f. without tasks.json, or without a serve stage, nothing replays", ctx do
+      root = ctx.project.path
+
+      assert {:ok, :planned, %{phase: "P2"}} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([plan_answer("P2")]))
+
+      assert order(root) == ["milestone"]
+      refute File.exists?(Path.join(root, "_management/simulated_users/driver.mjs"))
+
+      p2 = finish!(ctx.project, "P2")
+      File.rm!(Path.join(root, "order.log"))
+      usage!(root, [usage_entry("P2-U1", "Done")])
+      ci!(root, [%{"name" => "tests", "command" => "mix test"}])
+      usage_roadmap!(ctx.dir, marked("P1", []), marked("P2", ["P1"]))
+
+      assert {:ok, _closed} = Phases.close_phase(ctx.project, p2, delivery: &delivered/1)
+      assert order(root) == ["milestone"]
+      assert Phases.state(ctx.project)["phases"]["P2"]["status"] == "done"
+    end
+
+    test "f2. a tasks.json that does not read fails the milestone, naming the file", ctx do
+      put_file(ctx.project.path, "_management/simulated_users/tasks.json", "{not json")
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([]))
+
+      assert [fix] = usage_fixes(ctx.project)
+      assert [%{text: text}] = fix.criteria
+      assert text =~ "_management/simulated_users/tasks.json"
+      assert text =~ "invalid_json"
+    end
+
+    test "h. an inconclusive replay leaves the milestone unproven, no failure counted", ctx do
+      root = ctx.project.path
+      usage!(root, [usage_entry("P1-U1", "Done")])
+      File.write!(Path.join(root, "slow.txt"), "")
+
+      replay = %{
+        "name" => "replay",
+        "command" => Factory.SimulatedUsers.replay_command("P1-U1"),
+        "timeout_ms" => 3000
+      }
+
+      ci!(root, [%{"name" => "tests", "command" => "mix test"}, ctx.serve, replay])
+
+      assert {:ok, :milestone_inconclusive} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([]))
+
+      state = Phases.state(ctx.project)["phases"]["P1"]
+      assert state["milestone_failures"] == 0
+      assert state["status"] == "planned"
+      assert usage_fixes(ctx.project) == []
+    end
+  end
+
   describe "FAB-705.3 · the critic neither changes nor loses the quality limits" do
     test "after a reassessment roadmap.json keeps the same quality", %{
       project: project,

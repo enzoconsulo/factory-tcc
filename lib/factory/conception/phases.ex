@@ -758,12 +758,14 @@ defmodule Factory.Conception.Phases do
   end
 
   defp after_command(project, roadmap, entry, server, opts) do
-    {gate_failures, unproven} = gates(project, roadmap, entry, server)
+    {gate_failures, gate_unproven} = gates(project, roadmap, entry, server)
+    {usage_failures, usage_unproven} = usage_script(project, server)
+    unproven = gate_unproven ++ usage_unproven
 
     failures =
       case package(project, roadmap, entry, opts) do
-        :ok -> gate_failures
-        {:failed, problems} -> gate_failures ++ [{:delivery, problems}]
+        :ok -> gate_failures ++ usage_failures
+        {:failed, problems} -> gate_failures ++ usage_failures ++ [{:delivery, problems}]
       end
 
     cond do
@@ -916,6 +918,72 @@ defmodule Factory.Conception.Phases do
 
         Enum.reduce(Enum.reverse(criteria), {[], []}, &gate_verdict(&1, &2, results))
     end
+  end
+
+  # FAB-705.8: every milestone with the app up replays the WHOLE usage script, in the file's
+  # order, through the same runner as the gates and with the app's URL: a later task or phase
+  # that breaks a flow fails here, before the paid review. A replay that fails is a gate failure
+  # (its corrective proves itself with that replay); a `tasks.json` that does not read is an
+  # inspected problem naming the file. No `serve`, no file or no entry: nothing runs.
+  defp usage_script(_project, nil), do: {[], []}
+
+  defp usage_script(project, server) do
+    case SimulatedUsers.read_tasks(project) do
+      {:ok, %{tasks: tasks}} ->
+        tasks
+        |> Enum.filter(&match?(%{"id" => id} when is_binary(id), &1))
+        |> replay_usage(project, server)
+
+      {:error, :enoent} ->
+        {[], []}
+
+      {:error, reason} ->
+        file =
+          Path.join(
+            Path.relative_to(SimulatedUsers.directory(project), project.path),
+            "tasks.json"
+          )
+
+        problem = %{
+          item: file,
+          detail: "does not read as a list of usage tasks (#{inspect(reason)})"
+        }
+
+        {[{:delivery, [problem]}], []}
+    end
+  end
+
+  defp replay_usage([], _project, _server), do: {[], []}
+
+  defp replay_usage(tasks, project, server) do
+    _driver = SimulatedUsers.install_driver(project)
+
+    criteria =
+      Enum.map(tasks, fn task ->
+        %{
+          gate: "usage:" <> task["id"],
+          text: "usage script: #{task["goal"]} (#{task["id"]})",
+          command: SimulatedUsers.replay_command(task["id"]),
+          checked: false
+        }
+      end)
+
+    results =
+      criteria
+      |> Enum.map(&Map.take(&1, [:text, :command, :checked]))
+      |> Suite.with_stage_timeouts(project.path)
+      |> Criteria.run(project.path,
+        timeout: Suite.default_timeout(),
+        env: [{"FACTORY_APP_URL", server.url}]
+      )
+
+    criteria
+    |> Enum.zip(results)
+    |> Enum.reduce({[], []}, fn
+      {_criterion, %{state: :passed}}, acc -> acc
+      {criterion, %{state: :failed} = result}, {f, u} -> {f ++ [{:gate, criterion, result}], u}
+      {_criterion, result}, {f, u} -> {f, u ++ [result]}
+    end)
   end
 
   # A `gate:screens` that passed and left a name without its file did not deliver (FAB-705.7).
