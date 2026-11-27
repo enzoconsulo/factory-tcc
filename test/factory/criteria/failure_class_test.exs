@@ -424,4 +424,26 @@ defmodule Factory.Criteria.FailureClassTest do
       assert text =~ "Proof levels: 2 judged (of 2)."
     end
   end
+
+  describe "a terminal replay (FAB-705.9)" do
+    @replay ~w(uv run --script _management/simulated_users/terminal.py replay P1-U1)
+
+    test "without the driver's start line the machine never ran it: environment" do
+      for output <- ["", "error: Failed to fetch: `https://pypi.org/simple/pyte/`", "boom"] do
+        assert FailureClass.classify(context(argv: @replay, output: output, code: 1)) ==
+                 :environment,
+               "should be the machine's: #{output}"
+      end
+    end
+
+    test "with the start line the rule of the others holds: exit 1 is the delivery's" do
+      output = ~s(terminal-driver: started\nP1-U1: the reference path ends without "Done")
+      assert FailureClass.classify(context(argv: @replay, output: output, code: 1)) == :delivery
+    end
+
+    test "another script without the line is judged as before" do
+      argv = ~w(uv run pytest tests)
+      assert FailureClass.classify(context(argv: argv, output: "boom", code: 1)) == :delivery
+    end
+  end
 end

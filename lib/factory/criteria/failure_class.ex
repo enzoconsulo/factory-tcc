@@ -21,6 +21,9 @@ defmodule Factory.Criteria.FailureClass do
   problem; a target that does not exist is a real failure (the task should have created it).
   The target only counts when it is an argument of the command itself.
 
+  A terminal replay (`Factory.SimulatedUsers.replay_command/2`) that fails without the driver's
+  `terminal-driver: started` line never reached the driver: `:environment` (FAB-705.9).
+
   When in doubt, `:delivery`: erring towards failing costs at most one cycle; erring the other
   way lets defects through.
 
@@ -30,6 +33,8 @@ defmodule Factory.Criteria.FailureClass do
   fixes. The caller says what the manifest declares (`:declares_tool`); only `package.json`
   is read for now (`manifest_declares?/2`).
   """
+
+  alias Factory.SimulatedUsers
 
   @typedoc "Why the command did not pass."
   @type t :: :broken_tool | :environment | :delivery
@@ -181,11 +186,20 @@ defmodule Factory.Criteria.FailureClass do
   defp delivery_by_force?(context),
     do: Map.get(context, :output_cap, false) or hung_by_open_handle?(context)
 
-  # Our own timeout, a killing signal, or an error NTSTATUS: none of these is a matter of opinion.
+  # Our own timeout, a killing signal, an error NTSTATUS, or a terminal driver that never started:
+  # none of these is a matter of opinion.
   defp unambiguous_environment?(context) do
-    context.timed_out or
+    context.timed_out or driver_never_started?(context) or
       (Map.get(context, :signal) || "") != "" or
       (is_integer(context.code) and context.code >= @ntstatus_floor)
+  end
+
+  # FAB-705.9: the terminal replay driver prints its start line before anything else; a replay
+  # that failed without it never reached the driver (`uv` could not build its environment: no
+  # network the first time, a broken cache), which is the machine's, not the delivery's.
+  defp driver_never_started?(context) do
+    SimulatedUsers.replay_driver(Enum.join(context.argv, " ")) == :terminal and
+      not String.contains?(context.output || "", "terminal-driver: started")
   end
 
   defp missing_binary?(context) do
