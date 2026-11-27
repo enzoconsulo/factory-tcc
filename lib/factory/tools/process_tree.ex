@@ -75,7 +75,7 @@ defmodule Factory.Tools.ProcessTree do
         settle_rootless(pid, code, output, run, since)
 
       {output, code} ->
-        taskkill_failed(pid, code, output, [])
+        taskkill_failed(pid, code, output, nil)
     end
   rescue
     error -> {:error, {:taskkill_unavailable, error}}
@@ -88,14 +88,14 @@ defmodule Factory.Tools.ProcessTree do
   # the liveness of those pids afterwards, never the text of the output (it comes in the
   # language of Windows). A table that cannot be read verifies nothing, so it stays an error.
   defp settle_rootless(pid, code, output, run, since) do
-    with false <- tasklist_alive?(pid, run),
-         {:ok, table} <- process_table(run) do
-      case kill_left(descendants(table, pid, since), run) do
-        [] -> :ok
-        alive -> taskkill_failed(pid, code, output, alive)
-      end
+    with {:root, false} <- {:root, tasklist_alive?(pid, run)},
+         {:table, {:ok, table}} <- {:table, process_table(run)},
+         [_ | _] = alive <- kill_left(descendants(table, pid, since), run) do
+      taskkill_failed(pid, code, output, "descendants still alive: #{Enum.join(alive, ", ")}")
     else
-      _ -> taskkill_failed(pid, code, output, [])
+      [] -> :ok
+      {:root, true} -> taskkill_failed(pid, code, output, "root still alive")
+      {:table, :error} -> taskkill_failed(pid, code, output, "process table not read")
     end
   end
 
@@ -108,9 +108,13 @@ defmodule Factory.Tools.ProcessTree do
     Enum.filter(left, &tasklist_alive?(&1, run))
   end
 
-  defp taskkill_failed(pid, code, output, alive) do
-    still = if alive == [], do: "", else: " (descendants still alive: #{Enum.join(alive, ", ")})"
-    Logger.warning("taskkill of pid #{pid} returned #{code}: #{String.trim(output)}#{still}")
+  # `path` names which check failed, so a warning tells the paths apart. The output comes in the
+  # console code page (a lone byte for "ã" on a Windows in Portuguese), and a message that is not
+  # UTF-8 is dropped WHOLE by the `Logger`: it is made valid here, only to be printed.
+  defp taskkill_failed(pid, code, output, path) do
+    why = if path, do: " (#{path})", else: ""
+    text = output |> String.replace_invalid() |> String.trim()
+    Logger.warning("taskkill of pid #{pid} returned #{code}: #{text}#{why}")
     {:error, {:taskkill, code}}
   end
 

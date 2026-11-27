@@ -56,11 +56,13 @@ defmodule Factory.Tools.ProcessTreeTest do
 
   # A small Windows. `processes` is `%{pid => {parent_pid, created_ms}}`, the live process table.
   # The first `taskkill` (the root's tree) answers `code` and kills nothing, as when the root had
-  # already left; the next ones kill the pids they name, except the `:immortal`. `table: :lost`
-  # makes every process-table query come back empty, as `System.cmd/3` does under load.
+  # already left, with `:output` as its text; the next ones kill the pids they name, except the
+  # `:immortal`. `table: :lost` makes every process-table query come back empty, as
+  # `System.cmd/3` does under load.
   defp windows(processes, code, opts \\ []) do
     immortal = Keyword.get(opts, :immortal, [])
     lost? = Keyword.get(opts, :table) == :lost
+    first_output = Keyword.get(opts, :output, "")
     agent = start_supervised!({Agent, fn -> %{alive: processes, first?: true, kills: []} end})
 
     run = fn
@@ -69,7 +71,7 @@ defmodule Factory.Tools.ProcessTreeTest do
 
         Agent.get_and_update(agent, fn
           %{first?: true} = state ->
-            {{"", code}, %{state | first?: false}}
+            {{first_output, code}, %{state | first?: false}}
 
           state ->
             alive = Map.drop(state.alive, named -- immortal)
@@ -128,20 +130,41 @@ defmodule Factory.Tools.ProcessTreeTest do
       assert log =~ "4243"
     end
 
+    test "an output that is not UTF-8 still reaches the log, with the root and the survivor" do
+      # The console code page of a Windows in Portuguese: the "ã" comes as a lone byte.
+      output = <<"ERRO: o processo \"4242\" n", 0xC6, "o foi encontrado.">>
+      {run, _state} = windows(%{4243 => {4242, 2000}}, 128, immortal: [4243], output: output)
+
+      log =
+        capture_log(fn ->
+          assert ProcessTree.kill_windows(4242, run, @since) == {:error, {:taskkill, 128}}
+        end)
+
+      assert String.valid?(log)
+      assert log =~ "4242"
+      assert log =~ "4243"
+    end
+
     test "a root still alive keeps the error" do
       {run, _state} = windows(%{4242 => {4, 1500}, 4 => {0, 0}}, 255)
 
-      capture_log(fn ->
-        assert ProcessTree.kill_windows(4242, run, @since) == {:error, {:taskkill, 255}}
-      end)
+      log =
+        capture_log(fn ->
+          assert ProcessTree.kill_windows(4242, run, @since) == {:error, {:taskkill, 255}}
+        end)
+
+      assert log =~ "root still alive"
     end
 
     test "a process table that cannot be read keeps the error: nothing was verified" do
       {run, _state} = windows(%{}, 255, table: :lost)
 
-      capture_log(fn ->
-        assert ProcessTree.kill_windows(4242, run, @since) == {:error, {:taskkill, 255}}
-      end)
+      log =
+        capture_log(fn ->
+          assert ProcessTree.kill_windows(4242, run, @since) == {:error, {:taskkill, 255}}
+        end)
+
+      assert log =~ "process table not read"
     end
 
     test "a process older than the launch is not a descendant: its parent pid was reused" do
