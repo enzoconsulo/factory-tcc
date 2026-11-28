@@ -16,6 +16,11 @@ defmodule Factory.SimulatedUsers do
     * `enabled` (off by default: each milestone costs an estimated US$ 4-10): the personas run
       after an approved milestone (`maybe_enqueue/3`); it also plans the usage task.
 
+    * `window_hours` (`[]` by default: never): the approved hours of the real-window replay
+      (`window.py`, FAB-705.10), local `YYYY-MM-DDTHH:MM/YYYY-MM-DDTHH:MM` texts. Inside them,
+      on Windows, the milestone repeats the terminal entries in a real console window too
+      (`window_hours_now/1`); it takes the keyboard, behind the driver's own warning.
+
   The personas' knobs: `at` (`[:first, :last]`: which phases of the roadmap), `personas`,
   `tasks_per_persona`, `usability_model`, `scale_models`, `sessions_per_variant`, `max_steps`,
   `max_tokens_per_persona`.
@@ -78,6 +83,7 @@ defmodule Factory.SimulatedUsers do
   @defaults %{
     script: true,
     enabled: false,
+    window_hours: [],
     at: [:first, :last],
     personas: 6,
     tasks_per_persona: 5,
@@ -90,7 +96,9 @@ defmodule Factory.SimulatedUsers do
 
   @dir ["_management", "simulated_users"]
   # The replay driver of each kind of entry, by the program it drives (FAB-705.9).
-  @drivers %{page: "driver.mjs", terminal: "terminal.py"}
+  @drivers %{page: "driver.mjs", terminal: "terminal.py", window: "window.py"}
+  # The slack `window_hours_now/1` asks of an approved span: the warning and the keys fit in it.
+  @window_slack_s 300
 
   @typedoc "What `run/3` did: `status`, the report's `path`, the corrective `tasks`, `reason`."
   @type result :: %{
@@ -113,8 +121,11 @@ defmodule Factory.SimulatedUsers do
   @spec directory(Project.t()) :: Path.t()
   def directory(%Project{path: path}), do: Path.join([path | @dir])
 
-  @typedoc "Which driver replays an entry: a page in the browser, or a program in a console."
-  @type driver :: :page | :terminal
+  @typedoc """
+  Which driver replays an entry: a page in the browser, a program in a pseudoconsole, or (the
+  milestone only, FAB-705.10) a program in a real console window.
+  """
+  @type driver :: :page | :terminal | :window
 
   @doc """
   The criterion command that replays the reference path of the simulated task `id` with
@@ -127,14 +138,17 @@ defmodule Factory.SimulatedUsers do
 
       iex> Factory.SimulatedUsers.replay_command("T1", :terminal)
       "uv run --script _management/simulated_users/terminal.py replay T1"
+
+      iex> Factory.SimulatedUsers.replay_command(["T1", "T2"], :window)
+      "uv run --script _management/simulated_users/window.py replay T1 T2"
   """
-  @spec replay_command(String.t(), driver()) :: String.t()
+  @spec replay_command(String.t() | [String.t()], driver()) :: String.t()
   def replay_command(id, driver \\ :page)
 
   def replay_command(id, :page), do: "node " <> driver_path(:page) <> " replay #{id}"
 
-  def replay_command(id, :terminal),
-    do: "uv run --script " <> driver_path(:terminal) <> " replay #{id}"
+  def replay_command(ids, driver),
+    do: "uv run --script " <> driver_path(driver) <> " replay #{Enum.join(List.wrap(ids), " ")}"
 
   @doc """
   The id of a replay criterion command of either driver, the inverse of `replay_command/2`
@@ -151,23 +165,26 @@ defmodule Factory.SimulatedUsers do
   @spec replay_id(String.t()) :: {:ok, String.t()} | :error
   def replay_id(command) do
     case parse_replay(command) do
-      {_driver, id} -> {:ok, id}
-      nil -> :error
+      {driver, [id]} when driver != :window -> {:ok, id}
+      _other -> :error
     end
   end
 
-  @doc "The driver of a replay criterion command (`replay_command/2`), `nil` for any other."
+  @doc """
+  The driver of a replay criterion command (`replay_command/2`: one id, or one or more for the
+  real window), `nil` for any other.
+  """
   @spec replay_driver(String.t()) :: driver() | nil
   def replay_driver(command) do
     case parse_replay(command) do
-      {driver, _id} -> driver
+      {driver, _ids} -> driver
       nil -> nil
     end
   end
 
   @doc """
   Whether a criterion command proves itself only with the app up: the page replay does (it
-  drives the running app's URL); the terminal replay launches its program itself.
+  drives the running app's URL); the terminal and the real-window replays launch their program.
   """
   @spec replay_needs_app?(String.t()) :: boolean()
   def replay_needs_app?(command), do: replay_driver(command) == :page
@@ -182,9 +199,9 @@ defmodule Factory.SimulatedUsers do
       prefix = replay_command("", driver)
 
       with true <- String.starts_with?(command, prefix),
-           id = String.replace_prefix(command, prefix, ""),
-           true <- id =~ ~r/^\S+$/ do
-        {driver, id}
+           rest = String.replace_prefix(command, prefix, ""),
+           true <- rest =~ if(driver == :window, do: ~r/^\S+( \S+)*$/, else: ~r/^\S+$/) do
+        {driver, String.split(rest, " ")}
       else
         _other -> nil
       end
@@ -194,6 +211,28 @@ defmodule Factory.SimulatedUsers do
   defp parse_replay(_command), do: nil
 
   defp driver_path(driver), do: Path.join(@dir ++ [Map.fetch!(@drivers, driver)])
+
+  @doc """
+  The approved hours of the real-window replay (`window_hours`, joined by commas: the text
+  `window.py` reads in `FACTORY_WINDOW_HOURS`) when one span holds `now` with 5 minutes or more
+  to spare; `nil` otherwise, and always with `window_hours: []` (FAB-705.10). Local time.
+  """
+  @spec window_hours_now(NaiveDateTime.t()) :: String.t() | nil
+  def window_hours_now(now \\ NaiveDateTime.local_now()) do
+    hours = List.wrap(config().window_hours)
+    if Enum.any?(hours, &holds?(&1, now)), do: Enum.join(hours, ",")
+  end
+
+  defp holds?(span, now) do
+    with [from, to] <- String.split(to_string(span), "/"),
+         {:ok, from} <- NaiveDateTime.from_iso8601(from <> ":00"),
+         {:ok, to} <- NaiveDateTime.from_iso8601(to <> ":00") do
+      NaiveDateTime.compare(from, now) != :gt and
+        NaiveDateTime.compare(NaiveDateTime.add(now, @window_slack_s), to) != :gt
+    else
+      _illegible -> false
+    end
+  end
 
   @doc """
   Whether the plan of the roadmap phase `entry` must carry the task that writes its usage tasks
@@ -301,7 +340,8 @@ defmodule Factory.SimulatedUsers do
 
   @doc """
   Installs the replay `driver` in the project (`_management/simulated_users/driver.mjs` for a
-  page, `terminal.py` for a terminal program, FAB-705.9) and returns its path: the run uses the
+  page, `terminal.py` for a terminal program, FAB-705.9, `window.py` beside it for the real
+  window, FAB-705.10) and returns its path: the run uses the
   browser's, and the replay criterion of a usage task its own.
   """
   @spec install_driver(Project.t(), driver()) :: Path.t()

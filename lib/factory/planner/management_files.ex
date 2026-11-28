@@ -67,9 +67,9 @@ defmodule Factory.Planner.ManagementFiles do
   def cited(_other), do: []
 
   # What the factory itself puts in the project after the plan and before the build: the replay
-  # driver of a page and of a terminal program (FAB-705.9).
+  # driver of a page and of a terminal program (FAB-705.9), and the real window's (FAB-705.10).
   defp installed do
-    for driver <- [:page, :terminal],
+    for driver <- [:page, :terminal, :window],
         token <- String.split(SimulatedUsers.replay_command("", driver)),
         String.starts_with?(token, "_management/"),
         do: token

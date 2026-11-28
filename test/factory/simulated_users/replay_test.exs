@@ -51,6 +51,53 @@ defmodule Factory.SimulatedUsers.ReplayTest do
       refute SimulatedUsers.replay_needs_app?(terminal)
       refute SimulatedUsers.replay_needs_app?("mix test")
     end
+
+    # FAB-705.10: the real window replays one id or several in one call, never in a task.
+    test "the real window: one or more ids, no app, and no single-id replay" do
+      one = SimulatedUsers.replay_command("P1-U1", :window)
+      three = SimulatedUsers.replay_command(~w(P1-U1 P1-U2 P1-U3), :window)
+
+      assert one == "uv run --script _management/simulated_users/window.py replay P1-U1"
+
+      assert three ==
+               "uv run --script _management/simulated_users/window.py replay P1-U1 P1-U2 P1-U3"
+
+      for command <- [one, three] do
+        assert SimulatedUsers.replay_driver(command) == :window
+        refute SimulatedUsers.replay_needs_app?(command)
+        assert SimulatedUsers.replay_id(command) == :error
+      end
+
+      assert SimulatedUsers.replay_driver(SimulatedUsers.replay_command("", :window)) == nil
+      assert SimulatedUsers.replay_driver(one <> "  P1-U2") == nil
+    end
+  end
+
+  describe "window_hours_now/1 (FAB-705.10)" do
+    @hours ["2026-11-28T09:00/2026-11-28T23:59", "2026-11-29T09:00/2026-11-29T23:59"]
+
+    defp hours_at(hours, at) do
+      Application.put_env(:factory, :simulated_users, %{window_hours: hours})
+      SimulatedUsers.window_hours_now(NaiveDateTime.from_iso8601!(at))
+    end
+
+    test "inside a span with 5 minutes to spare: every span, joined as the driver reads them" do
+      assert hours_at(@hours, "2026-11-28T20:00:00") == Enum.join(@hours, ",")
+      assert hours_at(@hours, "2026-11-29T23:54:00") == Enum.join(@hours, ",")
+    end
+
+    test "outside, with an empty list, or 4 minutes to spare: nil" do
+      assert hours_at(@hours, "2026-11-29T08:59:00") == nil
+      assert hours_at(@hours, "2026-11-28T23:55:00") == nil
+      assert hours_at([], "2026-11-28T20:00:00") == nil
+      assert hours_at(["not hours"], "2026-11-28T20:00:00") == nil
+    end
+
+    test "the default and the test config never run it" do
+      Application.delete_env(:factory, :simulated_users)
+      assert SimulatedUsers.config().window_hours == []
+      assert SimulatedUsers.window_hours_now() == nil
+    end
   end
 
   describe "required_in_plan?/2" do

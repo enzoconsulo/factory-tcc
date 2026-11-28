@@ -803,7 +803,7 @@ defmodule Factory.Conception.Phases do
 
   defp after_command(project, roadmap, entry, server, opts) do
     {gate_failures, gate_unproven} = gates(project, roadmap, entry, server)
-    {usage_failures, usage_unproven} = usage_script(project, server)
+    {usage_failures, usage_unproven, window_shots} = usage_script(project, entry, server)
     unproven = gate_unproven ++ usage_unproven
 
     failures =
@@ -815,9 +815,14 @@ defmodule Factory.Conception.Phases do
     cond do
       failures != [] -> {:failures, failures}
       unproven != [] -> {:inconclusive, hd(unproven)}
-      true -> screens(project, roadmap, entry, server, opts)
+      true -> project |> screens(roadmap, entry, server, opts) |> with_window_shots(window_shots)
     end
   end
+
+  # The real window's PNG (FAB-705.10) go to the review after the phase's own screens; with no
+  # review of screens (no interface, no `quality`) they stay as evidence only.
+  defp with_window_shots({:screens, shots, gate}, window), do: {:screens, shots ++ window, gate}
+  defp with_window_shots(verdict, _window), do: verdict
 
   # The screens the milestone reviewer judges (`Factory.Milestone.Review`), captured ONLY after
   # the whole mechanical pass approved and while the app is still up: one per page and width of
@@ -971,28 +976,107 @@ defmodule Factory.Conception.Phases do
   # with or without a server. A replay that fails is a `{:usage, criterion, result}` (its
   # corrective proves itself with that replay); a `tasks.json` that does not read, or that lost
   # an entry a `done` task replayed (the script never shrinks unnoticed), is a `{:usage_file,
-  # file, problems}`, inspected. No file and no entry a done task replayed: nothing runs.
-  defp usage_script(project, server) do
+  # file, problems}`, inspected. No file and no entry a done task replayed: nothing runs. The
+  # third element is the real window's screens (`window_replay/5`).
+  defp usage_script(project, entry, server) do
     file = usage_file(project)
     planned = replayed_by_done_tasks(project)
 
     case SimulatedUsers.read_tasks(project) do
       {:ok, %{tasks: tasks}} ->
-        {failures, unproven} =
-          tasks
-          |> usage_entries(server != nil)
+        entries = usage_entries(tasks, server != nil)
+
+        {failures, unproven, shots} =
+          entries
           |> replay_usage(project, server, file)
+          |> window_replay(project, entry, entries, file)
 
         ids = for %{"id" => id} <- tasks, do: id
-        {failures ++ lost_entries(file, planned -- ids), unproven}
+        {failures ++ lost_entries(file, planned -- ids), unproven, shots}
 
       {:error, :enoent} ->
-        {lost_entries(file, planned), []}
+        {lost_entries(file, planned), [], []}
 
       {:error, reason} ->
         detail = "does not read as a list of usage tasks (#{inspect(reason)})"
-        {[{:usage_file, file, [%{item: file, detail: detail}]}], []}
+        {[{:usage_file, file, [%{item: file, detail: detail}]}], [], []}
     end
+  end
+
+  # FAB-705.10: inside the approved hours (`SimulatedUsers.window_hours_now/1`), on Windows, and
+  # only when every replay of today passed, the terminal entries run ONCE more in a real console
+  # window (`window.py`: one warning for all of them, then it takes the keyboard). Passed: its
+  # PNG go to the review. Failed: `{:usage, criterion, result}`, whose corrective proves itself
+  # with the pseudoconsole replays (`fix/3`). Every run is a line of `<milestone>/window.md`.
+  defp window_replay({[], []}, project, entry, entries, file) do
+    ids = for {task, :terminal} <- entries, do: task["id"]
+    hours = SimulatedUsers.window_hours_now()
+
+    if ids != [] and hours != nil and match?({:win32, _}, :os.type()),
+      do: run_window(project, entry, ids, hours, file),
+      else: {[], [], []}
+  end
+
+  defp window_replay({failures, unproven}, _project, _entry, _entries, _file),
+    do: {failures, unproven, []}
+
+  defp run_window(project, entry, ids, hours, file) do
+    _driver = SimulatedUsers.install_driver(project, :window)
+    milestone = Review.directory(project, entry["id"])
+    shots = Path.join(milestone, "window")
+
+    criterion = %{
+      text: "usage script in a real window: #{Enum.join(ids, ", ")}",
+      command: SimulatedUsers.replay_command(ids, :window),
+      checked: false,
+      # 60 s of slack, the warning's 30 s and 60 s per entry: it carries no stage of its own.
+      timeout: (60 + 30 + 60 * length(ids)) * 1000
+    }
+
+    env = [{"FACTORY_WINDOW_HOURS", hours}, {"FACTORY_WINDOW_SHOTS", shots}]
+    [result] = Criteria.run([criterion], project.path, env: env)
+
+    case result.state do
+      :passed ->
+        window_log(milestone, ids, "passed")
+        {[], [], window_shots(shots, ids)}
+
+      :failed ->
+        window_log(milestone, ids, "failed")
+        failure = %{gate: "usage:window", id: "window", driver: :window, file: file, shots: shots}
+        {[{:usage, Map.merge(criterion, failure), result}], [], []}
+
+      _not_run ->
+        window_log(milestone, ids, "not run: " <> driver_line(result))
+        {[], [result], []}
+    end
+  end
+
+  defp window_shots(dir, ids) do
+    for id <- ids,
+        png = Path.join(dir, id <> ".png"),
+        File.regular?(png),
+        do: %{page: "window:" <> id, width: nil, path: png}
+  end
+
+  defp window_log(milestone, ids, outcome) do
+    File.mkdir_p!(milestone)
+
+    at =
+      NaiveDateTime.local_now() |> NaiveDateTime.truncate(:second) |> NaiveDateTime.to_iso8601()
+
+    line = "- #{at} #{Enum.join(ids, " ")}: #{outcome}\n"
+    File.write!(Path.join(milestone, "window.md"), line, [:append])
+  end
+
+  # The driver's last word (`window-driver: refused: ...`), or what kept it from running at all.
+  defp driver_line(result) do
+    (result.output || "")
+    |> String.split(~r/\r?\n/)
+    |> Enum.filter(&String.starts_with?(&1, "window-driver:"))
+    |> Enum.reject(&(&1 == "window-driver: started"))
+    |> List.last()
+    |> Kernel.||(inspect(result.refusal || result.class || result.state))
   end
 
   defp usage_file(project),
@@ -1255,6 +1339,35 @@ defmodule Factory.Conception.Phases do
       context: gate_context(entry, criterion, record),
       criteria: [%{text: criterion.text, command: criterion.command, level: :executed}],
       extra_areas: []
+    }
+  end
+
+  # The real window takes the keyboard: its command never becomes a task's criterion. The
+  # corrective proves itself with the pseudoconsole replays (`with_replays/3`), and the next
+  # milestone runs the window again (FAB-705.10).
+  defp fix(entry, {:usage, %{driver: :window} = criterion, _result}, record) do
+    %{
+      title: "#{entry["id"]} fix: usage in a real window",
+      milestone_title: "fix: usage in a real window",
+      goal:
+        "Make the terminal entries of the usage script reach their success in a real console " <>
+          "window at the milestone of phase #{entry["id"]}, as they do in the pseudoconsole.",
+      context: """
+      The milestone of phase #{entry["id"]} replayed the terminal entries of the usage script
+      `#{criterion.file}` in a real console window, with real keys, and some did not reach their
+      success; in the pseudoconsole they all passed. The criteria below are those replays;
+      the real-window replay runs again at the next milestone.
+
+      Screens of the window: #{criterion.shots}
+
+      Command: `#{record["command"]}`
+      Exit status: #{inspect(record["exit_status"])}
+
+      Last output:
+      #{record["output_tail"]}
+      """,
+      criteria: [],
+      extra_areas: [criterion.file]
     }
   end
 

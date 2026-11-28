@@ -51,7 +51,7 @@ config :req, default_options: [plug: Factory.NoNetwork]
 
 # The usage script (FAB-705.8) is off in the suite: the older phase-plan fixtures have no usage
 # task; the tests that cover it turn it on (or read the defaults).
-config :factory, :simulated_users, %{script: false, enabled: false}
+config :factory, :simulated_users, %{script: false, enabled: false, window_hours: []}
 
 # The catalog levers (FAB-707.23) are off in the suite: the tests that cover them pass
 # `levers:` explicitly, and the rest keeps asserting the index as it was.

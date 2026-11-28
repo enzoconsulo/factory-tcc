@@ -102,6 +102,12 @@ defmodule Factory.Criteria.AllowlistTest do
       driver = Factory.SimulatedUsers.replay_command("P1-U1", :terminal)
       assert {:ok, ["uv", "run", "--script", _path, "replay", "P1-U1"]} = Allowlist.check(driver)
 
+      # FAB-705.10: the real window's driver, beside it.
+      window = Factory.SimulatedUsers.replay_command(["P1-U1", "P1-U2"], :window)
+
+      assert {:ok, ["uv", "run", "--script", "_management/simulated_users/window.py" | _]} =
+               Allowlist.check(window)
+
       for command <- [
             "uv run --script outro.py replay P1-U1",
             "uv run --script=outro.py",

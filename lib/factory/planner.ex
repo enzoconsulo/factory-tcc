@@ -837,7 +837,8 @@ Put the file in the `areas` of the " <>
     do:
       "the replay of #{inspect(id)} is not the #{driver} driver's, the one this phase's " <>
         "program runs in: its command is exactly " <>
-        "`#{SimulatedUsers.replay_command("#{version}-U<n>", driver)}`."
+        "`#{SimulatedUsers.replay_command("#{version}-U<n>", driver)}`. The real-window " <>
+        "replay (`window.py`) only runs at the milestone, never in a task."
 
   @refusal_atoms [:incomplete_specialist, :duplicate_identifier, :incomplete_phase] ++
                    [:duplicate_phase_version]
@@ -1567,18 +1568,25 @@ Put the file in the `areas` of the " <>
   end
 
   # A replay of the other driver (a page replay in a terminal plan, or the reverse) is refused
-  # first: it can never run the program of this phase (FAB-705.9).
+  # first: it can never run the program of this phase (FAB-705.9). So is the real window's
+  # (named by its command): it runs only at the milestone, never in a task (FAB-705.10).
   defp usage_task(task, phases, version, driver) do
+    commands = for criterion <- task["criteria"], do: command_or_nil(criterion["command"])
+
     replays =
-      for criterion <- task["criteria"],
-          command = command_or_nil(criterion["command"]),
+      for command <- commands,
           {:ok, id} <- [SimulatedUsers.replay_id(command)],
           do: {id, SimulatedUsers.replay_driver(command)}
+
+    windows =
+      for command <- commands, SimulatedUsers.replay_driver(command) == :window, do: command
 
     ids = Enum.map(replays, &elem(&1, 0))
 
     wrong =
-      Enum.find_value(replays, fn {id, other} -> if other != driver, do: {:driver, id, driver} end)
+      Enum.find_value(Enum.map(windows, &{&1, :window}) ++ replays, fn {id, other} ->
+        if other != driver, do: {:driver, id, driver}
+      end)
 
     case wrong || replay_ids_reason(ids, version) || usage_task_reason(task, phases, version) do
       nil -> :ok

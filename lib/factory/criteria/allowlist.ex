@@ -9,7 +9,8 @@ defmodule Factory.Criteria.Allowlist do
   only to `run` the project's own commands and to `sync`/`lock` its environment; `uv tool`,
   `uv pip` and the like can install outside the project and are refused. `uv run --script`
   builds an environment outside the project too: it runs only the terminal replay driver the
-  factory installs (`_management/simulated_users/terminal.py`, FAB-705.9).
+  factory installs (`_management/simulated_users/terminal.py`, FAB-705.9, and `window.py`,
+  FAB-705.10).
 
   `npx` is deliberately excluded: it downloads and runs code that is not in the project, which
   would turn any allowed binary into a door to any other. A criterion that needs an external
@@ -62,8 +63,9 @@ defmodule Factory.Criteria.Allowlist do
   # script belongs in a versioned project alias that the criterion calls.
   @uv_allowed ~w[run sync lock tree]
 
-  # The one script `uv run --script` may run: the factory's terminal replay driver (FAB-705.9).
-  @uv_script "_management/simulated_users/terminal.py"
+  # The scripts `uv run --script` may run: the factory's replay drivers of a terminal program,
+  # in a pseudoconsole (FAB-705.9) and in a real window (FAB-705.10).
+  @uv_scripts ~w[_management/simulated_users/terminal.py _management/simulated_users/window.py]
 
   @dangerous ~r/[;&|`$><\n\r]|\$\(/
 
@@ -208,7 +210,7 @@ defmodule Factory.Criteria.Allowlist do
     end
   end
 
-  defp uv_allowed?(["run", "--script", @uv_script | _]), do: true
+  defp uv_allowed?(["run", "--script", script | _]) when script in @uv_scripts, do: true
 
   defp uv_allowed?([subcommand | rest]),
     do: String.downcase(subcommand) in @uv_allowed and not script?(rest)

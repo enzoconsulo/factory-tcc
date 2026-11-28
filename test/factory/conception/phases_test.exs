@@ -21,6 +21,7 @@ defmodule Factory.Conception.PhasesTest do
   alias Factory.Provider.Fake
   alias Factory.Publishing.Git
   alias Factory.Security.Audit
+  alias Factory.SimulatedUsers
   alias Factory.Tasks.Criterion
   alias Factory.Tasks.Task
   alias Factory.Tools.ProcessTree
@@ -1910,7 +1911,7 @@ exit 1
 
     defp order(root) do
       case File.read(Path.join(root, "order.log")) do
-        {:ok, text} -> String.split(text, "\n", trim: true)
+        {:ok, text} -> String.split(text, ~r/ ?\r?\n/, trim: true)
         _none -> []
       end
     end
@@ -2416,6 +2417,211 @@ exit 1
 
       assert order(root) == ["milestone", "replay P1-U2"]
       refute File.exists?(Path.join(root, "_management/simulated_users/driver.mjs"))
+    end
+  end
+
+  describe "FAB-705.10 · inside the approved hours the milestone replays in a real window too" do
+    @describetag timeout: 300_000
+    @describetag if match?({:win32, _}, :os.type()),
+                   do: [],
+                   else: [skip: "the real window and this fake uv.cmd are Windows only"]
+
+    # A stand-in for `uv` in the project's .venv: the pseudoconsole replay of `<id>` passes unless
+    # `fail-<id>.txt` exists; the real window logs its ids and environment and exits with the
+    # code in `window-exit.txt`. Nothing shows on the screen.
+    @fake_uv ~S"""
+    @echo off
+    if "%~3"=="_management/simulated_users/window.py" goto window
+    >>order.log echo replay %~5
+    echo terminal-driver: started 1>&2
+    if exist fail-%~5.txt exit /b 1
+    exit /b 0
+    :window
+    >>order.log echo window %*
+    >>order.log echo hours=%FACTORY_WINDOW_HOURS%
+    >>order.log echo shots=%FACTORY_WINDOW_SHOTS%
+    echo window-driver: started 1>&2
+    set /p code=<window-exit.txt
+    if "%code%"=="1" echo P1-U1: not reached
+    if "%code%"=="2" echo window-driver: refused: the computer is in use 1>&2
+    exit /b %code%
+    """
+
+    defp fake_uv!(root, window_exit) do
+      put_file(root, ".venv/Scripts/uv.cmd", String.replace(@fake_uv, "\n", "\r\n"))
+      put_file(root, "window-exit.txt", to_string(window_exit))
+    end
+
+    defp window_hours!(hours) do
+      Application.put_env(:factory, :simulated_users, %{
+        script: false,
+        enabled: false,
+        window_hours: hours
+      })
+    end
+
+    defp span(from_min, to_min) do
+      now = NaiveDateTime.local_now()
+      at = &Calendar.strftime(NaiveDateTime.add(now, &1 * 60), "%Y-%m-%dT%H:%M")
+      at.(from_min) <> "/" <> at.(to_min)
+    end
+
+    defp window_lines(ctx) do
+      case File.read(Path.join(ctx.milestone, "window.md")) do
+        {:ok, text} -> String.split(text, "\n", trim: true)
+        _none -> []
+      end
+    end
+
+    defp windows(root), do: Enum.filter(order(root), &String.starts_with?(&1, "window "))
+
+    setup %{project: project, dir: dir} do
+      root = project.path
+      put_file(root, "mark.js", ~s|require("fs").appendFileSync("order.log", "milestone\\n");|)
+      put_file(root, "ok.js", "")
+      put_file(root, "console_app.py", @console_app)
+      ci!(root, [%{"name" => "tests", "command" => "mix test"}])
+      usage_roadmap!(dir, marked("P1", []), entry("P2", ["P1"]))
+      previous = Application.get_env(:factory, :simulated_users)
+      on_exit(fn -> Application.put_env(:factory, :simulated_users, previous) end)
+      window_hours!([span(-60, 60)])
+
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+
+      %{
+        project: approved,
+        phase: finish!(approved, "P1"),
+        dir: dir,
+        milestone: Path.join([dir, "milestones", "P1"])
+      }
+    end
+
+    test "e. both entries pass: ONE window call with both ids and the hours; its PNG reach the review",
+         ctx do
+      root = ctx.project.path
+      fake_uv!(root, 0)
+      usage!(root, [terminal_entry("P1-U1", "got a"), terminal_entry("P1-U2", "got a")])
+
+      # A terminal phase whose stage screens are all there (none named): the review judges the
+      # window's PNG alone.
+      p1 = Map.put(marked("P1", []), "interface", true)
+      quality = %{"screens" => "stage", "pages" => [], "flows" => ["show got a"]}
+
+      File.write!(
+        Path.join(ctx.dir, "roadmap.json"),
+        Jason.encode!(%{
+          "surface" => "terminal",
+          "quality" => quality,
+          "phases" => [p1, entry("P2", ["P1"])]
+        })
+      )
+
+      gates = for g <- ~w(e2e screens), do: %{"name" => "gate:#{g}", "command" => "node ok.js"}
+      ci!(root, [%{"name" => "tests", "command" => "mix test"} | gates])
+
+      shots = Path.join(ctx.milestone, "window")
+      for id <- ~w(P1-U1 P1-U2), do: put_file(shots, id <> ".png", "PNG")
+
+      body = Jason.encode!(%{"verdict" => "approved", "findings" => []})
+      review = Fake.response(blocks: [%{type: :text, text: "```json\n#{body}\n```"}])
+      needle = script([review, plan_answer("P2")])
+
+      assert {:ok, :planned, %{phase: "P2"}} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: needle)
+
+      assert [window] = windows(root)
+      assert window =~ "_management/simulated_users/window.py replay P1-U1 P1-U2"
+      assert ("hours=" <> SimulatedUsers.window_hours_now()) in order(root)
+      assert ("shots=" <> shots) in order(root)
+
+      assert [request, _planner] = Fake.seen(needle)
+      [%{content: message}] = request.messages
+      assert message =~ "screen `window:P1-U1`: " <> Path.join(shots, "P1-U1.png")
+      assert message =~ "screen `window:P1-U2`: " <> Path.join(shots, "P1-U2.png")
+
+      assert [line] = window_lines(ctx)
+      assert line =~ "P1-U1 P1-U2: passed"
+
+      assert File.read!(Path.join(root, "_management/simulated_users/window.py")) ==
+               File.read!(Application.app_dir(:factory, "priv/simulated_users/window.py"))
+    end
+
+    test "f. no hours, or hours only in the past: no window call, the milestone as before", ctx do
+      root = ctx.project.path
+      fake_uv!(root, 0)
+      usage!(root, [terminal_entry("P1-U1", "got a"), terminal_entry("P1-U2", "got a")])
+
+      for hours <- [[], [span(-120, -60)]] do
+        window_hours!(hours)
+        assert SimulatedUsers.window_hours_now() == nil
+      end
+
+      assert {:ok, :planned, %{phase: "P2"}} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([plan_answer("P2")]))
+
+      assert order(root) == ["milestone", "replay P1-U1", "replay P1-U2"]
+      assert window_lines(ctx) == []
+      refute File.exists?(Path.join(ctx.milestone, "window"))
+      refute File.exists?(Path.join(root, "_management/simulated_users/window.py"))
+    end
+
+    test "g. a pseudoconsole replay fails: the window never runs", ctx do
+      root = ctx.project.path
+      fake_uv!(root, 0)
+      put_file(root, "fail-P1-U2.txt", "")
+      usage!(root, [terminal_entry("P1-U1", "got a"), terminal_entry("P1-U2", "got a")])
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([]))
+
+      assert order(root) == ["milestone", "replay P1-U1", "replay P1-U2"]
+      assert window_lines(ctx) == []
+    end
+
+    test "h. the window exits 1: one corrective proved by the pseudoconsole replays only", ctx do
+      root = ctx.project.path
+      fake_uv!(root, 1)
+      usage!(root, [terminal_entry("P1-U1", "got a"), terminal_entry("P1-U2", "got a")])
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([]))
+
+      assert [fix] = usage_fixes(ctx.project)
+      assert fix.title == "P1 fix: usage in a real window"
+      u1 = SimulatedUsers.replay_command("P1-U1", :terminal)
+      u2 = SimulatedUsers.replay_command("P1-U2", :terminal)
+
+      assert [
+               %{command: ^u1, level: :executed, needs_app: false},
+               %{command: ^u2, level: :executed, needs_app: false}
+             ] = in_order(fix)
+
+      assert fix.context =~ "P1-U1: not reached"
+      assert fix.context =~ Path.join(ctx.milestone, "window")
+      assert fix.context =~ "the real-window replay runs again at the next milestone"
+      assert ["- " <> _ = line] = window_lines(ctx)
+      assert line =~ "P1-U1 P1-U2: failed"
+    end
+
+    # By hand, inside the approved hours: the warning shows and the keys go into a real window.
+    @tag :window_pilot
+    test "k. the milestone with uv, both drivers and a real console: the PNG is born", ctx do
+      root = ctx.project.path
+      window_hours!(String.split(System.get_env("FACTORY_WINDOW_HOURS", ""), ",", trim: true))
+      usage!(root, [terminal_entry("P1-U1", "got a")])
+
+      outcome = Phases.close_phase(ctx.project, ctx.phase, needle: script([plan_answer("P2")]))
+      IO.puts("\n--- k: #{inspect(outcome)}\n#{Enum.join(window_lines(ctx), "\n")}")
+
+      assert {:ok, :planned, %{phase: "P2"}} = outcome
+      assert [line] = window_lines(ctx)
+      assert line =~ "P1-U1: passed"
+
+      <<_::binary-size(16), w::32, h::32, _::binary>> =
+        File.read!(Path.join([ctx.milestone, "window", "P1-U1.png"]))
+
+      assert w > 100 and h > 100, "PNG #{w}x#{h}"
     end
   end
 

@@ -225,6 +225,28 @@ defmodule Factory.Planner.UsageTasksTest do
     test "a terminal replay in a page plan is refused", %{project: project} do
       assert refused(project, [usage_task(driver: :terminal)]) == {:driver, "P1-U1", :page}
     end
+
+    # FAB-705.10: the real window takes the keyboard; it runs at the milestone, never in a task.
+    test "a real-window replay in a terminal plan is refused: it only runs at the milestone",
+         %{project: project} do
+      window = SimulatedUsers.replay_command(["P1-U1", "P1-U2"], :window)
+
+      task =
+        Map.update!(
+          usage_task(driver: :terminal),
+          "criteria",
+          &(&1 ++ [%{"text" => "in a real window", "command" => window}])
+        )
+
+      {result, needle} = plan_phase(project, [plan([task]), plan([task])], @terminal)
+
+      assert {:error, {:usage_tasks_invalid, "P1", {:driver, ^window, :terminal}}} = result
+      assert count_tasks(project) == 0
+
+      [_first, second] = Fake.seen(needle)
+      retry = second.messages |> List.last() |> Map.fetch!(:content)
+      assert retry =~ "only runs at the milestone"
+    end
   end
 
   test "without usage_tasks a plan without the usage task is written", %{project: project} do
