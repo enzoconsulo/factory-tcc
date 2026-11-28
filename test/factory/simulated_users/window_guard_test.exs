@@ -76,7 +76,7 @@ defmodule Factory.SimulatedUsers.WindowGuardTest do
   end
 
   test "an unknown call prints the usage and exits 2", %{root: root} do
-    result = window(root, "replay x", [])
+    result = window(root, "fly x", [])
 
     assert result.code == 2, inspect(result)
     assert result.stderr =~ "usage"
