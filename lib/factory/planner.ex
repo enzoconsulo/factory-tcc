@@ -664,7 +664,7 @@ defmodule Factory.Planner do
       "(a command is ONE simple command - no `;`, `&&`, `|`, redirection, `$`, inline " <>
       "script such as `python -c`, or quotes (the command is split on spaces and quotes " <>
       "are never removed); to check more, write a test and use the runner's command):\n\n" <>
-      lines
+      lines <> accepted_programs(refusals)
   end
 
   defp describe({:task_count_out_of_range, count}, range),
@@ -774,6 +774,16 @@ Put the file in the `areas` of the " <>
         "`#{SimulatedUsers.replay_command("#{version}-U<n>", :terminal)}`)."
 
   defp describe(other, _range), do: inspect(other)
+
+  defp accepted_programs(refusals) do
+    if Enum.any?(refusals, &(&1.reason == :binary_not_allowed)),
+      do:
+        "\n\nThe accepted programs are " <>
+          Enum.map_join(Allowlist.binaries(), ", ", &"`#{&1}`") <>
+          ". `npx` is never accepted: call the tool the project installs by its own name " <>
+          "(`jest --ci __tests__/x.test.ts`) or through a project script.",
+      else: ""
+  end
 
   defp file_owner(%{owner: nil}), do: "is in the `areas` of no task."
 

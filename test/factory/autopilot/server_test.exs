@@ -2078,7 +2078,7 @@ defmodule Factory.Autopilot.ServerTest do
         set: [state: "cancelled", errors: [%{"attempt" => 1, "at" => "now", "error" => error}]]
       )
 
-      detail = Factory.Conception.Phases.stop_detail(project.id)
+      detail = Conception.Phases.stop_detail(project.id)
 
       assert detail =~ "cancelled"
       assert detail =~ "reads_cycle"

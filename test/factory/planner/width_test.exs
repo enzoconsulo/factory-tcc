@@ -343,4 +343,41 @@ defmodule Factory.Planner.WidthTest do
       assert criterion =~ "`mix test && rm x`"
     end
   end
+
+  describe "a refused program names the accepted ones (FAB-407.10)" do
+    alias Factory.Criteria.Allowlist
+
+    test "h: a program out of the allowlist goes back with the list and npx", %{
+      project: project
+    } do
+      plan = with_command(wide(), 5, "npx jest --ci x")
+      needle = answers([plan, with_command(wide(), 5, "jest --ci x")])
+
+      assert {:ok, _} = Planner.plan("build it", project, needle: needle)
+      assert [_, retry] = Fake.seen(needle)
+      message = List.last(retry.messages).content
+
+      for binary <- Allowlist.binaries(), do: assert(message =~ "`#{binary}`", binary)
+      assert message =~ "`npx`"
+    end
+
+    test "h: a refusal of another reason has no list", %{project: project} do
+      plan = with_command(wide(), 5, "mix test && rm x")
+      needle = answers([plan, wide()])
+
+      assert {:ok, _} = Planner.plan("build it", project, needle: needle)
+      assert [_, retry] = Fake.seen(needle)
+      refute List.last(retry.messages).content =~ "`npx`"
+      refute List.last(retry.messages).content =~ "`knip`"
+    end
+
+    test "i: the planner doctrine lists every accepted program, and npx, in the command contract" do
+      doctrine = File.read!(Application.app_dir(:factory, "priv/doctrine/planner.md"))
+      [_, after_heading] = String.split(doctrine, "## The `command` contract", parts: 2)
+      [section | _] = String.split(after_heading, "\n## ", parts: 2)
+
+      for binary <- Allowlist.binaries(), do: assert(section =~ "`#{binary}`", binary)
+      assert section =~ "`npx`"
+    end
+  end
 end

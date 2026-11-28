@@ -261,6 +261,7 @@ more than one step, **write a test in the task's test file and use the runner's 
 (`mix test test/x_test.exs`, `node --test test/x.test.js`, `uv run pytest tests/test_x.py`).
 Never quote an argument: the command is split on spaces and the quotes reach the program as
 characters. A name with spaces goes in a test, not in the command.
+The program is one of `cargo`, `cat`, `dotnet`, `elixir`, `eslint`, `find`, `git`, `go`, `gradle`, `grep`, `iex`, `jest`, `knip`, `ls`, `mix`, `mvn`, `mypy`, `node`, `npm`, `pnpm`, `prettier`, `pytest`, `python`, `python3`, `rg`, `ruff`, `test`, `tsc`, `uv`, `vitest`, `yarn`, and `npx` is never accepted: call the tool the project installs by its own name (`jest --ci __tests__/x.test.ts`) or through a project script.
 
 This has a consequence for a criterion whose EXPECTED behaviour is to **fail** ("invalid input is
 refused", "unknown command exits with an error"): the failing command itself **cannot be the
