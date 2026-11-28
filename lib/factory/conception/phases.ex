@@ -302,9 +302,9 @@ defmodule Factory.Conception.Phases do
   A job `available`, `scheduled`, `executing`, `retryable`, `completed` or `cancelled` covers
   its `{phase, attempt}` (a cancelled one was refused for good: reopening it would be a paid
   loop). A `discarded` one died (Oban gave up), and is reopened at most `@max_reopenings`
-  times. A phase at `milestone_failure_limit` is not closed again (FAB-407.15): only a human
-  reopening one of its tasks makes a `done`, and that `done` (`maybe_enqueue/2`) runs the
-  milestone again. Idempotent (the job is unique per `{project_id, phase_id, attempt}`).
+  times. A phase at its milestone failure limit (`milestone_failure_limit` plus the allowance
+  the operator granted, FAB-407.26) is not closed again (FAB-407.15): it waits for
+  `retry_phase/3` (`mix factory.roadmap --retry`). Idempotent (the job is unique per `{project_id, phase_id, attempt}`).
   `{:ok, enqueued}`.
   """
   @spec reconcile_closing(integer(), keyword()) :: {:ok, non_neg_integer()}
@@ -313,7 +313,7 @@ defmodule Factory.Conception.Phases do
          {:ok, roadmap} <- roadmap(project) do
       ids = Enum.map(roadmap["phases"], & &1["id"])
       closings = closing_states(project_id)
-      limit = config().milestone_failure_limit
+      phases = state(project)["phases"]
 
       jobs =
         from(p in Phase, where: p.project_id == ^project_id and p.version in ^ids, order_by: p.id)
@@ -321,7 +321,7 @@ defmodule Factory.Conception.Phases do
         |> Enum.filter(&Audit.phase_done?/1)
         |> Enum.map(&{&1, attempt(project, &1.version)})
         |> Enum.filter(fn {phase, attempt} ->
-          attempt < limit and reopen?(closings, phase, attempt)
+          attempt < milestone_limit(phases[phase.version]) and reopen?(closings, phase, attempt)
         end)
         |> Enum.map(fn {phase, attempt} -> insert(Worker.close_job(phase, attempt), opts) end)
 
@@ -332,6 +332,41 @@ defmodule Factory.Conception.Phases do
   end
 
   @max_reopenings 2
+
+  # The milestone failure limit of a phase: the config plus what the operator granted with
+  # `retry_phase/3` (FAB-407.26; absent = 0).
+  defp milestone_limit(entry),
+    do: config().milestone_failure_limit + Map.get(entry || %{}, "milestone_allowance", 0)
+
+  @doc """
+  The operator's door of a phase at its milestone failure limit (FAB-407.26): grants one more
+  budget of `milestone_failure_limit` failures (`"milestone_allowance"` becomes the failures so
+  far: the next milestone can make correctives again) and enqueues the closing of the current
+  attempt (`reconcile_closing/2`). `milestone_failures` is not reset: it is the identity of the
+  closing job. A phase not in the state, `done` or below its limit is refused with nothing
+  written and no job. `{:ok, enqueued}` (1 when the phase is all done).
+  """
+  @spec retry_phase(Project.t(), String.t(), keyword()) ::
+          {:ok, non_neg_integer()} | {:error, :unknown_phase | :phase_done | :not_at_limit}
+  def retry_phase(%Project{} = project, phase_id, opts \\ []) do
+    case state(project)["phases"][phase_id] do
+      nil ->
+        {:error, :unknown_phase}
+
+      %{"status" => "done"} ->
+        {:error, :phase_done}
+
+      entry ->
+        failures = Map.get(entry, "milestone_failures", 0)
+
+        if failures < milestone_limit(entry) do
+          {:error, :not_at_limit}
+        else
+          _ = update_phase(project, phase_id, &Map.put(&1, "milestone_allowance", failures))
+          reconcile_closing(project.id, opts)
+        end
+    end
+  end
 
   # Not covered by a live, finished or refused job, and not dead too many times already.
   defp reopen?(closings, %Phase{id: id}, attempt) do
@@ -362,8 +397,9 @@ defmodule Factory.Conception.Phases do
   Why the phase conveyor of the project stopped, in one line, or `nil`: when the conception is
   approved and the MOST RECENT job of `Phases.Worker` for the project is `cancelled` or
   `discarded`, its kind (plan, close, reassess), its target, its state and the end of its last
-  error. Without a dead job, a phase not done at `milestone_failure_limit` (FAB-407.15): it
-  waits for a human decision. The autopilot puts it in `stop_detail` when it stops with
+  error. Without a dead job, a phase not done at its milestone failure limit (FAB-407.15): it
+  waits for a human decision, and the line names the door (`mix factory.roadmap --retry`,
+  FAB-407.26). The autopilot puts it in `stop_detail` when it stops with
   `:no_ready_task`, so a refused plan or a failed phase does not read as "the work is over".
   """
   @spec stop_detail(integer()) :: String.t() | nil
@@ -389,15 +425,17 @@ defmodule Factory.Conception.Phases do
   defp dead_job(_job), do: nil
 
   defp at_limit(project) do
-    limit = config().milestone_failure_limit
-
     Enum.find_value(state(project)["phases"], fn {id, entry} ->
       failures = Map.get(entry, "milestone_failures", 0)
 
-      if entry["status"] != "done" and failures >= limit,
-        do:
-          "phase #{last(id, 40)}: #{failures} failed milestones, waits for a human decision " <>
-            "(reopen one of its tasks to run the milestone again)"
+      if entry["status"] != "done" and failures >= milestone_limit(entry) do
+        # Cut from the front: the command at the end is the part the operator copies.
+        last(
+          "phase #{id}: #{failures} failed milestones, waits for a human decision " <>
+            "(to run it again: mix factory.roadmap --project #{project.name} --retry #{id})",
+          @detail_length
+        )
+      end
     end)
   end
 
@@ -1118,7 +1156,8 @@ defmodule Factory.Conception.Phases do
 
   # A failed milestone: the failure is counted ONCE, however many gates failed, and recorded
   # (`"failures"` has one entry per failure; the other keys are the first one's); below the
-  # limit ONE corrective task per failure is born in the phase (their completion closes the
+  # limit (the phase's: the config plus the operator's allowance, FAB-407.26) ONE corrective
+  # task per failure is born in the phase (their completion closes the
   # phase again), at the limit the rest of the roadmap is reassessed ONCE (a phase already
   # `reassessed` pays no second critic, FAB-407.15) and no corrective is born. The reassessment
   # is a queued job, not an inline call: a quota wall waits instead of dropping it (FAB-407.15).
@@ -1131,7 +1170,7 @@ defmodule Factory.Conception.Phases do
     records = Enum.map(failures, &failure_record(entry, &1))
     record = Map.put(hd(records), "failures", records)
     before = Map.get(state(project)["phases"], entry["id"], %{})
-    below? = Map.get(before, "milestone_failures", 0) + 1 < config().milestone_failure_limit
+    below? = Map.get(before, "milestone_failures", 0) + 1 < milestone_limit(before)
 
     # The correctives exist BEFORE the failure counts: in between, the phase would be all `done`
     # at the next attempt with no job, and the reconciler would run that milestone without them.

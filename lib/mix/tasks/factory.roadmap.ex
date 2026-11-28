@@ -8,11 +8,16 @@ defmodule Mix.Tasks.Factory.Roadmap do
 
       mix factory.roadmap --project <name> --plan P1
       mix factory.roadmap --project <name> --close P1
+      mix factory.roadmap --project <name> --retry P1
       mix factory.roadmap --project <name> --status
       mix factory.roadmap --project <name> --confirm-scope
 
   `--plan` and `--close` call the provider selected by `FACTORY_PROVIDER` (a real model spends
   quota; the model per phase comes from `config :factory, :phase_planner`).
+
+  `--close` runs the milestone now; `--retry` hands a phase at the milestone failure limit back
+  to the factory for one more round (FAB-407.26): its milestone is queued and, if it fails, the
+  correctives are born. Quiet, the job stays `available` until the application starts.
   """
 
   use Mix.Task
@@ -32,6 +37,7 @@ defmodule Mix.Tasks.Factory.Roadmap do
           project: :string,
           plan: :string,
           close: :string,
+          retry: :string,
           status: :boolean,
           confirm_scope: :boolean
         ]
@@ -42,6 +48,7 @@ defmodule Mix.Tasks.Factory.Roadmap do
     cond do
       id = opts[:plan] -> report(Phases.plan_phase(project, id))
       id = opts[:close] -> close(project, id)
+      id = opts[:retry] -> report(Phases.retry_phase(project, id))
       opts[:confirm_scope] -> report(Phases.confirm_scope(project))
       true -> Mix.shell().info(Jason.encode!(Phases.state(project), pretty: true))
     end

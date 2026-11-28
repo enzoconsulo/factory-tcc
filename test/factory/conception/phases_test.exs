@@ -1528,6 +1528,120 @@ exit 1
     end
   end
 
+  describe "FAB-407.26 · a phase at the milestone limit goes back to the factory by the operator's door" do
+    setup %{project: project} do
+      approved = approve!(project)
+      {:ok, _} = Phases.plan_phase(approved, "P1", needle: script([plan_answer("P1")]))
+      phase = finish!(approved, "P1")
+      two_failures!(approved, phase)
+      %{project: approved, phase: phase}
+    end
+
+    defp failures(project), do: Phases.state(project)["phases"]["P1"]["milestone_failures"]
+    defp reassess_jobs, do: all_enqueued(worker: Worker, args: %{reassess: "P1"})
+
+    defp all_done!(project),
+      do:
+        Repo.update_all(from(t in Task, where: t.project_id == ^project.id), set: [status: :done])
+
+    test "a. the door enqueues the closing of the current attempt and lifts the limit line", %{
+      project: project,
+      phase: phase
+    } do
+      assert Phases.stop_detail(project.id) =~ "2 failed milestones"
+      assert {:ok, 0} = Phases.reconcile_closing(project.id)
+
+      assert {:ok, 1} = Phases.retry_phase(project, "P1")
+      assert [_one] = closing_jobs(phase, 2)
+      assert Phases.state(project)["phases"]["P1"]["milestone_allowance"] == 2
+      assert Phases.stop_detail(project.id) == nil
+    end
+
+    test "b. after the door a failed milestone makes its corrective, whose done closes again", %{
+      project: project,
+      phase: phase
+    } do
+      assert {:ok, 1} = Phases.retry_phase(project, "P1")
+      assert {:ok, :milestone_failed} = Phases.close_phase(project, phase, milestone: &boom/2)
+
+      assert [_first, fix] = Enum.sort_by(fixes(project), & &1.id)
+      assert fix.status == :ready
+      assert fix.context =~ "BOOM-TAIL"
+      assert failures(project) == 3
+
+      {:ok, fix} = fix |> Ecto.Changeset.change(status: :done) |> Repo.update()
+      assert {:ok, 1} = Phases.maybe_enqueue(fix)
+      assert [_one] = closing_jobs(phase, 3)
+    end
+
+    test "c. the next failure is at the new limit: no corrective, no second reassessment", %{
+      project: project,
+      phase: phase
+    } do
+      assert {:ok, 1} = Phases.retry_phase(project, "P1")
+      assert {:ok, :milestone_failed} = Phases.close_phase(project, phase, milestone: &boom/2)
+      all_done!(project)
+      assert {:ok, :milestone_failed} = Phases.close_phase(project, phase, milestone: &boom/2)
+
+      assert [_, _] = fixes(project)
+      assert [_once] = reassess_jobs()
+      assert failures(project) == 4
+      assert Phases.stop_detail(project.id) =~ "4 failed milestones"
+
+      all_done!(project)
+      assert {:ok, 1} = Phases.retry_phase(project, "P1")
+      assert [_one] = closing_jobs(phase, 4)
+    end
+
+    test "d. refusals leave the state file and the jobs as they were", %{
+      project: project,
+      dir: dir
+    } do
+      file = Path.join(dir, "roadmap-state.json")
+      state = Phases.state(project)
+      p1 = state["phases"]["P1"]
+
+      for {entry, id, reason} <- [
+            {Map.put(p1, "status", "done"), "P1", :phase_done},
+            {Map.put(p1, "milestone_failures", 1), "P1", :not_at_limit},
+            {p1, "P9", :unknown_phase}
+          ] do
+        File.write!(file, Jason.encode!(put_in(state, ["phases", "P1"], entry)))
+        before = File.read!(file)
+        jobs = Repo.aggregate(Oban.Job, :count)
+
+        assert {:error, ^reason} = Phases.retry_phase(project, id)
+        assert File.read!(file) == before
+        assert Repo.aggregate(Oban.Job, :count) == jobs
+      end
+    end
+
+    test "e. a second door with no milestone in between is refused", %{
+      project: project,
+      phase: phase,
+      dir: dir
+    } do
+      assert {:ok, 1} = Phases.retry_phase(project, "P1")
+      before = File.read!(Path.join(dir, "roadmap-state.json"))
+
+      assert {:error, :not_at_limit} = Phases.retry_phase(project, "P1")
+      assert File.read!(Path.join(dir, "roadmap-state.json")) == before
+      assert [_one] = closing_jobs(phase, 2)
+    end
+
+    test "f. the limit line names the door and fits with a 60-letter project name", %{
+      project: project
+    } do
+      name = String.duplicate("a", 60)
+      {:ok, project} = project |> Ecto.Changeset.change(name: name) |> Repo.update()
+
+      line = Phases.stop_detail(project.id)
+      assert line =~ "mix factory.roadmap --project #{name} --retry P1"
+      refute line =~ "reopen one of its tasks"
+      assert String.length(line) <= 200
+    end
+  end
+
   describe "FAB-705.3 · the milestone of an interface phase runs the quality gates" do
     @describetag timeout: 300_000
 
