@@ -300,8 +300,10 @@ defmodule Factory.Publishing.WorktreeTest do
     } do
       target = Worktree.path(7, "T-011", opts)
       write(target, "stale.txt", "x\n")
-      # What a fresh VM would generate again: the bare integer suffix.
-      for n <- 1..64, do: write(target <> ".removing-#{n}", "keep.txt", "travado\n")
+
+      # Older leftovers (bare integer suffix): three are enough, each is a system process to discard;
+      # the regex with the OS pid is what proves the new name does not repeat an older VM's.
+      for n <- 1..3, do: write(target <> ".removing-#{n}", "keep.txt", "travado\n")
 
       assert {:ok, aside} = Worktree.set_aside(target)
       assert Path.basename(aside) =~ ~r/^T-011\.removing-#{System.pid()}-\d+$/
