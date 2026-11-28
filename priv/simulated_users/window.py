@@ -462,6 +462,7 @@ def warn():
 def rules():
     """terminal.py, beside this file: its entry rules, limits and child environment, so one entry
     gets one verdict from both drivers. Its `started` line is not this driver's."""
+    sys.dont_write_bytecode = True  # no __pycache__ in the project tree
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     real, sys.stderr = sys.stderr, io.TextIOWrapper(io.BytesIO())
     try:
