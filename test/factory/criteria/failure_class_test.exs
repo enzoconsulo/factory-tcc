@@ -449,6 +449,23 @@ terminal.py: winpty or pyte does not load"
                :environment
     end
 
+    # FAB-705.10: the real window's driver, with its own line.
+    test "the real window: exit 2, or no start line, is the machine's; exit 1 the delivery's" do
+      argv = ~w(uv run --script _management/simulated_users/window.py replay P1-U1 P1-U2)
+      refused = "window-driver: started\nwindow-driver: refused: the computer is in use"
+      started = "window-driver: started\nP1-U1: not reached"
+
+      assert FailureClass.classify(context(argv: argv, output: refused, code: 2)) == :environment
+      assert FailureClass.classify(context(argv: argv, output: "boom", code: 1)) == :environment
+      assert FailureClass.classify(context(argv: argv, output: started, code: 1)) == :delivery
+
+      # Each driver reads its own line: the terminal's does not start the window.
+      assert FailureClass.classify(
+               context(argv: argv, output: "terminal-driver: started", code: 1)
+             ) ==
+               :environment
+    end
+
     test "another script without the line is judged as before" do
       argv = ~w(uv run pytest tests)
       assert FailureClass.classify(context(argv: argv, output: "boom", code: 1)) == :delivery

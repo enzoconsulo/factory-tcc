@@ -77,6 +77,8 @@ defmodule Factory.Conception.Phases do
   State lives in `<project>/_management/conception/roadmap-state.json`.
   """
 
+  require Logger
+
   import Ecto.Query, only: [from: 2]
 
   alias Factory.Conception
@@ -1046,9 +1048,29 @@ defmodule Factory.Conception.Phases do
         failure = %{gate: "usage:window", id: "window", driver: :window, file: file, shots: shots}
         {[{:usage, Map.merge(criterion, failure), result}], [], []}
 
+      # Refused, cancelled or aborted says nothing of the delivery: the milestone goes on as if
+      # there were no real window, unless its last result here failed (no phase closes on it).
       _not_run ->
-        window_log(milestone, ids, "not run: " <> driver_line(result))
-        {[], [result], []}
+        line = driver_line(result)
+        held? = last_window_result(milestone) == "failed"
+        window_log(milestone, ids, "not run: " <> line)
+        Logger.warning("milestone #{entry["id"]}: the real-window replay did not run: #{line}")
+        if held?, do: {[], [result], []}, else: {[], [], []}
+    end
+  end
+
+  # The last `passed` or `failed` of `window.md` (a `not run` line proves nothing either way).
+  defp last_window_result(milestone) do
+    case File.read(Path.join(milestone, "window.md")) do
+      {:ok, text} ->
+        text
+        |> String.split(~r/\r?\n/, trim: true)
+        |> Enum.map(&(&1 |> String.split(": ", parts: 2) |> List.last()))
+        |> Enum.filter(&(&1 in ["passed", "failed"]))
+        |> List.last()
+
+      {:error, _reason} ->
+        nil
     end
   end
 
@@ -1071,8 +1093,9 @@ defmodule Factory.Conception.Phases do
 
   # The driver's last word (`window-driver: refused: ...`), or what kept it from running at all.
   defp driver_line(result) do
-    (result.output || "")
+    result.output
     |> String.split(~r/\r?\n/)
+    |> Enum.map(&String.trim/1)
     |> Enum.filter(&String.starts_with?(&1, "window-driver:"))
     |> Enum.reject(&(&1 == "window-driver: started"))
     |> List.last()

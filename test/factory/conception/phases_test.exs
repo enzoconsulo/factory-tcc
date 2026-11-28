@@ -2604,6 +2604,43 @@ exit 1
       assert line =~ "P1-U1 P1-U2: failed"
     end
 
+    test "i. the window did not run, with no failure before: the milestone goes on, logged",
+         ctx do
+      root = ctx.project.path
+      fake_uv!(root, 2)
+      usage!(root, [terminal_entry("P1-U1", "got a"), terminal_entry("P1-U2", "got a")])
+
+      assert {:ok, :planned, %{phase: "P2"}} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([plan_answer("P2")]))
+
+      # Once: a refusal is not rerun (the warning would show twice).
+      assert [_window] = windows(root)
+      assert [line] = window_lines(ctx)
+      assert line =~ "P1-U1 P1-U2: not run: window-driver: refused: the computer is in use"
+      assert Phases.state(ctx.project)["phases"]["P1"]["status"] == "done"
+    end
+
+    test "j. the window did not run after it failed here: the milestone stays inconclusive",
+         ctx do
+      root = ctx.project.path
+      fake_uv!(root, 2)
+      usage!(root, [terminal_entry("P1-U1", "got a"), terminal_entry("P1-U2", "got a")])
+
+      put_file(ctx.milestone, "window.md", """
+      - 2026-11-27T21:00:00 P1-U1 P1-U2: failed
+      - 2026-11-27T22:00:00 P1-U1 P1-U2: not run: window-driver: cancelled by the user
+      """)
+
+      assert {:ok, :milestone_inconclusive} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([]))
+
+      state = Phases.state(ctx.project)["phases"]["P1"]
+      assert state["milestone_failures"] == 0
+      assert state["status"] == "planned"
+      assert usage_fixes(ctx.project) == []
+      assert length(window_lines(ctx)) == 3
+    end
+
     # By hand, inside the approved hours: the warning shows and the keys go into a real window.
     @tag :window_pilot
     test "k. the milestone with uv, both drivers and a real console: the PNG is born", ctx do

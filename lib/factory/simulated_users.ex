@@ -200,7 +200,7 @@ defmodule Factory.SimulatedUsers do
 
       with true <- String.starts_with?(command, prefix),
            rest = String.replace_prefix(command, prefix, ""),
-           true <- rest =~ if(driver == :window, do: ~r/^\S+( \S+)*$/, else: ~r/^\S+$/) do
+           true <- rest =~ ids_pattern(driver) do
         {driver, String.split(rest, " ")}
       else
         _other -> nil
@@ -209,6 +209,10 @@ defmodule Factory.SimulatedUsers do
   end
 
   defp parse_replay(_command), do: nil
+
+  # One id, or (the real window) one or more separated by single spaces.
+  defp ids_pattern(:window), do: ~r/^\S+( \S+)*$/
+  defp ids_pattern(_driver), do: ~r/^\S+$/
 
   defp driver_path(driver), do: Path.join(@dir ++ [Map.fetch!(@drivers, driver)])
 

@@ -24,6 +24,7 @@ defmodule Factory.Criteria do
   alias Factory.Capacity
   alias Factory.Criteria.Allowlist
   alias Factory.Criteria.FailureClass
+  alias Factory.SimulatedUsers
   alias Factory.Tools.Command
   alias Factory.Tools.Output
 
@@ -178,7 +179,7 @@ defmodule Factory.Criteria do
 
     cond do
       first.state == :inconclusive and FailureClass.rerun?(first.class) and
-          not own_timeout_expired?(criterion, code) ->
+        not own_timeout_expired?(criterion, code) and not window?(criterion) ->
         {again, _code} = single_run(criterion, argv, root, opts)
         %{again | rerun: true}
 
@@ -193,6 +194,10 @@ defmodule Factory.Criteria do
   # A criterion carrying its own `:timeout` (the implicit suite, a stage with `timeout_ms`) that
   # ran out of time is not rerun inside the job: the worker already repeats it, outside the
   # single-width queue, and a second wall of ten minutes would hold the only verifier for nothing.
+  # The real-window replay (FAB-705.10) is never rerun here: its warning would show twice, and
+  # a user who cancelled it would see it again at once.
+  defp window?(criterion), do: SimulatedUsers.replay_driver(criterion.command) == :window
+
   defp own_timeout_expired?(criterion, code),
     do: is_nil(code) and Map.has_key?(criterion, :timeout)
 

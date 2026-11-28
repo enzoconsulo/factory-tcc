@@ -22,7 +22,8 @@ defmodule Factory.Criteria.FailureClass do
   The target only counts when it is an argument of the command itself.
 
   A terminal replay (`Factory.SimulatedUsers.replay_command/2`) that fails without the driver's
-  `terminal-driver: started` line never reached the driver: `:environment` (FAB-705.9).
+  `terminal-driver: started` line never reached the driver: `:environment` (FAB-705.9); so for
+  the real window's, with `window-driver: started` (FAB-705.10). Exit 2 of either: `:environment`.
 
   When in doubt, `:delivery`: erring towards failing costs at most one cycle; erring the other
   way lets defects through.
@@ -189,19 +190,23 @@ defmodule Factory.Criteria.FailureClass do
   # Our own timeout, a killing signal, an error NTSTATUS, or a terminal driver that could not
   # run: none of these is a matter of opinion.
   defp unambiguous_environment?(context) do
-    context.timed_out or terminal_driver_could_not_run?(context) or
+    context.timed_out or replay_driver_could_not_run?(context) or
       (Map.get(context, :signal) || "") != "" or
       (is_integer(context.code) and context.code >= @ntstatus_floor)
   end
 
-  # FAB-705.9: the terminal replay driver prints its start line before anything else; a replay
-  # that failed without it never reached the driver (`uv` could not build its environment: no
+  # FAB-705.9: a replay driver prints its start line before anything else; a replay that
+  # failed without it never reached the driver (`uv` could not build its environment: no
   # network the first time, a broken cache), which is the machine's, not the delivery's. So is
-  # its exit 2, after that line: not Windows, or winpty/pyte does not load.
-  defp terminal_driver_could_not_run?(context) do
-    SimulatedUsers.replay_driver(Enum.join(context.argv, " ")) == :terminal and
-      (context.code == 2 or
-         not String.contains?(context.output || "", "terminal-driver: started"))
+  # its exit 2, after that line: not Windows, winpty/pyte does not load, or (the real window,
+  # FAB-705.10) outside the hours, refused, cancelled or aborted by the user.
+  @driver_started %{terminal: "terminal-driver: started", window: "window-driver: started"}
+
+  defp replay_driver_could_not_run?(context) do
+    case Map.fetch(@driver_started, SimulatedUsers.replay_driver(Enum.join(context.argv, " "))) do
+      {:ok, line} -> context.code == 2 or not String.contains?(context.output || "", line)
+      :error -> false
+    end
   end
 
   defp missing_binary?(context) do
