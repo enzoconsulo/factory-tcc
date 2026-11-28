@@ -135,6 +135,39 @@ defmodule Factory.SimulatedUsers.TerminalReplayTest do
     assert started?(result)
   end
 
+  test "h: a success text already on the first screen that never leaves it exits 1",
+       %{root: root} do
+    result =
+      replay(
+        root,
+        entry(%{
+          "command" => ["python", @fixture, "deaf"],
+          "success" => %{"text" => "fixture ready"}
+        })
+      )
+
+    assert result.code == 1, inspect(result)
+    assert result.stderr =~ "before the first key"
+    assert started?(result)
+  end
+
+  test "i: a success text on the first screen that leaves and comes back exits 0",
+       %{root: root} do
+    keys = for value <- ~w(x a b c d e escape), do: %{"kind" => "press", "value" => value}
+
+    result =
+      replay(
+        root,
+        entry(%{
+          "command" => ["python", @fixture, "roundtrip"],
+          "success" => %{"text" => "home: no books yet"},
+          "reference" => keys
+        })
+      )
+
+    assert result.code == 0, inspect(result)
+  end
+
   test "e: {tmp} arrives as a new empty directory and is gone at the end", %{root: root} do
     assert replay(root, entry()).code == 0
     %{"tmp" => tmp, "tmp_entries" => entries} = seen(root)

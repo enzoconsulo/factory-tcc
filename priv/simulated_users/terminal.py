@@ -15,7 +15,8 @@ incomplete, or the program dies or draws nothing), 2 = it could not run (not Win
 
 An entry: {"id", "goal", "command": [argv...], "size": [cols, rows], "success": {"text"},
 "reference": [{"kind": "press" | "type", "value"}]}. `{tmp}` in an argument becomes a new empty
-directory, removed at the end.
+directory, removed at the end. A success text already on the screen before the first key counts
+only after it has left the screen at least once (R-U28).
 """
 
 # shortcut: Windows only (the one host measured), add a stdlib pty branch when the factory runs on Unix
@@ -163,6 +164,13 @@ def run(task, PtyProcess, pyte):
             print(f"{task['id']}: the program drew nothing in {ready_by - start:.1f} s", file=sys.stderr)
             return 1
 
+        wanted = task["success"]["text"]
+
+        def on_screen():
+            return any(wanted in line for line in screen())
+
+        # A text already on the ready screen proves nothing until it has been seen gone (R-U28).
+        left = not on_screen()
         for i, step in enumerate(task["reference"], 1):
             if time.monotonic() >= deadline:
                 print(f"{task['id']}: the replay passed its {REPLAY_LIMIT_S:.0f} s limit at step {i}", file=sys.stderr)
@@ -172,16 +180,23 @@ def run(task, PtyProcess, pyte):
                 return 1
             proc.write(records(text_of(step)))
             time.sleep(STEP_S)
+            left = left or not on_screen()
 
-        wanted = task["success"]["text"]
         success_by = min(time.monotonic() + SUCCESS_LIMIT_S, deadline)
         while True:
-            if any(wanted in line for line in screen()):
+            if not on_screen():
+                left = True
+            elif left:
                 print(f"{task['id']}: the reference path reaches {json.dumps(wanted, ensure_ascii=False)}")
                 return 0
             if time.monotonic() >= success_by:
                 break
             time.sleep(0.2)
+        if not left:
+            print(f"{task['id']}: {json.dumps(wanted, ensure_ascii=False)} was already on the screen before the first key "
+                  "and never left it: the replay proves nothing; choose a success text only the end of the path shows; "
+                  f"the screen:\n{shown()}", file=sys.stderr)
+            return 1
         print(f"{task['id']}: the reference path ends without {json.dumps(wanted, ensure_ascii=False)}; "
               f"the screen:\n{shown()}", file=sys.stderr)
         return 1

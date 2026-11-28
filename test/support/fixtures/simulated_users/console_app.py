@@ -3,6 +3,9 @@
     python console_app.py keys [<dir>]   draws, then redraws the keys it reads: `keys: <up>x<enter>...`
     python console_app.py hang           starts a child and waits without drawing anything
     python console_app.py once           draws, then exits at the first key it reads
+    python console_app.py deaf           draws `fixture ready`, then never reads a key
+    python console_app.py roundtrip      draws `home: no books yet`; ~0.5 s after the first key
+                                         it draws `away`, and escape brings the home screen back
 
 It reads like a program in VT input mode (the form the driver sends, R-U23 step 0b): an
 escape sequence arrives as characters, and a lone ESC glues to the next key (`<alt+x>`).
@@ -53,6 +56,22 @@ def draw(text):
     sys.stdout.write(text)
     sys.stdout.flush()
 
+
+if mode == "deaf":
+    draw("fixture ready")
+    time.sleep(300)
+    sys.exit(0)
+
+if mode == "roundtrip":
+    home = "\x1b[2J\x1b[1;1Hhome: no books yet"
+    draw(home)
+    slow = True
+    while (name := key()) != "\x11":
+        if slow:
+            time.sleep(0.5)  # a loaded machine: the first key is read late
+            slow = False
+        draw(home if name == "escape" else "\x1b[2J\x1b[1;1Haway")
+    sys.exit(0)
 
 if mode == "once":
     draw("fixture ready")
