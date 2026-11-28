@@ -2048,6 +2048,43 @@ defmodule Factory.Autopilot.ServerTest do
       assert String.length(public.stop_detail) <= 200
       refute public.stop_detail =~ "\n"
     end
+
+    test "a long {:several, ...} refusal still fits the stop detail (FAB-407.12)", %{
+      directory: root
+    } do
+      project =
+        %Project{}
+        |> Project.changeset(%{
+          name: "several-#{System.unique_integer([:positive])}",
+          path: root,
+          conception_state: "approved"
+        })
+        |> Repo.insert!()
+
+      job = Oban.insert!(PhaseWorker.plan_job(project.id, "P2"))
+
+      refusals =
+        for id <- 1..10,
+            do: %{task: id, criterion: "works\nwell", command: "npx jest --ci x", reason: :x}
+
+      several = {:several, [{:criteria_refused, refusals}, {:reads_cycle, [3, 9, 3]}]}
+
+      error =
+        "** (Oban.PerformError) Factory.Conception.Phases.Worker failed with " <>
+          inspect({:cancel, several})
+
+      from(j in Oban.Job, where: j.id == ^job.id)
+      |> Repo.update_all(
+        set: [state: "cancelled", errors: [%{"attempt" => 1, "at" => "now", "error" => error}]]
+      )
+
+      detail = Factory.Conception.Phases.stop_detail(project.id)
+
+      assert detail =~ "cancelled"
+      assert detail =~ "reads_cycle"
+      assert String.length(detail) <= 200
+      refute detail =~ "\n"
+    end
   end
 
   describe "the launch shrinks with free memory and quota utilisation (FAB-503.4)" do

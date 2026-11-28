@@ -632,24 +632,19 @@ defmodule Factory.Planner do
     end
   end
 
-  defp refusal_message({:criteria_refused, refusals}, _range) do
-    lines =
-      Enum.map_join(refusals, "\n", fn refusal ->
-        "- task #{refusal.task}, criterion \"#{refusal.criterion}\": `#{refusal.command}` " <>
-          "refused (#{refusal.reason})"
-      end)
+  defp refusal_message({:criteria_refused, _refusals} = error, range) do
+    "The plan was NOT written: #{describe(error, range)}\n\n" <>
+      "Answer again with the WHOLE plan in a JSON block, with only those criteria fixed."
+  end
 
-    Enum.join(
-      [
-        "The plan was NOT written: these criterion commands are refused by the allowlist " <>
-          "(a command is ONE simple command - no `;`, `&&`, `|`, redirection, `$`, inline " <>
-          "script such as `python -c`, or quotes (the command is split on spaces and quotes " <>
-          "are never removed); to check more, write a test and use the runner's command):",
-        lines,
-        "Answer again with the WHOLE plan in a JSON block, with only those criteria fixed."
-      ],
-      "\n\n"
-    )
+  defp refusal_message({:several, errors}, range) do
+    reasons =
+      errors
+      |> Enum.with_index(1)
+      |> Enum.map_join("\n\n", fn {error, n} -> "#{n}. #{describe(error, range)}" end)
+
+    "The plan was NOT written, for #{length(errors)} reasons:\n\n#{reasons}\n\n" <>
+      "Answer again with the WHOLE plan in a JSON block, fixing only those."
   end
 
   defp refusal_message(error, range) do
@@ -658,6 +653,20 @@ defmodule Factory.Planner do
   end
 
   # The concrete reason a plan was refused, in the words the planner is told.
+  defp describe({:criteria_refused, refusals}, _range) do
+    lines =
+      Enum.map_join(refusals, "\n", fn refusal ->
+        "- task #{refusal.task}, criterion \"#{refusal.criterion}\": `#{refusal.command}` " <>
+          "refused (#{refusal.reason})"
+      end)
+
+    "these criterion commands are refused by the allowlist " <>
+      "(a command is ONE simple command - no `;`, `&&`, `|`, redirection, `$`, inline " <>
+      "script such as `python -c`, or quotes (the command is split on spaces and quotes " <>
+      "are never removed); to check more, write a test and use the runner's command):\n\n" <>
+      lines
+  end
+
   defp describe({:task_count_out_of_range, count}, range),
     do: "the plan has #{count} task(s) and the accepted range is #{range.first} to #{range.last}."
 
@@ -817,6 +826,7 @@ Put the file in the `areas` of the " <>
     :unknown_specialist,
     :unknown_milestone_task,
     :criteria_refused,
+    :several,
     :shared_without_path,
     :criterion_files_not_owned,
     :reads_cycle,
@@ -1079,12 +1089,6 @@ Put the file in the `areas` of the " <>
       (reason = validate_task_specialists(tasks, team)) != :ok ->
         reason
 
-      (reason = validate_phase_plan(phases, tasks, opts)) != :ok ->
-        reason
-
-      (refusals = refused_commands(tasks)) != [] ->
-        {:error, {:criteria_refused, refusals}}
-
       true ->
         finish_plan(raw, tasks, team, phases, opts)
     end
@@ -1092,22 +1096,51 @@ Put the file in the `areas` of the " <>
 
   defp validate_plan(_other, _range, _opts), do: {:error, {:invalid_plan, :tasks_field_missing}}
 
+  # The phases, the criterion commands and the structure are ALL checked, so the one answer the
+  # planner gets back carries every refusal they see (FAB-407.12): one error goes back as it
+  # always did, two or three as `{:several, errors}`, in this order. The plan is assembled only
+  # with none.
+  defp finish_plan(raw, tasks, team, phases, opts) do
+    criteria =
+      case refused_commands(tasks) do
+        [] -> :ok
+        refusals -> {:error, {:criteria_refused, refusals}}
+      end
+
+    structure = plan_structure(tasks, opts)
+    checks = [validate_phase_plan(phases, tasks, opts), criteria, structure]
+
+    case for({:error, error} <- checks, do: error) do
+      [] ->
+        {:ok, tasks} = structure
+
+        {:ok,
+         %{
+           tasks: normalize(tasks),
+           team: normalize_team(team),
+           phases: normalize_phases(phases),
+           stack_proposal: stack_proposal(raw),
+           shape: Graph.shape(tasks),
+           review: review(tasks, opts)
+         }}
+
+      [error] ->
+        {:error, error}
+
+      errors ->
+        {:error, {:several, errors}}
+    end
+  end
+
   # What a task reads and does not own is a dependency (the missing ones are added here; one
   # that closes a cycle is refused). Two tasks on the same file with no order are refused, and so
-  # is a criterion that runs a file only a task after it creates (R-A9).
-  defp finish_plan(raw, tasks, team, phases, opts) do
+  # is a criterion that runs a file only a task after it creates (R-A9). The first that fails is
+  # the error.
+  defp plan_structure(tasks, opts) do
     with {:ok, tasks} <- add_missing_edges(tasks, Keyword.get(opts, :plan_tree)),
          :ok <- no_shared_without_path(tasks),
          :ok <- criterion_files_owned(tasks, Keyword.get(opts, :plan_tree)) do
-      {:ok,
-       %{
-         tasks: normalize(tasks),
-         team: normalize_team(team),
-         phases: normalize_phases(phases),
-         stack_proposal: stack_proposal(raw),
-         shape: Graph.shape(tasks),
-         review: review(tasks, opts)
-       }}
+      {:ok, tasks}
     end
   end
 

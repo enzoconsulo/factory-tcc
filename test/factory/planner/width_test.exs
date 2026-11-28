@@ -298,4 +298,49 @@ defmodule Factory.Planner.WidthTest do
       refute {Enum.at(tasks, 2).id, List.last(tasks).id} in edges(project)
     end
   end
+
+  describe "a refused plan goes back with every refusal (FAB-407.12)" do
+    defp with_command(%{"tasks" => tasks}, id, command) do
+      %{
+        "tasks" =>
+          Enum.map(tasks, fn
+            %{"id" => ^id} = task ->
+              %{task | "criteria" => [%{"text" => "works", "command" => command}]}
+
+            task ->
+              task
+          end)
+      }
+    end
+
+    test "f: a refused criterion and a reads cycle come back together", %{project: project} do
+      plan = between(first_writes: false, reader_deps: []) |> with_command(5, "npx jest --ci x")
+      needle = answers([plan, plan])
+
+      assert {:error, {:several, [{:criteria_refused, _}, {:reads_cycle, path}]} = error} =
+               Planner.plan("build it", project, needle: needle)
+
+      assert Planner.refusal?(error)
+      assert [_, retry] = Fake.seen(needle)
+      message = List.last(retry.messages).content
+      assert message =~ "for 2 reasons"
+      assert message =~ "task 5, criterion \"works\": `npx jest --ci x`"
+      assert message =~ Enum.join(path, " -> ")
+      assert message =~ "fixing only those"
+      assert count_tasks(project) == 0
+    end
+
+    test "g: a phase refusal and a refused criterion, the phase first", %{project: project} do
+      plan = with_command(wide(), 5, "mix test && rm x")
+      needle = answers([plan, plan])
+
+      assert {:error, {:several, [{:phase_not_declared, "P1"}, {:criteria_refused, _}]}} =
+               Planner.plan("build it", project, needle: needle, require_phase: "P1")
+
+      assert [_, retry] = Fake.seen(needle)
+      [_, phase, criterion] = String.split(List.last(retry.messages).content, ~r/\n\d\. /)
+      assert phase =~ "\"version\": \"P1\""
+      assert criterion =~ "`mix test && rm x`"
+    end
+  end
 end
