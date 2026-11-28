@@ -243,4 +243,59 @@ defmodule Factory.Planner.WidthTest do
       assert length(tasks) == 8
     end
   end
+
+  describe "a read between two writers (FAB-407.13)" do
+    # 1 writes lib/app.ex (unless `first_writes: false`), 3 reads it, 9 rewrites it after 3.
+    defp between(opts) do
+      %{"tasks" => [first, second, third | rest]} = wide()
+
+      first_areas =
+        if Keyword.get(opts, :first_writes, true),
+          do: first["areas"] ++ ["lib/app.ex"],
+          else: first["areas"]
+
+      [integration | slices] = Enum.reverse(rest)
+
+      reader =
+        %{third | "reads" => third["reads"] ++ ["lib/app.ex"]}
+        |> Map.put("dependencies", Keyword.get(opts, :reader_deps, [1]))
+
+      integration = %{integration | "areas" => integration["areas"] ++ ["lib/app.ex"]}
+
+      %{
+        "tasks" =>
+          [%{first | "areas" => first_areas}, second, reader] ++
+            Enum.reverse(slices) ++ [integration]
+      }
+    end
+
+    test "a: the measured graph is accepted on the first answer", %{project: project} do
+      needle = answers([between([])])
+
+      assert {:ok, %{tasks: tasks}} = Planner.plan("build it", project, needle: needle)
+      assert [_] = Fake.seen(needle)
+
+      reader = Enum.at(tasks, 2)
+      writer = List.last(tasks)
+      refute {reader.id, writer.id} in edges(project)
+    end
+
+    test "b: a reader with no earlier version closes the cycle", %{project: project} do
+      plan = between(first_writes: false, reader_deps: [])
+      needle = answers([plan, plan])
+
+      assert {:error, {:reads_cycle, path}} = Planner.plan("build it", project, needle: needle)
+      assert 3 in path and 9 in path
+      assert count_tasks(project) == 0
+    end
+
+    test "c: the file in the project tree is the earlier version", %{project: project} do
+      File.mkdir_p!(Path.join(project.path, "lib"))
+      File.write!(Path.join(project.path, "lib/app.ex"), "")
+      needle = answers([between(first_writes: false, reader_deps: [])])
+
+      assert {:ok, %{tasks: tasks}} = Planner.plan("build it", project, needle: needle)
+      refute {Enum.at(tasks, 2).id, List.last(tasks).id} in edges(project)
+    end
+  end
 end

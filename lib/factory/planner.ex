@@ -1096,7 +1096,7 @@ Put the file in the `areas` of the " <>
   # that closes a cycle is refused). Two tasks on the same file with no order are refused, and so
   # is a criterion that runs a file only a task after it creates (R-A9).
   defp finish_plan(raw, tasks, team, phases, opts) do
-    with {:ok, tasks} <- add_missing_edges(tasks),
+    with {:ok, tasks} <- add_missing_edges(tasks, Keyword.get(opts, :plan_tree)),
          :ok <- no_shared_without_path(tasks),
          :ok <- criterion_files_owned(tasks, Keyword.get(opts, :plan_tree)) do
       {:ok,
@@ -1111,8 +1111,8 @@ Put the file in the `areas` of the " <>
     end
   end
 
-  defp add_missing_edges(tasks) do
-    added = Enum.group_by(Graph.missing_edges(tasks), &elem(&1, 0), &elem(&1, 1))
+  defp add_missing_edges(tasks, root) do
+    added = Enum.group_by(Graph.missing_edges(tasks, root), &elem(&1, 0), &elem(&1, 1))
 
     tasks =
       Enum.map(tasks, fn task ->

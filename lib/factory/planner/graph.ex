@@ -104,7 +104,7 @@ defmodule Factory.Planner.Graph do
   `[{path, readers, owners}]`, sorted by path, `owners` empty when nobody writes the file. A
   file several tasks read is a contract, and a contract has one writer. That the writer comes
   before the readers is not checked here: a read of another task's area is a dependency
-  (`missing_edges/1`). A file under `_management/` with no owner is the factory's own.
+  (`missing_edges/2`). A file under `_management/` with no owner is the factory's own.
   """
   @spec contract_faults([task()]) :: [{String.t(), [id()], [id()]}]
   def contract_faults(tasks) do
@@ -157,20 +157,37 @@ defmodule Factory.Planner.Graph do
 
   @doc """
   `{b, a}` where b reads a file in the areas of a and has no path (direct or transitive) to a:
-  the dependency the plan forgot to declare.
+  the dependency the plan forgot to declare. Not when b reads BETWEEN two writers (FAB-407.13):
+  a already waits for b, and every file b reads of a's areas has a version before a - in the
+  areas of a task b depends on or, with `root`, already in the project tree. Then b reads that
+  earlier version and the order is right; without one, the edge is kept and closes the cycle.
   """
-  @spec missing_edges([task()]) :: [{id(), id()}]
-  def missing_edges(tasks) do
+  @spec missing_edges([task()], Path.t() | nil) :: [{id(), id()}]
+  def missing_edges(tasks, root \\ nil) do
     ancestors = ancestors(tasks)
+    by_id = Map.new(tasks, &{&1["id"], &1})
 
     for b <- tasks,
         a <- tasks,
         a["id"] != b["id"],
-        not MapSet.disjoint?(reads(b), areas(a)),
-        a["id"] not in Map.fetch!(ancestors, b["id"]) do
+        shared = MapSet.intersection(reads(b), areas(a)),
+        MapSet.size(shared) > 0,
+        a["id"] not in Map.fetch!(ancestors, b["id"]),
+        not read_between?(b["id"], a["id"], shared, {ancestors, by_id, root}) do
       {b["id"], a["id"]}
     end
   end
+
+  defp read_between?(b, a, shared, {ancestors, by_id, root}) do
+    before = Map.fetch!(ancestors, b)
+    earlier = Enum.reduce(before, MapSet.new(), &MapSet.union(areas(Map.get(by_id, &1, %{})), &2))
+
+    b in Map.fetch!(ancestors, a) and
+      Enum.all?(shared, &(&1 in earlier or in_tree?(root, &1)))
+  end
+
+  defp in_tree?(nil, _path), do: false
+  defp in_tree?(root, path), do: File.exists?(Path.join(root, path))
 
   @doc """
   `{a, b, path}`: two tasks with the same area and no path between them (either way), in the
