@@ -935,22 +935,18 @@ defmodule Factory.Conception.Phases do
   # an entry a `done` task replayed (the script never shrinks unnoticed), is a `{:usage_file,
   # file, problems}`, inspected. No file and no entry a done task replayed: nothing runs.
   defp usage_script(project, server) do
-    file =
-      Path.join(Path.relative_to(SimulatedUsers.directory(project), project.path), "tasks.json")
-
+    file = usage_file(project)
     planned = replayed_by_done_tasks(project)
 
     case SimulatedUsers.read_tasks(project) do
       {:ok, %{tasks: tasks}} ->
-        tasks = Enum.filter(tasks, &match?(%{"id" => id} when is_binary(id), &1))
-
         {failures, unproven} =
           tasks
-          |> Enum.map(&{&1, if(Map.has_key?(&1, "command"), do: :terminal, else: :page)})
-          |> Enum.reject(fn {_task, driver} -> driver == :page and server == nil end)
+          |> usage_entries(server != nil)
           |> replay_usage(project, server, file)
 
-        {failures ++ lost_entries(file, planned -- Enum.map(tasks, & &1["id"])), unproven}
+        ids = for %{"id" => id} <- tasks, do: id
+        {failures ++ lost_entries(file, planned -- ids), unproven}
 
       {:error, :enoent} ->
         {lost_entries(file, planned), []}
@@ -959,6 +955,26 @@ defmodule Factory.Conception.Phases do
         detail = "does not read as a list of usage tasks (#{inspect(reason)})"
         {[{:usage_file, file, [%{item: file, detail: detail}]}], []}
     end
+  end
+
+  defp usage_file(project),
+    do: Path.join(Path.relative_to(SimulatedUsers.directory(project), project.path), "tasks.json")
+
+  # The entries of the usage script the milestone repeats, each with its driver: an entry with a
+  # text `id`; terminal when it has a `command`, else a page, which needs the app (`serve?`).
+  defp usage_entries(tasks, serve?) do
+    tasks
+    |> Enum.filter(&match?(%{"id" => id} when is_binary(id), &1))
+    |> Enum.map(&{&1, if(Map.has_key?(&1, "command"), do: :terminal, else: :page)})
+    |> Enum.reject(fn {_task, driver} -> driver == :page and not serve? end)
+  end
+
+  # The text and command of an entry's replay, the same at the milestone and in a corrective.
+  defp usage_criterion(task, driver) do
+    %{
+      text: "usage script: #{task["goal"]} (#{task["id"]})",
+      command: SimulatedUsers.replay_command(task["id"], driver)
+    }
   end
 
   defp lost_entries(_file, []), do: []
@@ -999,16 +1015,14 @@ defmodule Factory.Conception.Phases do
 
     criteria =
       Enum.map(tasks, fn {task, driver} ->
-        %{
+        Map.merge(usage_criterion(task, driver), %{
           gate: "usage:" <> task["id"],
-          text: "usage script: #{task["goal"]} (#{task["id"]})",
-          command: SimulatedUsers.replay_command(task["id"], driver),
           checked: false,
           id: task["id"],
           goal: task["goal"],
           driver: driver,
           file: file
-        }
+        })
       end)
 
     env = if server, do: [{"FACTORY_APP_URL", server.url}], else: []
@@ -1111,7 +1125,8 @@ defmodule Factory.Conception.Phases do
   # A failure is the roadmap command's verdict (`{:failed, result}` / `:failed`), `{:server,
   # result}`, `{:gate, criterion, result}`, `{:missing_gate, criterion}`, `{:delivery,
   # problems}`, `{:usage, criterion, result}` (a usage script replay), `{:usage_file, file,
-  # problems}` or the review's `{:review, kind, findings, screens}`.
+  # problems}` or the review's `{:review, kind, findings, screens}`. Every corrective also replays
+  # the usage script entries that did not fail at this milestone (`passed_replays/2`, R-U27).
   defp failed(project, entry, failures, opts) do
     records = Enum.map(failures, &failure_record(entry, &1))
     record = Map.put(hd(records), "failures", records)
@@ -1121,9 +1136,13 @@ defmodule Factory.Conception.Phases do
     # The correctives exist BEFORE the failure counts: in between, the phase would be all `done`
     # at the next attempt with no job, and the reconciler would run that milestone without them.
     if below? do
+      replays = passed_replays(project, failures)
+
       failures
       |> Enum.zip(records)
-      |> Enum.each(fn {failure, rec} -> corrective(project, entry, fix(entry, failure, rec)) end)
+      |> Enum.each(fn {failure, rec} ->
+        corrective(project, entry, fix(entry, failure, rec), replays)
+      end)
     end
 
     _ =
@@ -1146,6 +1165,24 @@ defmodule Factory.Conception.Phases do
       end
 
     {:ok, :milestone_failed}
+  end
+
+  # The replay criteria of the usage script entries the milestone repeats (`usage_entries/2`;
+  # a page entry only with `serve` declared), less the ones that failed at this milestone: each
+  # has its own corrective, whose criterion is that replay. `[]` when the file does not read.
+  defp passed_replays(project, failures) do
+    failed = for {:usage, criterion, _result} <- failures, do: criterion.id
+    serve? = match?({:ok, _spec}, Server.declared(project.path))
+
+    case SimulatedUsers.read_tasks(project) do
+      {:ok, %{tasks: tasks}} ->
+        for {task, driver} <- usage_entries(tasks, serve?),
+            task["id"] not in failed,
+            do: Map.put(usage_criterion(task, driver), :level, :executed)
+
+      {:error, _reason} ->
+        []
+    end
   end
 
   # What the corrective task is made of. The milestone command proves itself with that command;
@@ -1308,8 +1345,12 @@ defmodule Factory.Conception.Phases do
 
   # The corrective task works on the files the phase's tasks already own (plus the fix's own),
   # and is cited by a milestone row of the phase: the phase is not closed until it is done, and
-  # finishing it enqueues the closing again (`maybe_enqueue/2`).
-  defp corrective(project, entry, fix) do
+  # finishing it enqueues the closing again (`maybe_enqueue/2`). Whatever the fix, its criteria
+  # are followed by the `replays` it does not carry yet (R-U27): a fix that changes a screen an
+  # entry reads breaks inside the task, not at the next milestone (maybe the limit's).
+  defp corrective(project, entry, fix, replays) do
+    fix = with_replays(fix, replays, usage_file(project))
+
     with %Phase{} = phase <- Repo.get_by(Phase, project_id: project.id, version: entry["id"]) do
       cited = Repo.all(from(m in Milestone, where: m.phase_id == ^phase.id, select: m.task_code))
 
@@ -1328,6 +1369,33 @@ defmodule Factory.Conception.Phases do
       areas = Enum.uniq(areas ++ fix.extra_areas)
       Repo.transaction(fn -> insert_corrective(project, phase, fix, cited, areas) end)
     end
+  end
+
+  defp with_replays(fix, replays, file) do
+    own = Enum.map(fix.criteria, & &1.command)
+
+    case Enum.reject(replays, &(&1.command in own)) do
+      [] ->
+        fix
+
+      added ->
+        %{
+          fix
+          | criteria: fix.criteria ++ added,
+            extra_areas: fix.extra_areas ++ [file],
+            context: fix.context <> "
+" <> replays_paragraph(file)
+        }
+    end
+  end
+
+  defp replays_paragraph(file) do
+    """
+    The last criteria replay the entries of the usage script `#{file}` that did not fail at this
+    milestone, and the milestone replays them again. When this fix changes on purpose what an
+    entry reads or presses (text on the screen, a key, an accessible name), update that entry in
+    this same task. An entry is never deleted nor emptied, and the driver file is not edited.
+    """
   end
 
   # The milestone ran its commands with the app of the `serve` stage up: a corrective that proves

@@ -1927,7 +1927,14 @@ exit 1
       assert [fix] = usage_fixes(ctx.project)
       assert fix.title == "P1 fix: usage P1-U2"
       replay = Factory.SimulatedUsers.replay_command("P1-U2")
-      assert [%{command: ^replay, level: :executed, needs_app: true}] = fix.criteria
+      passed = Factory.SimulatedUsers.replay_command("P1-U1")
+
+      # R-U27 c: its own replay once, then the replay of the entry that passed.
+      assert [
+               %{command: ^replay, level: :executed, needs_app: true},
+               %{command: ^passed, level: :executed, needs_app: true}
+             ] = in_order(fix)
+
       assert fix.goal =~ "P1-U2" and fix.goal =~ "reach Nowhere"
       assert fix.context =~ "P1-U2" and fix.context =~ "_management/simulated_users/tasks.json"
       refute fix.context =~ "ci.json" or fix.context =~ "gate:usage"
@@ -2008,7 +2015,8 @@ exit 1
       assert order(root) == ["milestone", "replay P1-U1 http://127.0.0.1:#{ctx.port}"]
       assert [fix] = usage_fixes(ctx.project)
       assert fix.title == "P1 fix: usage script file"
-      assert [%{text: text, level: :inspected}] = fix.criteria
+      u1 = Factory.SimulatedUsers.replay_command("P1-U1")
+      assert [%{text: text, level: :inspected}, %{command: ^u1, level: :executed}] = in_order(fix)
       assert text =~ "P1-U2" and text =~ "put them back"
       refute text =~ "P1-U1"
     end
@@ -2043,6 +2051,141 @@ exit 1
       assert state["milestone_failures"] == 0
       assert state["status"] == "planned"
       assert usage_fixes(ctx.project) == []
+    end
+
+    # R-U27: an interface phase whose gates pass; `gate_command` is the contrast gate's command.
+    defp interface_p1!(ctx, gate_command \\ "node ok.js") do
+      p1 = Map.put(marked("P1", []), "interface", true)
+      roadmap = %{"quality" => @quality, "phases" => [p1, entry("P2", ["P1"])]}
+      File.write!(Path.join(ctx.dir, "roadmap.json"), Jason.encode!(roadmap))
+
+      gates =
+        Enum.map(@quality_gates, fn gate ->
+          command = if gate == "contrast", do: gate_command, else: "node ok.js"
+          %{"name" => "gate:#{gate}", "command" => command}
+        end)
+
+      ci!(ctx.project.path, [ctx.serve | gates])
+    end
+
+    # The review rejects the interface phase with one anchored visual finding.
+    defp visual_review_fix!(ctx) do
+      interface_p1!(ctx)
+
+      finding = %{
+        "kind" => "visual",
+        "page" => "/",
+        "width" => 375,
+        "what" => "the title overflows",
+        "anchor" => "rubric: coherence between widths",
+        "fix" => "let it wrap"
+      }
+
+      body = Jason.encode!(%{"verdict" => "rejected", "findings" => [finding]})
+      needle = script([Fake.response(blocks: [%{type: :text, text: "```json\n#{body}\n```"}])])
+
+      capture = fn _url, png, _opts ->
+        File.write!(png, "PNG")
+        {:ok, png}
+      end
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: needle, capture: capture)
+
+      assert [fix] = usage_fixes(ctx.project)
+      assert fix.title == "P1 fix: visual review"
+      fix
+    end
+
+    defp in_order(fix), do: Enum.sort_by(fix.criteria, & &1.id)
+
+    @tasks_json "_management/simulated_users/tasks.json"
+
+    test "R-U27 a. a rejected review's corrective replays every entry after its findings", ctx do
+      usage!(ctx.project.path, [usage_entry("P1-U1", "Done"), usage_entry("P1-U2", "Done")])
+      fix = visual_review_fix!(ctx)
+      u1 = Factory.SimulatedUsers.replay_command("P1-U1")
+      u2 = Factory.SimulatedUsers.replay_command("P1-U2")
+
+      assert [
+               %{level: :judged, command: nil},
+               %{level: :executed, command: ^u1, needs_app: true, text: text},
+               %{level: :executed, command: ^u2, needs_app: true}
+             ] = in_order(fix)
+
+      assert text == "usage script: reach Done (P1-U1)"
+      assert @tasks_json in Enum.map(fix.areas, & &1.path)
+      assert fix.context =~ @tasks_json and fix.context =~ "never deleted"
+    end
+
+    test "R-U27 b. a terminal replay joins without the app, a page replay with it", ctx do
+      usage!(ctx.project.path, [terminal_entry("P1-U1", "got a"), usage_entry("P1-U2", "Done")])
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.project, ctx.phase,
+                 needle: script([]),
+                 milestone: &failed/2
+               )
+
+      assert [fix] = usage_fixes(ctx.project)
+      terminal = Factory.SimulatedUsers.replay_command("P1-U1", :terminal)
+      page = Factory.SimulatedUsers.replay_command("P1-U2")
+
+      assert [
+               _milestone,
+               %{command: ^terminal, needs_app: false},
+               %{command: ^page, needs_app: true}
+             ] =
+               in_order(fix)
+    end
+
+    test "R-U27 d. the gate's corrective replays the entry that passed, not the one that failed",
+         ctx do
+      root = ctx.project.path
+      put_file(root, "fail.js", "process.exit(1);")
+      usage!(root, [usage_entry("P1-U1", "Nowhere"), usage_entry("P1-U2", "Done")])
+      interface_p1!(ctx, "node fail.js")
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.project, ctx.phase, needle: script([]))
+
+      fixes = usage_fixes(ctx.project)
+      gate = Enum.find(fixes, &(&1.title =~ "fix: gate"))
+      usage = Enum.find(fixes, &(&1.title == "P1 fix: usage P1-U1"))
+      u1 = Factory.SimulatedUsers.replay_command("P1-U1")
+      u2 = Factory.SimulatedUsers.replay_command("P1-U2")
+
+      assert [%{command: "node fail.js"}, %{command: ^u2}] = in_order(gate)
+      assert Enum.map(in_order(usage), & &1.command) == [u1, u2]
+    end
+
+    test "R-U27 e. without tasks.json the review's corrective is today's, byte for byte", ctx do
+      fix = visual_review_fix!(ctx)
+
+      assert [%{level: :judged}] = fix.criteria
+      refute @tasks_json in Enum.map(fix.areas, & &1.path)
+
+      assert String.ends_with?(
+               fix.context,
+               "## Rubric\n- rubric: coherence between widths: the title overflows\n"
+             )
+    end
+
+    test "R-U27 f. a page entry in a project without serve adds no replay", ctx do
+      root = ctx.project.path
+      ci!(root, [%{"name" => "tests", "command" => "mix test"}])
+      usage!(root, [usage_entry("P1-U1", "Done")])
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.project, ctx.phase,
+                 needle: script([]),
+                 milestone: &failed/2
+               )
+
+      assert [fix] = usage_fixes(ctx.project)
+      assert [%{level: :executed, command: command}] = fix.criteria
+      assert command == "node mark.js"
+      refute @tasks_json in Enum.map(fix.areas, & &1.path)
     end
   end
 
@@ -2113,7 +2256,12 @@ exit 1
       assert order(root) == ["milestone", "replay P1-U1", "replay P1-U2"]
       assert [fix] = usage_fixes(ctx.project)
       replay = Factory.SimulatedUsers.replay_command("P1-U2", :terminal)
-      assert [%{command: ^replay, level: :executed, needs_app: false}] = fix.criteria
+      passed = Factory.SimulatedUsers.replay_command("P1-U1", :terminal)
+
+      assert [
+               %{command: ^replay, level: :executed, needs_app: false},
+               %{command: ^passed, level: :executed, needs_app: false}
+             ] = in_order(fix)
     end
 
     test "d. with a serve stage, a terminal replay's corrective still runs without the app",
