@@ -1,9 +1,11 @@
 # Tests tagged `:bench` (test/factory/bench) only run with `--only bench`.
 # Tests tagged `:real_cli` open a REAL `claude` session (costs cents): `--only real_cli`.
+# Tests tagged `:window_pilot` show the real-window pilot's warning on the screen: by hand only,
+# inside the approved hours (`FACTORY_WINDOW_HOURS`), `--only window_pilot` (FAB-705.10).
 # Tests tagged `:needs_pg_dump` (test/mix/backup_test.exs) are always excluded from the default
 # `mix test`: they run `pg_restore --clean` against the shared test database, which breaks the
 # type-oid cache of connections used by concurrent tests. `mix test.backup` runs them alone.
-ExUnit.start(exclude: [:needs_pg_dump, :bench, :real_cli])
+ExUnit.start(exclude: [:needs_pg_dump, :bench, :real_cli, :window_pilot])
 
 unless Factory.Backup.available?() do
   IO.puts("""
