@@ -380,4 +380,50 @@ defmodule Factory.Planner.WidthTest do
       assert section =~ "`npx`"
     end
   end
+
+  describe "every task of a first plan waits for the foundation (FAB-407.13)" do
+    # wide(), with task 1 owning ci.json and slices 2 and 3 declaring no dependency.
+    defp first_plan do
+      %{"tasks" => [first, two, three | rest]} = wide()
+      first = %{first | "areas" => first["areas"] ++ ["_management/ci.json"]}
+      loose = &%{&1 | "dependencies" => [], "reads" => []}
+      %{"tasks" => [first, loose.(two), loose.(three) | rest]}
+    end
+
+    test "i: the two loose slices are written depending on the foundation, in one call",
+         %{project: project} do
+      needle = answers([first_plan()])
+
+      assert {:ok, %{tasks: [f, two, three | _]}} =
+               Planner.plan("build it", project, needle: needle)
+
+      assert [_] = Fake.seen(needle)
+      assert {two.id, f.id} in edges(project)
+      assert {three.id, f.id} in edges(project)
+    end
+
+    test "j: with ci.json already in the tree the plan is written without the edge",
+         %{project: project} do
+      File.mkdir_p!(Path.join(project.path, "_management"))
+      File.write!(Path.join(project.path, "_management/ci.json"), "{}")
+      needle = answers([first_plan()])
+
+      assert {:ok, %{tasks: [f, two | _]}} = Planner.plan("build it", project, needle: needle)
+      refute {two.id, f.id} in edges(project)
+    end
+
+    test "l: the substitutes of a loose slice inherit the foundation", %{project: project} do
+      assert {:ok, %{tasks: [f, two | _]}} =
+               Planner.plan("build it", project, needle: answers([first_plan()]))
+
+      substitutes = %{"tasks" => [task_json(20), task_json(21)]}
+      original = Repo.get!(Task, two.id)
+
+      assert {:ok, %{tasks: [a, b]}} =
+               Planner.replan(original, "stuck", needle: answers([substitutes]))
+
+      assert {a.id, f.id} in edges(project)
+      assert {b.id, f.id} in edges(project)
+    end
+  end
 end

@@ -219,6 +219,34 @@ defmodule Factory.Planner.GraphTest do
     end
   end
 
+  describe "foundation_edges/2: in a first plan everything waits for the foundation (FAB-407.13)" do
+    @ci "_management/ci.json"
+
+    defp first_plan,
+      do: [task(1, areas: [@ci]), task(2, areas: ["docs/a.md"]), task(3, deps: [1])]
+
+    test "h: the document task with no dependency waits for the owner of ci.json" do
+      assert [{2, 1}] = Graph.foundation_edges(first_plan(), tmp_tree())
+    end
+
+    test "j: with ci.json already in the tree, or no tree, there is no foundation" do
+      root = tmp_tree()
+      File.mkdir_p!(Path.join(root, "_management"))
+      File.write!(Path.join(root, @ci), "{}")
+
+      assert [] = Graph.foundation_edges(first_plan(), root)
+      assert [] = Graph.foundation_edges(first_plan(), nil)
+    end
+
+    test "k: no owner of ci.json, or two owners with no dependency, is no guess" do
+      no_owner = [task(1), task(2), task(3, deps: [1])]
+      two_owners = [task(1, areas: [@ci]), task(2, areas: [@ci]), task(3)]
+
+      assert [] = Graph.foundation_edges(no_owner, tmp_tree())
+      assert [] = Graph.foundation_edges(two_owners, tmp_tree())
+    end
+  end
+
   defp tmp_tree do
     root = Path.join(System.tmp_dir!(), "graph-#{System.unique_integer([:positive])}")
     File.mkdir_p!(root)

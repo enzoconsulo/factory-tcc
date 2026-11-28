@@ -178,6 +178,30 @@ defmodule Factory.Planner.Graph do
     end
   end
 
+  @doc """
+  `{b, f}` for every task b with no path (direct or transitive) to the foundation f: in a first
+  plan everything waits for the foundation, even a task that only writes a document - the
+  formatter, linter and runner it installs check every file after it (FAB-407.13). There is a
+  foundation only when `root` has no `_management/ci.json` yet and exactly ONE task owns it with
+  no dependency; otherwise `[]`, with no guess.
+  """
+  @spec foundation_edges([task()], Path.t() | nil) :: [{id(), id()}]
+  def foundation_edges(_tasks, nil), do: []
+
+  def foundation_edges(tasks, root) do
+    with false <- in_tree?(root, @ci_file),
+         [f] <- Enum.filter(tasks, &(@ci_file in areas(&1) and dependencies(&1) == [])) do
+      ancestors = ancestors(tasks)
+
+      for b <- tasks,
+          b["id"] != f["id"],
+          f["id"] not in Map.fetch!(ancestors, b["id"]),
+          do: {b["id"], f["id"]}
+    else
+      _no_foundation -> []
+    end
+  end
+
   defp read_between?(b, a, shared, {ancestors, by_id, root}) do
     before = Map.fetch!(ancestors, b)
     earlier = Enum.reduce(before, MapSet.new(), &MapSet.union(areas(Map.get(by_id, &1, %{})), &2))

@@ -35,6 +35,7 @@ it. The factory takes the implicit suite command and the command prefixes the ag
 Windows (including the installer — `npm install`/`mix deps.get`) from that file; without it the
 next agent cannot even install a dependency. The foundation installs too, through the toolchain
 of its own criteria (`npm test` brings `npm install`); `ci.json` serves the agents after it.
+Every other task of this first plan depends on the foundation, even one that only writes a document (the formatter, linter and runner it installs are what check every file after it), and the factory adds the dependency that is missing.
 A foundation built from an official scaffold names the scaffold command in the task context and lists in its areas every file of the scaffold the project keeps, binary assets included.
 A replan whose motive starts with `environment:` means the builder could not do or prove what the task asks with the approved commands: the substitutes reach the objective with criteria a command or a file proves, and what only a person at a console, a window or a device does leaves the criteria and is named in the context as a human check.
 

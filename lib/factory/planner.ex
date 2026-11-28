@@ -1180,21 +1180,26 @@ Put the file in the `areas` of the " <>
     end
   end
 
+  # The edges to the foundation (FAB-407.13) come after the read ones, so a task that reaches it
+  # through a read gets no redundant edge. They close no cycle: the foundation depends on nobody.
   defp add_missing_edges(tasks, root) do
-    added = Enum.group_by(Graph.missing_edges(tasks, root), &elem(&1, 0), &elem(&1, 1))
-
-    tasks =
-      Enum.map(tasks, fn task ->
-        extra = Map.get(added, task["id"], [])
-        Map.put(task, "dependencies", Enum.uniq(List.wrap(task["dependencies"]) ++ extra))
-      end)
-
+    tasks = add_edges(tasks, Graph.missing_edges(tasks, root))
+    tasks = add_edges(tasks, Graph.foundation_edges(tasks, root))
     graph = Map.new(tasks, &{&1["id"], &1["dependencies"]})
 
     case cycle_path(graph) do
       nil -> {:ok, tasks}
       path -> {:error, {:reads_cycle, path}}
     end
+  end
+
+  defp add_edges(tasks, edges) do
+    added = Enum.group_by(edges, &elem(&1, 0), &elem(&1, 1))
+
+    Enum.map(tasks, fn task ->
+      extra = Map.get(added, task["id"], [])
+      Map.put(task, "dependencies", Enum.uniq(List.wrap(task["dependencies"]) ++ extra))
+    end)
   end
 
   defp criterion_files_owned(tasks, root) do
