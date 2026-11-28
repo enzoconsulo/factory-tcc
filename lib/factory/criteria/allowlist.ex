@@ -101,7 +101,7 @@ defmodule Factory.Criteria.Allowlist do
 
   @doc """
   The programs of `machine_only/0` that `find` (`Factory.Tools.Command.executable/1`'s shape)
-  does not find. A `find` under `%SystemRoot%` is the DOS one, another program: absent.
+  does not find. A `find` in Windows' `System32` is the DOS one, another program: absent.
   """
   @spec absent((String.t() -> {:ok, Path.t()} | {:error, term()})) :: [String.t()]
   def absent(find) do
@@ -113,14 +113,15 @@ defmodule Factory.Criteria.Allowlist do
     end)
   end
 
+  # The DOS `find` is `%SystemRoot%\System32\find.exe` (`SysWOW64` for a 32-bit process); the dir
+  # is read off the path because only the network adapter reads the environment.
+  # shortcut: a GNU find kept in a dir named System32 counts as absent, upgrade if one ever shows up.
   defp dos_find?(path) do
-    case System.get_env("SystemRoot") do
-      nil -> false
-      root -> String.starts_with?(slashed(path), slashed(root) <> "/")
-    end
-  end
+    dir =
+      path |> String.replace("\\", "/") |> Path.dirname() |> Path.basename() |> String.downcase()
 
-  defp slashed(path), do: path |> String.replace("\\", "/") |> String.downcase()
+    dir in ["system32", "syswow64"]
+  end
 
   @doc """
   `check/1` for a command that will run on THIS machine: an accepted command whose program is in

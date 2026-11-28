@@ -141,6 +141,13 @@ defmodule Factory.Criteria.AllowlistTest do
       assert Allowlist.absent(find) == ["find"]
     end
 
+    test "a: the find in a System32 or SysWOW64 dir is the DOS one, whatever the slashes and case" do
+      for dos <- ["C:/WINDOWS/system32/find.exe", "C:\\Windows\\SysWOW64\\find.exe"] do
+        find = fn p -> {:ok, if(p == "find", do: dos, else: "C:/Git/usr/bin/#{p}.exe")} end
+        assert Allowlist.absent(find) == ["find"], dos
+      end
+    end
+
     test "b: an accepted command whose program is absent is refused; check/1 is unchanged" do
       assert {:refused, :not_on_this_machine} = Allowlist.check_here("grep -c x f", ["grep"])
       assert {:refused, :not_on_this_machine} = Allowlist.check_here("grep.exe -c x f", ["grep"])
