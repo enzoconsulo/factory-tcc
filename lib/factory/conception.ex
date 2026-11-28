@@ -1717,45 +1717,51 @@ defmodule Factory.Conception do
   defp milestone_problem(:no_command), do: "has no command"
   defp milestone_problem(:git_not_read_only), do: "runs git in a mode that writes"
   defp milestone_problem(:uv_subcommand_not_allowed), do: "runs a uv subcommand that installs"
+
+  defp milestone_problem(:not_on_this_machine),
+    do: "runs a program not installed on the machine that runs the criteria"
+
   defp milestone_problem(_other), do: "is not an executable command"
 
-  # How to fix it, said to the critic.
-  defp refusal_fix({:milestone_not_executable, id, why}) do
+  # How to fix it, said to the critic. Public only for its test.
+  @doc false
+  @spec refusal_fix(term()) :: String.t()
+  def refusal_fix({:milestone_not_executable, id, why}) do
     script = "`npm run check:#{String.downcase(to_string(id))}`"
 
     "The milestone of #{id} must be ONE command from the allowlist " <>
-      "(#{Enum.join(Allowlist.binaries(), ", ")}), with no `&&`, `|`, `;`, redirects or " <>
+      "(#{Enum.join(Allowlist.binaries() -- Allowlist.absent(), ", ")}), with no `&&`, `|`, `;`, redirects or " <>
       "`$(...)`, no quoted argument and no inline script (`node -e`, `python -c`). " <>
       milestone_fix(why, script)
   end
 
-  defp refusal_fix({:planned_tasks_out_of_range, id, _count}) do
+  def refusal_fix({:planned_tasks_out_of_range, id, _count}) do
     range = Roadmap.task_range()
     "Phase #{id} must list #{range.first} to #{range.last} planned tasks: split or merge them."
   end
 
-  defp refusal_fix(:phase_dependency_cycle),
+  def refusal_fix(:phase_dependency_cycle),
     do: "`depends_on` must not form a cycle, and the first phase depends on nothing."
 
-  defp refusal_fix(:unknown_dependency),
+  def refusal_fix(:unknown_dependency),
     do: "`depends_on` may only list ids of phases declared in the roadmap."
 
-  defp refusal_fix({:invalid_surface, _value}),
+  def refusal_fix({:invalid_surface, _value}),
     do:
       "Put a top-level `\"surface\"` in the roadmap: ONE of #{surface_list()}, where the " <>
         "product is used, taken from the request and the platform research."
 
-  defp refusal_fix({:interface_without_screen, id, _surface}),
+  def refusal_fix({:interface_without_screen, id, _surface}),
     do:
       "Either the product has a screen (set `surface` to web, mobile, desktop or terminal) or phase " <>
         "#{id} has none (drop its `\"interface\": true`)."
 
-  defp refusal_fix({:invalid_json, _}), do: refusal_fix(:response_without_json)
+  def refusal_fix({:invalid_json, _}), do: refusal_fix(:response_without_json)
 
-  defp refusal_fix(reason) when reason in [:response_without_json, :phases_missing],
+  def refusal_fix(reason) when reason in [:response_without_json, :phases_missing],
     do: "End the answer with ONE fenced ```json block holding the full roadmap object."
 
-  defp refusal_fix(_other),
+  def refusal_fix(_other),
     do: "Answer again with the full corrected roadmap under the roadmap rules above."
 
   defp milestone_fix(:chaining_forbidden, script),
@@ -1763,6 +1769,9 @@ defmodule Factory.Conception do
 
   defp milestone_fix(:binary_not_allowed, script),
     do: "Call the tool through a project script such as #{script}."
+
+  defp milestone_fix(:not_on_this_machine, script),
+    do: "Check the files in a test the project runs, through a project script such as #{script}."
 
   defp milestone_fix(_why, script),
     do: "Move what it needs into a project script such as #{script} and call that."

@@ -120,4 +120,33 @@ defmodule Factory.Criteria.AllowlistTest do
       end
     end
   end
+
+  describe "a program only some machines have (FAB-407.10)" do
+    @machine_only ~w[cat find grep ls rg test]
+
+    test "a: machine_only/0 is sorted and a subset of the allowlist" do
+      assert Allowlist.machine_only() == @machine_only
+      assert @machine_only -- Allowlist.binaries() == []
+    end
+
+    test "a: absent/1 is what the search does not find" do
+      assert Allowlist.absent(fn p -> {:error, {:executable_missing, p}} end) == @machine_only
+      assert Allowlist.absent(&{:ok, "C:/Git/usr/bin/#{&1}.exe"}) == []
+    end
+
+    @tag skip: not match?({:win32, _}, :os.type())
+    test "a: the find under %SystemRoot% is the DOS one, and counts as absent" do
+      dos = Path.join(System.fetch_env!("SystemRoot"), "System32/find.exe")
+      find = fn p -> {:ok, if(p == "find", do: dos, else: "C:/Git/usr/bin/#{p}.exe")} end
+      assert Allowlist.absent(find) == ["find"]
+    end
+
+    test "b: an accepted command whose program is absent is refused; check/1 is unchanged" do
+      assert {:refused, :not_on_this_machine} = Allowlist.check_here("grep -c x f", ["grep"])
+      assert {:refused, :not_on_this_machine} = Allowlist.check_here("grep.exe -c x f", ["grep"])
+      assert {:ok, ["mix", "test"]} = Allowlist.check_here("mix test", ["grep"])
+      assert {:refused, :binary_not_allowed} = Allowlist.check_here("curl x", ["grep"])
+      assert {:ok, _} = Allowlist.check("grep -c x f")
+    end
+  end
 end

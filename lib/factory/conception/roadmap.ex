@@ -378,7 +378,7 @@ defmodule Factory.Conception.Roadmap do
         {:error, {:milestone_not_executable, id, :no_command}}
 
       true ->
-        case Allowlist.check(command) do
+        case Allowlist.check_here(command) do
           {:ok, _argv} -> {:ok, %{"criterion" => criterion, "command" => command}}
           {:refused, reason} -> {:error, {:milestone_not_executable, id, reason}}
         end

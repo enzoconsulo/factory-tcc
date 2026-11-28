@@ -272,7 +272,7 @@ defmodule Factory.Planner do
 
     range = @replan_min_tasks..@replan_max_tasks
 
-    case converse(replan_request(task, reason), task.project, opts, range) do
+    case converse(with_absent_notice(replan_request(task, reason)), task.project, opts, range) do
       {:ok, plan, responses} ->
         log_shape(plan)
         substitutes = Enum.map(plan.tasks, &Map.put(&1, :specialist, nil))
@@ -664,7 +664,7 @@ defmodule Factory.Planner do
       "(a command is ONE simple command - no `;`, `&&`, `|`, redirection, `$`, inline " <>
       "script such as `python -c`, or quotes (the command is split on spaces and quotes " <>
       "are never removed); to check more, write a test and use the runner's command):\n\n" <>
-      lines <> accepted_programs(refusals)
+      lines <> absent_line(refusals) <> accepted_programs(refusals)
   end
 
   defp describe({:task_count_out_of_range, count}, range),
@@ -775,11 +775,33 @@ Put the file in the `areas` of the " <>
 
   defp describe(other, _range), do: inspect(other)
 
+  defp absent_line(refusals) do
+    if Enum.any?(refusals, &(&1.reason == :not_on_this_machine)),
+      do: "\n\n" <> absent_notice(Allowlist.absent()),
+      else: ""
+  end
+
+  # The programs of `Allowlist.machine_only/0` this machine lacks, said in the request and in the
+  # refusal: the same words, so the planner reads the fix before it errs (FAB-407.10).
+  defp absent_notice(absent) do
+    Enum.map_join(absent, ", ", &"`#{&1}`") <>
+      " are not installed on the machine that runs the criteria: a criterion that runs them " <>
+      "is refused. Check a file's content in a test in the task's test file, run with the " <>
+      "runner's command (`node --test test/x.test.mjs`)."
+  end
+
+  defp with_absent_notice(text) do
+    case Allowlist.absent() do
+      [] -> text
+      absent -> String.trim_trailing(text) <> "\n\n" <> absent_notice(absent)
+    end
+  end
+
   defp accepted_programs(refusals) do
-    if Enum.any?(refusals, &(&1.reason == :binary_not_allowed)),
+    if Enum.any?(refusals, &(&1.reason in [:binary_not_allowed, :not_on_this_machine])),
       do:
         "\n\nThe accepted programs are " <>
-          Enum.map_join(Allowlist.binaries(), ", ", &"`#{&1}`") <>
+          Enum.map_join(Allowlist.binaries() -- Allowlist.absent(), ", ", &"`#{&1}`") <>
           ". `npx` is never accepted: call the tool the project installs by its own name " <>
           "(`jest --ci __tests__/x.test.ts`) or through a project script.",
       else: ""
@@ -1048,6 +1070,10 @@ Put the file in the `areas` of the " <>
   # carries its decisions and its map (FAB-407.6) - a phase plan already gets them in its own
   # request (`Factory.Conception.Phases`).
   defp message(request, range, project, opts) do
+    with_absent_notice(range_message(request, range, project, opts))
+  end
+
+  defp range_message(request, range, project, opts) do
     if range == default_range() do
       request
     else
@@ -1309,14 +1335,17 @@ Put the file in the `areas` of the " <>
 
   defp valid_criterion?(_criterion), do: false
 
-  # The SAME sensor the verifier uses (`Allowlist.check/1`): a command the allowlist would
-  # refuse at verification time is refused here, while the planner can still fix it.
+  # The SAME sensor the verifier uses (`Allowlist.check/1`), plus the program this machine lacks
+  # (`check_here/2`): a command that would fail at verification time is refused here, while the
+  # planner can still fix it.
   # `inspected`/`judged` criteria carry no command and never reach the allowlist.
   defp refused_commands(tasks) do
+    absent = Allowlist.absent()
+
     for task <- tasks,
         criterion <- task["criteria"],
         command = command_or_nil(criterion["command"]),
-        {:refused, reason} <- [Allowlist.check(command)] do
+        {:refused, reason} <- [Allowlist.check_here(command, absent)] do
       %{
         task: task["id"],
         criterion: String.trim(criterion["text"]),

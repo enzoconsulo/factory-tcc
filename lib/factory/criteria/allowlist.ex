@@ -29,6 +29,8 @@ defmodule Factory.Criteria.Allowlist do
   though they run project code — running the project's code is the point.
   """
 
+  alias Factory.Tools.Command
+
   @typedoc "Why the command was refused."
   @type reason ::
           :no_command
@@ -38,6 +40,7 @@ defmodule Factory.Criteria.Allowlist do
           | :uv_subcommand_not_allowed
           | :quoted_argument
           | :inline_script
+          | :not_on_this_machine
 
   @binaries ~w[
     mix elixir iex
@@ -48,6 +51,10 @@ defmodule Factory.Criteria.Allowlist do
     ls cat grep rg find test
     git
   ]
+
+  # Accepted, but installed by no project and brought by no stack: only some machines have them
+  # (the Git Bash PATH does, a PATH with only `Git\cmd` does not, FAB-407.10).
+  @machine_only ~w[cat find grep ls rg test]
 
   @git_read_only ~w[status log show diff ls-files rev-parse describe cat-file]
 
@@ -74,6 +81,58 @@ defmodule Factory.Criteria.Allowlist do
   @doc "The allowed binaries, sorted."
   @spec binaries() :: [String.t()]
   def binaries, do: Enum.sort(@binaries)
+
+  @doc "The accepted programs that only the machine would have (no project installs them), sorted."
+  @spec machine_only() :: [String.t()]
+  def machine_only, do: Enum.sort(@machine_only)
+
+  @doc """
+  The programs of `machine_only/0` this machine lacks. `config :factory, absent_programs: [...]`
+  pins them (the suite pins `[]`); otherwise they are searched on the inherited PATH by the
+  sensor the verifier runs with (`Factory.Tools.Command.executable/1`).
+  """
+  @spec absent() :: [String.t()]
+  def absent do
+    case Application.get_env(:factory, :absent_programs) do
+      list when is_list(list) -> list
+      _search -> absent(&Command.executable/1)
+    end
+  end
+
+  @doc """
+  The programs of `machine_only/0` that `find` (`Factory.Tools.Command.executable/1`'s shape)
+  does not find. A `find` under `%SystemRoot%` is the DOS one, another program: absent.
+  """
+  @spec absent((String.t() -> {:ok, Path.t()} | {:error, term()})) :: [String.t()]
+  def absent(find) do
+    Enum.filter(machine_only(), fn program ->
+      case find.(program) do
+        {:ok, path} -> program == "find" and dos_find?(path)
+        {:error, _missing} -> true
+      end
+    end)
+  end
+
+  defp dos_find?(path) do
+    case System.get_env("SystemRoot") do
+      nil -> false
+      root -> String.starts_with?(slashed(path), slashed(root) <> "/")
+    end
+  end
+
+  defp slashed(path), do: path |> String.replace("\\", "/") |> String.downcase()
+
+  @doc """
+  `check/1` for a command that will run on THIS machine: an accepted command whose program is in
+  `absent` (`absent/0` by default) is `{:refused, :not_on_this_machine}`. A refusal of `check/1`
+  wins. Used where a plan is validated; the verifier keeps `check/1`.
+  """
+  @spec check_here(String.t() | nil, [String.t()]) :: {:ok, [String.t()]} | {:refused, reason()}
+  def check_here(command, absent \\ absent()) do
+    with {:ok, [program | _] = argv} <- check(command) do
+      if normalize(program) in absent, do: {:refused, :not_on_this_machine}, else: {:ok, argv}
+    end
+  end
 
   @doc "The `git` subcommands that only READ."
   @spec git_read_only() :: [String.t()]

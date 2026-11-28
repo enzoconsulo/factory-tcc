@@ -70,6 +70,10 @@ config :factory, :autopilot_free_memory, :unknown
 # `free_memory:` or by setting this key inside the test.
 config :factory, :machine_free_memory, :unknown
 
+# Nor on its PATH: no criterion program counts as missing (`Factory.Criteria.Allowlist.absent/0`,
+# FAB-407.10); the tests that cover a missing one set this key.
+config :factory, :absent_programs, []
+
 # The boot recovery (`Factory.Boot`) touches the queue and the autopilot files of the whole
 # database; the suite turns it off and the tests call `Factory.Boot.run/1` on purpose.
 config :factory, :boot_recovery, false
