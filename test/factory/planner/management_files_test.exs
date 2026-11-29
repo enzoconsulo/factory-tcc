@@ -13,6 +13,8 @@ defmodule Factory.Planner.ManagementFilesTest do
   alias Factory.Planner.ManagementFiles
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
+  alias Factory.SimulatedUsers
+  alias Factory.Tasks.Task
 
   doctest ManagementFiles
 
@@ -177,6 +179,97 @@ defmodule Factory.Planner.ManagementFilesTest do
     test "without a tree to look at, nothing is a finding" do
       tasks = [task_json(1, criteria: [gates_criterion()])]
       assert ManagementFiles.unwritten(tasks, tasks, nil) == []
+    end
+  end
+
+  # R-U41: the replay drivers are put back by the factory before every replay, so a task that
+  # owns one has its work undone at the milestone (T-012a of the R-U34 measurement).
+  describe "an installed driver in the areas" do
+    @driver "_management/simulated_users/driver.mjs"
+
+    defp plan_owning(area, criterion \\ nil) do
+      %{"tasks" => tasks} = plan_citing(criterion)
+      %{"tasks" => List.update_at(tasks, 4, &%{&1 | "areas" => &1["areas"] ++ [area]})}
+    end
+
+    defp installs_line(task, path),
+      do:
+        "task #{task}: the factory installs `#{path}` and writes it again before every replay: " <>
+          "no task owns it. What the driver cannot do is not fixed in the project: write the " <>
+          "entry with the actions the driver knows, or leave the task blocked with that reason."
+
+    test "a: refuses the plan, naming the task and the file", %{project: project} do
+      bad = plan_owning(@driver)
+      {result, needle} = plan(project, [bad, bad])
+
+      assert {:error, {:installed_area, [%{task: 5, path: @driver}]}} = result
+      assert feedback(needle) =~ installs_line(5, @driver)
+    end
+
+    test "b: refuses a replanning of two tasks, one owning the driver", %{project: project} do
+      original =
+        %Task{}
+        |> Task.changeset(%{
+          project_id: project.id,
+          code: "T-012",
+          title: "too big",
+          status: :blocked,
+          attempts: 3
+        })
+        |> Repo.insert!()
+
+      owner =
+        task_json("T-012a", areas: ["lib/part_T-012a.js", "test/part_T-012a.test.js", @driver])
+
+      other = task_json("T-012b", dependencies: ["T-012a"])
+      bad = %{"tasks" => [owner, other]}
+      {:ok, needle} = Fake.start(script: [answer(bad), answer(bad)])
+
+      assert {:error, {:installed_area, [%{task: "T-012a", path: @driver}]}} =
+               Planner.replan(original, "stuck", needle: needle)
+
+      assert feedback(needle) =~ installs_line("T-012a", @driver)
+    end
+
+    test "c: the directory of the drivers is refused, the usage script is not",
+         %{project: project} do
+      dir = plan_owning("_management/simulated_users")
+      assert {{:error, {:installed_area, [_, _, _]}}, _} = plan(project, [dir, dir])
+
+      script = plan_owning("_management/simulated_users/tasks.json")
+      assert {{:ok, %{width_left: 0}}, needle} = plan(project, [script])
+      assert [_] = Fake.seen(needle)
+    end
+
+    test "d: every driver the factory installs is refused, terminal.py and window.py too",
+         %{project: project} do
+      assert "_management/simulated_users/terminal.py" in ManagementFiles.installed()
+      assert "_management/simulated_users/window.py" in ManagementFiles.installed()
+
+      for path <- ManagementFiles.installed() do
+        bad = plan_owning(path)
+
+        assert {{:error, {:installed_area, [%{task: 5, path: ^path}]}}, _} =
+                 plan(project, [bad, bad])
+      end
+
+      assert length(ManagementFiles.installed()) ==
+               length(
+                 for d <- [:page, :terminal, :window], do: SimulatedUsers.replay_command("", d)
+               )
+    end
+
+    test "e: with a refused command it is one answer carrying both", %{project: project} do
+      refused = %{"text" => "runs both", "command" => "npm test && npm run lint"}
+      bad = plan_owning(@driver, refused)
+      {result, needle} = plan(project, [bad, bad])
+
+      assert {:error, {:several, [{:criteria_refused, _}, {:installed_area, _}]}} = result
+
+      text = feedback(needle)
+      assert text =~ "for 2 reasons"
+      assert text =~ installs_line(5, @driver)
+      assert text =~ "`npm test && npm run lint` refused"
     end
   end
 

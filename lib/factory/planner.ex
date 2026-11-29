@@ -745,6 +745,15 @@ Put the file in the `areas` of the " <>
       "task (or of one it depends on), or move the criterion to the task that creates it."
   end
 
+  defp describe({:installed_area, owned}, _range) do
+    Enum.map_join(owned, "
+", fn %{task: task, path: path} ->
+      "task #{task}: the factory installs `#{path}` and writes it again before every replay: " <>
+        "no task owns it. What the driver cannot do is not fixed in the project: write the " <>
+        "entry with the actions the driver knows, or leave the task blocked with that reason."
+    end)
+  end
+
   defp describe({:reads_cycle, path}, _range),
     do:
       "a task reads a file another task owns, which makes it depend on that task, and that " <>
@@ -863,6 +872,7 @@ Put the file in the `areas` of the " <>
     :shared_without_path,
     :criterion_files_not_owned,
     :reads_cycle,
+    :installed_area,
     :phase_not_declared,
     :usage_tasks_invalid
   ]
@@ -1135,7 +1145,8 @@ Put the file in the `areas` of the " <>
 
   # The phases, the criterion commands and the structure are ALL checked, so the one answer the
   # planner gets back carries every refusal they see (FAB-407.12): one error goes back as it
-  # always did, two or three as `{:several, errors}`, in this order. The plan is assembled only
+  # always did, two to four as `{:several, errors}`, in this order (the fourth: a task owning a
+  # file the factory installs, R-U41). The plan is assembled only
   # with none.
   defp finish_plan(raw, tasks, team, phases, opts) do
     criteria =
@@ -1144,8 +1155,14 @@ Put the file in the `areas` of the " <>
         refusals -> {:error, {:criteria_refused, refusals}}
       end
 
+    installed =
+      case ManagementFiles.owned_installed(tasks) do
+        [] -> :ok
+        owned -> {:error, {:installed_area, owned}}
+      end
+
     structure = plan_structure(tasks, opts)
-    checks = [validate_phase_plan(phases, tasks, opts), criteria, structure]
+    checks = [validate_phase_plan(phases, tasks, opts), criteria, structure, installed]
 
     case for({:error, error} <- checks, do: error) do
       [] ->

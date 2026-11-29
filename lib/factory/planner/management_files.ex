@@ -66,9 +66,32 @@ defmodule Factory.Planner.ManagementFiles do
 
   def cited(_other), do: []
 
-  # What the factory itself puts in the project after the plan and before the build: the replay
-  # driver of a page and of a terminal program (FAB-705.9), and the real window's (FAB-705.10).
-  defp installed do
+  @typedoc "Task `task` lists an area that covers `path`, a file the factory installs."
+  @type owned :: %{task: term(), path: String.t()}
+
+  @doc """
+  The installed files (`installed/0`) that the `areas` of `tasks` (plan maps, string keys) cover
+  or fall inside, one per task and file (R-U41). The factory writes them again before every
+  replay, so what a task writes there is undone at the milestone: no task owns them.
+  """
+  @spec owned_installed([map()]) :: [owned()]
+  def owned_installed(tasks) do
+    installed = installed()
+
+    for task <- tasks,
+        path <- installed,
+        Enum.any?(List.wrap(task["areas"]), &(is_binary(&1) and AreaPath.overlap?(&1, path))) do
+      %{task: task["id"], path: path}
+    end
+  end
+
+  @doc """
+  What the factory itself puts in the project after the plan and before the build, and again
+  before every replay: the replay driver of a page and of a terminal program (FAB-705.9), and
+  the real window's (FAB-705.10).
+  """
+  @spec installed() :: [String.t()]
+  def installed do
     for driver <- [:page, :terminal, :window],
         token <- String.split(SimulatedUsers.replay_command("", driver)),
         String.starts_with?(token, "_management/"),
