@@ -25,6 +25,7 @@ defmodule Factory.Milestone.ReviewTest do
   alias Factory.Provider.Fake
   alias Factory.Queue.Worker.MechanicalPass
   alias Factory.Tasks.Task
+  alias Factory.Tools.Command
   alias Factory.Tools.ProcessTree
 
   @gates ~w(contrast axe perf overflow e2e visual)
@@ -671,11 +672,10 @@ defmodule Factory.Milestone.ReviewTest do
   end
 
   defp git!(root, args) do
-    {out, 0} =
-      System.cmd("git", ["-c", "user.name=t", "-c", "user.email=t@t" | args],
-        cd: root,
-        stderr_to_stdout: true
-      )
+    # Through `Command`, which waits for the end of the stream: `System.cmd/3` now and then hands
+    # back git's output empty on Windows (FAB-503.5).
+    {:ok, %{code: 0, stdout: out}} =
+      Command.run(root, "git", ["-c", "user.name=t", "-c", "user.email=t@t" | args])
 
     out
   end

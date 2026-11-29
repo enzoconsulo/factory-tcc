@@ -17,6 +17,7 @@ defmodule Factory.ConceptionTest do
   alias Factory.Projects.Project
   alias Factory.Provider.ClaudeCLI
   alias Factory.Provider.Fake
+  alias Factory.Tools.Command
   alias Mix.Tasks.Factory.Plan
 
   setup do
@@ -1398,8 +1399,8 @@ alert(1)
       assert %{tile: 2, refined: true} = Conception.chosen(project)
       assert Decimal.compare(steps(project)["G"].cost_usd, before) == :gt
 
-      assert {"", 0} =
-               System.cmd("git", ["status", "--porcelain", "--", "_management"], cd: root)
+      assert {:ok, %{code: 0, stdout: ""}} =
+               Command.run(root, "git", ["status", "--porcelain", "--", "_management"])
 
       config = Conception.step_config(:direction_refine)
       assert {config.model, config.effort, config.max_turns} == {"opus-5", "high", 6}
@@ -1484,8 +1485,8 @@ alert(1)
       refute File.exists?(tiles_path(project, "final.html"))
       assert %{tile: 3, refined: false} = Conception.chosen(project)
 
-      assert {"", 0} =
-               System.cmd("git", ["status", "--porcelain", "--", "_management"], cd: root)
+      assert {:ok, %{code: 0, stdout: ""}} =
+               Command.run(root, "git", ["status", "--porcelain", "--", "_management"])
 
       assert {:ok, %Project{conception_tile: 3}} = Conception.approve(name)
     end

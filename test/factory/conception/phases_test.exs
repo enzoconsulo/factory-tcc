@@ -24,6 +24,7 @@ defmodule Factory.Conception.PhasesTest do
   alias Factory.SimulatedUsers
   alias Factory.Tasks.Criterion
   alias Factory.Tasks.Task
+  alias Factory.Tools.Command
   alias Factory.Tools.ProcessTree
 
   setup do
@@ -162,11 +163,10 @@ defmodule Factory.Conception.PhasesTest do
 
   describe "the conception files are committed in the generated project (FAB-407.5)" do
     defp git!(root, args) do
-      {out, 0} =
-        System.cmd("git", ["-c", "user.name=t", "-c", "user.email=t@t"] ++ args,
-          cd: root,
-          stderr_to_stdout: true
-        )
+      # Through `Command`, which waits for the end of the stream: `System.cmd/3` now and then
+      # hands back git's output empty on Windows (FAB-503.5).
+      {:ok, %{code: 0, stdout: out}} =
+        Command.run(root, "git", ["-c", "user.name=t", "-c", "user.email=t@t"] ++ args)
 
       out
     end

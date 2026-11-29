@@ -486,7 +486,9 @@ defmodule Factory.Tools.CommandTest do
       git!(root, ["init", "-q"])
       git!(root, ["commit", "-q", "--allow-empty", "-m", "one"])
       git!(root, ["commit", "-q", "--allow-empty", "-m", "two"])
-      {parent, 0} = System.cmd("git", ["rev-parse", "HEAD~1"], cd: root)
+      # The reference through `Command` too (the pipe route: no metacharacter): `System.cmd/3`
+      # now and then hands back git's output empty on Windows (FAB-503.5).
+      {:ok, %{code: 0, stdout: parent}} = Command.run(root, "git", ["rev-parse", "HEAD~1"])
 
       assert {:ok, %{code: 0, stdout: out}} =
                Command.run(root, "git", ["rev-parse", "--verify", "--quiet", "HEAD^"])

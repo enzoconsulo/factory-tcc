@@ -13,6 +13,7 @@ defmodule Factory.PlanTaskTest do
   alias Factory.Provider.Fake
   alias Factory.Repo
   alias Factory.Tasks.Task
+  alias Factory.Tools.Command
   alias Mix.Tasks.Factory.Plan
 
   setup do
@@ -46,8 +47,10 @@ defmodule Factory.PlanTaskTest do
     %{"tasks" => tasks}
   end
 
+  # Through `Command`, which waits for the end of the stream: `System.cmd/3` now and then hands
+  # back git's output empty on Windows (FAB-503.5).
   defp git!(root, args) do
-    {output, 0} = System.cmd("git", args, cd: root, stderr_to_stdout: true)
+    {:ok, %{code: 0, stdout: output}} = Command.run(root, "git", args)
     output
   end
 
