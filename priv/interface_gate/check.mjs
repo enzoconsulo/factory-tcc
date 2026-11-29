@@ -31,7 +31,7 @@
 // "unavailable": [reason]}. Exit 0 when it measured (findings or not), 3 when the browser could
 // not be used (the reason is in "unavailable"), 64 for bad arguments.
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -73,17 +73,24 @@ const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
 // The DevTools port the browser picked (`--remote-debugging-port=0`) is written to
 // `DevToolsActivePort` in its profile: line 1 the port, line 2 the browser's WebSocket path.
-async function devtoolsEndpoint(profile, child, deadline) {
+// A read that fails (EBUSY while the browser still writes it, on Windows) is "not ready yet".
+export async function devtoolsEndpoint(profile, child, deadline) {
   const file = join(profile, "DevToolsActivePort");
+  let readError = null;
   while (Date.now() < deadline) {
     if (child.exitCode !== null) throw new Error(`the browser exited with ${child.exitCode}`);
     if (existsSync(file)) {
-      const [port, path] = readFileSync(file, "utf8").split(/\r?\n/);
-      if (port && path) return `ws://127.0.0.1:${port}${path}`;
+      try {
+        const [port, path] = readFileSync(file, "utf8").split(/\r?\n/);
+        if (port && path) return `ws://127.0.0.1:${port}${path}`;
+      } catch (error) {
+        readError = error;
+      }
     }
     await sleep(100);
   }
-  throw new Error("the browser did not open its DevTools port in time");
+  const reason = readError ? `: ${readError.message}` : "";
+  throw new Error(`the browser did not open its DevTools port in time${reason}`);
 }
 
 function connect(url) {
@@ -511,4 +518,5 @@ async function main() {
   }
 }
 
-main();
+// Imported (the test of `devtoolsEndpoint`) it only exports; run as the script it checks.
+if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === import.meta.url) main();
