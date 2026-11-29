@@ -16,7 +16,10 @@ incomplete, or the program dies or draws nothing), 2 = it could not run (not Win
 An entry: {"id", "goal", "command": [argv...], "size": [cols, rows], "success": {"text"},
 "reference": [{"kind": "press" | "type", "value"}]}. `{tmp}` in an argument becomes a new empty
 directory, removed at the end. A success text already on the screen before the first key counts
-only after it has left the screen at least once (R-U28).
+only after it has left the screen at least once (R-U28). The screen judged is the one a console
+would show: a full-screen program's alternate screen while it is on, and the main screen, as it
+was, once the program leaves it (so a path that ends by quitting such a program ends on the main
+screen).
 """
 
 # shortcut: Windows only (the one host measured), add a stdlib pty branch when the factory runs on Unix
@@ -52,6 +55,9 @@ NAMED = {
 }
 # pyte does not know kitty's keyboard sequences (CSI > 1 u, CSI < u) and draws their `u`.
 KITTY = re.compile(r"\x1b\[[<>=?][\d;]*u")
+# The alternate screen switch, which pyte 0.8 does not know.
+# shortcut: a switch written with other modes (ESC[?1049;25h) is not seen, split the mode list when a program writes one
+SWITCH = re.compile(r"\x1b\[\?(?:1049|1047|47)([hl])")
 
 
 def text_of(step):
@@ -129,9 +135,14 @@ def run(task, PtyProcess, pyte):
     chunks, last = [], [start]
 
     def screen():
-        rebuilt = pyte.Screen(cols, rows)
-        pyte.Stream(rebuilt).feed(KITTY.sub("", "".join(chunks)))
-        return [line.rstrip() for line in rebuilt.display]
+        # pyte draws both buffers on one grid: each switch starts a clean alternate screen or goes back to the main one.
+        main = current = pyte.Screen(cols, rows)
+        for i, part in enumerate(SWITCH.split(KITTY.sub("", "".join(chunks)))):
+            if i % 2:
+                current = pyte.Screen(cols, rows) if part == "h" else main
+            else:
+                pyte.Stream(current).feed(part)
+        return [line.rstrip() for line in current.display]
 
     def shown():
         return "\n".join(line for line in screen() if line.strip())
@@ -197,7 +208,10 @@ def run(task, PtyProcess, pyte):
                   "and never left it: the replay proves nothing; choose a success text only the end of the path shows; "
                   f"the screen:\n{shown()}", file=sys.stderr)
             return 1
-        print(f"{task['id']}: the reference path ends without {json.dumps(wanted, ensure_ascii=False)}; "
+        exited = "" if proc.isalive() else (
+            " (the program had exited: a full-screen program gives the console back as it was; "
+            "end the reference path on the screen that shows the success)")
+        print(f"{task['id']}: the reference path ends without {json.dumps(wanted, ensure_ascii=False)}{exited}; "
               f"the screen:\n{shown()}", file=sys.stderr)
         return 1
     finally:

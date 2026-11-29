@@ -6,6 +6,9 @@
     python console_app.py deaf           draws `fixture ready`, then never reads a key
     python console_app.py roundtrip      draws `home: no books yet`; ~0.5 s after the first key
                                          it draws `away`, and escape brings the home screen back
+    python console_app.py fullscreen     draws `main: before the full screen`, enters the alternate
+                                         screen with `fullscreen: waiting`, draws `fullscreen: done`
+                                         at any key, and at `q` leaves the alternate screen and exits
 
 It reads like a program in VT input mode (the form the driver sends, R-U23 step 0b): an
 escape sequence arrives as characters, and a lone ESC glues to the next key (`<alt+x>`).
@@ -71,6 +74,16 @@ if mode == "roundtrip":
             time.sleep(0.5)  # a loaded machine: the first key is read late
             slow = False
         draw(home if name == "escape" else "\x1b[2J\x1b[1;1Haway")
+    sys.exit(0)
+
+if mode == "fullscreen":
+    # A full-screen program over a main screen that has text: `q` gives the main screen back and exits.
+    draw("main: before the full screen")
+    time.sleep(0.2)  # the pseudoconsole sends the main text before the switch
+    draw("\x1b[?1049h\x1b[2J\x1b[1;1Hfullscreen: waiting")
+    while key() != "q":
+        draw("\x1b[1;1H\x1b[2Kfullscreen: done")
+    draw("\x1b[?1049l")
     sys.exit(0)
 
 if mode == "once":

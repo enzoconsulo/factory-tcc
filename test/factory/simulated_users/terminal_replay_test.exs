@@ -168,6 +168,34 @@ defmodule Factory.SimulatedUsers.TerminalReplayTest do
     assert result.code == 0, inspect(result)
   end
 
+  defp fullscreen(success, keys) do
+    entry(%{
+      "command" => ["python", @fixture, "fullscreen"],
+      "success" => %{"text" => success},
+      "reference" => for(value <- keys, do: %{"kind" => "press", "value" => value})
+    })
+  end
+
+  test "j: a success text only on the alternate screen of a program that quit exits 1",
+       %{root: root} do
+    result = replay(root, fullscreen("fullscreen: done", ~w(a q)))
+
+    assert result.code == 1, inspect(result)
+    assert result.stderr =~ "the program had exited"
+  end
+
+  test "k: the alternate screen counts while it is on", %{root: root} do
+    result = replay(root, fullscreen("fullscreen: done", ~w(a)))
+
+    assert result.code == 0, inspect(result)
+  end
+
+  test "l: leaving the alternate screen gives the main screen back as it was", %{root: root} do
+    result = replay(root, fullscreen("main: before the full screen", ~w(a q)))
+
+    assert result.code == 0, inspect(result)
+  end
+
   test "e: {tmp} arrives as a new empty directory and is gone at the end", %{root: root} do
     assert replay(root, entry()).code == 0
     %{"tmp" => tmp, "tmp_entries" => entries} = seen(root)
