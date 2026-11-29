@@ -132,6 +132,7 @@ defmodule Factory.Queue.AppCriteriaTest do
       getByLabel: (name) => locator(name),
       getByText: (name) => locator(name),
       keyboard: { press: async () => {}, type: async () => {} },
+      on: () => {},
     };
     exports.chromium = {
       launch: async () => ({ newPage: async () => page, close: async () => {} }),

@@ -1972,6 +1972,7 @@ exit 1
         getByLabel: (name) => locator(name),
         getByText: (name) => locator(name),
         keyboard: { press: async () => {}, type: async () => {} },
+        on: () => {},
       };
       exports.chromium = {
         launch: async () => {
