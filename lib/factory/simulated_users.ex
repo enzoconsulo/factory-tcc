@@ -313,7 +313,10 @@ defmodule Factory.SimulatedUsers do
          ~s("success": {"role": "...", "name": "..."}, "reference": [action, ...]}),
        "",
        ~s(and an action is `{"kind": "click"|"fill"|"press"|"type", "role": "...", ) <>
-         ~s("name": "...", "value": "..."}`.)
+         ~s("name": "...", "value": "..."}` or `{"kind": "reload"}` \(reloads the page; ) <>
+         ~s(`press` of F5 does not reload it and is refused\). The action that opens a native ) <>
+         ~s(dialog \(alert, confirm, prompt\) says its answer with `"dialog": "accept"` or ) <>
+         ~s(`"dismiss"`: a dialog the step does not answer fails it.)
      ],
      "Its builder writes the roles and names READING the screens already built (real " <>
        "accessible names, nothing invented):"}

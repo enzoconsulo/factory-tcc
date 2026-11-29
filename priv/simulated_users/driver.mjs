@@ -21,6 +21,9 @@ import { pathToFileURL } from "node:url";
 
 const STEP_MS = 10000;
 const GOTO_MS = 20000;
+// A key that reloads a real window does nothing to a page without one (FAB-705.8).
+const RELOAD_KEY = /^(f5|(control|meta)\+r)$/i;
+const DIALOG_ANSWERS = ["accept", "dismiss"];
 
 async function loadPlaywright() {
   try {
@@ -56,9 +59,12 @@ async function act(page, action) {
   const kind = action.kind;
   if (kind === "click") return target(page, action).click({ timeout: STEP_MS });
   if (kind === "fill") return target(page, action).fill(action.value ?? "", { timeout: STEP_MS });
+  if (kind === "reload") return page.reload({ timeout: GOTO_MS });
   if (kind === "press") {
+    const key = action.value || "Enter";
+    if (RELOAD_KEY.test(key)) throw new Error(`press ${key} does not reload a page in this driver: use {"kind": "reload"}`);
     if (action.name) await target(page, action).focus({ timeout: STEP_MS });
-    return page.keyboard.press(action.value || "Enter");
+    return page.keyboard.press(key);
   }
   if (kind === "type") {
     if (action.name) await target(page, action).focus({ timeout: STEP_MS });
@@ -172,6 +178,11 @@ function missingFields(task) {
   if (!filled(success.role)) missing.push("success.role");
   if (!filled(success.name)) missing.push("success.name");
   if (task.reference.length === 0) missing.push("reference");
+  task.reference.forEach((action, i) => {
+    if (action && "dialog" in action && !DIALOG_ANSWERS.includes(action.dialog)) {
+      missing.push(`step ${i + 1} dialog ("accept" or "dismiss")`);
+    }
+  });
   return missing;
 }
 
@@ -205,11 +216,29 @@ async function replay(id) {
     return 2;
   }
 
+  // Only the replay answers a native dialog, and only as the step says (FAB-705.8); the
+  // session keeps Playwright's default (dismiss). shortcut: a dialog counts only if it opens
+  // before the step's action resolves; a late one (a timer) is the next step's.
+  let step = {};
+  let dialogs = [];
+  state.page.on("dialog", (dialog) => {
+    dialogs.push(dialog.message());
+    return (step.dialog === "accept" ? dialog.accept() : dialog.dismiss()).catch(() => {});
+  });
+
   try {
     await state.page.goto(new URL(task.start_path || "/", base).href, { timeout: GOTO_MS });
     for (const [i, action] of task.reference.entries()) {
       try {
+        step = action || {};
+        dialogs = [];
         await act(state.page, action);
+        if (step.dialog && dialogs.length === 0) throw new Error("no dialog opened");
+        if (!step.dialog && dialogs.length > 0) {
+          throw new Error(
+            `a dialog opened (${dialogs[0]}) and the step does not say the answer: add "dialog": "accept" or "dismiss"`,
+          );
+        }
       } catch (error) {
         console.error(`step ${i + 1} (${action.kind} ${JSON.stringify(action.name)}) failed: ${error.message}`);
         return 1;
