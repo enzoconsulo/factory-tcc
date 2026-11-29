@@ -1965,6 +1965,7 @@ exit 1
         fill: async () => {},
         focus: async () => {},
         count: async () => (html.includes(name) ? 1 : 0),
+        waitFor: async () => { if (!html.includes(name)) throw new Error("timeout"); },
       });
       const page = {
         goto: async (url) => { html = await (await fetch(url)).text(); },

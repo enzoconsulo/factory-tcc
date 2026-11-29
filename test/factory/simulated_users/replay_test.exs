@@ -273,6 +273,40 @@ defmodule Factory.SimulatedUsers.ReplayTest do
       assert output =~ "dialog"
     end
 
+    # FAB-705.8 (R-U44): the path's end waits for the success as each step waits for its target.
+    test "a. the success shows up only after the last step: it is waited for", %{root: root} do
+      page = %{"done_after" => "click Add", "delay_ms" => 300}
+      {output, code, calls} = replay_up(root, complete(), page)
+
+      assert code == 0, output
+      assert output =~ "the reference path reaches"
+      assert "waitFor attached 10000" in calls
+    end
+
+    test "b. the success never shows up: it waits up to STEP_MS and exits 1", %{root: root} do
+      {output, code, calls} = replay_up(root, complete(), %{"done_after" => "never"})
+
+      assert code == 1
+      assert output =~ "the reference path ends without"
+      assert "waitFor attached 10000" in calls
+    end
+
+    test "c. a step without a name that fails says only its kind", %{root: root} do
+      entry = with_reference([%{"kind" => "reload"}])
+      {output, code, _calls} = replay_up(root, entry, %{"refuse_reload" => true})
+
+      assert code == 1
+      assert output =~ "step 1 (reload) failed: reload refused"
+      refute output =~ "undefined"
+    end
+
+    test "d. a step with a name that fails says it as before", %{root: root} do
+      entry = with_reference([click("Add", %{"dialog" => "accept"})])
+      {output, 1, _calls} = replay_up(root, entry, %{"done_after" => "click Add"})
+
+      assert output =~ ~s{step 1 (click "Add") failed: no dialog opened}
+    end
+
     defp with_reference(reference), do: Map.put(complete(), "reference", reference)
 
     defp click(name, extra),
@@ -333,7 +367,20 @@ defmodule Factory.SimulatedUsers.ReplayTest do
       const fs = require("fs");
       const script = JSON.parse(process.env.FAKE_PAGE || "{}");
       const calls = [];
-      const log = (call) => { calls.push(call); fs.appendFileSync(process.env.FAKE_LOG, call + "\\n"); };
+      let doneAt = null;
+      const log = (call) => {
+        calls.push(call);
+        if (call === script.done_after && doneAt === null) doneAt = Date.now();
+        fs.appendFileSync(process.env.FAKE_LOG, call + "\\n");
+      };
+      // The success shows `delay_ms` after `done_after`; waitFor says "not there" without sleeping.
+      const delay = script.delay_ms || 0;
+      const shown = () => doneAt !== null && Date.now() >= doneAt + delay;
+      const waitFor = async (options) => {
+        log("waitFor " + options.state + " " + options.timeout);
+        if (doneAt === null || delay > options.timeout) throw new Error("Timeout " + options.timeout + "ms exceeded");
+        await new Promise((r) => setTimeout(r, Math.max(0, doneAt + delay - Date.now())));
+      };
       const listeners = [];
       const open = async (message) => {
         const dialog = { message: () => message, accept: async () => log("accept"), dismiss: async () => log("dismiss") };
@@ -346,12 +393,16 @@ defmodule Factory.SimulatedUsers.ReplayTest do
         click: async () => { log("click " + name); if (script.dialog) await open(script.dialog); },
         fill: async () => log("fill " + name),
         focus: async () => {},
-        count: async () => (calls.includes(script.done_after) ? 1 : 0),
+        count: async () => (shown() ? 1 : 0),
+        waitFor,
       });
       const page = {
         on: (event, listener) => { if (event === "dialog") listeners.push(listener); },
         goto: async () => log("goto"),
-        reload: async (options) => log("reload " + (options && options.timeout)),
+        reload: async (options) => {
+          if (script.refuse_reload) throw new Error("reload refused");
+          log("reload " + (options && options.timeout));
+        },
         getByRole: (_role, options) => locator(options.name),
         getByLabel: (name) => locator(name),
         getByText: (name) => locator(name),

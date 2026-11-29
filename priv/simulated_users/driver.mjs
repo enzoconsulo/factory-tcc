@@ -78,6 +78,14 @@ async function satisfied(page, success) {
   return (await page.getByRole(success.role, { name: success.name, exact: true }).count()) > 0;
 }
 
+// The replay's end waits for the success as each step waits for its target (FAB-705.8): an app
+// may show it after the last step (an API answer, an async save). "Present" is satisfied's rule.
+async function reached(page, success) {
+  if (!success || !success.role) return false;
+  const locator = page.getByRole(success.role, { name: success.name, exact: true }).first();
+  return locator.waitFor({ state: "attached", timeout: STEP_MS }).then(() => true, () => false);
+}
+
 // --- session ------------------------------------------------------------------------------
 
 async function session() {
@@ -240,11 +248,12 @@ async function replay(id) {
           );
         }
       } catch (error) {
-        console.error(`step ${i + 1} (${action.kind} ${JSON.stringify(action.name)}) failed: ${error.message}`);
+        const label = action.name == null ? action.kind : `${action.kind} ${JSON.stringify(action.name)}`;
+        console.error(`step ${i + 1} (${label}) failed: ${error.message}`);
         return 1;
       }
     }
-    if (await satisfied(state.page, task.success)) {
+    if (await reached(state.page, task.success)) {
       console.log(`${id}: the reference path reaches ${JSON.stringify(task.success)}`);
       return 0;
     }
