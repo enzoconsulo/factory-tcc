@@ -326,7 +326,9 @@ defmodule Factory.Tools.ConfinementTest do
 
   # A RELATIVE link target needs a real symbolic link: a junction only accepts absolute
   # targets. Without the privilege for `File.ln_s/2` the agent cannot create such a link
-  # either, so the tests below are SKIPPED with the reason.
+  # either, so the tests below are SKIPPED with the reason. With the privilege, Erlang on
+  # Windows still stores the target as an ABSOLUTE path resolved from the process's working
+  # directory, so the link is not relative at all: the tests below are skipped there too.
   @no_relative_link (fn ->
                        probe =
                          Path.join([
@@ -339,10 +341,19 @@ defmodule Factory.Tools.ConfinementTest do
 
                        File.mkdir_p!(Path.dirname(probe))
                        result = File.ln_s("relative-target", probe)
+                       stored = if result == :ok, do: File.read_link(probe)
                        File.rm(probe)
 
-                       if result != :ok,
-                         do: "no privilege for symbolic links: #{inspect(result)}"
+                       cond do
+                         result != :ok ->
+                           "no privilege for symbolic links: #{inspect(result)}"
+
+                         stored != {:ok, "relative-target"} ->
+                           "File.ln_s/2 does not keep a relative target here: #{inspect(stored)}"
+
+                         true ->
+                           nil
+                       end
                      end).()
 
   describe "escape 7: a RELATIVE link target is resolved in the REAL directory" do
