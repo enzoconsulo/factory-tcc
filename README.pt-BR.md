@@ -37,8 +37,8 @@ na `main`.
 ## Pilha
 
 - Elixir 1.19 / Erlang/OTP 28, Phoenix 1.8 + LiveView
-- PostgreSQL 18 (estado e contabilidade de custo)
-- Oban (fila durável no mesmo banco), Req (adaptador HTTP)
+- PostgreSQL 18 com pgvector (estado, contabilidade de custo, busca híbrida na memória)
+- Oban (fila durável no mesmo banco), Req (adaptadores HTTP)
 - Fornecedores do modelo: CLI do fornecedor (padrão), API por token e um falso determinístico para os testes
 
 ## Como rodar
@@ -75,6 +75,7 @@ o embedder configurados são falsos.
 | E3 | `mix run priv/probes/milestone_e3_agent.exs` — um agente real resolve uma tarefa real; uma linha de consumo por volta (gasta cota) |
 | E4 | `mix test test/factory/milestone_e4_test.exs` — seis estados, reprovada de propósito, refeita num modelo mais forte, concluída |
 | E5 | `mix test test/factory/milestone_e5_test.exs` — três agentes em voo; matar um não afeta os outros |
+| E6 | `mix test test/factory/memory/` — histórico ingerido, busca híbrida, bloco de contexto com a fonte, avaliação de qualidade; o marco de ponta a ponta (um agente real cita a decisão anterior) está pendente: a fila ainda não anexa o bloco |
 
 ## Outras tarefas
 

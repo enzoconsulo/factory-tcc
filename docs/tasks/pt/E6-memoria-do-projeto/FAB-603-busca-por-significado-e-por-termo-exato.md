@@ -1,6 +1,6 @@
 # FAB-603 · Busca por significado e por termo exato
 
-> ⬜ A fazer · Etapa **E6 — Memória do projeto** · Pacote 6.3 · História
+> ✅ Concluída · Etapa **E6 — Memória do projeto** · Pacote 6.3 · História
 
 ## A ideia
 
@@ -37,8 +37,8 @@ Vetores perdem nomes próprios (como o nome de uma opção) e busca textual perd
 
 ## Critérios de aceite
 
-- [ ] Modos híbrido, vetor e texto disponíveis
-- [ ] O filtro por projeto não perde trechos no índice aproximado
+- [x] Modos híbrido, vetor e texto disponíveis
+- [x] O filtro por projeto não perde trechos no índice aproximado
 
 ## Como verificar
 
@@ -49,3 +49,7 @@ mix test test/factory/memory/search_test.exs
 ## Onde está no código
 
 `Factory.Memory.Search`
+
+## Commits
+
+- feat(memory): add hybrid search with rank fusion filtered by project first (FAB-603)

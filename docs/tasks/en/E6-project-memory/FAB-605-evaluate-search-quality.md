@@ -1,6 +1,6 @@
 # FAB-605 · Evaluate search quality
 
-> ⬜ To do · Stage **E6 — Project memory** · Package 6.5 · Story
+> ✅ Done · Stage **E6 — Project memory** · Package 6.5 · Story
 
 ## The idea
 
@@ -37,8 +37,8 @@ Bad memory is worse than none: wrong context leads the agent to decide wrongly w
 
 ## Acceptance criteria
 
-- [ ] Metrics computed over the evaluation set
-- [ ] Below baseline, the block is not sent
+- [x] Metrics computed over the evaluation set
+- [x] Below baseline, the block is not sent
 
 ## How to verify
 
@@ -49,3 +49,9 @@ mix test test/factory/memory/evaluation_test.exs
 ## Where it lives in the code
 
 `Factory.Memory.Evaluation` · `Factory.Memory.Search` · `Factory.Memory.Context`
+
+## Commits
+
+- feat(memory): evaluate search with recall and MRR and switch the block off below baseline (FAB-605)
+- docs(memory): record the measured numbers behind the hybrid default (FAB-605)
+- docs: describe the memory stack and its proof in the README (FAB-605)

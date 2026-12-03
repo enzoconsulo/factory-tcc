@@ -55,6 +55,15 @@ config :factory, FactoryWeb.Endpoint,
 # Enable dev routes for dashboard and mailbox
 config :factory, dev_routes: true
 
+# Local embeddings through Ollama (`embeddinggemma`, no API key), dev only. The test environment
+# has no embedder configured, so the suite uses `Factory.Embedder.Fake`.
+config :factory, :embedder, Factory.Embedder.Ollama
+
+config :factory, Factory.Embedder.Ollama,
+  url: "http://127.0.0.1:11434",
+  model: "embeddinggemma",
+  dimensions: 768
+
 # Do not include metadata nor timestamps in development logs
 config :logger, :default_formatter, format: "[$level] $message\n"
 

@@ -1,6 +1,6 @@
 # FAB-606 · MILESTONE E6 — the agent cites the earlier decision
 
-> ⬜ To do · Stage **E6 — Project memory** · Package Milestone · Milestone · R7
+> ⛔ Blocked · Stage **E6 — Project memory** · Package Milestone · Milestone · R7
 
 ## The idea
 

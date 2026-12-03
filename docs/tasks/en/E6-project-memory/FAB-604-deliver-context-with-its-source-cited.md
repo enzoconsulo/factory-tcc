@@ -1,6 +1,6 @@
 # FAB-604 · Deliver context with its source cited
 
-> ⬜ To do · Stage **E6 — Project memory** · Package 6.4 · Story · R7
+> ✅ Done · Stage **E6 — Project memory** · Package 6.4 · Story · R7
 
 ## The idea
 
@@ -32,9 +32,9 @@ Prepares R7 (the agent uses project memory with sources): the citation lets anyo
 
 ## Acceptance criteria
 
-- [ ] The block cites each chunk's source
-- [ ] With no chunks, the prompt is unchanged
-- [ ] The block stays outside the cached band
+- [x] The block cites each chunk's source
+- [x] With no chunks, the prompt is unchanged
+- [x] The block stays outside the cached band
 
 ## How to verify
 
@@ -45,3 +45,7 @@ mix test test/factory/memory/context_test.exs
 ## Where it lives in the code
 
 `Factory.Memory.Context`
+
+## Commits
+
+- feat(memory): build the context block citing each source after the cached prefix (FAB-604)

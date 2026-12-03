@@ -1,6 +1,6 @@
 # FAB-602 · Store history as searchable chunks
 
-> ⬜ To do · Stage **E6 — Project memory** · Package 6.2 · Story
+> ✅ Done · Stage **E6 — Project memory** · Package 6.2 · Story
 
 ## The idea
 
@@ -37,8 +37,8 @@ Gives the agent access to what was already decided in the project at low cost: o
 
 ## Acceptance criteria
 
-- [ ] Each history section becomes a searchable chunk
-- [ ] Re-ingesting the same content does not duplicate chunks
+- [x] Each history section becomes a searchable chunk
+- [x] Re-ingesting the same content does not duplicate chunks
 
 ## How to verify
 
@@ -49,3 +49,7 @@ mix test test/factory/memory/ingestion_test.exs
 ## Where it lives in the code
 
 `Factory.Memory.Ingestion` · `Factory.Memory.Chunk`
+
+## Commits
+
+- feat(memory): ingest project history by section with incremental hashing (FAB-602)

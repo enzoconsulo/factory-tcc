@@ -1,6 +1,6 @@
 # FAB-602 · Guardar o histórico em trechos consultáveis
 
-> ⬜ A fazer · Etapa **E6 — Memória do projeto** · Pacote 6.2 · História
+> ✅ Concluída · Etapa **E6 — Memória do projeto** · Pacote 6.2 · História
 
 ## A ideia
 
@@ -37,8 +37,8 @@ Dá ao agente acesso ao que já foi decidido no projeto, a custo baixo: só trec
 
 ## Critérios de aceite
 
-- [ ] Cada seção do histórico vira um trecho consultável
-- [ ] Reingerir o mesmo conteúdo não duplica trechos
+- [x] Cada seção do histórico vira um trecho consultável
+- [x] Reingerir o mesmo conteúdo não duplica trechos
 
 ## Como verificar
 
@@ -49,3 +49,7 @@ mix test test/factory/memory/ingestion_test.exs
 ## Onde está no código
 
 `Factory.Memory.Ingestion` · `Factory.Memory.Chunk`
+
+## Commits
+
+- feat(memory): ingest project history by section with incremental hashing (FAB-602)

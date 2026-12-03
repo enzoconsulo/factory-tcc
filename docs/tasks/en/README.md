@@ -13,7 +13,7 @@ Each task is one package of the development plan. Below is a summary of every ta
 | **E3** The agent and its tools | An agent solves a real task with its cost recorded, and switching providers does not touch the core. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 6/6 |
 | **E4** Task production line | A task goes through the six states, is rejected on purpose, is reworked and completes. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 8/8 |
 | **E5** Parallelism and fault tolerance | Three tasks in parallel; killing one midway does not affect the others, and it returns to the queue. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 6/6 |
-| **E6** Project memory | The agent cites the earlier decision, with the right source, instead of deciding again. | ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/6 |
+| **E6** Project memory | The agent cites the earlier decision, with the right source, instead of deciding again. | 🟩🟩🟩🟩🟩🟩🟩🟩⬜⬜ 5/6 |
 | **E7** Dashboard and automation | A whole project followed on screen, from request to delivery, with live cost. | ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/8 |
 
 ## E1 — Planning and architecture
@@ -102,16 +102,18 @@ Each task is one package of the development plan. Below is a summary of every ta
 ## E6 — Project memory
 
 **Stage goal:** The agent cites the earlier decision, with the right source, instead of deciding again.  
-**Progress:** ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/6
+**Progress:** 🟩🟩🟩🟩🟩🟩🟩🟩⬜⬜ 5/6
 
 | Key | Title | What it did | Status |
 |---|---|---|---|
-| [FAB-601](E6-project-memory/FAB-601-measure-before-choosing-where-search-runs.md) | **Measure before choosing where search runs** | Measure memory and time of local embedding and choose the adapter; index dimension checked against the model. | ⬜ To do |
-| [FAB-602](E6-project-memory/FAB-602-store-history-as-searchable-chunks.md) | **Store history as searchable chunks** | Split the project history into chunks by section and store them with embeddings, reprocessing only what changed. | ⬜ To do |
-| [FAB-603](E6-project-memory/FAB-603-search-by-meaning-and-by-exact-term.md) | **Search by meaning and by exact term** | Hybrid search with reciprocal rank fusion, filtered by project before vector distance. | ⬜ To do |
-| [FAB-604](E6-project-memory/FAB-604-deliver-context-with-its-source-cited.md) | **Deliver context with its source cited** | Build the retrieved context block, citing each chunk's source, ready to go into the dispatch after the cached band. | ⬜ To do |
-| [FAB-605](E6-project-memory/FAB-605-evaluate-search-quality.md) | **Evaluate search quality** | Question set with known answers; recall@8, recall@1 and MRR; search below baseline turns the block off. | ⬜ To do |
-| [FAB-606](E6-project-memory/FAB-606-milestone-e6-the-agent-cites-the-earlier-decision.md) | **MILESTONE E6 — the agent cites the earlier decision** | Watch a real agent receive the retrieved block and cite the earlier decision with the right source. | ⬜ To do |
+| [FAB-601](E6-project-memory/FAB-601-measure-before-choosing-where-search-runs.md) | **Measure before choosing where search runs** | Measure memory and time of local embedding and choose the adapter; index dimension checked against the model. | ✅ Done |
+| [FAB-602](E6-project-memory/FAB-602-store-history-as-searchable-chunks.md) | **Store history as searchable chunks** | Split the project history into chunks by section and store them with embeddings, reprocessing only what changed. | ✅ Done |
+| [FAB-603](E6-project-memory/FAB-603-search-by-meaning-and-by-exact-term.md) | **Search by meaning and by exact term** | Hybrid search with reciprocal rank fusion, filtered by project before vector distance. | ✅ Done |
+| [FAB-604](E6-project-memory/FAB-604-deliver-context-with-its-source-cited.md) | **Deliver context with its source cited** | Build the retrieved context block, citing each chunk's source, ready to go into the dispatch after the cached band. | ✅ Done |
+| [FAB-604.1](E6-project-memory/FAB-604.1-memory-search-failure-dispatches-without-the-block.md) | **↳ Memory search failure dispatches without the context block** | Subtask of FAB-604: If the memory search fails, the dispatch goes ahead without the context block and with a log warning. | ✅ Done |
+| [FAB-605](E6-project-memory/FAB-605-evaluate-search-quality.md) | **Evaluate search quality** | Question set with known answers; recall@8, recall@1 and MRR; search below baseline turns the block off. | ✅ Done |
+| [FAB-605.1](E6-project-memory/FAB-605.1-real-corpus-ingested-once-in-the-tests.md) | **↳ Real corpus ingested once in the evaluation tests** | Subtask of FAB-605: The 3 tests against the real corpus become 1, with a single ingestion; the failing-searcher test uses a small corpus. | ✅ Done |
+| [FAB-606](E6-project-memory/FAB-606-milestone-e6-the-agent-cites-the-earlier-decision.md) | **MILESTONE E6 — the agent cites the earlier decision** | Watch a real agent receive the retrieved block and cite the earlier decision with the right source. | ⛔ Blocked |
 
 ## E7 — Dashboard and automation
 

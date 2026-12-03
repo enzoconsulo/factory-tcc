@@ -13,7 +13,7 @@ Cada tarefa corresponde a um pacote do plano de desenvolvimento. Abaixo, o resum
 | **E3** O agente e as ferramentas | Um agente resolve uma tarefa real com o custo gravado, e trocar de fornecedor não mexe no núcleo. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 6/6 |
 | **E4** Linha de produção de tarefas | Uma tarefa percorre os seis estados, é reprovada de propósito, é refeita e conclui. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 8/8 |
 | **E5** Paralelismo e tolerância a falhas | Três tarefas em paralelo; encerrar uma no meio não afeta as outras, e ela volta à fila. | 🟩🟩🟩🟩🟩🟩🟩🟩🟩🟩 6/6 |
-| **E6** Memória do projeto | O agente cita a decisão anterior, com a fonte certa, em vez de decidir de novo. | ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/6 |
+| **E6** Memória do projeto | O agente cita a decisão anterior, com a fonte certa, em vez de decidir de novo. | 🟩🟩🟩🟩🟩🟩🟩🟩⬜⬜ 5/6 |
 | **E7** Painel e automação | Um projeto inteiro acompanhado na tela, do pedido à entrega, com o custo em tempo real. | ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/8 |
 
 ## E1 — Planejamento e arquitetura
@@ -102,16 +102,18 @@ Cada tarefa corresponde a um pacote do plano de desenvolvimento. Abaixo, o resum
 ## E6 — Memória do projeto
 
 **Proposta da etapa:** O agente cita a decisão anterior, com a fonte certa, em vez de decidir de novo.  
-**Progresso:** ⬜⬜⬜⬜⬜⬜⬜⬜⬜⬜ 0/6
+**Progresso:** 🟩🟩🟩🟩🟩🟩🟩🟩⬜⬜ 5/6
 
 | Chave | Título | O que fez | Status |
 |---|---|---|---|
-| [FAB-601](E6-memoria-do-projeto/FAB-601-medir-antes-de-escolher-onde-a-busca-roda.md) | **Medir antes de escolher onde a busca roda** | Medir memória e tempo do embedding local e escolher o adaptador; dimensão do índice conferida contra o modelo. | ⬜ A fazer |
-| [FAB-602](E6-memoria-do-projeto/FAB-602-guardar-o-historico-em-trechos-consultaveis.md) | **Guardar o histórico em trechos consultáveis** | Quebrar o histórico do projeto em trechos por seção e gravá-los com embedding, reprocessando só o que mudou. | ⬜ A fazer |
-| [FAB-603](E6-memoria-do-projeto/FAB-603-busca-por-significado-e-por-termo-exato.md) | **Busca por significado e por termo exato** | Busca híbrida com fusão recíproca de postos, filtrada por projeto antes da distância vetorial. | ⬜ A fazer |
-| [FAB-604](E6-memoria-do-projeto/FAB-604-entregar-o-contexto-com-a-fonte-citada.md) | **Entregar o contexto com a fonte citada** | Montar o bloco de contexto recuperado, com a fonte de cada trecho, pronto para entrar no despacho depois da faixa cacheada. | ⬜ A fazer |
-| [FAB-605](E6-memoria-do-projeto/FAB-605-avaliar-a-qualidade-da-busca.md) | **Avaliar a qualidade da busca** | Conjunto de perguntas com resposta conhecida; recall@8, recall@1 e MRR; busca abaixo da linha de base desliga o bloco. | ⬜ A fazer |
-| [FAB-606](E6-memoria-do-projeto/FAB-606-marco-e6-o-agente-cita-a-decisao-anterior.md) | **MARCO E6 — o agente cita a decisão anterior** | Observar um agente real recebendo o bloco recuperado e citando a decisão anterior com a fonte certa. | ⬜ A fazer |
+| [FAB-601](E6-memoria-do-projeto/FAB-601-medir-antes-de-escolher-onde-a-busca-roda.md) | **Medir antes de escolher onde a busca roda** | Medir memória e tempo do embedding local e escolher o adaptador; dimensão do índice conferida contra o modelo. | ✅ Concluída |
+| [FAB-602](E6-memoria-do-projeto/FAB-602-guardar-o-historico-em-trechos-consultaveis.md) | **Guardar o histórico em trechos consultáveis** | Quebrar o histórico do projeto em trechos por seção e gravá-los com embedding, reprocessando só o que mudou. | ✅ Concluída |
+| [FAB-603](E6-memoria-do-projeto/FAB-603-busca-por-significado-e-por-termo-exato.md) | **Busca por significado e por termo exato** | Busca híbrida com fusão recíproca de postos, filtrada por projeto antes da distância vetorial. | ✅ Concluída |
+| [FAB-604](E6-memoria-do-projeto/FAB-604-entregar-o-contexto-com-a-fonte-citada.md) | **Entregar o contexto com a fonte citada** | Montar o bloco de contexto recuperado, com a fonte de cada trecho, pronto para entrar no despacho depois da faixa cacheada. | ✅ Concluída |
+| [FAB-604.1](E6-memoria-do-projeto/FAB-604.1-falha-na-busca-de-memoria-despacha-sem-o-bloco.md) | **↳ Falha na busca de memória despacha sem o bloco de contexto** | Subtarefa de FAB-604: Se a busca de memória falha, o despacho segue sem o bloco de contexto e com um aviso no log. | ✅ Concluída |
+| [FAB-605](E6-memoria-do-projeto/FAB-605-avaliar-a-qualidade-da-busca.md) | **Avaliar a qualidade da busca** | Conjunto de perguntas com resposta conhecida; recall@8, recall@1 e MRR; busca abaixo da linha de base desliga o bloco. | ✅ Concluída |
+| [FAB-605.1](E6-memoria-do-projeto/FAB-605.1-corpus-real-ingerido-uma-vez-nos-testes.md) | **↳ Corpus real ingerido uma vez nos testes de avaliação** | Subtarefa de FAB-605: Os 3 testes contra o corpus real viram 1, com uma única ingestão; o teste do buscador com erro usa um corpus pequeno. | ✅ Concluída |
+| [FAB-606](E6-memoria-do-projeto/FAB-606-marco-e6-o-agente-cita-a-decisao-anterior.md) | **MARCO E6 — o agente cita a decisão anterior** | Observar um agente real recebendo o bloco recuperado e citando a decisão anterior com a fonte certa. | ⛔ Bloqueada |
 
 ## E7 — Painel e automação
 

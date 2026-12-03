@@ -1,6 +1,6 @@
 # FAB-601 · Measure before choosing where search runs
 
-> ⬜ To do · Stage **E6 — Project memory** · Package 6.1 · Spike · R9
+> ✅ Done · Stage **E6 — Project memory** · Package 6.1 · Spike · R9
 
 ## The idea
 
@@ -38,9 +38,9 @@ Contributes to R9 (runs on an 8 GB machine): embedding is the only heavy piece o
 
 ## Acceptance criteria
 
-- [ ] Decision recorded with the measured numbers
-- [ ] Local embedding adapter working
-- [ ] Index dimension follows the configured embedder
+- [x] Decision recorded with the measured numbers
+- [x] Local embedding adapter working
+- [x] Index dimension follows the configured embedder
 
 ## How to verify
 
@@ -54,3 +54,8 @@ mix run priv/probes/ollama_real.exs
 ## Where it lives in the code
 
 `Factory.Embedder.Ollama` · `Factory.Embedder.Local` · `Factory.Embedder.Service` · `Factory.Memory.Dimension`
+
+## Commits
+
+- feat(embedder): add the Ollama, service and local embedding adapters (FAB-601)
+- feat(memory): add the chunks table with its dimension checked against the embedder (FAB-601)
