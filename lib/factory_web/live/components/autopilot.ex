@@ -114,10 +114,7 @@ defmodule FactoryWeb.Components.Autopilot do
   defp format(number) when is_float(number), do: :erlang.float_to_binary(number, decimals: 2)
   defp format(number) when is_integer(number), do: Integer.to_string(number)
 
-  defp format_time(nil), do: "-"
   defp format_time(%DateTime{} = time), do: Calendar.strftime(time, "%Y-%m-%d %H:%M:%S")
-
-  defp error_text(nil), do: nil
 
   defp error_text(reasons) when is_list(reasons) do
     Enum.map_join(reasons, "; ", &error_reason/1)
