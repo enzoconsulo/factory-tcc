@@ -367,11 +367,15 @@ defmodule Factory.Tools.ConfinementTest do
 
         _ ->
           Enum.reduce_while(links, :ok, fn {name, target}, :ok ->
-            case File.ln_s(target, Path.join(dir, name)) do
-              :ok -> {:cont, :ok}
-              error -> {:halt, error}
-            end
+            ln_s_step(target, Path.join(dir, name))
           end)
+      end
+    end
+
+    defp ln_s_step(target, link) do
+      case File.ln_s(target, link) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
       end
     end
 
