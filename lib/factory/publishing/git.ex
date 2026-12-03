@@ -171,8 +171,7 @@ defmodule Factory.Publishing.Git do
   defp verdict(root, status_output) do
     files =
       status_output
-      |> String.split(~r/?
-/,
+      |> String.split(~r/\r?\n/,
         trim: true
       )
       |> Enum.flat_map(&line_paths/1)
