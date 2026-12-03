@@ -325,10 +325,38 @@ defmodule Factory.Tools.ConfinementTest do
   end
 
   # A RELATIVE link target needs a real symbolic link: a junction only accepts absolute
-  # targets. Without the privilege for `File.ln_s/2` the agent cannot create such a link
-  # either, so the tests below are SKIPPED with the reason. With the privilege, Erlang on
-  # Windows still stores the target as an ABSOLUTE path resolved from the process's working
-  # directory, so the link is not relative at all: the tests below are skipped there too.
+  # targets. On Windows `File.ln_s/2` stores the target as an absolute path resolved from the
+  # process's working directory, so the link would not be relative at all; `mklink /D` run
+  # from the link's own directory keeps the target relative, as an agent's `mklink` would.
+  defmodule RelativeLink do
+    @moduledoc false
+
+    def create(target, link) do
+      case :os.type() do
+        {:win32, _} ->
+          {output, code} =
+            System.cmd(
+              "cmd",
+              ["/c", "mklink", "/D", Path.basename(link), String.replace(target, "/", "\\")],
+              cd: Path.dirname(link),
+              stderr_to_stdout: true
+            )
+
+          if code == 0, do: :ok, else: {:error, String.trim(output)}
+
+        _ ->
+          File.ln_s(target, link)
+      end
+    end
+
+    # A directory link on Windows is removed as a directory, without following it.
+    def remove(link) do
+      with {:error, _} <- File.rm(link), do: File.rmdir(link)
+    end
+  end
+
+  # Without the privilege for symbolic links the agent cannot create such a link either, so
+  # the tests below are SKIPPED with the reason.
   @no_relative_link (fn ->
                        probe =
                          Path.join([
@@ -340,23 +368,14 @@ defmodule Factory.Tools.ConfinementTest do
                          ])
 
                        File.mkdir_p!(Path.dirname(probe))
-                       result = File.ln_s("relative-target", probe)
-                       stored = if result == :ok, do: File.read_link(probe)
-                       File.rm(probe)
+                       result = RelativeLink.create("relative-target", probe)
+                       RelativeLink.remove(probe)
 
-                       cond do
-                         result != :ok ->
-                           "no privilege for symbolic links: #{inspect(result)}"
-
-                         stored != {:ok, "relative-target"} ->
-                           "File.ln_s/2 does not keep a relative target here: #{inspect(stored)}"
-
-                         true ->
-                           nil
-                       end
+                       if result != :ok,
+                         do: "no privilege for symbolic links: #{inspect(result)}"
                      end).()
 
-  describe "escape 7: a RELATIVE link target is resolved in the REAL directory" do
+  describe "escape 7: a RELATIVE link target is resolved where the OS resolves it" do
     @describetag skip: @no_relative_link
 
     test "relative link AFTER a link outside: `../..` climbs from the real directory",
@@ -371,7 +390,7 @@ defmodule Factory.Tools.ConfinementTest do
       File.mkdir_p!(Path.join(root, "d1/d2"))
 
       assert :ok = create_link(target, Path.join(root, "d1/d2/shortcut"))
-      assert :ok = File.ln_s("../../x", Path.join(target, "l"))
+      assert :ok = RelativeLink.create("../../x", Path.join(target, "l"))
 
       # The OS really leaves the root: this is what the confinement must see.
       assert File.read!(Path.join(root, "d1/d2/shortcut/l/secret.txt")) == "secret of x"
@@ -385,21 +404,31 @@ defmodule Factory.Tools.ConfinementTest do
                Confinement.resolve(root, "d1/d2/shortcut/l/new/file.txt")
     end
 
-    test "`..` INSIDE the relative target, after a link, also climbs from the real directory",
+    test "`..` INSIDE the relative target, after a link: the confinement follows the OS",
          %{root: root, outside: outside} do
-      # `l -> shortcut/../z` with `shortcut -> outside/target`: for the kernel `l` is
-      # `outside/z`.
+      # `l -> shortcut/../z` with `shortcut -> outside/target`. Linux resolves the `..` from
+      # the real directory of `shortcut`, so `l` is `outside/z`: an escape. Windows resolves a
+      # `..` inside a link target textually, so `l` is `project/z`: still inside. Both `z`
+      # exist; the confinement must agree with the file the OS really opens.
       target = Path.join(outside, "target")
-      z = Path.join(outside, "z")
       File.mkdir_p!(target)
-      File.mkdir_p!(z)
-      File.write!(Path.join(z, "secret.txt"), "secret of z")
+      File.mkdir_p!(Path.join(outside, "z"))
+      File.mkdir_p!(Path.join(root, "z"))
+      File.write!(Path.join(outside, "z/secret.txt"), "secret of z")
+      File.write!(Path.join(root, "z/secret.txt"), "z inside")
 
       assert :ok = create_link(target, Path.join(root, "shortcut"))
-      assert :ok = File.ln_s("shortcut/../z", Path.join(root, "l"))
+      assert :ok = RelativeLink.create("shortcut/../z", Path.join(root, "l"))
 
-      assert File.read!(Path.join(root, "l/secret.txt")) == "secret of z"
-      assert {:error, :outside_confinement} = Confinement.resolve(root, "l/secret.txt")
+      case :os.type() do
+        {:win32, _} ->
+          assert File.read!(Path.join(root, "l/secret.txt")) == "z inside"
+          assert {:ok, _} = Confinement.resolve(root, "l/secret.txt")
+
+        _ ->
+          assert File.read!(Path.join(root, "l/secret.txt")) == "secret of z"
+          assert {:error, :outside_confinement} = Confinement.resolve(root, "l/secret.txt")
+      end
     end
 
     test "a relative link that stays INSIDE through the real directory is still accepted",
@@ -407,7 +436,7 @@ defmodule Factory.Tools.ConfinementTest do
       # Includes the case the TEXT would send outside but the real directory keeps inside:
       # `deep-shortcut -> sub/a/b` and `sub/a/b/back -> ../../target` lands in `sub/target`.
       File.write!(Path.join(root, "sub/here.txt"), "here")
-      assert :ok = File.ln_s("sub", Path.join(root, "rel"))
+      assert :ok = RelativeLink.create("sub", Path.join(root, "rel"))
       assert {:ok, _} = Confinement.resolve(root, "rel/here.txt")
       assert {:ok, _} = Confinement.resolve(root, "rel/new/file.txt")
 
@@ -416,7 +445,7 @@ defmodule Factory.Tools.ConfinementTest do
       File.mkdir_p!(Path.join(root, "sub/target"))
       File.write!(Path.join(root, "sub/target/file.txt"), "in target")
       assert :ok = create_link(deep, Path.join(root, "deep-shortcut"))
-      assert :ok = File.ln_s("../../target", Path.join(deep, "back"))
+      assert :ok = RelativeLink.create("../../target", Path.join(deep, "back"))
 
       assert File.read!(Path.join(root, "deep-shortcut/back/file.txt")) == "in target"
       assert {:ok, _} = Confinement.resolve(root, "deep-shortcut/back/file.txt")
@@ -431,10 +460,10 @@ defmodule Factory.Tools.ConfinementTest do
       File.mkdir_p!(tree)
 
       for k <- 1..24 do
-        assert :ok = File.ln_s("n#{k + 1}/n#{k + 1}", Path.join(tree, "n#{k}"))
+        assert :ok = RelativeLink.create("n#{k + 1}/n#{k + 1}", Path.join(tree, "n#{k}"))
       end
 
-      assert :ok = File.ln_s(".", Path.join(tree, "n25"))
+      assert :ok = RelativeLink.create(".", Path.join(tree, "n25"))
 
       assert {:error, _} = File.read(Path.join(tree, "n1/file.txt"))
       assert {:error, :outside_confinement} = Confinement.resolve(root, "tree/n1/file.txt")
