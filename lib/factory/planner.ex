@@ -2046,8 +2046,6 @@ Put the file in the `areas` of the " <>
   defp with_specialist(attrs, changes, identifier),
     do: Map.put(attrs, :specialist_id, specialist_id(changes, identifier))
 
-  defp specialist_id(_changes, nil), do: nil
-
   defp specialist_id(changes, identifier) do
     Map.fetch!(changes, {:specialist, identifier}).id
   end

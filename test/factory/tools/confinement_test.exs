@@ -349,6 +349,36 @@ defmodule Factory.Tools.ConfinementTest do
       end
     end
 
+    # Many links in one directory with ONE process: one `cmd` per link is slow enough under a
+    # loaded suite to eat the timeout of a test that guards the resolution, not the setup.
+    def create_all(dir, links) do
+      case :os.type() do
+        {:win32, _} ->
+          commands =
+            links
+            |> Enum.map(fn {name, target} ->
+              ["mklink", "/D", name, String.replace(target, "/", "\\")]
+            end)
+            |> Enum.intersperse(["&&"])
+            |> List.flatten()
+
+          {output, code} = System.cmd("cmd", ["/c" | commands], cd: dir, stderr_to_stdout: true)
+          if code == 0, do: :ok, else: {:error, String.trim(output)}
+
+        _ ->
+          Enum.reduce_while(links, :ok, fn {name, target}, :ok ->
+            ln_s_step(target, Path.join(dir, name))
+          end)
+      end
+    end
+
+    defp ln_s_step(target, link) do
+      case File.ln_s(target, link) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end
+
     # A directory link on Windows is removed as a directory, without following it.
     def remove(link) do
       with {:error, _} <- File.rm(link), do: File.rmdir(link)
@@ -459,11 +489,8 @@ defmodule Factory.Tools.ConfinementTest do
       tree = Path.join(root, "tree")
       File.mkdir_p!(tree)
 
-      for k <- 1..24 do
-        assert :ok = RelativeLink.create("n#{k + 1}/n#{k + 1}", Path.join(tree, "n#{k}"))
-      end
-
-      assert :ok = RelativeLink.create(".", Path.join(tree, "n25"))
+      chain = for k <- 1..24, do: {"n#{k}", "n#{k + 1}/n#{k + 1}"}
+      assert :ok = RelativeLink.create_all(tree, chain ++ [{"n25", "."}])
 
       assert {:error, _} = File.read(Path.join(tree, "n1/file.txt"))
       assert {:error, :outside_confinement} = Confinement.resolve(root, "tree/n1/file.txt")
