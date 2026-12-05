@@ -15,6 +15,7 @@ defmodule Factory.Queue.Worker.MechanicalPass do
   alias Factory.Delivery
   alias Factory.InterfaceGate
   alias Factory.InterfaceGate.Page
+  alias Factory.Management.Paths
   alias Factory.Milestone.Gates
   alias Factory.Milestone.Review
   alias Factory.Milestone.Server
@@ -202,7 +203,7 @@ defmodule Factory.Queue.Worker.MechanicalPass do
   # IS the owner of the rendered page's findings, so it meets the rendered page too
   # (`corrective_page/2`). Any other task puts no app up because of the gate.
   defp interface_gate(results, task, opts) do
-    [InterfaceGate.verify(task), corrective_page(task, opts)]
+    [InterfaceGate.verify(task), corrective_page(task, opts), serve_proof(task, opts)]
     |> Enum.reject(&(&1 == :skip))
     |> Enum.reduce({results, []}, fn {gate, note}, {all, notes} ->
       {all ++ gate, notes ++ List.wrap(note)}
@@ -264,6 +265,62 @@ defmodule Factory.Queue.Worker.MechanicalPass do
       {:inconclusive, result} ->
         {[], InterfaceGate.page_note(inconclusive_text(result))}
     end
+  end
+
+  # The task that has `ci.json` in its areas (the foundation, the correctives that receive it) and
+  # whose tree declares a `serve` stage proves the app starts (R-Z35): the same
+  # `Server.with_server/3`, in the slot already held. An app that exits before its port opens is
+  # a failed implicit criterion; no stage, a busy port or a wait with no answer is a note
+  # (R-Z3). Skipped when a `needs_app` criterion or `corrective_page/2` puts the app up anyway:
+  # it goes up ONCE per pass. Software track only.
+  defp serve_proof(task, opts) do
+    with true <- Paths.ci() in Enum.map(task.areas, & &1.path),
+         :software <- Tracks.for_domain(task.project.domain),
+         false <- app_up_anyway?(task) do
+      serve_verdict(task, opts)
+    else
+      _ -> :skip
+    end
+  end
+
+  defp app_up_anyway?(task) do
+    Enum.any?(task.criteria, &Map.get(&1, :needs_app, false)) or
+      (InterfaceGate.enabled?() and
+         match?({:corrective, %{}}, Phases.interface_corrective(task)))
+  end
+
+  defp serve_verdict(task, opts) do
+    case Server.with_server(
+           task.project.path,
+           fn
+             nil -> :no_server
+             _server -> :answered
+           end,
+           Keyword.take(opts, [:probe_ms, :stop_wait_ms])
+         ) do
+      :answered -> {[], nil}
+      :no_server -> {[], serve_note("the project declares no serve stage in #{Paths.ci()}")}
+      {:failed, %{reason: :not_ready} = result} -> {[], serve_note(result.output)}
+      {:failed, result} -> {[serve_unstarted(result.output)], nil}
+      {:inconclusive, result} -> {[], serve_note(inconclusive_text(result))}
+    end
+  end
+
+  defp serve_note(reason), do: "Serve stage: not proven (does not fail the task) — " <> reason
+
+  defp serve_unstarted(output) do
+    %{
+      text: "the app of the serve stage starts and answers on its port",
+      command: "the serve stage",
+      state: :failed,
+      refusal: nil,
+      class: :delivery,
+      rerun: false,
+      implicit: true,
+      output: output,
+      exit_status: 1,
+      mirror: false
+    }
   end
 
   defp inconclusive_text(%{refusal: refusal, command: command}) when not is_nil(refusal),
