@@ -275,7 +275,8 @@ defmodule Factory.Milestone.ReviewTest do
       refute review_md =~ "[julgado]"
     end
 
-    test "a failed mechanical gate captures nothing and calls no reviewer", ctx do
+    # R-Z32: the screens are captured for the page gate, but the paid reviewer never runs.
+    test "a failed mechanical gate calls no reviewer and judges no screen", ctx do
       File.write!(Path.join([ctx.project.path, "gates", "contrast.fail"]), "contrast 3.1:1")
       needle = script([answer("approved", [])])
 
@@ -283,8 +284,11 @@ defmodule Factory.Milestone.ReviewTest do
                Phases.close_phase(ctx.project, ctx.phase, close_opts(needle))
 
       assert Fake.seen(needle) == []
-      assert captured() == []
-      refute File.exists?(Path.join([Conception.directory(ctx.project), "milestones"]))
+
+      refute File.exists?(
+               Path.join([Conception.directory(ctx.project), "milestones", "P1", "review.md"])
+             )
+
       assert [fix] = fixes(ctx.project)
 
       assert Enum.map(fix.criteria, & &1.command) == ["node gates/check.js contrast"],
@@ -410,6 +414,72 @@ defmodule Factory.Milestone.ReviewTest do
       # FAB-404.10 (R-U10): the section counts the blocking finding listed under Findings.
       assert review_md =~ "1 blocking finding(s), listed under Findings"
       refute review_md =~ "no finding"
+    end
+
+    # FAB-705.5 (R-Z32): a milestone that fails its mechanical pass also reports what the page
+    # gate (no model) finds, so the one failure that decides it is not hidden behind the other.
+    test "a red gate and a blocking page: both correctives, ONE failure counted", ctx do
+      interface_gate_on()
+      File.write!(Path.join([ctx.project.path, "gates", "contrast.fail"]), "contrast 3.1:1")
+      needle = script([answer("approved", [])])
+      opts = Keyword.put(close_opts(needle), :interface_page, &overlap_at_375/3)
+
+      assert {:ok, :milestone_failed} = Phases.close_phase(ctx.project, ctx.phase, opts)
+
+      assert Fake.seen(needle) == []
+      assert fix_titles(ctx.project) == ["P1 fix: gate contrast", "P1 fix: interface gate"]
+      assert length(captured()) == 3
+      assert Phases.state(ctx.project)["phases"]["P1"]["milestone_failures"] == 1
+    end
+
+    test "a red gate and a clean page: only the gate's corrective, no review call", ctx do
+      interface_gate_on()
+      File.write!(Path.join([ctx.project.path, "gates", "contrast.fail"]), "contrast 3.1:1")
+      needle = script([answer("approved", [])])
+      clean = fn _pages, _root, _opts -> {:ok, [], []} end
+      opts = Keyword.put(close_opts(needle), :interface_page, clean)
+
+      assert {:ok, :milestone_failed} = Phases.close_phase(ctx.project, ctx.phase, opts)
+      assert Fake.seen(needle) == []
+      assert [fix] = fixes(ctx.project)
+      assert [%{command: "node gates/check.js contrast"}] = fix.criteria
+    end
+
+    test "a red gate and a page that cannot be measured: still failed, never inconclusive",
+         ctx do
+      interface_gate_on()
+      File.write!(Path.join([ctx.project.path, "gates", "contrast.fail"]), "contrast 3.1:1")
+      needle = script([answer("approved", [])])
+      page = fn _pages, _root, _opts -> {:unavailable, "no Edge or Chrome browser"} end
+      opts = Keyword.put(close_opts(needle), :interface_page, page)
+
+      assert {:ok, :milestone_failed} = Phases.close_phase(ctx.project, ctx.phase, opts)
+      assert [_only_the_gate] = fixes(ctx.project)
+
+      # the browser is down altogether: the capture fails, the gate's failure stands
+      broken = Keyword.put(opts, :capture, fn _u, _p, _o -> {:error, :browser_unavailable} end)
+      assert {:ok, :milestone_failed} = Phases.close_phase(ctx.project, ctx.phase, broken)
+    end
+
+    test "a failed delivery package and a blocking page: both correctives", ctx do
+      interface_gate_on()
+      dir = Conception.directory(ctx.project)
+      path = Path.join(dir, "roadmap.json")
+      roadmap = path |> File.read!() |> Jason.decode!()
+      File.write!(path, Jason.encode!(%{roadmap | "phases" => [hd(roadmap["phases"])]}))
+
+      needle = script([answer("approved", [])])
+
+      opts =
+        close_opts(needle)
+        |> Keyword.put(:interface_page, &overlap_at_375/3)
+        |> Keyword.put(:delivery, fn _root ->
+          {:failed, [%{item: :deploy, detail: "DEPLOY.md is missing"}]}
+        end)
+
+      assert {:ok, :milestone_failed} = Phases.close_phase(ctx.project, ctx.phase, opts)
+      assert Fake.seen(needle) == []
+      assert fix_titles(ctx.project) == ["P1 fix: delivery package", "P1 fix: interface gate"]
     end
 
     # FAB-705.6 (R-Z8): the corrective the interface gate gave birth to owns the rendered page's
@@ -538,6 +608,8 @@ defmodule Factory.Milestone.ReviewTest do
   end
 
   defp passed(_project, _entry), do: :passed
+
+  defp fix_titles(project), do: project |> fixes() |> Enum.map(& &1.title) |> Enum.sort()
 
   defp overlap_at_375(_pages, _root, opts) do
     case opts[:widths] do

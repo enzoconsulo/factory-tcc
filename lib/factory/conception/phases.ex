@@ -815,11 +815,38 @@ defmodule Factory.Conception.Phases do
       end
 
     cond do
-      failures != [] -> {:failures, failures}
-      unproven != [] -> {:inconclusive, hd(unproven)}
-      true -> project |> screens(roadmap, entry, server, opts) |> with_window_shots(window_shots)
+      failures != [] ->
+        {:failures, failures ++ page_failures(project, roadmap, entry, server, opts)}
+
+      unproven != [] ->
+        {:inconclusive, hd(unproven)}
+
+      true ->
+        project |> screens(roadmap, entry, server, opts) |> with_window_shots(window_shots)
     end
   end
+
+  # A milestone that already failed its mechanical pass still shows the page to the page gate
+  # (FAB-705.5, no model, the app is up): a blocking finding adds the interface failure the review
+  # would give, so one milestone carries every correction. A capture or gate that cannot measure
+  # adds nothing; the review of the screens (paid) is not run.
+  defp page_failures(
+         project,
+         %{"quality" => %{} = quality},
+         %{"interface" => true} = entry,
+         %{url: url},
+         opts
+       ) do
+    with true <- Review.enabled?() and not Gates.stage?(quality),
+         {:screens, shots, %{blocking: [_ | _] = blocking}} <-
+           capture_screens(project, quality, entry, url, opts) do
+      [{:review, "interface", blocking, shots}]
+    else
+      _ -> []
+    end
+  end
+
+  defp page_failures(_project, _roadmap, _entry, _server, _opts), do: []
 
   # The real window's PNG (FAB-705.10) go to the review after the phase's own screens; with no
   # review of screens (no interface, no `quality`) they stay as evidence only.
