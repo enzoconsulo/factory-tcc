@@ -280,8 +280,7 @@ defmodule Factory.MilestoneWorktreeTest do
   # suite, it was never red. Each commit is exported (`git archive`, read-only: the repository is
   # still being written by the queue) and the suite runs on the copy.
   defp assert_history_green(root, base) do
-    commits = git!(root, ["rev-list", "--reverse", "HEAD"]) |> String.split(~r/?
-/)
+    commits = git!(root, ["rev-list", "--reverse", "HEAD"]) |> String.split(~r/\r?\n/)
     assert git!(root, ["rev-list", "--merges", "HEAD"]) == ""
 
     for commit <- commits do
