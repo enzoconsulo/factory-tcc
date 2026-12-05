@@ -975,6 +975,18 @@ echo got %1
       refute File.exists?(handle.script)
     end
 
+    test "stderr of the started process reaches the log", %{root: root} do
+      {:ok, handle} = Command.start(root, "node", ["-e", "console.error(\"err-z31\")"])
+
+      try do
+        assert is_binary(handle.script)
+        assert {:exited, 0} = wait_exit(handle, 10_000)
+        assert File.read!(handle.log) =~ "err-z31"
+      after
+        Command.stop(handle)
+      end
+    end
+
     test "a line the file route cannot carry falls back to the pipe", %{root: root} do
       {:ok, handle} = Command.start(root, "cmd", ["/c", "echo", "a
 b"])
