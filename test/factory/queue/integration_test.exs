@@ -38,7 +38,11 @@ defmodule Factory.Queue.IntegrationTest do
     root = Path.join(System.tmp_dir!(), "int-root-#{unique()}")
     File.mkdir_p!(base)
     File.mkdir_p!(root)
-    on_exit(fn -> File.rm_rf(base) && File.rm_rf(root) end)
+
+    on_exit(fn ->
+      File.rm_rf(base)
+      File.rm_rf(root)
+    end)
 
     git!(root, ["init", "-b", "main"])
     git!(root, ["config", "user.email", "factory@test.local"])

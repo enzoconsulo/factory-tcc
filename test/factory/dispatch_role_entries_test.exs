@@ -21,7 +21,11 @@ defmodule Factory.DispatchRoleEntriesTest do
     catalog = Path.join(System.tmp_dir!(), "dispatch-role-cat-#{n}")
     File.mkdir_p!(root)
     File.mkdir_p!(catalog)
-    on_exit(fn -> File.rm_rf(root) && File.rm_rf(catalog) end)
+
+    on_exit(fn ->
+      File.rm_rf(root)
+      File.rm_rf(catalog)
+    end)
 
     entry(catalog, "cli-design", "cli")
     entry(catalog, "interface", "ui")

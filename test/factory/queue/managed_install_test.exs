@@ -382,7 +382,12 @@ defmodule Factory.Queue.ManagedInstallTest do
         end)
 
       assert_receive :holding, 10_000, "the first request never got the tree"
-      second = fn _dir, _program, _args, _opts -> send(test, :second_ran) && ok() end
+
+      second = fn _dir, _program, _args, _opts ->
+        send(test, :second_ran)
+        ok()
+      end
+
       started = System.monotonic_time(:millisecond)
 
       assert {:error, :install_busy} =
