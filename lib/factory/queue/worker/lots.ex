@@ -89,10 +89,7 @@ defmodule Factory.Queue.Worker.Lots do
       if Repo.get!(Task, lead.id).status == :in_testing do
         Events.dispatch_start(%{task_id: lead.id, role: :verifier, model: "none"})
 
-        case Walls.recover_from_exception(lead, :verifier, exception, __STACKTRACE__) do
-          :reraise -> reraise exception, __STACKTRACE__
-          outcome -> outcome
-        end
+        Walls.recover_from_exception(lead, :verifier, exception, __STACKTRACE__)
       else
         Logger.error(
           "queue: a verification lot raised after the lead settled: " <>
