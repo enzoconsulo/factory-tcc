@@ -1384,8 +1384,6 @@ defmodule Factory.Provider.ClaudeCLI do
   # under-counting here means spending past the cap. Tokens come from `modelUsage` (which also
   # counts the CLI's auxiliary calls), falling back to `usage`; the TTL from
   # `usage.cache_creation`.
-  defp usage(nil), do: %Usage{}
-
   defp usage(result) do
     raw = result["usage"] || %{}
     tokens = tokens(result["modelUsage"], raw)
