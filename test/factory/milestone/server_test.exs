@@ -220,7 +220,7 @@ defmodule Factory.Milestone.ServerTest do
   end
 
   defp pump_of?(pid, owner) do
-    with {:initial_call, {Command, :pump, 5}} <- Process.info(pid, :initial_call),
+    with {:initial_call, {Command, :pump, 6}} <- Process.info(pid, :initial_call),
          {:monitors, monitors} <- Process.info(pid, :monitors) do
       {:process, owner} in monitors
     else

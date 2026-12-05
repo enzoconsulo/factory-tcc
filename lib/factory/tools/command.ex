@@ -138,7 +138,8 @@ defmodule Factory.Tools.Command do
           port: port(),
           log: Path.t(),
           guardian: pid(),
-          pump: pid()
+          pump: pid(),
+          script: Path.t() | nil
         }
 
   @doc """
@@ -161,8 +162,9 @@ defmodule Factory.Tools.Command do
          path = activated_path(root, opts),
          {:ok, executable} <- locate(program, path),
          :ok <- check_batch_arguments(executable, args) do
-      {executable, args} = batch_through_cmd(executable, args)
       log = temp_path("factory-serve", ".log")
+      route = capture_route(executable, args, path)
+      {executable, args, script} = start_command(route, executable, args, log)
 
       port_opts = [
         :binary,
@@ -175,25 +177,42 @@ defmodule Factory.Tools.Command do
       ]
 
       ref = make_ref()
-      pump = spawn(__MODULE__, :pump, [self(), ref, executable, port_opts, log])
+      pump = spawn(__MODULE__, :pump, [self(), ref, executable, port_opts, log, script])
       monitor = Process.monitor(pump)
 
       receive do
         {^ref, {:ok, port, os_pid}} ->
           Process.demonitor(monitor, [:flush])
-          guardian = spawn(__MODULE__, :guard, [self(), os_pid, [log]])
-          {:ok, %{os_pid: os_pid, port: port, log: log, guardian: guardian, pump: pump}}
+          guardian = spawn(__MODULE__, :guard, [self(), os_pid, [log | List.wrap(script)]])
+
+          {:ok,
+           %{os_pid: os_pid, port: port, log: log, guardian: guardian, pump: pump, script: script}}
 
         {^ref, {:error, reason}} ->
           Process.demonitor(monitor, [:flush])
-          remove(log)
+          Enum.each([log | List.wrap(script)], &remove/1)
           {:error, reason}
 
         {:DOWN, ^monitor, :process, _pump, reason} ->
-          remove(log)
+          Enum.each([log | List.wrap(script)], &remove/1)
           {:error, {:pump_died, reason}}
       end
     end
+  end
+
+  # On the file route the child's output goes straight to `log` from a temporary script (the
+  # one `run/4` uses): the pipe may lose the last bytes of a process that exits (FAB-503.5).
+  defp start_command({:file, line}, _executable, _args, log) do
+    File.write!(log, "", [:raw])
+    script = write_script(line, log, "nul", :empty, not ascii?(line))
+    {program, prefix} = shell()
+    {:ok, shell_path} = locate(program)
+    {shell_path, prefix ++ [for_shell(script)], script}
+  end
+
+  defp start_command(:pipe, executable, args, _log) do
+    {executable, args} = batch_through_cmd(executable, args)
+    {executable, args, nil}
   end
 
   @doc """
@@ -227,20 +246,20 @@ defmodule Factory.Tools.Command do
   it: a request without an answer is never read as "it already ended" (FAB-503.8).
   """
   @spec stop(handle()) :: :ok
-  def stop(%{pump: pump, guardian: guardian, log: log}) do
+  def stop(%{pump: pump, guardian: guardian, log: log} = handle) do
     _ = ask_pump(pump, :stop, @stop_answer_ms)
     send(guardian, :release)
-    remove_after_kill(log)
+    Enum.each([log | List.wrap(Map.get(handle, :script))], &remove_after_kill/1)
   end
 
   # The port owner of `start/4`: copies the output to the log, keeps the exit status, and closes
   # the port (by ending) on `:stop` or when the caller dies.
   @doc false
-  @spec pump(pid(), reference(), Path.t(), list(), Path.t()) :: :ok
-  def pump(caller, ref, executable, port_opts, log) do
+  @spec pump(pid(), reference(), Path.t(), list(), Path.t(), Path.t() | nil) :: :ok
+  def pump(caller, ref, executable, port_opts, log, script) do
     owner = Process.monitor(caller)
 
-    with {:ok, file} <- File.open(log, [:write, :binary, :raw]),
+    with {:ok, file} <- open_log(log, script),
          {:ok, port} <- open_port(executable, port_opts) do
       os_pid = os_pid(port)
       send(caller, {ref, {:ok, port, os_pid}})
@@ -251,6 +270,10 @@ defmodule Factory.Tools.Command do
         :ok
     end
   end
+
+  # File route (`script`): the child writes the log itself, the pump keeps no file.
+  defp open_log(_log, script) when is_binary(script), do: {:ok, nil}
+  defp open_log(log, nil), do: File.open(log, [:write, :binary, :raw])
 
   defp open_port(executable, port_opts) do
     {:ok, Port.open({:spawn_executable, executable}, port_opts)}
@@ -286,7 +309,7 @@ defmodule Factory.Tools.Command do
 
   defp end_pump(%{port: port, file: file}) do
     close(port)
-    _ = :file.close(file)
+    _ = if file, do: :file.close(file)
     :ok
   end
 

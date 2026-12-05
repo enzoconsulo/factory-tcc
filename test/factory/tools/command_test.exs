@@ -922,6 +922,72 @@ exit /b 4
     end
   end
 
+  describe "start/4 writes the log through the file route on Windows (FAB-503.5)" do
+    @describetag skip: not match?({:win32, _}, :os.type())
+
+    test "a .cmd and `cmd /c cd` take the file route", %{root: root} do
+      File.write!(Path.join(root, "shim-z31.cmd"), "@echo off
+echo got %1
+")
+
+      for {program, args} <- [{"cmd", ["/c", "cd"]}, {Path.join(root, "shim-z31.cmd"), ["a"]}] do
+        assert {:ok, handle} = Command.start(root, program, args)
+
+        try do
+          assert is_binary(handle.script), "#{program} took the pipe"
+          assert wait_exit(handle, 10_000) == {:exited, 0}
+          assert File.read!(handle.log) != ""
+        after
+          Command.stop(handle)
+        end
+      end
+    end
+
+    test "200 quick starts keep their output at the exit", %{root: root} do
+      empty =
+        for _ <- 1..200, reduce: 0 do
+          acc ->
+            {:ok, handle} = Command.start(root, "cmd", ["/c", "echo", "x"])
+
+            try do
+              {:exited, 0} = wait_exit(handle, 10_000)
+              if String.contains?(File.read!(handle.log), "x"), do: acc, else: acc + 1
+            after
+              Command.stop(handle)
+            end
+        end
+
+      assert empty == 0
+    end
+
+    test "the log grows while the process runs, and stop leaves nothing", %{root: root} do
+      {:ok, handle} =
+        Command.start(root, "cmd", ["/c", "echo first & ping -n 30 127.0.0.1 >nul"])
+
+      assert is_binary(handle.script)
+      Process.sleep(1_000)
+      assert Command.status(handle) == :running
+      assert File.read!(handle.log) =~ "first"
+      pid = handle.os_pid
+      assert :ok = Command.stop(handle)
+      assert wait_dead(pid)
+      refute File.exists?(handle.log)
+      refute File.exists?(handle.script)
+    end
+
+    test "a line the file route cannot carry falls back to the pipe", %{root: root} do
+      {:ok, handle} = Command.start(root, "cmd", ["/c", "echo", "a
+b"])
+
+      try do
+        assert handle.script == nil
+        assert {:exited, _} = wait_exit(handle, 10_000)
+      after
+        Command.stop(handle)
+      end
+    end
+  end
+
   # The grandchild SURVIVED if it still runs — a zombie does not. An orphan adopted by a lazy
   # PID 1 stays `<defunct>` for a while and `kill -0` still finds it, but it holds nothing.
   defp survived?(pid), do: ProcessTree.alive?(pid) and not zombie?(pid)
