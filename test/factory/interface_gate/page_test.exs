@@ -63,6 +63,33 @@ defmodule Factory.InterfaceGate.PageTest do
       assert detail =~ "section.hole"
     end
 
+    # R-U51: a page that fits the screen does not fail on the leftover of its own height.
+    defp wide(name),
+      do: InterfaceGate.check(page(name), root: @fixtures, detector: false, widths: [1280])
+
+    test "a page that fits the screen: empty rows only warn" do
+      for name <- ["fits-short.html", "fits-footer.html"] do
+        assert {:ok, %{findings: findings, unavailable: []}} = wide(name)
+        assert [%{severity: "warning", blocking: false, detail: d}] = rule(findings, "empty-area")
+        assert d =~ "fits the screen"
+      end
+    end
+
+    test "the same block followed by content that scrolls is still an error" do
+      assert {:ok, %{findings: findings}} = wide("fits-scrolls.html")
+      assert [%{severity: "error"} | _] = rule(findings, "empty-area")
+    end
+
+    test "a page that fits, with the content rows empty on the side, is an error" do
+      assert {:ok, %{findings: findings}} = wide("fits-narrow.html")
+      assert [%{severity: "error"}] = rule(findings, "empty-area")
+    end
+
+    test "a page that fits with a block that paints nothing is an error" do
+      assert {:ok, %{findings: findings}} = wide("flow-empty.html")
+      assert [%{severity: "error"}] = rule(findings, "empty-area")
+    end
+
     test "text cut on the right by a root that hides its overflow is a clipped-text warning" do
       assert {:ok, %{findings: findings, unavailable: []}} = phone("clipped-cut.html")
 

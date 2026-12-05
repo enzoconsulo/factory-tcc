@@ -384,11 +384,20 @@ function measure() {
     const style = getComputedStyle(block);
     if (full === 0 && ["absolute", "fixed"].includes(style.position) && !painted(style)) continue;
     const empty = 1 - full / filled.length;
+    // A page that fits the screen (no vertical scroll): rows with nothing are the page's leftover
+    // (min-height: 100vh), not a hole someone crosses; only the rows with content decide the error.
+    const fits = full > 0 && document.documentElement.scrollHeight <= vh + 1;
+    let contentRows = 0;
+    for (let r = 0; r < rows; r++) if (filled.subarray(r * columns, (r + 1) * columns).some((cell) => cell)) contentRows++;
+    const judged = fits ? 1 - full / (contentRows * columns) : empty;
     if (empty > 0.35) {
+      const error = judged > 0.5;
       findings.push({
         rule: "empty-area",
-        severity: empty > 0.5 ? "error" : "warning",
-        detail: `${label(block)} is ${Math.round(empty * 100)}% empty (${Math.round(area.width)}x${Math.round(area.height)}px)`,
+        severity: error ? "error" : "warning",
+        detail:
+          `${label(block)} is ${Math.round(empty * 100)}% empty (${Math.round(area.width)}x${Math.round(area.height)}px)` +
+          (fits && !error ? "; the leftover is on a page that fits the screen" : ""),
       });
     }
   }
