@@ -73,16 +73,28 @@ async function act(page, action) {
   throw new Error(`unknown action kind: ${kind}`);
 }
 
+// The ONE locator of a success (FAB-705.8). A live region takes no name from its content, so
+// for status/alert/log the element whose trimmed text is exactly `name` counts too.
+const LIVE_ROLES = ["status", "alert", "log"];
+
+function successLocator(page, success) {
+  const named = page.getByRole(success.role, { name: success.name, exact: true });
+  if (!LIVE_ROLES.includes(success.role)) return named;
+  const escaped = String(success.name).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const exact = new RegExp("^\\s*" + escaped + "\\s*$");
+  return named.or(page.getByRole(success.role).filter({ hasText: exact }));
+}
+
 async function satisfied(page, success) {
   if (!success || !success.role) return false;
-  return (await page.getByRole(success.role, { name: success.name, exact: true }).count()) > 0;
+  return (await successLocator(page, success).count()) > 0;
 }
 
 // The replay's end waits for the success as each step waits for its target (FAB-705.8): an app
 // may show it after the last step (an API answer, an async save). "Present" is satisfied's rule.
 async function reached(page, success) {
   if (!success || !success.role) return false;
-  const locator = page.getByRole(success.role, { name: success.name, exact: true }).first();
+  const locator = successLocator(page, success).first();
   return locator.waitFor({ state: "attached", timeout: STEP_MS }).then(() => true, () => false);
 }
 

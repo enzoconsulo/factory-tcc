@@ -10,6 +10,7 @@ defmodule Factory.SimulatedUsers.ReplayTest do
   use ExUnit.Case, async: false
 
   alias Factory.SimulatedUsers
+  alias Factory.SimulatedUsers.Browser.Playwright
 
   setup do
     previous = Application.get_env(:factory, :simulated_users)
@@ -307,6 +308,64 @@ defmodule Factory.SimulatedUsers.ReplayTest do
       assert output =~ ~s{step 1 (click "Add") failed: no dialog opened}
     end
 
+    # FAB-705.8: a live region's success is its TEXT (a status has no name from its content).
+    # The stand-in page models roles and names only as given: that `<output>` is a status is
+    # Playwright's, not proved here (no real browser in this suite).
+    defp live(text), do: Map.put(complete(), "success", %{"role" => "status", "name" => text})
+
+    defp page(role, text, after_call \\ "click Add") do
+      %{
+        "done_after" => after_call,
+        "dom" => [
+          %{"role" => "button", "name" => "Add"},
+          %{"role" => role, "text" => text, "after" => after_call != nil}
+        ]
+      }
+    end
+
+    test "a live region that gets the success text: exit 0", %{root: root} do
+      {output, code, _calls} = replay_up(root, live("Saved."), page("status", "Saved."))
+
+      assert code == 0, output
+    end
+
+    test "a live region showing another text: exit 1 (exact, not a piece)", %{root: root} do
+      {output, code, _calls} = replay_up(root, live("Saved."), page("status", "Not saved."))
+
+      assert code == 1
+      assert output =~ "ends without"
+    end
+
+    test "a heading is still matched by its name only", %{root: root} do
+      entry = Map.put(complete(), "success", %{"role" => "heading", "name" => "Done"})
+      {_output, code, _calls} = replay_up(root, entry, page("heading", "Not Done yet"))
+
+      assert code == 1
+    end
+
+    test "the text already on screen is reported satisfied before any step", %{root: root} do
+      write_fake_playwright(root)
+
+      driver = Application.app_dir(:factory, "priv/simulated_users/driver.mjs")
+
+      {:ok, handle} =
+        Playwright.open(
+          driver: driver,
+          cd: root,
+          base_url: "http://x",
+          env: [
+            {"FAKE_LOG", Path.join(root, "calls.log")},
+            {"FAKE_PAGE", Jason.encode!(page("status", "Saved.", nil))}
+          ]
+        )
+
+      :ok = Playwright.goto(handle, "/")
+
+      assert Playwright.satisfied?(handle, %{"role" => "status", "name" => "Saved."})
+      refute Playwright.satisfied?(handle, %{"role" => "status", "name" => "Save"})
+      Playwright.close(handle)
+    end
+
     defp with_reference(reference), do: Map.put(complete(), "reference", reference)
 
     defp click(name, extra),
@@ -387,6 +446,26 @@ defmodule Factory.SimulatedUsers.ReplayTest do
         if (listeners.length === 0) return log("dismiss"); // Playwright dismisses an unheard dialog
         for (const listener of listeners) await listener(dialog);
       };
+      // `dom` mode: the page is a list of {role, name?, text?, after?}; a live role takes no name
+      // from its text, as in a browser. An element with `after` shows once done_after happened.
+      const LIVE = ["status", "alert", "log"];
+      const accName = (e) => (LIVE.includes(e.role) ? e.name : (e.name ?? e.text));
+      const dloc = (els, label) => ({
+        first: () => dloc(els, label),
+        or: (other) => dloc([...els, ...other.els], label),
+        filter: ({ hasText }) => dloc(els.filter((e) => hasText.test(e.text || "")), label),
+        els,
+        click: async () => log("click " + label),
+        fill: async () => log("fill " + label),
+        focus: async () => {},
+        count: async () => els.filter((e) => !e.after || doneAt !== null).length,
+        waitFor: async (options) => {
+          log("waitFor " + options.state + " " + options.timeout);
+          if (!els.some((e) => !e.after || doneAt !== null)) throw new Error("Timeout");
+        },
+      });
+      const byRole = (role, options) =>
+        dloc(script.dom.filter((e) => e.role === role && (!options || options.name === undefined || accName(e) === options.name)), options && options.name);
       const locator = (name) => ({
         first: () => locator(name),
         or: () => locator(name),
@@ -403,7 +482,7 @@ defmodule Factory.SimulatedUsers.ReplayTest do
           if (script.refuse_reload) throw new Error("reload refused");
           log("reload " + (options && options.timeout));
         },
-        getByRole: (_role, options) => locator(options.name),
+        getByRole: (role, options) => (script.dom ? byRole(role, options) : locator(options.name)),
         getByLabel: (name) => locator(name),
         getByText: (name) => locator(name),
         keyboard: { press: async (key) => log("press " + key), type: async () => {} },
@@ -420,6 +499,13 @@ defmodule Factory.SimulatedUsers.ReplayTest do
       assert brief =~ ~s({"kind": "reload"})
       assert brief =~ ~s("dialog": "accept")
       assert brief =~ "F5"
+    end
+
+    test "a message in a live region is a status/alert success, with no aria-label for the script" do
+      brief = SimulatedUsers.planning_brief("P1", ["add a card"], :page)
+
+      assert brief =~ ~s({"role": "status", "name": "<the exact text>"})
+      assert brief =~ "aria-label"
     end
   end
 end

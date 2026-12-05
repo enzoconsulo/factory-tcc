@@ -316,7 +316,9 @@ defmodule Factory.SimulatedUsers do
          ~s("name": "...", "value": "..."}` or `{"kind": "reload"}` \(reloads the page; ) <>
          ~s(`press` of F5 does not reload it and is refused\). The action that opens a native ) <>
          ~s(dialog \(alert, confirm, prompt\) says its answer with `"dialog": "accept"` or ) <>
-         ~s(`"dismiss"`: a dialog the step does not answer fails it.)
+         ~s(`"dismiss"`: a dialog the step does not answer fails it. A message that appears in a ) <>
+         ~s(live region is written `{"role": "status", "name": "<the exact text>"}` \(or ) <>
+         ~s(`alert`\), and the app gets no `aria-label` just so the script matches.)
      ],
      "Its builder writes the roles and names READING the screens already built (real " <>
        "accessible names, nothing invented):"}
