@@ -30,7 +30,8 @@ The code that reads it REFUSES the whole conception on any of these, so check ea
   program) or `"none"` (no screen: an API, a library, a data job); check it against the request
   and the platform research, never keep it by default;
 - a phase with a screen keeps `"interface": true` and the top-level `"quality"` block (with its
-  `"screens"`), and only a `web`, `mobile`, `desktop` or `terminal` product has such a phase:
+  `"screens"`: the string `"url"` or `"stage"`, never a list; web is `"url"`, terminal is `"stage"`, mobile and
+  desktop take either; the routes go in `"pages"`), and only a `web`, `mobile`, `desktop` or `terminal` product has such a phase:
   with `none`, drop the `"interface": true` or correct the surface.
 
 A milestone you rewrite while fixing something else (performance, a flow, a test path) is held

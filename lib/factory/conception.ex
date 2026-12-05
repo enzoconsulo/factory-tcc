@@ -1756,6 +1756,13 @@ defmodule Factory.Conception do
       "Either the product has a screen (set `surface` to web, mobile, desktop or terminal) or phase " <>
         "#{id} has none (drop its `\"interface\": true`)."
 
+  def refusal_fix({:invalid_quality, field}) when is_binary(field) do
+    case quality_fix(field) do
+      nil -> refusal_fix(:other)
+      fix -> "The quality block's `#{field}` is wrong: " <> fix
+    end
+  end
+
   def refusal_fix({:invalid_json, _}), do: refusal_fix(:response_without_json)
 
   def refusal_fix(reason) when reason in [:response_without_json, :phases_missing],
@@ -1763,6 +1770,46 @@ defmodule Factory.Conception do
 
   def refusal_fix(_other),
     do: "Answer again with the full corrected roadmap under the roadmap rules above."
+
+  defp quality_fix("quality"),
+    do: "the top-level `\"quality\"` must be an object when a phase has `\"interface\": true`."
+
+  defp quality_fix("screens") do
+    modes = Roadmap.quality_values().screens
+
+    "`\"screens\"` is ONE string, the MODE of getting the screens, never a list: " <>
+      "#{quoted(modes["web"])} on web (the only one), #{quoted(modes["terminal"])} on terminal " <>
+      "(the only one), #{quoted(modes["mobile"])} on mobile and desktop (the first is the default). " <>
+      "The routes go in `\"pages\"`; omit `\"screens\"` to use the surface's default."
+  end
+
+  defp quality_fix("contrast"),
+    do: "`\"contrast\"` is one of #{quoted(Roadmap.quality_values().contrast)}."
+
+  defp quality_fix("axe"), do: "`\"axe\"` is a non-empty string (the accepted impact level)."
+
+  defp quality_fix("performance.metric"),
+    do: "`performance.metric` is one of #{quoted(Roadmap.quality_values().metrics)}."
+
+  defp quality_fix("performance.limit"),
+    do:
+      "`performance` is an object with a `metric` and a numeric `limit` (not asked with `\"stage\"`)."
+
+  defp quality_fix("widths"),
+    do:
+      "`\"widths\"` is a non-empty list of positive integers (pixels); omit it for the surface's default."
+
+  defp quality_fix("pages"),
+    do:
+      ~s|`"pages"` is a non-empty list of strings: routes for `"url"`, | <>
+        ~s|screen names (`[a-z0-9-]+`) for `"stage"`.|
+
+  defp quality_fix("flows"),
+    do: "`\"flows\"` is a non-empty list: at least one end-to-end flow."
+
+  defp quality_fix(_other), do: nil
+
+  defp quoted(values), do: values |> List.wrap() |> Enum.map_join(", ", &~s("#{&1}"))
 
   defp milestone_fix(:chaining_forbidden, script),
     do: "Split it, or call one project script entry such as #{script} that runs both."

@@ -643,6 +643,32 @@ defmodule Factory.ConceptionTest do
                "the roadmap's milestone for P5 chains commands"
     end
 
+    test "the quality refusal names the values each field accepts (FAB-705.7)" do
+      generic = Conception.refusal_fix(:qualquer_coisa)
+
+      fields =
+        ~w(quality screens contrast axe performance.metric performance.limit widths pages flows)
+
+      for field <- fields,
+          do: refute(Conception.refusal_fix({:invalid_quality, field}) == generic, field)
+
+      screens = Conception.refusal_fix({:invalid_quality, "screens"})
+      assert screens =~ ~s("url") and screens =~ ~s("stage") and screens =~ "pages"
+
+      values = Roadmap.quality_values()
+      contrast = Conception.refusal_fix({:invalid_quality, "contrast"})
+      metric = Conception.refusal_fix({:invalid_quality, "performance.metric"})
+      for v <- values.contrast, do: assert(contrast =~ v)
+      for v <- values.metrics, do: assert(metric =~ v)
+
+      assert Conception.refusal_fix({:invalid_quality, "campo-novo"}) == generic
+    end
+
+    test "the critic doctrine says screens is url or stage, and routes go in pages (FAB-705.7)" do
+      critic = File.read!(Application.app_dir(:factory, "priv/doctrine/conception/critic.md"))
+      assert critic =~ ~r/"screens"[^)]*"url"[^)]*"stage"[^)]*"pages"/s
+    end
+
     test "the critic doctrine spells out the roadmap rules instead of pointing at step C" do
       critic = File.read!(Application.app_dir(:factory, "priv/doctrine/conception/critic.md"))
 

@@ -189,6 +189,10 @@ defmodule Factory.Conception.Roadmap do
   @metrics ~w(lcp_ms score)
   @contrast_levels ~w(AA AAA)
 
+  @doc "The values the quality block accepts, for the refusal that tells them to the critic."
+  @spec quality_values() :: %{contrast: [String.t()], metrics: [String.t()], screens: map()}
+  def quality_values, do: %{contrast: @contrast_levels, metrics: @metrics, screens: @screen_modes}
+
   # The quality limits of the concept (FAB-705.3). Absent is fine while no phase has a screen;
   # once one has, the limits are mandatory - the milestone of that phase is generated from them.
   defp validate_quality(nil, phases, _surface) do
