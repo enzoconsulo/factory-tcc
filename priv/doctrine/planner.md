@@ -98,8 +98,12 @@ foundation task ALSO:
    `gate:axe`, `gate:perf`, `gate:overflow`, `gate:e2e` and `gate:visual`. Each gate is a script
    of the project (e.g. `npm run gate:contrast`) using Playwright, `@axe-core/playwright` and
    Lighthouse (or the stack's equivalent) declared in `devDependencies` - the factory installs
-   nothing - and reads the URL, widths, pages, flows and limits from
-   `_management/conception/quality-gates.json`, which the factory writes before every milestone.
+   nothing - and reads `_management/conception/quality-gates.json`, which the factory writes
+   before every milestone, with the keys `url`, `widths`, `pages`, `flows`, `limits.contrast`
+   (the WCAG level), `limits.axe` (the impact level), `limits.performance.metric` and
+   `limits.performance.limit`. The gate script and the task that writes it READ the file as the
+   factory writes it; a fixture or a test example is a copy of a file written by `write_contract`,
+   never a shape written by hand.
    A gate prints the violation and exits 1; a missing stage fails the milestone. When the
    roadmap's `quality` says `"screens": "stage"` (a terminal program, a native window: no URL),
    the foundation declares only `gate:e2e` and `gate:screens` (not the other four, nor
