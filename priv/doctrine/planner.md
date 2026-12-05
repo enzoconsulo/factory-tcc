@@ -226,7 +226,8 @@ whether this plan carries a `team`: an optional key, 0 to 5 items.
 ```
 
 And each task may carry `"specialist": "elixir-phoenix"`, referencing an `identifier` of
-`team`.
+`team`. The specialists the project already has (from earlier phases) come in a `<project-team>`
+block of the prefix: a task may cite one of them without repeating it in `team`.
 
 - `base` has at most 3 ids (1 base + up to 2 complements), **all existing in the catalog**
   that comes with this prompt, never an invented id. `base: []` is a synthesized specialist,

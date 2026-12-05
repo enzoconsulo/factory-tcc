@@ -77,6 +77,7 @@ defmodule Factory.Planner do
   alias Factory.Dispatch, as: PromptDispatch
   alias Factory.Ecosystems
   alias Factory.Index.CodeMap
+  alias Factory.InterfaceGate
   alias Factory.Management.Paths
   alias Factory.Planner.CriterionFiles
   alias Factory.Planner.Graph
@@ -155,7 +156,9 @@ defmodule Factory.Planner do
     with :ok <- Factory.Conception.ensure_plannable(project) do
       range = task_range(project)
       model = Keyword.get(opts, :model, @default_model)
-      opts = Keyword.put(opts, :phase, :plan)
+
+      opts =
+        opts |> Keyword.put(:phase, :plan) |> Keyword.put(:project_team, project_team(project))
 
       case converse(message(request, range, project, opts), project, opts, range) do
         {:ok, plan, responses} ->
@@ -250,6 +253,17 @@ defmodule Factory.Planner do
 
   defp default_range, do: @min_tasks_new_project..@max_tasks
 
+  # The specialists the project already has (R-U53): shown to the planner of a phase plan and
+  # citable by its tasks without repeating them in `team`.
+  defp project_team(project) do
+    Repo.all(
+      from s in Specialist,
+        where: s.project_id == ^project.id and s.active,
+        order_by: s.identifier,
+        select: %{identifier: s.identifier, name: s.name, base: s.base}
+    )
+  end
+
   @doc """
   REPLANNING MODE: splits `task` (which cannot continue, for `reason`) into 2 to 4 substitutes.
 
@@ -336,7 +350,7 @@ defmodule Factory.Planner do
   defp widen(plan, content, first, project, opts, range) do
     review = open_review(plan, opts)
 
-    if review_count(review) > 0 do
+    if review_count(review) + review.no_specialist > 0 do
       messages = [
         %{role: :user, content: content},
         %{role: :assistant, content: response_text(first.blocks)},
@@ -368,7 +382,15 @@ defmodule Factory.Planner do
 
     cond do
       not Keyword.get(opts, :width_review, true) ->
-        %{ownership | hubs: [], contracts: [], management: [], unbuildable: [], no_screen: false}
+        %{
+          ownership
+          | hubs: [],
+            contracts: [],
+            management: [],
+            unbuildable: [],
+            no_screen: false,
+            no_specialist: 0
+        }
 
       Keyword.get(opts, :phase) == :plan and shape.tasks >= @review_from ->
         review
@@ -382,6 +404,26 @@ defmodule Factory.Planner do
   end
 
   defp width_message(shape, review) do
+    [width_note(shape, review), specialist_note(review)]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n\n")
+  end
+
+  defp specialist_note(%{no_specialist: 0}), do: nil
+
+  defp specialist_note(%{no_specialist: count}) do
+    "#{count} task(s) of this interface phase write screen files and none of them has a " <>
+      "specialist (no specialist on any screen task). The `<specialist-catalog>` and the " <>
+      "`<project-team>` (the specialists the project already has) are in the prefix: cite one " <>
+      "in `\"specialist\"`, or compose it in `team`. Answer again with the WHOLE plan in a " <>
+      "JSON block. If no specialist fits, answer with the same plan."
+  end
+
+  defp width_note(shape, review) do
+    if review_count(review) > 0, do: width_text(shape, review)
+  end
+
+  defp width_text(shape, review) do
     lines =
       Enum.map(review.edges, fn {b, a} ->
         "- task #{b} depends on task #{a}, but task #{b} reads no file task #{a} owns and " <>
@@ -545,6 +587,7 @@ defmodule Factory.Planner do
       management: ManagementFiles.unwritten(tasks, scope, root),
       unbuildable: Unbuildable.findings(tasks),
       no_screen: no_screen?(tasks, root, opts),
+      no_specialist: screen_without_specialist(tasks, opts),
       surface: Keyword.get(opts, :surface, :web),
       narrow: shape.depth > 0.6 * shape.tasks or shape.width < 2,
       scope: length(scope)
@@ -561,6 +604,23 @@ defmodule Factory.Planner do
       not Enum.any?(tasks, fn task ->
         Enum.any?(List.wrap(task["areas"]), &Selection.screen_path?(String.trim(&1), surface))
       end)
+  end
+
+  # R-U53: a NEW plan of an interface phase that writes screen files and gives none of those tasks
+  # a specialist. Returns how many tasks write screen files, 0 when it is no fault.
+  defp screen_without_specialist(tasks, opts) do
+    surface = Keyword.get(opts, :surface, :web)
+
+    screen =
+      Enum.filter(tasks, fn task ->
+        areas = task["areas"] |> List.wrap() |> Enum.map(&String.trim/1)
+        InterfaceGate.screen_paths(areas, surface) != []
+      end)
+
+    if Keyword.get(opts, :phase) == :plan and Keyword.get(opts, :interface) == true and
+         Enum.all?(screen, &is_nil(&1["specialist"])),
+       do: length(screen),
+       else: 0
   end
 
   defp any_of?(found, ids), do: Enum.any?(found, &(&1 in ids))
@@ -963,6 +1023,7 @@ Put the file in the `areas` of the " <>
       |> Resolution.resolve(nil, [])
       |> Resolution.doctrine(doctrine_text(Tracks.for_domain(project.domain)))
       |> Kernel.<>("\n\n" <> catalog_block())
+      |> append_project_team(opts)
       |> append_knowledge(opts)
       |> append_design(project)
 
@@ -976,6 +1037,21 @@ Put the file in the `areas` of the " <>
     |> Map.fetch!(:blocks)
     |> Enum.map(&provider_block/1)
   end
+
+  # What the project already has, by code (R-U53): a phase plan may cite these identifiers.
+  defp append_project_team(doctrine, opts) do
+    case Keyword.get(opts, :project_team, []) do
+      [] ->
+        doctrine
+
+      team ->
+        lines = Enum.map(team, &"- `#{&1.identifier}`: #{&1.name}#{team_base(&1.base)}")
+        doctrine <> "\n\n<project-team>\n" <> Enum.join(lines, "\n") <> "\n</project-team>"
+    end
+  end
+
+  defp team_base(nil), do: ""
+  defp team_base(base), do: " (base: #{base})"
 
   defp append_knowledge(doctrine, opts) do
     catalog_opts = Keyword.take(opts, [:directory])
@@ -1133,7 +1209,7 @@ Put the file in the `areas` of the " <>
       (reason = validate_team(team)) != :ok ->
         reason
 
-      (reason = validate_task_specialists(tasks, team)) != :ok ->
+      (reason = validate_task_specialists(tasks, team, opts)) != :ok ->
         reason
 
       true ->
@@ -1503,9 +1579,14 @@ Put the file in the `areas` of the " <>
     end
   end
 
-  # Every task that references a "specialist" must reference an identifier present in `team`.
-  defp validate_task_specialists(tasks, team) do
-    identifiers = MapSet.new(team, & &1["identifier"])
+  # Every task that references a "specialist" must reference an identifier present in `team` or an
+  # active specialist of the project (`opts[:project_team]`, R-U53).
+  defp validate_task_specialists(tasks, team, opts) do
+    identifiers =
+      MapSet.union(
+        MapSet.new(team, & &1["identifier"]),
+        MapSet.new(Keyword.get(opts, :project_team, []), & &1.identifier)
+      )
 
     tasks
     |> Enum.map(& &1["specialist"])
@@ -2044,10 +2125,21 @@ Put the file in the `areas` of the " <>
   defp with_specialist(attrs, _changes, nil), do: attrs
 
   defp with_specialist(attrs, changes, identifier),
-    do: Map.put(attrs, :specialist_id, specialist_id(changes, identifier))
+    do: Map.put(attrs, :specialist_id, specialist_id(changes, attrs.project_id, identifier))
 
-  defp specialist_id(changes, identifier) do
-    Map.fetch!(changes, {:specialist, identifier}).id
+  # The plan's own team first; otherwise the project's active row of that identifier (R-U53).
+  defp specialist_id(changes, project_id, identifier) do
+    case Map.fetch(changes, {:specialist, identifier}) do
+      {:ok, specialist} ->
+        specialist.id
+
+      :error ->
+        Repo.one!(
+          from s in Specialist,
+            where: s.project_id == ^project_id and s.identifier == ^identifier and s.active,
+            select: s.id
+        )
+    end
   end
 
   defp insert_areas(multi, task) do

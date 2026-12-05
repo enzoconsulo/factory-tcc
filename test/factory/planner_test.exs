@@ -1468,7 +1468,18 @@ mix test
     defp ui_plan(screen?) do
       plan = phase_plan()
       ui = if screen?, do: "internal/ui/list.go", else: "internal/list.go"
-      put_in(plan, ["tasks", Access.at(0), "areas"], [ui, "test/example_1_test.exs"])
+      plan = put_in(plan, ["tasks", Access.at(0), "areas"], [ui, "test/example_1_test.exs"])
+
+      # A screen task with no specialist goes back too (R-U53): this one names its own.
+      if screen? do
+        plan
+        |> Map.put("team", [
+          %{"identifier" => "ui", "name" => "UI", "base" => [], "project" => "screens"}
+        ])
+        |> put_in(["tasks", Access.at(0), "specialist"], "ui")
+      else
+        plan
+      end
     end
 
     defp plan_ui(project, maps, opts \\ []) do
