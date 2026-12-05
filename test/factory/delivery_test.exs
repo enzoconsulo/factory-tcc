@@ -37,6 +37,14 @@ defmodule Factory.DeliveryTest do
     put!(root, "src/db.js", "const url = process.env.DATABASE_URL;\n")
   end
 
+  test "check/2 answers only for the package files asked", %{root: root} do
+    put!(root, "src/db.js", "const url = process.env.DATABASE_URL;\n")
+    assert items(Delivery.check(root, ["DEPLOY.md"])) == [:deploy]
+    assert items(Delivery.check(root, ["DEPLOY.md", ".env.example"])) == [:deploy, :env_example]
+    assert items(Delivery.check(root, ["src/db.js"])) == []
+    assert "DEPLOY.md" in Delivery.package_files()
+  end
+
   defp items({:failed, problems}), do: Enum.map(problems, & &1.item)
   defp items(:ok), do: []
 

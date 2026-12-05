@@ -12,6 +12,7 @@ defmodule Factory.Queue.Worker.MechanicalPass do
 
   alias Factory.Conception.Phases
   alias Factory.Criteria.Suite
+  alias Factory.Delivery
   alias Factory.InterfaceGate
   alias Factory.InterfaceGate.Page
   alias Factory.Milestone.Gates
@@ -25,6 +26,7 @@ defmodule Factory.Queue.Worker.MechanicalPass do
   alias Factory.Queue.Worker.Mainline
   alias Factory.Queue.Worker.Walls
   alias Factory.Queue.Workspace
+  alias Factory.Tracks
 
   # The mechanical pass of the verifier gate (criteria + the project suite), run ONCE per
   # execution BEFORE any session; the judgement reuses these same results. In `:worktree` mode it
@@ -130,7 +132,11 @@ defmodule Factory.Queue.Worker.MechanicalPass do
   # caches with it. A slot that does not come free in time is a wall, not an attempt.
   defp run_criteria(task, opts) do
     with_battery(task, opts, fn ->
-      task |> run_criteria() |> screens_delivered(task) |> interface_gate(task, opts)
+      task
+      |> run_criteria()
+      |> screens_delivered(task)
+      |> package_delivered(task)
+      |> interface_gate(task, opts)
     end)
   end
 
@@ -145,6 +151,36 @@ defmodule Factory.Queue.Worker.MechanicalPass do
     else
       _ -> results
     end
+  end
+
+  # The task that writes the delivery package (`DEPLOY.md` in its areas: nobody else does) is
+  # held to the milestone's rule (`Delivery`) on the package files of its OWN areas, in its tree:
+  # each problem is a failed implicit criterion. Software track only, as the milestone's check.
+  defp package_delivered(results, task) do
+    paths = Enum.map(task.areas, & &1.path)
+
+    with true <- "DEPLOY.md" in paths,
+         :software <- Tracks.for_domain(task.project.domain),
+         {:failed, problems} <- Delivery.check(task.project.path, paths) do
+      results ++ Enum.map(problems, &package_problem/1)
+    else
+      _ -> results
+    end
+  end
+
+  defp package_problem(%{item: item, detail: detail}) do
+    %{
+      text: "the delivery package item `#{item}` is complete",
+      command: "delivery package",
+      state: :failed,
+      refusal: nil,
+      class: :delivery,
+      rerun: false,
+      implicit: true,
+      output: detail,
+      exit_status: 1,
+      mirror: false
+    }
   end
 
   defp undelivered(%{implicit: false, state: :passed} = result, names) do

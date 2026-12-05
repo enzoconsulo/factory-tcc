@@ -1335,7 +1335,6 @@ defmodule Factory.Conception.Phases do
   # a delivery package has no command of the project that proves it, so each problem becomes an
   # `:inspected` criterion (the verifier inspects it, the milestone checks the package again when
   # the phase closes again) and the package files join the areas.
-  @package_files ~w[DEPLOY.md .env.example CHECKLIST.md README.md .github/workflows/ci.yml]
   @ci_file Factory.Management.Paths.ci()
 
   defp fix(entry, {:delivery, problems}, record) do
@@ -1346,7 +1345,7 @@ defmodule Factory.Conception.Phases do
       context: package_context(entry, record),
       criteria:
         Enum.map(problems, &%{text: "#{&1.item}: #{&1.detail}", command: nil, level: :inspected}),
-      extra_areas: @package_files
+      extra_areas: Delivery.package_files()
     }
   end
 

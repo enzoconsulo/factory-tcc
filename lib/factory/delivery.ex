@@ -60,6 +60,16 @@ defmodule Factory.Delivery do
     ~r/env::var\(\s*"#{@name}"/
   ]
 
+  # The package item that each file of the package answers for; `:refused` has no file.
+  @items [
+    deploy: "DEPLOY.md",
+    env_example: ".env.example",
+    ci: ".github/workflows/ci.yml",
+    checklist: "CHECKLIST.md",
+    readme: "README.md",
+    refused: nil
+  ]
+
   @type problem :: %{
           item: :deploy | :env_example | :ci | :checklist | :readme | :refused,
           detail: String.t()
@@ -70,20 +80,36 @@ defmodule Factory.Delivery do
   missing item, in the order deploy, env_example, ci, checklist, readme, refused.
   """
   @spec check(Path.t()) :: :ok | {:failed, [problem()]}
-  def check(root) do
+  def check(root), do: run(root, Enum.map(@items, &elem(&1, 0)))
+
+  @doc "The files of the delivery package (the ones the items above answer for)."
+  @spec package_files() :: [String.t()]
+  def package_files, do: for({_item, file} <- @items, file, do: file)
+
+  @doc """
+  `check/1` limited to the items whose file is in `files` (paths relative to the root): what a
+  task that writes only some of the package is held to. A problem with no package file (a
+  refused task) belongs to no task, only to the milestone's `check/1`.
+  """
+  @spec check(Path.t(), [String.t()]) :: :ok | {:failed, [problem()]}
+  def check(root, files),
+    do: run(root, for({item, file} <- @items, file in files, do: item))
+
+  defp run(root, items) do
     problems =
-      [
-        deploy(root),
-        env_example(root),
-        ci(root),
-        checklist(root),
-        readme(root),
-        refused(root)
-      ]
+      items
+      |> Enum.map(&item(&1, root))
       |> Enum.reject(&(&1 == :ok))
 
     if problems == [], do: :ok, else: {:failed, problems}
   end
+
+  defp item(:deploy, root), do: deploy(root)
+  defp item(:env_example, root), do: env_example(root)
+  defp item(:ci, root), do: ci(root)
+  defp item(:checklist, root), do: checklist(root)
+  defp item(:readme, root), do: readme(root)
+  defp item(:refused, root), do: refused(root)
 
   @doc """
   The environment variables the project's source reads, sorted and unique: `process.env.X`,
