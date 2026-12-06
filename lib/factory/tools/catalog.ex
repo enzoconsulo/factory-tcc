@@ -29,6 +29,7 @@ defmodule Factory.Tools.Catalog do
     },
     "write" => %{power: :write, description: "writes a project file"},
     "edit" => %{power: :write, description: "replaces one exact occurrence in a file"},
+    "delete" => %{power: :write, description: "deletes one project file inside the task's areas"},
     "catalog" => %{
       power: :read,
       description: "returns the body of one catalog entry announced in the index, by id"
@@ -43,11 +44,11 @@ defmodule Factory.Tools.Catalog do
   }
 
   @by_role %{
-    "builder" => ~w[read list search catalog write edit run report_result],
+    "builder" => ~w[read list search catalog write edit delete run report_result],
     "verifier" => ~w[read list search catalog run report_result],
     "reviewer" => ~w[read list search catalog report_result],
     "planner" => ~w[read list search catalog report_result],
-    "documenter" => ~w[read list search catalog write edit report_result],
+    "documenter" => ~w[read list search catalog write edit delete report_result],
     "researcher" => ~w[read list search catalog report_result]
   }
 

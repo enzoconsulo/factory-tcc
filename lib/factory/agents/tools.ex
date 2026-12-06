@@ -6,7 +6,7 @@ defmodule Factory.Agents.Tools do
   only binds each name to the function the loop calls, in the shape `Factory.Agents.Loop`
   expects: `%{"name" => fn args, root -> result end}`.
 
-  The closures capture `root` and the task `areas` at build time. `write` and `edit` refuse
+  The closures capture `root` and the task `areas` at build time. `write`, `edit` and `delete` refuse
   any path outside the task areas (the rule itself lives in `Factory.Tools.Files`). `read`,
   `list` and `search` also read through the tree's links into its dependency store
   (`Factory.Queue.Setup.stores_dir/1` of the tree's parent), never `write` or `edit`.
@@ -149,6 +149,10 @@ defmodule Factory.Agents.Tools do
         areas
       )
     end
+  end
+
+  defp build_tool("delete", root, areas, _collector, _opts) do
+    fn args, _root -> Files.delete(root, fetch(args, "path"), areas) end
   end
 
   defp build_tool("catalog", _root, _areas, _collector, opts) do

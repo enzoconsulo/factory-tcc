@@ -29,14 +29,14 @@ defmodule Factory.Agents.ToolsTest do
   end
 
   describe "build/4 — known role" do
-    test "for the builder, returns the eight catalog tools (with report_result)",
+    test "for the builder, returns the nine catalog tools (with report_result)",
          %{root: root, collector: collector} do
       assert {:ok, tools} = Tools.build("builder", root, [], collector)
 
       {:ok, expected} = Catalog.for_role("builder")
 
       assert Map.keys(tools) |> Enum.sort() == Map.keys(expected) |> Enum.sort()
-      assert map_size(expected) == 8
+      assert map_size(expected) == 9
       assert Map.has_key?(tools, "report_result")
 
       for {_name, function} <- tools do
@@ -229,6 +229,64 @@ defmodule Factory.Agents.ToolsTest do
 
       assert warning =~ "status"
       assert [%{summary: "done it"}] = ReportResult.reports(collector)
+    end
+  end
+
+  describe "delete — a file inside the task's areas" do
+    setup %{root: root} do
+      {_, 0} = System.cmd("git", ["init", "-q"], cd: root)
+      System.cmd("git", ["config", "user.email", "t@t"], cd: root)
+      System.cmd("git", ["config", "user.name", "t"], cd: root)
+      File.write!(Path.join(root, "lib/old.ex"), "old")
+      File.write!(Path.join(root, "lib/keep.ex"), "keep")
+      {_, 0} = System.cmd("git", ["add", "-A"], cd: root)
+      {_, 0} = System.cmd("git", ["commit", "-q", "-m", "base"], cd: root)
+      :ok
+    end
+
+    test "removes the file and names the path", %{root: root, collector: collector} do
+      {:ok, tools} = Tools.build("builder", root, [%Area{path: "lib/old.ex"}], collector)
+
+      assert {:ok, answer} = tools["delete"].(%{"path" => "lib/old.ex"}, root)
+      assert answer =~ "lib/old.ex"
+      refute File.exists?(Path.join(root, "lib/old.ex"))
+    end
+
+    test "outside the areas it refuses and the file stays", %{root: root, collector: collector} do
+      {:ok, tools} = Tools.build("builder", root, [%Area{path: "lib/old.ex"}], collector)
+
+      assert {:error, {:outside_areas, ["lib/old.ex"]}} =
+               tools["delete"].(%{"path" => "lib/keep.ex"}, root)
+
+      assert File.exists?(Path.join(root, "lib/keep.ex"))
+    end
+
+    test "the task commit carries the removal", %{root: root, collector: collector} do
+      areas = [%Area{path: "lib/old.ex"}]
+      {:ok, tools} = Tools.build("builder", root, areas, collector)
+      {:ok, _} = tools["delete"].(%{"path" => "lib/old.ex"}, root)
+
+      assert {:ok, ["lib/old.ex"]} = Git.uncommitted(root, ["lib/old.ex"])
+      assert {:ok, _} = Git.commit(root, ["lib/old.ex"], "T: remove old")
+      assert {:ok, ["lib/old.ex"]} = Git.absent(root, ["lib/old.ex"])
+      assert {:ok, []} = Git.uncommitted(root, ["lib/old.ex"])
+    end
+
+    test "a directory or a missing file is refused and nothing changes",
+         %{root: root, collector: collector} do
+      {:ok, tools} = Tools.build("builder", root, [%Area{path: "lib"}], collector)
+
+      assert {:error, :not_a_file} = tools["delete"].(%{"path" => "lib"}, root)
+      assert {:error, :file_missing} = tools["delete"].(%{"path" => "lib/none.ex"}, root)
+      assert File.exists?(Path.join(root, "lib/old.ex"))
+      assert File.exists?(Path.join(root, "lib/keep.ex"))
+    end
+
+    test "a role without write does not receive it", %{root: root, collector: collector} do
+      for role <- ~w[verifier reviewer planner researcher] do
+        {:ok, tools} = Tools.build(role, root, [], collector)
+        refute Map.has_key?(tools, "delete")
+      end
     end
   end
 

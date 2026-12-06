@@ -137,6 +137,13 @@ defmodule Factory.Provider.ClaudeCLI.ToolServer do
       schema: %{"path" => "string", "target" => "string", "new" => "string"},
       required: ["path", "target", "new"]
     },
+    "delete" => %{
+      description:
+        "Deletes ONE regular file inside the task's areas (never a directory); " <>
+          "the removal travels in the task's commit.",
+      schema: %{"path" => "string"},
+      required: ["path"]
+    },
     "report_result" => %{
       description:
         "Reports what was done: summary, files, commands, commit, blocker, levels " <>

@@ -244,6 +244,27 @@ defmodule Factory.Tools.Files do
   end
 
   @doc """
+  Deletes ONE regular file inside the task `areas` (same area rule as `write/4`).
+
+  Refuses with `:file_missing` when it does not exist and `:not_a_file` for a directory; nothing
+  is removed then. Returns `{:ok, path}`.
+  """
+  @spec delete(Path.t(), Path.t(), [Factory.Tasks.Area.t()]) ::
+          {:ok, Path.t()} | {:error, error()}
+  def delete(root, path, areas) do
+    with {:ok, absolute} <- Confinement.resolve(root, path),
+         :ok <- allow(areas, path),
+         {:ok, stat} <- stat(absolute),
+         :ok <- regular(stat) do
+      File.rm!(absolute)
+      {:ok, path}
+    end
+  end
+
+  defp regular(%{type: :regular}), do: :ok
+  defp regular(_stat), do: {:error, :not_a_file}
+
+  @doc """
   Lists the project files matching the pattern, in deterministic order.
 
   Build and dependency directories are skipped unless the pattern names them (`deps/**`).

@@ -4,8 +4,8 @@ in the project.
 
 ## Your tools
 
-`read`, `list`, `search`, `write`, `edit`, `run` and `report_result`. The authority is
-`Factory.Tools.Catalog.for_role/1`, not this text. `write`, `edit` and `run` only reach inside
+`read`, `list`, `search`, `write`, `edit`, `delete`, `run` and `report_result`. The authority is
+`Factory.Tools.Catalog.for_role/1`, not this text. `write`, `edit`, `delete` and `run` only reach inside
 the project root — the tools themselves cannot leave it.
 
 ## `report_result` is your ONLY reporting channel
