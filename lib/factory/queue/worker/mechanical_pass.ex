@@ -19,6 +19,7 @@ defmodule Factory.Queue.Worker.MechanicalPass do
   alias Factory.Milestone.Gates
   alias Factory.Milestone.Review
   alias Factory.Milestone.Server
+  alias Factory.Planner.CriterionFiles
   alias Factory.Publishing.Git
   alias Factory.Queue.Battery
   alias Factory.Queue.ProjectGate
@@ -358,11 +359,43 @@ defmodule Factory.Queue.Worker.MechanicalPass do
 
   # The criteria marked `needs_app` run with the app up, in the task's tree (R-E3e).
   defp run_criteria(task) do
-    task.criteria
-    |> Enum.map(&mechanical_criterion/1)
-    |> Suite.append(task.project.path, detect: false)
-    |> Server.run_criteria(task.project.path)
+    root = task.project.path
+    criteria = Enum.map(task.criteria, &mechanical_criterion/1)
+
+    before =
+      criteria
+      |> Enum.flat_map(&named_files(&1.command))
+      |> Enum.filter(&File.exists?(Path.join(root, &1)))
+
+    criteria
+    |> Suite.append(root, detect: false)
+    |> Server.run_criteria(root)
+    |> Enum.map(&files_delivered(&1, root, before))
   end
+
+  # A passed criterion whose command names a file that was in the tree neither before the command
+  # ran nor after it (what the command creates exists after, what it removes existed before) was
+  # run on nothing: some runners exit 0 on "no tests found" (R-Z36).
+  # shortcut: a file the command creates and removes itself reads as not delivered; split read
+  # from written in CriterionFiles when it happens.
+  defp files_delivered(%{implicit: false, state: :passed} = result, root, before) do
+    missing =
+      result.command
+      |> named_files()
+      |> Enum.find(&(&1 not in before and not File.exists?(Path.join(root, &1))))
+
+    if missing do
+      output = "#{result[:output] || ""}\nthe file #{missing} this command runs was not delivered"
+      Map.merge(result, %{state: :failed, class: :delivery, output: output})
+    else
+      result
+    end
+  end
+
+  defp files_delivered(result, _root, _before), do: result
+
+  defp named_files(command) when is_binary(command), do: CriterionFiles.files(command)
+  defp named_files(_none), do: []
 
   @doc false
   def mechanical_criterion(criterion) do
