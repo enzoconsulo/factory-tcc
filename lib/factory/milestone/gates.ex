@@ -11,7 +11,7 @@ defmodule Factory.Milestone.Gates do
   | gate | stage | text |
   |---|---|---|
   | `contrast` | `gate:contrast` | `contrast WCAG AA (4.5:1 text, 3:1 large) on / at 375, 768, 1280 px` |
-  | `axe` | `gate:axe` | `axe: no serious or critical violation` |
+  | `axe` | `gate:axe` | `axe: no serious or critical violation` (the script reads `limits.axe_impacts`, the list of levels that fail, never the sentence in `limits.axe`) |
   | `perf` | `gate:perf` | `performance: lcp_ms <= 2500` |
   | `overflow` | `gate:overflow` | `no horizontal scroll at 375 px` |
   | `e2e` | `gate:e2e` | `end-to-end flows: <flow>; <flow>` |
@@ -131,7 +131,10 @@ defmodule Factory.Milestone.Gates do
       "widths" => quality["widths"],
       "pages" => quality["pages"],
       "flows" => quality["flows"],
-      "limits" => Map.take(quality, ["contrast", "axe", "performance"])
+      "limits" =>
+        quality
+        |> Map.take(["contrast", "axe", "performance"])
+        |> Map.put("axe_impacts", axe_impacts(quality["axe"]))
     }
 
     contract =
@@ -180,6 +183,14 @@ defmodule Factory.Milestone.Gates do
 
   defp text("visual", _quality),
     do: "visual regression: screenshots match the committed baseline"
+
+  # The impact words of the axe sentence, whole word, any case, in the axis order.
+  defp axe_impacts(axe) when is_binary(axe) do
+    Regex.scan(~r/\b(minor|moderate|serious|critical)\b/i, axe)
+    |> Enum.map(fn [_, word] -> String.downcase(word) end)
+  end
+
+  defp axe_impacts(_), do: []
 
   defp screens_text(quality, entry) do
     "screens: one <name>.png, <name>.txt or <name>.svg for " <>

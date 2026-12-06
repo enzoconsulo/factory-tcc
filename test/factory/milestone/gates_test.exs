@@ -97,6 +97,21 @@ defmodule Factory.Milestone.GatesTest do
     assert contract["limits"]["contrast"] == "AA"
   end
 
+  test "limits.axe_impacts lists the impact words of the axe sentence, in order", %{root: root} do
+    for {axe, expected} <- [
+          {"no serious or critical", ["serious", "critical"]},
+          {"critical", ["critical"]},
+          {"No Moderate, serious", ["moderate", "serious"]},
+          {"none", []}
+        ] do
+      roadmap = put_in(roadmap(), ["quality", "axe"], axe)
+      path = Gates.write_contract(roadmap, "http://127.0.0.1:4173", root)
+      limits = path |> File.read!() |> Jason.decode!() |> Map.fetch!("limits")
+      assert limits["axe_impacts"] == expected, axe
+      assert limits["axe"] == axe
+    end
+  end
+
   # R-U11: the toolkit's own export (Textual saves an svg) is a stage screen; an svg above
   # 2 MB is not, and no file at all is still missing.
   test "missing_screens/3: an svg stands for the name, an svg above 2 MB does not", %{root: root} do

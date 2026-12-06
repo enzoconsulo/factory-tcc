@@ -100,8 +100,9 @@ foundation task ALSO:
    Lighthouse (or the stack's equivalent) declared in `devDependencies` - the factory installs
    nothing - and reads `_management/conception/quality-gates.json`, which the factory writes
    before every milestone, with the keys `url`, `widths`, `pages`, `flows`, `limits.contrast`
-   (the WCAG level), `limits.axe` (the impact level), `limits.performance.metric` and
-   `limits.performance.limit`. The gate script and the task that writes it READ the file as the
+   (the WCAG level), `limits.axe` (the sentence, for people), `limits.axe_impacts` (the LIST of axe impact levels
+   that fail the gate; an empty list means any violation fails - the script reads the list, never
+   the sentence), `limits.performance.metric` and `limits.performance.limit`. The gate script and the task that writes it READ the file as the
    factory writes it; a fixture or a test example is a copy of a file written by `write_contract`,
    never a shape written by hand.
    A gate prints the violation and exits 1; a missing stage fails the milestone. When the

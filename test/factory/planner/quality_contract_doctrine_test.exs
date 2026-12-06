@@ -51,6 +51,10 @@ defmodule Factory.Planner.QualityContractDoctrineTest do
     for path <- found, do: assert(@doctrine =~ "`#{path}`", "missing in planner.md: #{path}")
   end
 
+  test "the doctrine names limits.axe_impacts as the list the gate script reads" do
+    assert @doctrine =~ "`limits.axe_impacts`"
+  end
+
   test "the doctrine tells the gate to copy the file the factory writes, not hand-write it" do
     assert @doctrine =~ "a copy of a file written by `write_contract`"
   end
