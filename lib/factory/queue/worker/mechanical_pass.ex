@@ -28,6 +28,7 @@ defmodule Factory.Queue.Worker.MechanicalPass do
   alias Factory.Queue.Worker.Mainline
   alias Factory.Queue.Worker.Walls
   alias Factory.Queue.Workspace
+  alias Factory.Tools.Command
   alias Factory.Tracks
 
   # The mechanical pass of the verifier gate (criteria + the project suite), run ONCE per
@@ -134,12 +135,45 @@ defmodule Factory.Queue.Worker.MechanicalPass do
   # caches with it. A slot that does not come free in time is a wall, not an attempt.
   defp run_criteria(task, opts) do
     with_battery(task, opts, fn ->
+      before = loose_paths(task)
+
       task
       |> run_criteria()
       |> screens_delivered(task)
       |> package_delivered(task)
       |> interface_gate(task, opts)
+      |> tap(fn _ -> set_aside_by_products(task, before) end)
     end)
+  end
+
+  defp loose_paths(task) do
+    case Git.uncommitted(task.project.path, Enum.map(task.areas, & &1.path)) do
+      {:ok, loose} -> loose
+      _ -> []
+    end
+  end
+
+  # A file the criterion's own command rewrites inside the areas (a log, a port) is not the
+  # builder's unfinished work: what became loose DURING the criteria goes to a named stash,
+  # tracked and untracked, so the reviewer's `uncommitted_work` check sees only real work (R-Z39).
+  # Nothing is deleted; a git failure only warns.
+  defp set_aside_by_products(task, before) do
+    root = task.project.path
+
+    with fresh when fresh != [] <- loose_paths(task) -- before,
+         name = "factory: #{task.code} criteria by-products",
+         {:ok, %{code: 0}} <-
+           Command.run(root, "git", ["stash", "push", "-u", "-m", name, "--" | fresh]) do
+      Logger.info("queue: criteria by-products of #{task.code} set aside in \"#{name}\"")
+    else
+      [] ->
+        :ok
+
+      other ->
+        Logger.warning(
+          "queue: criteria by-products of #{task.code} not set aside: #{inspect(other)}"
+        )
+    end
   end
 
   # The corrective of the milestone's `gate:screens` (FAB-705.7) proves itself with that same
