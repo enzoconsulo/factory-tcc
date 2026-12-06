@@ -155,6 +155,25 @@ defmodule Factory.Queue.SetupTest do
       assert asides(ctx.trees) == []
     end
 
+    @tag skip: not match?({:win32, _}, :os.type())
+    test "5. the junction target keeps the drive in the case the commands receive; the store reads through it",
+         ctx do
+      assert refresh(ctx) == :installed
+      :ok = Setup.forget(ctx.tree)
+      assert refresh(ctx) == :shared
+
+      {:ok, %{code: 0, stdout: listing}} =
+        Command.run(ctx.tree, "cmd", ["/c", "dir", "/AL", "node_modules"])
+
+      assert [_ | _] = targets = Regex.scan(~r/\[([A-Za-z]):\\/, listing)
+      assert Enum.all?(targets, fn [_, drive] -> drive =~ ~r/[A-Z]/ end)
+
+      {:ok, %{code: 0, stdout: out}} =
+        Command.run(ctx.tree, "cmd", ["/c", "type", "node_modules\\vitest\\package.json"])
+
+      assert out =~ "vitest"
+    end
+
     test "4. discard/1 deletes a set-aside directory with a junction in it, not what it points to",
          ctx do
       target = Path.join(ctx.trees, "kept")

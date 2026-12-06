@@ -829,7 +829,10 @@ defmodule Factory.Queue.Setup do
     end
   end
 
-  defp windows(path), do: path |> Path.expand() |> String.replace("/", "\\")
+  # The drive letter in the case the commands run in (`Command.child_dir/1`): a lower-case target
+  # makes Metro build `C:\c:\...`.
+  defp windows(path),
+    do: path |> Path.expand() |> Command.child_dir() |> String.replace("/", "\\")
 
   # A path or area that covers a manifest or a lockfile: the work may change the dependencies.
   # `:unknown` (the areas were not given) is treated as owning them.
