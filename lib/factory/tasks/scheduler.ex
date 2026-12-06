@@ -162,8 +162,9 @@ defmodule Factory.Tasks.Scheduler do
   2. Up to N builders in parallel, with disjoint `areas`. A task without declared `areas`
      may touch anything, so it runs alone among builders.
   3. Reviewers read the committed diff and run alongside anything.
-  4. Tasks already `in_progress` take their slot and areas before any `ready` one; in
-     `:worktree` a task in testing also keeps its areas (without a slot).
+  4. Tasks already `in_progress` take their slot and areas before any `ready` one; a
+     task in review keeps its areas in both isolations (its rework returns to the same files),
+     and in `:worktree` so does a task in testing; neither takes a slot.
 
   Accepts `:max_builders` (defaults to `default_max_builders/0`) and `:isolation` (`:shared` or
   `:worktree`; defaults to `config :factory, :isolation`).
@@ -182,10 +183,10 @@ defmodule Factory.Tasks.Scheduler do
         reviewers ++ [first]
 
       {[first | _], :worktree} ->
-        reviewers ++ [first] ++ builders(candidates, max, held_areas(verifiers))
+        reviewers ++ [first] ++ builders(candidates, max, held_areas(verifiers ++ reviewers))
 
       {[], _isolation} ->
-        reviewers ++ builders(candidates, max, [])
+        reviewers ++ builders(candidates, max, held_areas(reviewers))
     end
   end
 
@@ -248,11 +249,12 @@ defmodule Factory.Tasks.Scheduler do
     end
   end
 
-  # The areas of tasks in testing: in `:worktree` their branch is not in `main` yet, so a new
+  # The areas of tasks in review (rework returns to the same files) and in testing. In `:worktree`
+  # a tested branch is not in `main` yet, so a new
   # builder on the same files would conflict at integration. They hold areas, not a slot. A list
   # of paths, not a MapSet: passing a MapSet to a private function trips Dialyzer's opacity check.
-  defp held_areas(verifiers) do
-    verifiers
+  defp held_areas(steps) do
+    steps
     |> Enum.flat_map(& &1.task.areas)
     |> Enum.map(& &1.path)
   end

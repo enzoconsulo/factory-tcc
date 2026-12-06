@@ -449,6 +449,53 @@ defmodule Factory.Tasks.SchedulerTest do
     end
   end
 
+  describe "next_steps — a task in review keeps its areas (FAB-503.1)" do
+    test "a ready task on the same areas stays out, in both isolations; a disjoint one goes" do
+      same = [
+        task("T-001", status: :in_review, areas: ["x"]),
+        task("T-002", status: :ready, areas: ["x"])
+      ]
+
+      apart = [
+        task("T-001", status: :in_review, areas: ["x"]),
+        task("T-002", status: :ready, areas: ["y"])
+      ]
+
+      for isolation <- [:worktree, :shared] do
+        assert Enum.map(Scheduler.next_steps(same, isolation: isolation), & &1.role) == [
+                 :reviewer
+               ]
+
+        assert Enum.map(Scheduler.next_steps(apart, isolation: isolation), & &1.role) ==
+                 [:reviewer, :builder]
+      end
+    end
+
+    test "it takes no builder slot" do
+      tasks = [
+        task("T-001", status: :in_review, areas: ["x"]),
+        task("T-002", status: :ready, areas: ["y"])
+      ]
+
+      steps = Scheduler.next_steps(tasks, max_builders: 1, isolation: :shared)
+      assert Enum.map(steps, &{&1.role, &1.task.code}) == [reviewer: "T-001", builder: "T-002"]
+    end
+
+    test "the R-X3 sequence: while in review only the reviewer; back to in_progress only its builder" do
+      a = task("T-001", status: :in_review, areas: ["x"])
+      b = task("T-002", status: :ready, areas: ["x"])
+      assert step_codes(Scheduler.next_steps([a, b], isolation: :shared)) == ["T-001"]
+
+      steps = Scheduler.next_steps([%{a | status: :in_progress}, b], isolation: :shared)
+      assert Enum.map(steps, &{&1.role, &1.task.code}) == [builder: "T-001"]
+    end
+
+    test "a task in review without areas holds nothing" do
+      tasks = [task("T-001", status: :in_review), task("T-002", status: :ready, areas: ["x"])]
+      assert length(Scheduler.next_steps(tasks, isolation: :shared)) == 2
+    end
+  end
+
   describe "next_steps — queue order" do
     test "priority rules" do
       tasks = [
