@@ -63,6 +63,7 @@ defmodule Factory.Milestone.ServerTest do
     [port | rest] = System.argv()
     mode = List.first(rest) || "listen"
     File.write!(#{inspect(Path.join(root, "server.pid"))}, System.pid())
+    File.write!(#{inspect(Path.join(root, "env.txt"))}, Enum.map_join(~w(TEMP TMP TMPDIR), "\n", &System.get_env/1))
     {exe, args} = #{launch}
     Port.open({:spawn_executable, exe}, [:hide, args: args])
 
@@ -330,6 +331,44 @@ defmodule Factory.Milestone.ServerTest do
     assert value == {:seen, "http://127.0.0.1:#{port}"}
     refute answers?(port)
     assert_tree_dead(root)
+  end
+
+  # R-Z37: the app runs with a temporary directory of its own tree, removed when it stops.
+  describe "the temporary directory of the app" do
+    defp app_temp(root) do
+      port = free_port()
+      ci_json(root, serve_stage(port, "listen"))
+      Server.with_server(root, fn %{port: ^port} -> app_env(root) end)
+    end
+
+    defp app_env(root), do: root |> Path.join("env.txt") |> File.read!() |> String.split(~r/\R/)
+
+    test "TEMP, TMP and TMPDIR are one directory that exists and is not the VM's", %{root: root} do
+      port = free_port()
+      ci_json(root, serve_stage(port, "listen"))
+
+      Server.with_server(root, fn _server ->
+        assert [dir, dir, dir] = app_env(root)
+        assert File.dir?(dir)
+        refute dir == Path.dirname(Command.temp_path("x", ""))
+      end)
+    end
+
+    test "two roots get different directories", %{root: root} do
+      other = root <> "-b"
+      File.mkdir_p!(other)
+      write_server(other)
+      on_exit(fn -> kill_written_pids(other) && File.rm_rf(other) end)
+
+      assert [dir_a | _] = app_temp(root)
+      assert [dir_b | _] = app_temp(other)
+      refute dir_a == dir_b
+    end
+
+    test "the directory is gone once with_server/3 returns", %{root: root} do
+      assert [dir | _] = app_temp(root)
+      refute File.exists?(dir)
+    end
   end
 
   # FAB-503.8 (R-Z20): `localhost` resolves to `::1` on some machines, and an app that listens there

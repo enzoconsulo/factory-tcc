@@ -246,10 +246,16 @@ defmodule Factory.Milestone.Server do
   defp start_and_run(root, spec, fun, opts) do
     [program | args] = spec.argv
 
-    case Command.start(root, program, args,
-           activate: true,
-           env: [{"PORT", Integer.to_string(spec.port)}]
-         ) do
+    # Trees share one dependency store and one TEMP, and a bundler cache keyed by path serves the
+    # first tree's paths to the next: the app gets a temporary directory of its own tree.
+    # shortcut: cold bundler cache on every start; keep the directory per tree and remove it with
+    # the worktree when start time matters
+    tmp = Command.temp_path("srv-#{:erlang.phash2(root)}", "")
+    File.mkdir_p!(tmp)
+
+    env = [{"PORT", Integer.to_string(spec.port)} | for(v <- ~w(TEMP TMP TMPDIR), do: {v, tmp})]
+
+    case Command.start(root, program, args, activate: true, env: env) do
       {:ok, handle} ->
         try do
           case await(handle, spec, deadline(spec), opts) do
@@ -259,9 +265,12 @@ defmodule Factory.Milestone.Server do
           end
         after
           teardown(handle, spec.port, opts)
+          File.rm_rf(tmp)
         end
 
       {:error, reason} ->
+        File.rm_rf(tmp)
+
         {:inconclusive,
          result(
            spec.command,
