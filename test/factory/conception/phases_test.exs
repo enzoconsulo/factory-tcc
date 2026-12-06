@@ -1939,7 +1939,9 @@ exit 1
       put_file(root, "app.js", """
       require("fs").writeFileSync("app.pid", String(process.pid));
       require("http")
-        .createServer((_request, response) => response.end("<h1>Done</h1>"))
+        .createServer((request, response) =>
+          response.end(request.url === "/done" ? "<h1>Done</h1>" : "<h1>Start</h1>"),
+        )
         .listen(Number(process.env.PORT), "127.0.0.1");
       """)
 
@@ -1953,22 +1955,24 @@ exit 1
       )
 
       # A stand-in for Playwright that logs which replay ran and the URL it was given; the page
-      # is the HTML the app really serves. With `slow.txt`, the browser never opens.
+      # is the HTML the app really serves, and a click goes to /done, so the success shows only
+      # after the step. With `slow.txt`, the browser never opens.
       put_file(root, "node_modules/playwright/index.js", """
       const fs = require("fs");
       fs.appendFileSync("order.log", `replay ${process.argv[3]} ${process.env.FACTORY_APP_URL}\\n`);
       let html = "";
+      let base = "";
       const locator = (name) => ({
         first: () => locator(name),
         or: () => locator(name),
-        click: async () => {},
+        click: async () => { html = await (await fetch(new URL("/done", base))).text(); },
         fill: async () => {},
         focus: async () => {},
         count: async () => (html.includes(name) ? 1 : 0),
         waitFor: async () => { if (!html.includes(name)) throw new Error("timeout"); },
       });
       const page = {
-        goto: async (url) => { html = await (await fetch(url)).text(); },
+        goto: async (url) => { base = url; html = await (await fetch(url)).text(); },
         getByRole: (_role, options) => locator(options.name),
         getByLabel: (name) => locator(name),
         getByText: (name) => locator(name),

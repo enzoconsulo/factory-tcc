@@ -70,7 +70,9 @@ defmodule Factory.Queue.AppCriteriaTest do
     const fs = require("fs");
     fs.writeFileSync("app.pid", String(process.pid));
     require("http")
-      .createServer((_request, response) => response.end("<h1>Done</h1>"))
+      .createServer((request, response) =>
+        response.end(request.url === "/done" ? "<h1>Done</h1>" : "<h1>Start</h1>"),
+      )
       .listen(Number(process.env.PORT), "127.0.0.1");
     """)
 
@@ -116,19 +118,21 @@ defmodule Factory.Queue.AppCriteriaTest do
     )
 
     write(root, "node_modules/playwright/index.js", """
-    // A stand-in for Playwright: the page is the HTML the app really serves.
+    // A stand-in for Playwright: the page is the HTML the app really serves, and a click goes to
+    // /done, so the success shows only after the step.
     let html = "";
+    let base = "";
     const locator = (name) => ({
       first: () => locator(name),
       or: () => locator(name),
-      click: async () => {},
+      click: async () => { html = await (await fetch(new URL("/done", base))).text(); },
       fill: async () => {},
       focus: async () => {},
       count: async () => (html.includes(name) ? 1 : 0),
       waitFor: async () => { if (!html.includes(name)) throw new Error("timeout"); },
     });
     const page = {
-      goto: async (url) => { html = await (await fetch(url)).text(); },
+      goto: async (url) => { base = url; html = await (await fetch(url)).text(); },
       getByRole: (_role, options) => locator(options.name),
       getByLabel: (name) => locator(name),
       getByText: (name) => locator(name),
