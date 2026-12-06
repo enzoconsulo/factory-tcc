@@ -343,6 +343,31 @@ defmodule Factory.SimulatedUsers.ReplayTest do
       assert code == 1
     end
 
+    # FAB-705.9 (R-U54): a success on the page before the first step counts only after it left.
+    test "a success already there counts only after it left once", %{root: root} do
+      here = %{"role" => "status", "text" => "Saved."}
+      dom = fn extra -> [%{"role" => "button", "name" => "Add"}, Map.merge(here, extra)] end
+      entry = live("Saved.")
+
+      # a. present from the start and never leaves: fails, with the reason
+      {output, code, _calls} = replay_up(root, entry, %{"dom" => dom.(%{})})
+      assert code == 1
+      assert output =~ "was already on the page before the first step and never left it"
+      assert output =~ "the replay proves nothing"
+
+      # b. present, leaves in a step and is back: passes
+      {output, code, _calls} =
+        replay_up(root, entry, %{"dom" => dom.(%{"hidden_after" => "click Add"})})
+
+      assert code == 0, output
+
+      # c. absent and shows up at the end: as before
+      {output, code, _calls} =
+        replay_up(root, entry, %{"done_after" => "click Add", "dom" => dom.(%{"after" => true})})
+
+      assert code == 0, output
+    end
+
     test "the text already on screen is reported satisfied before any step", %{root: root} do
       write_fake_playwright(root)
 
@@ -450,6 +475,8 @@ defmodule Factory.SimulatedUsers.ReplayTest do
       // from its text, as in a browser. An element with `after` shows once done_after happened.
       const LIVE = ["status", "alert", "log"];
       const accName = (e) => (LIVE.includes(e.role) ? e.name : (e.name ?? e.text));
+      // `hidden_after`: the element is off the page while that call is the last one made.
+      const visible = (e) => (!e.after || doneAt !== null) && e.hidden_after !== calls[calls.length - 1];
       const dloc = (els, label) => ({
         first: () => dloc(els, label),
         or: (other) => dloc([...els, ...other.els], label),
@@ -458,10 +485,10 @@ defmodule Factory.SimulatedUsers.ReplayTest do
         click: async () => log("click " + label),
         fill: async () => log("fill " + label),
         focus: async () => {},
-        count: async () => els.filter((e) => !e.after || doneAt !== null).length,
+        count: async () => els.filter(visible).length,
         waitFor: async (options) => {
           log("waitFor " + options.state + " " + options.timeout);
-          if (!els.some((e) => !e.after || doneAt !== null)) throw new Error("Timeout");
+          if (!els.some(visible)) throw new Error("Timeout");
         },
       });
       const byRole = (role, options) =>

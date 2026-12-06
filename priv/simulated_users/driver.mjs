@@ -248,11 +248,17 @@ async function replay(id) {
 
   try {
     await state.page.goto(new URL(task.start_path || "/", base).href, { timeout: GOTO_MS });
+    // A success already on the page before the first step counts only after it left once, as in
+    // terminal.py (R-U28). shortcut: leaving and coming back under the same name passes, and
+    // so does a success that left only between two checks; close it with a success that carries
+    // the typed value.
+    let left = !(await satisfied(state.page, task.success));
     for (const [i, action] of task.reference.entries()) {
       try {
         step = action || {};
         dialogs = [];
         await act(state.page, action);
+        left ||= !(await satisfied(state.page, task.success));
         if (step.dialog && dialogs.length === 0) throw new Error("no dialog opened");
         if (!step.dialog && dialogs.length > 0) {
           throw new Error(
@@ -264,6 +270,12 @@ async function replay(id) {
         console.error(`step ${i + 1} (${label}) failed: ${error.message}`);
         return 1;
       }
+    }
+    if (!left) {
+      console.error(
+        `${id}: ${JSON.stringify(task.success)} was already on the page before the first step and never left it: the replay proves nothing`,
+      );
+      return 1;
     }
     if (await reached(state.page, task.success)) {
       console.log(`${id}: the reference path reaches ${JSON.stringify(task.success)}`);
