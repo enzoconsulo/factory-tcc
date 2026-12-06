@@ -77,13 +77,15 @@ defmodule Factory.Queue.Worker.Session do
 
   # The reviewer's message ends with the task's committed diff (after the cached prefix, like the
   # verifier's `<mechanical-pass>`): what the machine knows for free is not hunted with turns.
-  # No commit, or git failing: no block (a warning in the log), the dispatch goes on.
+  # No commit: a `commits="0"` block says so (R-Z40), so "nothing changed" is not read as "the diff
+  # was lost". Git failing: no block (a warning in the log), the dispatch goes on.
   defp diff_block(task) do
     areas = Enum.map(task.areas, & &1.path)
 
     case Git.task_diff(task.project.path, task.code, areas) do
       {:ok, %{commits: []}} ->
-        ""
+        "\n\n<diff commits=\"0\">\nThis task has no commit: its builder changed nothing in the areas. " <>
+          "The executed criteria ran on the tree as it is.\n</diff>"
 
       {:ok, diff} ->
         diff |> Map.put(:absent, absent_areas(task, areas)) |> render_diff()

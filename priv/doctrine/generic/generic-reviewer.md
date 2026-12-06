@@ -16,6 +16,8 @@ Same rule as the software reviewer: you receive the request, the criteria and th
 The diff is in the `<diff>` block at the end of the message: read it first. Use `read`/`search`
 only for the context around what it shows (or for files the block says it left out).
 
+With `<diff commits="0">` the task has no commit: judge conformance by what the executed criteria prove of the request; the lack of change alone is not a nonconformance, and if the criteria do not prove the request, the report says which proof is missing.
+
 When the block names areas of the task that hold no file, the factory committed the other areas
 and decided nothing. Judge it under Conformance: if the request or a criterion needs that file, the
 delivery is nonconforming, and say which file; if the delivery is whole without it (the plan

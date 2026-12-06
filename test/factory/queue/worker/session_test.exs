@@ -8,6 +8,9 @@ defmodule Factory.Queue.Worker.SessionTest do
   # (and, in `Factory.Queue.WorkerTest`, with a REAL Oban), which is global to the Repo.
   use Factory.QueueWorkerCase, async: false
 
+  @no_commit_sentence "This task has no commit: its builder changed nothing in the areas. " <>
+                        "The executed criteria ran on the tree as it is."
+
   alias Ecto.Adapters.SQL
   alias Factory.Agents.Supervisor, as: AgentSupervisor
   alias Factory.Embedder.Fake, as: EmbedderFake
@@ -481,7 +484,30 @@ defmodule Factory.Queue.Worker.SessionTest do
 
       assert [request2 | _] = Fake.seen(needle2)
       [message2] = request2.messages
-      refute message2.content =~ "<diff commits="
+      assert message2.content =~ ~s(<diff commits="0")
+      assert message2.content =~ @no_commit_sentence
+      refute message.content =~ @no_commit_sentence
+    end
+
+    # R-Z40 (FAB-707.23): git failing is not "no commit": the block stays out.
+    test "the reviewer's message has no diff block when git fails" do
+      root = Path.join(System.tmp_dir!(), "no-git-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(root)
+      on_exit(fn -> File.rm_rf(root) end)
+
+      project = project_at!(root)
+      task = task!(project, %{status: :in_review, code: "T-302", title: "no repo"})
+      area!(task, "lib/a.ex")
+      {:ok, needle} = Fake.start(script: approving_reviewer())
+      Application.put_env(:factory, :test_needle, needle)
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert [request | _] = Fake.seen(needle)
+      [message] = request.messages
+      # the doctrine in the same message names the block, so look for the sentence and the end tag
+      refute message.content =~ @no_commit_sentence
+      refute message.content =~ "</diff>"
     end
 
     test "the reviewer's diff leaves out another task's commit in the same file and says so" do

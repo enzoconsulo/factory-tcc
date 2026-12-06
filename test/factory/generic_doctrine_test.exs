@@ -54,6 +54,17 @@ defmodule Factory.GenericDoctrineTest do
     end
   end
 
+  # R-Z40 (FAB-707.23): both reviewers know what `<diff commits="0">` means.
+  describe "both reviewer doctrines — the commits=\"0\" rule" do
+    test "say that no change alone is not nonconformance" do
+      for file <- ["doctrine/reviewer.md", "doctrine/generic/generic-reviewer.md"] do
+        text = :factory |> Application.app_dir("priv") |> Path.join(file) |> File.read!()
+        assert text =~ ~s(commits="0"), file
+        assert text =~ "not a nonconformance", file
+      end
+    end
+  end
+
   describe "generic/generic-reviewer.md — same conformance marker as reviewer.md" do
     test "uses the [conformance] marker the software reviewer gate reads" do
       marker = "[conformance]"
