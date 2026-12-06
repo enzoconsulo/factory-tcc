@@ -191,6 +191,21 @@ defmodule Factory.Conception.Phases do
     end
   end
 
+  @doc """
+  Whether a milestone row of the task's project cites it (`fix/3`: a corrective born of a failed
+  milestone, whatever the gate). Read by that structure, never by the title (R-Z43).
+  """
+  @spec milestone_corrective?(Task.t()) :: boolean()
+  def milestone_corrective?(%Task{} = task) do
+    Repo.exists?(
+      from(m in Milestone,
+        join: p in Phase,
+        on: p.id == m.phase_id,
+        where: p.project_id == ^task.project_id and m.task_code == ^task.code
+      )
+    )
+  end
+
   # The version of the phase whose milestone row titled `title` cites `task`, or nil.
   defp citing_phase(task, title) do
     Repo.one(

@@ -15,6 +15,7 @@ defmodule Factory.Queue.Worker.Session do
   alias Factory.Agents.Tools, as: AgentTools
   alias Factory.Catalog.Levers
   alias Factory.Conception
+  alias Factory.Conception.Phases
   alias Factory.Criteria
   alias Factory.Criteria.Suite
   alias Factory.Dispatch
@@ -42,6 +43,10 @@ defmodule Factory.Queue.Worker.Session do
   # must just not wait forever if both fail at once.
   @agent_wait :timer.minutes(30)
 
+  @closed_report "No commit, and every criterion ran green in the task's tree: the milestone's " <>
+                   "failure did not reproduce here. Closed without a review session; the " <>
+                   "milestone runs again."
+
   # Runs the agent, or, when the machine alone decides the verifier gate, skips the session and
   # answers with an empty summary (no turns, no usage, no spend): the cycle and the dispatch are
   # still recorded and the stop event still fires.
@@ -66,13 +71,35 @@ defmodule Factory.Queue.Worker.Session do
   end
 
   def run_or_skip(task, :reviewer, plan, _mechanical, opts) do
-    message = plan.message <> InterfaceGate.review_block(task) <> diff_block(task)
-    run_agent(task, :reviewer, %{plan | message: message}, opts)
+    if green_empty_corrective?(task) do
+      Logger.info("queue: task #{task.id} - closed without a review session (R-Z43)")
+
+      {:finished,
+       Map.merge(no_session_summary([]), %{
+         final_text: "[conformance] conforming",
+         closed_report: @closed_report
+       })}
+    else
+      message = plan.message <> InterfaceGate.review_block(task) <> diff_block(task)
+      run_agent(task, :reviewer, %{plan | message: message}, opts)
+    end
   end
 
   def run_or_skip(task, :builder, plan, _mechanical, opts) do
     message = Context.append(%{text: plan.message}, Keyword.get(opts, :inheritance))
     run_agent(task, :builder, %{plan | message: message}, opts)
+  end
+
+  # R-Z43: a milestone's corrective (cited by a milestone row) with no commit and only `:executed`
+  # criteria. The task is in review, so the verifier's mechanical pass approved them all this
+  # cycle: nothing for a reviewer to read. Git failing, or any doubt: the session as always.
+  defp green_empty_corrective?(task) do
+    task.criteria != [] and Enum.all?(task.criteria, &(&1.level == :executed)) and
+      Phases.milestone_corrective?(task) and
+      match?(
+        {:ok, %{commits: []}},
+        Git.task_diff(task.project.path, task.code, Enum.map(task.areas, & &1.path))
+      )
   end
 
   # The reviewer's message ends with the task's committed diff (after the cached prefix, like the

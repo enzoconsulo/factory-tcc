@@ -18,6 +18,8 @@ defmodule Factory.Queue.Worker.SessionTest do
   alias Factory.Memory.Chunk
   alias Factory.Memory.Context
   alias Factory.Memory.Feed
+  alias Factory.Projects.Milestone
+  alias Factory.Projects.Phase
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
   alias Factory.Queue.Worker
@@ -508,6 +510,86 @@ defmodule Factory.Queue.Worker.SessionTest do
       # the doctrine in the same message names the block, so look for the sentence and the end tag
       refute message.content =~ @no_commit_sentence
       refute message.content =~ "</diff>"
+    end
+
+    # R-Z43 (FAB-707.23): a milestone's corrective, no commit, every criterion executed: no session.
+    defp corrective_in_review!(root, levels, cited? \\ true) do
+      # `git log` fails on a repository with no commit at all (the diff is then not built)
+      assert {:ok, %{code: 0}} = git(root, ["commit", "--allow-empty", "-m", "init: base"])
+      project = project_at!(root)
+      task = task!(project, %{status: :in_review, code: "T-310", title: "fix: gate"})
+      area!(task, "lib/a.ex")
+
+      for level <- levels do
+        if level == :executed,
+          do: criterion_with_command!(task, "c", "true"),
+          else: criterion_without_command!(task, "c")
+      end
+
+      if cited? do
+        phase =
+          Repo.insert!(
+            Phase.changeset(%Phase{}, %{
+              project_id: project.id,
+              version: "P1",
+              position: 1
+            })
+          )
+
+        Repo.insert!(
+          Milestone.changeset(%Milestone{}, %{
+            phase_id: phase.id,
+            title: "fix: gate x",
+            task_code: task.code,
+            position: 1
+          })
+        )
+      end
+
+      {:ok, needle} = Fake.start(script: approving_reviewer())
+      Application.put_env(:factory, :test_needle, needle)
+      {task, needle}
+    end
+
+    test "a milestone corrective with no commit and only executed criteria closes with no session" do
+      {task, needle} = corrective_in_review!(git_root!(), [:executed, :executed])
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert Fake.seen(needle) == []
+      assert Repo.get!(TaskSchema, task.id).status == :done
+      cycle = Repo.one!(from(c in Cycle, where: c.task_id == ^task.id and c.role == "reviewer"))
+      assert cycle.outcome == "approved"
+      assert cycle.report =~ "Closed without a review session; the milestone runs again."
+    end
+
+    test "with one criterion not executed the corrective still goes to the reviewer" do
+      {task, needle} = corrective_in_review!(git_root!(), [:executed, :inspected])
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert [_request | _] = Fake.seen(needle)
+    end
+
+    test "a task no milestone cites still goes to the reviewer, with the empty diff block" do
+      {task, needle} = corrective_in_review!(git_root!(), [:executed], false)
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert [request | _] = Fake.seen(needle)
+      assert hd(request.messages).content =~ ~s(<diff commits="0")
+    end
+
+    test "a milestone corrective WITH a commit still goes to the reviewer" do
+      root = git_root!()
+      write(root, "lib/a.ex", "x\n")
+      assert {:ok, %{code: 0}} = git(root, ["add", "--", "lib/a.ex"])
+      assert {:ok, %{code: 0}} = git(root, ["commit", "-m", "T-310: fix"])
+      {task, needle} = corrective_in_review!(root, [:executed])
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert [_request | _] = Fake.seen(needle)
     end
 
     test "the reviewer's diff leaves out another task's commit in the same file and says so" do

@@ -82,7 +82,7 @@ defmodule Factory.Queue.Worker.Judge do
     if verdict.approved and not complete? do
       {:retry_reviewer, "the reviewer produced no report"}
     else
-      judged_review(task, verdict)
+      judged_review(task, verdict, summary[:closed_report])
     end
   end
 
@@ -96,10 +96,11 @@ defmodule Factory.Queue.Worker.Judge do
 
   # Approval only closes a task whose work is committed: HEAD holds it, or there was nothing
   # left to commit. Work still loose in the areas goes back to the builder.
-  defp judged_review(task, verdict) do
+  defp judged_review(task, verdict, closed_report) do
     case if(verdict.approved, do: uncommitted_areas(task), else: []) do
       [] ->
-        {if_approved(verdict.approved, :done, task), verdict.reason, warnings_text(verdict)}
+        {if_approved(verdict.approved, :done, task), verdict.reason,
+         warnings_text(verdict) || closed_report}
 
       loose ->
         {if_approved(false, :done, task), :uncommitted_work,
