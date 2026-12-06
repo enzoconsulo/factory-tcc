@@ -10,12 +10,16 @@ defmodule Factory.Queue.Exclusion do
   `batch/2` delegates the scheduling rule ("up to N builders with disjoint areas, the verifier
   only on a quiet project, the reviewer alongside anything") to
   `Factory.Tasks.Scheduler.next_steps/2`, the single source of truth, and then re-checks the
-  three guarantees on the result, raising if any is broken. The verifier-alone guarantee holds
+  three guarantees on the result, raising if any is broken. The areas guard checks what the
+  batch launches (a `ready` builder overlapping another builder); two already-running tasks
+  that overlap are logged, not raised. The verifier-alone guarantee holds
   only in `:shared` isolation; in `:worktree` the verifier goes with the builders (each task has
   its own tree). A future scheduler bug that broke
   the mutex shows up as an immediate crash instead of two builders silently editing the same
   file.
   """
+
+  require Logger
 
   alias Factory.Publishing.Worktree
   alias Factory.Tasks.Area
@@ -69,19 +73,39 @@ defmodule Factory.Queue.Exclusion do
     end
   end
 
-  defp check_disjoint_areas(steps) do
-    sets =
-      steps
-      |> Enum.filter(&(&1.role == :builder))
-      |> Enum.map(&MapSet.new(&1.task.areas, fn area -> Confinement.normalize(area.path) end))
-      |> Enum.reject(&(MapSet.size(&1) == 0))
+  # Checks what the batch LAUNCHES: a `ready` builder overlapping any other builder raises. Two
+  # `in_progress` tasks that already overlap (operator reopening, orphan of a crash) are running
+  # already, so raising would only kill the caller: they are logged, once, and the batch goes out.
+  @doc false
+  @spec check_disjoint_areas([Step.t()]) :: :ok
+  def check_disjoint_areas(steps) do
+    builders =
+      for %{role: :builder, task: task} <- steps,
+          set = MapSet.new(task.areas, &Confinement.normalize(&1.path)),
+          MapSet.size(set) > 0,
+          do: {task, set}
 
-    if all_disjoint?(sets) do
-      :ok
-    else
+    overlapping =
+      for {{a, sa}, i} <- Enum.with_index(builders),
+          {{b, sb}, j} <- Enum.with_index(builders),
+          i < j,
+          not AreaPath.disjoint?(sa, sb),
+          do: {a, b}
+
+    {launched, running} =
+      Enum.split_with(overlapping, fn {a, b} -> :ready in [a.status, b.status] end)
+
+    if launched != [] do
       raise "Factory.Queue.Exclusion: Scheduler.next_steps/2 returned builders with " <>
               "overlapping areas — mutex invariant broken"
     end
+
+    if running != [] do
+      pairs = Enum.map_join(running, ", ", fn {a, b} -> "#{a.code}/#{b.code}" end)
+      Logger.warning("Factory.Queue.Exclusion: running tasks with overlapping areas: #{pairs}")
+    end
+
+    :ok
   end
 
   # Public only so it can be tested directly: a correct scheduler never returns overlapping

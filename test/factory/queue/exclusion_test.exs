@@ -84,6 +84,32 @@ defmodule Factory.Queue.ExclusionTest do
     end
   end
 
+  describe "batch/2 — the areas guard checks what the batch launches (FAB-503.1)" do
+    import ExUnit.CaptureLog
+
+    test "two running tasks that overlap are logged, not raised" do
+      tasks = [
+        task("T-001", :in_progress, ["lib/a.ex"]),
+        task("T-002", :in_progress, ["lib/a.ex"]),
+        task("T-003", :ready, ["lib/c.ex"])
+      ]
+
+      log = capture_log(fn -> assert length(Exclusion.batch(tasks)) == 3 end)
+      assert log =~ "T-001/T-002"
+    end
+
+    test "a ready step overlapping a running one still raises" do
+      steps = [
+        %Scheduler.Step{task: task("T-001", :in_progress, ["lib/a.ex"]), role: :builder},
+        %Scheduler.Step{task: task("T-002", :ready, ["lib/a.ex"]), role: :builder}
+      ]
+
+      assert_raise RuntimeError, ~r/mutex invariant broken/, fn ->
+        Exclusion.check_disjoint_areas(steps)
+      end
+    end
+  end
+
   describe "the builder cap has a single source" do
     test "by default, Scheduler and Exclusion use the configured cap (the suite pins 3)" do
       # The queue widths follow `Factory.Capacity.apply/1` (see `capacity_test.exs`).

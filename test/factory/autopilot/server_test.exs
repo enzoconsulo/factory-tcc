@@ -186,6 +186,17 @@ defmodule Factory.Autopilot.ServerTest do
       assert length(tasks) == 2
     end
 
+    test "two running tasks with the same areas do not crash the round; no overlapping ready goes",
+         %{project: p} do
+      p |> task!(%{status: :in_progress, code: "T-760"}) |> area!("lib/twin.ex")
+      p |> task!(%{status: :in_progress, code: "T-761"}) |> area!("lib/twin.ex")
+      p |> task!(%{status: :ready, code: "T-762"}) |> area!("lib/twin.ex")
+      ready!(p, 63)
+
+      assert {:ok, [launched]} = Server.build_round(p.id)
+      assert launched.code == "T-763"
+    end
+
     test "nothing dispatchable: :no_work", %{project: project} do
       assert Server.build_round(project.id, limit: 2) == :no_work
     end
