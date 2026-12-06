@@ -12,21 +12,19 @@ labels: expo, react-native
 ## Routes
 
 - `app/` (or `src/app/`) holds ONLY routes: every file there becomes a route, so components,
-  hooks, types and helpers live in sibling folders (`components/`, `hooks/`, `utils/`, and
+  hooks and helpers live in sibling folders (`components/`, `hooks/`, `utils/`, and
   `screens/` for a screen body a route file just renders). Import through the `@/` alias.
 - File names are kebab-case, with no special characters. The app always has a route for `/`
-  (it may sit in a group). `_layout.tsx` defines each stack. Moving a file out of `app/` means writing it in its new
-  folder, pointing every import at it and deleting the old file (a shell command, when no tool
-  deletes): a leftover there stays a live route.
+  (it may sit in a group). `_layout.tsx` defines each stack. Moving a file out of `app/` means writing it anew,
+  repointing every import and deleting the old file: a leftover there stays a live route.
 - A server route is a `+api.ts` file; group them in `app/api/` and keep server-only helpers in
   `server/`. Only `EXPO_PUBLIC_*` variables reach the client bundle; a secret is read in a `+api` file.
-- Layout advice is for NEW apps: an existing structure or theme is followed, not migrated.
+- Layout advice is for NEW apps; follow an existing structure.
 
 ## Data screens
 
 - Four states: loading, error, empty, content. Loading is not empty: empty means resolved with
-  zero items, shown by `ListEmptyComponent` with a next action. Never decide on the list length
-  while the first fetch runs.
+  zero items, shown by `ListEmptyComponent` with a next action; never decide while the first fetch runs.
 - Decide the screen from the data first: items present means the list, with a small inline
   retry if the last refresh failed; the full error page is only for a failure with nothing to show.
 - When the first screen or a redirect depends on a stored token, render nothing (or the splash)
@@ -44,7 +42,7 @@ labels: expo, react-native
   outside a DOM component. `process.env.EXPO_OS` over `Platform.OS`;
   `useWindowDimensions` over `Dimensions.get`.
 - The screen title belongs to the stack header, not a `Text` at the top of the page.
-- Try Expo Go first; a custom build is for local native modules or modules Go lacks.
+- Try Expo Go first; a custom build only for native modules Go lacks.
 - SDK 56+: import navigation types from `expo-router/react-navigation`, never `@react-navigation/*`.
 
 ## Theme
@@ -52,3 +50,9 @@ labels: expo, react-native
 - One theme entry point (`theme.ts` or `theme/`). Every visual value repeated twice is a token;
   a hex colour, font size or spacing outside it is drift. Semantic colours (`Color` from
   `expo-router`) adapt to dark mode on their own.
+
+## Tests
+
+- The jest config declares `testTimeout: 30000`: in a new tree the first test of each file pays the
+  cold `jest-expo` transform and the 5 s default fails it.
+- Set it once in the config; never a per-test `timeout` hiding a slow test.

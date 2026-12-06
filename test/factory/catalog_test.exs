@@ -58,6 +58,11 @@ defmodule Factory.CatalogTest do
       end
     end
 
+    test "expo-react-native tells the builder the jest timeout a cold checkout needs" do
+      assert Catalog.get("expo-react-native").body =~ "## Tests"
+      assert Catalog.get("expo-react-native").body =~ "testTimeout: 30000"
+    end
+
     test "mix factory.catalog would find zero problems" do
       assert Catalog.validate_catalog() == []
     end
