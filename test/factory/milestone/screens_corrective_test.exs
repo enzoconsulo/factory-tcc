@@ -37,7 +37,8 @@ defmodule Factory.Milestone.ScreensCorrectiveTest do
         phase_id: phase.id,
         title: "fix: gate screens",
         task_code: task.code,
-        position: 1
+        position: 1,
+        corrective: true
       })
     )
 

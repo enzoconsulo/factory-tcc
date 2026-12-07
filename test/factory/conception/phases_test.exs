@@ -358,6 +358,35 @@ defmodule Factory.Conception.PhasesTest do
       assert Fake.seen(needle) == []
       assert Phases.state(project)["phases"]["P1"]["milestone_failures"] == 1
     end
+
+    # R-Z49 (FAB-407.5): only the row `fix/3` writes marks a corrective; the plan's row does not.
+    test "a failed milestone's corrective row is marked and a planned task's is not", %{
+      project: project,
+      phase: phase
+    } do
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(project, phase, needle: script([]), milestone: &failed/2)
+
+      corrective =
+        Repo.one!(
+          from(t in Task, where: t.project_id == ^project.id and like(t.title, "P1 fix%"))
+        )
+
+      planned = hd(tasks_of(project, "P1 "))
+
+      row = Repo.get_by!(Factory.Projects.Milestone, task_code: corrective.code)
+      assert row.corrective
+
+      Repo.insert!(%Factory.Projects.Milestone{
+        phase_id: phase.id,
+        title: "plan",
+        task_code: planned.code,
+        position: 99
+      })
+
+      assert Phases.milestone_corrective?(corrective)
+      refute Phases.milestone_corrective?(planned)
+    end
   end
 
   describe "the real milestone command (FAB-407.5)" do

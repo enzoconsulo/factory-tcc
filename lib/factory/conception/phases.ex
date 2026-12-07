@@ -192,8 +192,9 @@ defmodule Factory.Conception.Phases do
   end
 
   @doc """
-  Whether a milestone row of the task's project cites it (`fix/3`: a corrective born of a failed
-  milestone, whatever the gate). Read by that structure, never by the title (R-Z43).
+  Whether a corrective row of the task's project's milestones cites it (`fix/3`: a corrective born
+  of a failed milestone, whatever the gate). The plan's rows also cite tasks but are not marked
+  (R-Z49). Read by that structure, never by the title (R-Z43).
   """
   @spec milestone_corrective?(Task.t()) :: boolean()
   def milestone_corrective?(%Task{} = task) do
@@ -201,7 +202,7 @@ defmodule Factory.Conception.Phases do
       from(m in Milestone,
         join: p in Phase,
         on: p.id == m.phase_id,
-        where: p.project_id == ^task.project_id and m.task_code == ^task.code
+        where: p.project_id == ^task.project_id and m.task_code == ^task.code and m.corrective
       )
     )
   end
@@ -1656,7 +1657,8 @@ defmodule Factory.Conception.Phases do
         phase_id: phase.id,
         title: fix.milestone_title,
         task_code: code,
-        position: length(cited) + 1
+        position: length(cited) + 1,
+        corrective: true
       })
     )
 

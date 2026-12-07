@@ -143,7 +143,8 @@ defmodule Factory.Projects.Clone do
           phase_id: new.id,
           title: m.title,
           task_code: m.task_code,
-          position: m.position
+          position: m.position,
+          corrective: m.corrective
         })
         |> Repo.insert!()
       end)

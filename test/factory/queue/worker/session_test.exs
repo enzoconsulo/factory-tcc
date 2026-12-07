@@ -529,6 +529,7 @@ defmodule Factory.Queue.Worker.SessionTest do
       end
 
       if cited? do
+        # `true`: a corrective's row; `:plan`: the row the plan writes, with no mark (R-Z49)
         phase =
           Repo.insert!(
             Phase.changeset(%Phase{}, %{
@@ -543,7 +544,8 @@ defmodule Factory.Queue.Worker.SessionTest do
             phase_id: phase.id,
             title: "fix: gate x",
             task_code: task.code,
-            position: 1
+            position: 1,
+            corrective: cited? == true
           })
         )
       end
@@ -567,6 +569,14 @@ defmodule Factory.Queue.Worker.SessionTest do
 
     test "with one criterion not executed the corrective still goes to the reviewer" do
       {task, needle} = corrective_in_review!(git_root!(), [:executed, :inspected])
+
+      assert :ok = Worker.execute(task.id, :reviewer)
+
+      assert [_request | _] = Fake.seen(needle)
+    end
+
+    test "a task the plan's milestone row cites (no corrective mark) still goes to the reviewer" do
+      {task, needle} = corrective_in_review!(git_root!(), [:executed], :plan)
 
       assert :ok = Worker.execute(task.id, :reviewer)
 
@@ -611,6 +621,7 @@ defmodule Factory.Queue.Worker.SessionTest do
       end
 
       if cited? do
+        # `true`: a corrective's row; `:plan`: the row the plan writes, with no mark (R-Z49)
         phase =
           Repo.insert!(
             Phase.changeset(%Phase{}, %{project_id: project.id, version: "P1", position: 1})
@@ -621,7 +632,8 @@ defmodule Factory.Queue.Worker.SessionTest do
             phase_id: phase.id,
             title: "fix: gate x",
             task_code: task.code,
-            position: 1
+            position: 1,
+            corrective: cited? == true
           })
         )
       end
@@ -682,6 +694,12 @@ defmodule Factory.Queue.Worker.SessionTest do
 
     test "an inspected criterion keeps the builder session" do
       {task, needle} = ready_corrective!([@green, nil])
+      assert :ok = Worker.execute(task.id, :builder)
+      assert [_ | _] = Fake.seen(needle)
+    end
+
+    test "a task the plan's milestone row cites keeps the builder session, green criteria or not" do
+      {task, needle} = ready_corrective!([@green], :plan)
       assert :ok = Worker.execute(task.id, :builder)
       assert [_ | _] = Fake.seen(needle)
     end

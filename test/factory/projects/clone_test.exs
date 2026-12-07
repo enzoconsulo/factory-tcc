@@ -52,7 +52,13 @@ defmodule Factory.Projects.CloneTest do
       |> Repo.insert!()
 
     %Milestone{}
-    |> Milestone.changeset(%{phase_id: phase.id, title: "m", task_code: "T-002", position: 1})
+    |> Milestone.changeset(%{
+      phase_id: phase.id,
+      title: "m",
+      task_code: "T-002",
+      position: 1,
+      corrective: true
+    })
     |> Repo.insert!()
 
     t1 = task!(project, "T-001", %{status: :done, attempts: 2, specialist_id: spec.id})
@@ -101,7 +107,7 @@ defmodule Factory.Projects.CloneTest do
 
     assert [%{version: "v1"} = phase] = Repo.all(from p in Phase, where: p.project_id == ^copy.id)
 
-    assert [%{title: "m", task_code: "T-002"}] =
+    assert [%{title: "m", task_code: "T-002", corrective: true}] =
              Repo.all(from m in Milestone, where: m.phase_id == ^phase.id)
 
     tasks = Repo.all(from t in Task, where: t.project_id == ^copy.id, order_by: t.code)

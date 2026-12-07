@@ -199,7 +199,8 @@ defmodule Factory.InterfaceGate.MechanicalPassTest do
         phase_id: phase.id,
         title: title,
         task_code: task.code,
-        position: 1
+        position: 1,
+        corrective: true
       })
     )
 
