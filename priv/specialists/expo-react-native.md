@@ -19,7 +19,6 @@ labels: expo, react-native
   repointing every import and deleting the old file: a leftover there stays a live route.
 - A server route is a `+api.ts` file; group them in `app/api/` and keep server-only helpers in
   `server/`. Only `EXPO_PUBLIC_*` variables reach the client bundle; a secret is read in a `+api` file.
-- Layout advice is for NEW apps; follow an existing structure.
 
 ## Data screens
 
@@ -30,8 +29,7 @@ labels: expo, react-native
 - When the first screen or a redirect depends on a stored token, render nothing (or the splash)
   until it is read, or every cold start flashes the wrong screen.
 - A save disables the submit while pending and keeps the draft when it fails. Check
-  `response.ok` after `fetch`: it does not throw on a 404 or 500. Prefer `fetch` to axios; keep tokens in
-  `expo-secure-store`.
+  `response.ok` after `fetch`: it does not throw on a 404 or 500. Keep tokens in `expo-secure-store`.
 
 ## Native UI
 
@@ -42,7 +40,6 @@ labels: expo, react-native
   outside a DOM component. `process.env.EXPO_OS` over `Platform.OS`;
   `useWindowDimensions` over `Dimensions.get`.
 - The screen title belongs to the stack header, not a `Text` at the top of the page.
-- Try Expo Go first; a custom build only for native modules Go lacks.
 - SDK 56+: import navigation types from `expo-router/react-navigation`, never `@react-navigation/*`.
 
 ## Theme
@@ -53,6 +50,8 @@ labels: expo, react-native
 
 ## Tests
 
-- The jest config declares `testTimeout: 30000`: in a new tree the first test of each file pays the
-  cold `jest-expo` transform and the 5 s default fails it.
-- Set it once in the config; never a per-test `timeout` hiding a slow test.
+- The jest config declares `testTimeout: 30000`, never a per-test `timeout`: the first test of
+  each file pays the cold `jest-expo` transform and the 5 s default fails it.
+- A test needing the exported app exports ONCE (jest `globalSetup`, `--output-dir` to its own
+  temp folder), never to `dist/` nor with `--clear`: parallel workers erase each other's export.
+- A test that starts the app takes a free port of its own.

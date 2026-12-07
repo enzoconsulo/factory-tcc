@@ -63,6 +63,12 @@ defmodule Factory.CatalogTest do
       assert Catalog.get("expo-react-native").body =~ "testTimeout: 30000"
     end
 
+    test "expo-react-native says how a test uses the exported app" do
+      body = Catalog.get("expo-react-native").body
+      assert body =~ "globalSetup"
+      assert body =~ "--output-dir"
+    end
+
     test "mix factory.catalog would find zero problems" do
       assert Catalog.validate_catalog() == []
     end
