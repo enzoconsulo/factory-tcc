@@ -36,9 +36,11 @@ defmodule Factory.Conception.Phases do
 
   ## The quality gates (FAB-705.3)
 
-  The milestone runs inside `Factory.Milestone.Server.with_server/3`: the app the project
-  declares in the `serve` stage of `_management/ci.json` is up while it runs and down after it
-  (no `serve` stage, nothing starts). When the roadmap command passed and the phase has
+  The roadmap command runs first, with the app down, as the suite of every task does (R-Z50); a
+  command that runs a `gate:*` stage is the exception and runs inside the server. After it passed,
+  the milestone goes on inside `Factory.Milestone.Server.with_server/3`: the app the project
+  declares in the `serve` stage of `_management/ci.json` is up while the rest runs and down after
+  it (no `serve` stage, nothing starts). When the roadmap command passed and the phase has
   `"interface": true`, the six quality gates generated from the roadmap's `quality`
   (`Factory.Milestone.Gates`) run too, through `Factory.Criteria`, after the factory writes
   `_management/conception/quality-gates.json` for the project's scripts. Every failed or missing
@@ -782,17 +784,35 @@ defmodule Factory.Conception.Phases do
   @screen_widths [375, 768, 1280]
   @screen_height 900
 
-  # The milestone runs with the app the project declares up (`Factory.Milestone.Server`; without
-  # a `serve` stage nothing starts): the roadmap command; if it passed, the quality gates of an
-  # interface phase (`Factory.Milestone.Gates`) and, at the end of the roadmap, the delivery
-  # package. Any failure or missing gate fails the milestone with the LIST of failures; otherwise
-  # an inconclusive gate leaves it inconclusive; otherwise it is approved. An app that does not
-  # start fails it; a server that cannot be judged (busy port, refused declaration) is
-  # inconclusive. Options `:probe_ms` and `:stop_wait_ms` go to the server, for tests. When all
-  # of that approved an interface phase, its screens are captured with the app still up and the
+  # The roadmap command runs FIRST, with the app down, as the suite and the unmarked criteria of
+  # every task do (R-Z50): a test of the project that starts the app, or clears its build folder,
+  # collides with the app of the `serve` stage if it runs inside it. A command that is red or
+  # inconclusive is the verdict and the app never starts. An approved one goes on with the app the
+  # project declares up (`Factory.Milestone.Server`; without a `serve` stage nothing starts): the
+  # quality gates of an interface phase (`Factory.Milestone.Gates`), the usage script and, at the
+  # end of the roadmap, the delivery package. The exception is a command that runs a `gate:*`
+  # stage of the tree's `ci.json` (`Gates.runs_gate?/2`): it needs the app and runs inside the
+  # server, as before. Any failure or missing gate fails the milestone with the LIST of failures;
+  # otherwise an inconclusive gate leaves it inconclusive; otherwise it is approved. An app that
+  # does not start fails it; a server that cannot be judged (busy port, refused declaration) is
+  # inconclusive. Options `:probe_ms` and `:stop_wait_ms` go to the server, for tests. When all of
+  # that approved an interface phase, its screens are captured with the app still up and the
   # milestone reviewer judges them after the app is down (`screens/5`, `review/4`).
   defp verdict(project, roadmap, entry, opts) do
-    run = fn server -> {:verdict, inside_server(project, roadmap, entry, server, opts)} end
+    gate? = Gates.runs_gate?(entry["milestone"]["command"], Gates.gate_commands(project.path))
+    first = if gate?, do: nil, else: milestone(project, entry, opts)
+
+    cond do
+      gate? -> serve(project, roadmap, entry, opts, fn -> milestone(project, entry, opts) end)
+      first == :passed -> serve(project, roadmap, entry, opts, fn -> :passed end)
+      true -> command_verdict(first)
+    end
+  end
+
+  defp serve(project, roadmap, entry, opts, command) do
+    run = fn server ->
+      {:verdict, inside_server(project, roadmap, entry, server, command, opts)}
+    end
 
     case Server.with_server(project.path, run, Keyword.take(opts, [:probe_ms, :stop_wait_ms])) do
       {:verdict, {:screens, screens, gate}} ->
@@ -810,14 +830,16 @@ defmodule Factory.Conception.Phases do
     end
   end
 
-  defp inside_server(project, roadmap, entry, server, opts) do
-    case milestone(project, entry, opts) do
+  defp inside_server(project, roadmap, entry, server, command, opts) do
+    case command.() do
       :passed -> after_command(project, roadmap, entry, server, opts)
-      {:inconclusive, _result} = verdict -> verdict
-      :inconclusive -> :inconclusive
-      failure -> {:failures, [failure]}
+      result -> command_verdict(result)
     end
   end
+
+  defp command_verdict({:inconclusive, _result} = verdict), do: verdict
+  defp command_verdict(:inconclusive), do: :inconclusive
+  defp command_verdict(failure), do: {:failures, [failure]}
 
   defp after_command(project, roadmap, entry, server, opts) do
     {gate_failures, gate_unproven} = gates(project, roadmap, entry, server)
@@ -1584,7 +1606,10 @@ defmodule Factory.Conception.Phases do
         )
 
       areas = Enum.uniq(areas ++ fix.extra_areas)
-      Repo.transaction(fn -> insert_corrective(project, phase, fix, cited, areas) end)
+
+      Repo.transaction(fn ->
+        insert_corrective(project, phase, fix, cited, areas, entry["milestone"]["command"])
+      end)
     end
   end
 
@@ -1615,10 +1640,11 @@ defmodule Factory.Conception.Phases do
     """
   end
 
-  # The milestone ran its commands with the app of the `serve` stage up: a corrective that proves
-  # itself with one of them (the roadmap command, a gate) runs with the app up too, in the task's
-  # verifier (`needs_app`, R-E3e); a terminal replay launches its own program (FAB-705.9).
-  defp insert_corrective(project, phase, fix, cited, areas) do
+  # The milestone ran its gates and replays with the app of the `serve` stage up: a corrective
+  # that proves itself with one of them runs with the app up too, in the task's verifier
+  # (`needs_app`, R-E3e); a terminal replay launches its own program (FAB-705.9). The roadmap
+  # command runs with the app down, as the suite does, unless it runs a gate stage (R-Z50).
+  defp insert_corrective(project, phase, fix, cited, areas, command) do
     code = next_code(project)
 
     task =
@@ -1638,6 +1664,7 @@ defmodule Factory.Conception.Phases do
         do: Repo.insert!(Area.changeset(%Area{}, %{task_id: task.id, path: path}))
 
     needs_app = match?({:ok, _spec}, Server.declared(project.path))
+    gates = Gates.gate_commands(project.path)
 
     for criterion <- fix.criteria do
       attrs =
@@ -1646,7 +1673,8 @@ defmodule Factory.Conception.Phases do
         |> Map.put(
           :needs_app,
           needs_app and criterion.level == :executed and
-            SimulatedUsers.replay_driver(Map.get(criterion, :command)) != :terminal
+            SimulatedUsers.replay_driver(Map.get(criterion, :command)) != :terminal and
+            (Map.get(criterion, :command) != command or Gates.runs_gate?(command, gates))
         )
 
       Repo.insert!(Criterion.changeset(%Criterion{}, attrs))

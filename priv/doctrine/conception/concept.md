@@ -42,7 +42,8 @@ Roadmap rules (the code that reads it REFUSES violations):
 - cover the WHOLE project, from foundation to the last useful phase;
 - each phase has an EXECUTABLE milestone: a `command` that runs a binary on the allowlist
   (mix, npm, node, python, pytest, cargo, go, git read-only...), a single command, no `&&`,
-  `;`, pipes or redirects;
+  `;`, pipes or redirects. It runs with the app DOWN, as the suite of every task does; what needs the
+  app up belongs to the `gate:*` stages, which the factory runs after it;
 - each phase lists 8 to 12 `planned_tasks`;
 - `depends_on` lists phase ids; it must not form a cycle; the first phase depends on nothing;
 - the `deliverables` of the LAST phase include the delivery package, which the factory checks

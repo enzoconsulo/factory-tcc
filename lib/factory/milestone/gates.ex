@@ -36,6 +36,7 @@ defmodule Factory.Milestone.Gates do
 
   alias Factory.Management.CiFile
   alias Factory.Management.Json
+  alias Factory.Milestone.Server
 
   @gates ~w(contrast axe perf overflow e2e visual)
   @stage_gates ~w(e2e screens)
@@ -51,6 +52,31 @@ defmodule Factory.Milestone.Gates do
           command: String.t() | nil,
           missing: boolean()
         }
+
+  @doc """
+  The commands of the `gate:*` stages of the tree's `ci.json`, when the tree also declares
+  `serve` (R-Z46); no `serve`, no commands. A command that runs one of them needs the app up
+  (`runs_gate?/2`), whichever way its task or milestone was born.
+  """
+  @spec gate_commands(Path.t()) :: [String.t()]
+  def gate_commands(root) do
+    with {:ok, _spec} <- Server.declared(root),
+         %CiFile{} = ci <- CiFile.load(root) do
+      for gate <- @gates,
+          command = get_in(CiFile.stage(ci, stage_name(gate)), ["command"]),
+          is_binary(command) and command != "",
+          do: command
+    else
+      _ -> []
+    end
+  end
+
+  @doc "Whether `command` contains the command of one of `gates` (`gate_commands/1`)."
+  @spec runs_gate?(term(), [String.t()]) :: boolean()
+  def runs_gate?(command, gates) when is_binary(command),
+    do: Enum.any?(gates, &String.contains?(command, &1))
+
+  def runs_gate?(_command, _gates), do: false
 
   @doc "The gate names, in the order the milestone runs them."
   @spec names() :: [String.t()]

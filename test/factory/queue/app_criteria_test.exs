@@ -95,6 +95,29 @@ defmodule Factory.Queue.AppCriteriaTest do
     if (url !== "http://127.0.0.1:" + port) { console.error("FACTORY_APP_URL=" + url); process.exit(1); }
     """)
 
+    # Exits 0 only when the app ANSWERS (a gate stage's command), 1 when it does not.
+    write(root, "up.js", """
+    const port = JSON.parse(require("fs").readFileSync("_management/ci.json", "utf8"))
+      .stages.find((s) => s.name === "serve").port;
+    fetch("http://127.0.0.1:" + port, { signal: AbortSignal.timeout(2000) })
+      .then(() => process.exit(0))
+      .catch(() => { console.error("the app is down"); process.exit(1); });
+    """)
+
+    write(root, "red.js", ~s|console.error("red command"); process.exit(1);|)
+
+    # Red until `fixed.txt` exists, and red whenever the app is up: a roadmap command a project
+    # test can be, which wants the port free.
+    write(root, "flaky.js", """
+    const fs = require("fs");
+    const port = JSON.parse(fs.readFileSync("_management/ci.json", "utf8"))
+      .stages.find((s) => s.name === "serve").port;
+    if (!fs.existsSync("fixed.txt")) { console.error("not fixed yet"); process.exit(1); }
+    fetch("http://127.0.0.1:" + port, { signal: AbortSignal.timeout(2000) })
+      .then(() => { console.error("the app is up"); process.exit(1); })
+      .catch(() => process.exit(0));
+    """)
+
     write(root, "touch.js", ~s|require("fs").writeFileSync("touched.txt", "x");|)
 
     write(root, "_management/simulated_users/driver.mjs", File.read!(@driver))
@@ -403,7 +426,7 @@ defmodule Factory.Queue.AppCriteriaTest do
   # --- the milestone (FAB-705.8) -------------------------------------------------------------
 
   # A one-phase roadmap planned with the fake provider, its tasks done: the milestone is next.
-  defp milestone!(root) do
+  defp milestone!(root, command \\ "node ok.js") do
     Application.put_env(:factory, :provider, Fake)
     write(root, "ok.js", "")
 
@@ -421,7 +444,7 @@ defmodule Factory.Queue.AppCriteriaTest do
       "title" => "phase P1",
       "objective" => "the done screen",
       "deliverables" => ["done"],
-      "milestone" => %{"criterion" => "P1 works", "command" => "node ok.js"},
+      "milestone" => %{"criterion" => "P1 works", "command" => command},
       "planned_tasks" => Enum.map(1..8, &"task #{&1}"),
       "depends_on" => []
     }
@@ -502,5 +525,78 @@ defmodule Factory.Queue.AppCriteriaTest do
 
     assert Phases.state(project)["phases"]["P1"]["last_milestone_failure"]["output_tail"] =~
              "ends without"
+  end
+
+  # --- R-Z50: the roadmap command runs with the app down ------------------------------------
+
+  defp fixes!(project) do
+    Repo.all(
+      from(t in TaskSchema,
+        where: t.project_id == ^project.id and like(t.title, "P1 fix%"),
+        preload: :criteria
+      )
+    )
+  end
+
+  test "R-Z50 a. a roadmap command that wants the port free passes the milestone",
+       %{root: root, port: port} do
+    serve!(root, port)
+    {project, phase} = milestone!(root, "node down.js")
+
+    assert {:ok, _closed} = close!(project, phase)
+    assert Phases.state(project)["phases"]["P1"]["status"] == "done"
+    assert starts(root) == 1, "the app starts after the command, for the usage script"
+    refute answers?(port)
+  end
+
+  test "R-Z50 b. a command that runs a gate stage keeps the app up",
+       %{root: root, port: port} do
+    serve_and_gate!(root, port, "node up.js")
+    {project, phase} = milestone!(root, "node up.js")
+
+    assert {:ok, _closed} = close!(project, phase)
+    assert Phases.state(project)["phases"]["P1"]["status"] == "done"
+    refute answers?(port)
+  end
+
+  test "R-Z50 c d e. a red command stops the milestone before the app; its corrective runs without it",
+       %{root: root, port: port} do
+    serve!(root, port)
+    {project, phase} = milestone!(root, "node flaky.js")
+
+    assert {:ok, :milestone_failed} = close!(project, phase)
+    assert starts(root) == 0, "the app must not start behind a red command"
+
+    failure = Phases.state(project)["phases"]["P1"]["last_milestone_failure"]
+    assert failure["command"] == "node flaky.js"
+    assert failure["output_tail"] =~ "not fixed yet"
+    assert [%{"command" => "node flaky.js"} = only] = failure["failures"]
+    refute Map.has_key?(only, "gate")
+
+    assert [fix] = fixes!(project)
+
+    assert [
+             %{command: "node flaky.js", level: :executed, needs_app: false},
+             %{command: "node _management/simulated_users/driver.mjs replay T1", needs_app: true}
+           ] = fix.criteria
+
+    write(root, "fixed.txt", "x")
+    Repo.update_all(from(t in TaskSchema, where: t.id == ^fix.id), set: [status: :in_testing])
+
+    assert :ok = Worker.execute(fix.id, :verifier)
+
+    cycle = cycle!(fix)
+    assert cycle.outcome == "approved", cycle.report
+    assert cycle.report =~ "node flaky.js` → **PASSED**"
+  end
+
+  test "R-Z50 d. the corrective of a red gate command keeps needs_app", %{root: root, port: port} do
+    serve_and_gate!(root, port, "node red.js")
+    {project, phase} = milestone!(root, "node red.js")
+
+    assert {:ok, :milestone_failed} = close!(project, phase)
+    assert starts(root) == 1
+    assert [fix] = fixes!(project)
+    assert [%{command: "node red.js", needs_app: true} | _] = fix.criteria
   end
 end

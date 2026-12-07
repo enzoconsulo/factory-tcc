@@ -40,6 +40,13 @@ defmodule Factory.Milestone.Server do
   The verifier of a TASK runs its mechanical pass through `run_criteria/3`: the criteria marked
   `needs_app: true` (`Factory.Tasks.Criterion`) run inside ONE `with_server/3`, with the URL in
   `FACTORY_APP_URL`; the rest exactly as `Factory.Criteria.run/3`, before the app starts.
+
+  ## A phase's milestone (R-Z50)
+
+  The roadmap command of a phase runs the same way, BEFORE `with_server/3`, with the app down
+  (a red or inconclusive command is the verdict and nothing starts); the app is up only for what
+  follows it: the quality gates, the usage script, the package and the screens. A command that
+  runs a `gate:*` stage (`Factory.Milestone.Gates.runs_gate?/2`) runs inside it.
   """
 
   require Logger
