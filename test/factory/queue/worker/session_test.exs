@@ -18,10 +18,12 @@ defmodule Factory.Queue.Worker.SessionTest do
   alias Factory.Memory.Chunk
   alias Factory.Memory.Context
   alias Factory.Memory.Feed
+  alias Factory.Milestone.Gates
   alias Factory.Projects.Milestone
   alias Factory.Projects.Phase
   alias Factory.Projects.Project
   alias Factory.Provider.Fake
+  alias Factory.Publishing.Git
   alias Factory.Queue.Worker
   alias Factory.Quota
   alias Factory.Tasks.Area
@@ -636,6 +638,40 @@ defmodule Factory.Queue.Worker.SessionTest do
       assert Repo.get!(TaskSchema, task.id).status == :in_testing
       cycle = Repo.one!(from(c in Cycle, where: c.task_id == ^task.id and c.role == "builder"))
       assert cycle.report =~ "Every criterion already runs green in the task's tree"
+    end
+
+    test "a by-product of the criterion's command is set aside: no dispatch, no commit of the task" do
+      {task, needle} = ready_corrective!(["node regen.js"])
+      root = task |> Repo.preload(:project) |> Map.fetch!(:project) |> Map.fetch!(:path)
+      write(root, "lib/a.ex", "first")
+      write(root, "regen.js", "require('fs').writeFileSync('lib/a.ex', 'rewritten')")
+      assert {:ok, %{code: 0}} = git(root, ["add", "-A"])
+      assert {:ok, %{code: 0}} = git(root, ["commit", "-m", "base"])
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert Fake.seen(needle) == []
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+      assert {:ok, %{commits: []}} = Git.task_diff(root, task.code, ["lib/a.ex"])
+      assert {:ok, %{stdout: stashes}} = git(root, ["stash", "list"])
+      assert stashes =~ "factory: T-320 criteria by-products"
+    end
+
+    test "a screens gate that exits 0 without the screens keeps the builder session" do
+      {task, needle} = ready_corrective!(["node gates/screens.js"])
+      task = Repo.preload(task, :project)
+      root = task.project.path
+      write(root, "gates/screens.js", "process.exit(0);
+")
+      quality = %{"screens" => "stage", "pages" => ["main", "detail"], "widths" => []}
+      roadmap = %{"quality" => quality, "phases" => [%{"id" => "P1", "interface" => true}]}
+      write(root, "_management/conception/roadmap.json", Jason.encode!(roadmap))
+      _path = Gates.write_contract(roadmap, nil, root, %{"id" => "P1"})
+
+      Repo.update_all(Milestone, set: [title: "fix: gate screens"])
+
+      assert :ok = Worker.execute(task.id, :builder)
+      assert [_ | _] = Fake.seen(needle)
     end
 
     test "a failing criterion keeps the builder session" do

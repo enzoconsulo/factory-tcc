@@ -135,16 +135,20 @@ defmodule Factory.Queue.Worker.MechanicalPass do
   # builder's rehearsal of the same commands in another tree would share ports, databases and
   # caches with it. A slot that does not come free in time is a wall, not an attempt.
   defp run_criteria(task, opts) do
-    with_battery(task, opts, fn ->
-      before = loose_paths(task)
+    with_battery(task, opts, fn -> checked(task, opts, true) end)
+  end
 
-      task
-      |> criteria_run(true)
-      |> screens_delivered(task)
-      |> package_delivered(task)
-      |> interface_gate(task, opts)
-      |> tap(fn _ -> set_aside_by_products(task, before) end)
-    end)
+  # The pass's whole sequence over the criteria; the suite is the only part the builder's
+  # pre-check leaves out (R-Z48).
+  defp checked(task, opts, suite?) do
+    before = loose_paths(task)
+
+    task
+    |> criteria_run(suite?)
+    |> screens_delivered(task)
+    |> package_delivered(task)
+    |> interface_gate(task, opts)
+    |> tap(fn _ -> set_aside_by_products(task, before) end)
   end
 
   defp loose_paths(task) do
@@ -394,11 +398,13 @@ defmodule Factory.Queue.Worker.MechanicalPass do
     end
   end
 
-  # The task's criteria alone (no suite), in the battery slot, as the pass would run them: `[]`
-  # when the slot is not free or anything raises (R-Z47).
+  # The task's criteria without the suite, in the battery slot, through the pass's own checks:
+  # `[]` when the slot is not free or anything raises (R-Z47). A gate note is not a red: the
+  # results stand and the verifier checks again (R-Z48).
   @doc false
   def criteria_results(task, opts) do
-    case with_battery(task, opts, fn -> criteria_run(task, false) end) do
+    case with_battery(task, opts, fn -> checked(task, opts, false) end) do
+      {:retried, _note, results, _opts} -> results
       results when is_list(results) -> results
       _ -> []
     end
