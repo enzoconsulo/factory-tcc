@@ -27,11 +27,13 @@ defmodule Factory.InterfaceGate.RenderWaitTest do
     end
 
     test "a page empty for good keeps the empty-area, and the wait is bounded" do
+      # The baseline (a page painted at once) carries the browser start-up, so the bound isolates the wait.
+      {base, {:ok, _}} = :timer.tc(fn -> check("painted-root.html") end)
       {micros, result} = :timer.tc(fn -> check("never-root.html") end)
 
       assert {:ok, %{findings: findings, unavailable: []}} = result
       assert Enum.any?(findings, &(&1.rule == "empty-area"))
-      assert micros < (@render_ms + 5000) * 1000
+      assert micros < base + (@render_ms + 3000) * 1000
     end
   end
 end
