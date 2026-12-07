@@ -407,14 +407,25 @@ function measure() {
   return findings;
 }
 
-// True once the <body> paints something: a visible element with its own text or a media/form element.
+// True once the <body> paints something: a visible element with its own text, a media/form element,
+// or a block with area that paints a background colour, a background image or a visible border.
 // shortcut: a skeleton that is swapped for the content later counts as mounted; upgrade if it matters.
 const PAINTED = `(() => {
   const media = "img,svg,canvas,video,input,button,select,textarea,picture,iframe";
+  const clear = (color) => color === "transparent" || color.endsWith(", 0)");
+  const sides = ["Top", "Right", "Bottom", "Left"];
   return [...document.body.querySelectorAll("*")].some((el) => {
-    if (!el.getClientRects().length || getComputedStyle(el).visibility === "hidden") return false;
+    const style = getComputedStyle(el);
+    if (!el.getClientRects().length || style.visibility === "hidden") return false;
     if (el.matches(media)) return true;
-    return [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim() !== "");
+    if ([...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim() !== "")) return true;
+    const box = el.getBoundingClientRect();
+    if (box.width * box.height <= 0) return false;
+    return (
+      !clear(style.backgroundColor) ||
+      style.backgroundImage !== "none" ||
+      sides.some((s) => parseFloat(style["border" + s + "Width"]) > 0 && !clear(style["border" + s + "Color"]))
+    );
   });
 })()`;
 
