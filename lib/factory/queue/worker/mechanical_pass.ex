@@ -15,6 +15,7 @@ defmodule Factory.Queue.Worker.MechanicalPass do
   alias Factory.Delivery
   alias Factory.InterfaceGate
   alias Factory.InterfaceGate.Page
+  alias Factory.Management.CiFile
   alias Factory.Management.Paths
   alias Factory.Milestone.Gates
   alias Factory.Milestone.Review
@@ -319,7 +320,9 @@ defmodule Factory.Queue.Worker.MechanicalPass do
   end
 
   defp app_up_anyway?(task) do
-    Enum.any?(task.criteria, &Map.get(&1, :needs_app, false)) or
+    gates = gate_commands(task.project.path)
+
+    Enum.any?(task.criteria, &(Map.get(&1, :needs_app, false) or runs_gate?(&1, gates))) or
       (InterfaceGate.enabled?() and
          match?({:corrective, %{}}, Phases.interface_corrective(task)))
   end
@@ -394,7 +397,8 @@ defmodule Factory.Queue.Worker.MechanicalPass do
   # The criteria marked `needs_app` run with the app up, in the task's tree (R-E3e).
   defp run_criteria(task) do
     root = task.project.path
-    criteria = Enum.map(task.criteria, &mechanical_criterion/1)
+    gates = gate_commands(root)
+    criteria = Enum.map(task.criteria, &mechanical_criterion(&1, gates))
 
     before =
       criteria
@@ -431,14 +435,34 @@ defmodule Factory.Queue.Worker.MechanicalPass do
   defp named_files(command) when is_binary(command), do: CriterionFiles.files(command)
   defp named_files(_none), do: []
 
+  # The commands of the `gate:*` stages of the tree's `ci.json`, when the tree also declares
+  # `serve`: a criterion that runs one of them proves itself with the app up, whichever way the
+  # task was born (R-Z46). No `serve`, no derivation: it runs as before.
+  defp gate_commands(root) do
+    with {:ok, _spec} <- Server.declared(root),
+         %CiFile{} = ci <- CiFile.load(root) do
+      for gate <- Gates.names(),
+          command = get_in(CiFile.stage(ci, Gates.stage_name(gate)), ["command"]),
+          is_binary(command) and command != "",
+          do: command
+    else
+      _ -> []
+    end
+  end
+
+  defp runs_gate?(%{command: command}, gates) when is_binary(command),
+    do: Enum.any?(gates, &String.contains?(command, &1))
+
+  defp runs_gate?(_criterion, _gates), do: false
+
   @doc false
-  def mechanical_criterion(criterion) do
+  def mechanical_criterion(criterion, gates \\ []) do
     %{
       text: criterion.text,
       command: criterion.command,
       checked: false,
       implicit: false,
-      needs_app: Map.get(criterion, :needs_app, false)
+      needs_app: Map.get(criterion, :needs_app, false) or runs_gate?(criterion, gates)
     }
   end
 

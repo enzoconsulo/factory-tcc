@@ -23,6 +23,7 @@ defmodule Factory.Queue.AppCriteriaTest do
   alias Factory.Provider.Fake
   alias Factory.Queue.Worker
   alias Factory.SimulatedUsers
+  alias Factory.Tasks.Area
   alias Factory.Tasks.Criterion
   alias Factory.Tasks.Cycle
   alias Factory.Tasks.Task, as: TaskSchema
@@ -69,6 +70,7 @@ defmodule Factory.Queue.AppCriteriaTest do
     write(root, "app.js", """
     const fs = require("fs");
     fs.writeFileSync("app.pid", String(process.pid));
+    fs.appendFileSync("starts.log", "x");
     require("http")
       .createServer((request, response) =>
         response.end(request.url === "/done" ? "<h1>Done</h1>" : "<h1>Start</h1>"),
@@ -160,6 +162,30 @@ defmodule Factory.Queue.AppCriteriaTest do
         ]
       })
     )
+  end
+
+  defp serve_and_gate!(root, port, gate_command) do
+    stages =
+      [%{"name" => "gate:contrast", "command" => gate_command}] ++
+        if port,
+          do: [
+            %{
+              "name" => "serve",
+              "command" => "node app.js",
+              "port" => port,
+              "ready_timeout_ms" => 30_000
+            }
+          ],
+          else: []
+
+    write(root, "_management/ci.json", Jason.encode!(%{"stages" => stages}))
+  end
+
+  defp starts(root) do
+    case File.read(Path.join(root, "starts.log")) do
+      {:ok, text} -> byte_size(text)
+      _ -> 0
+    end
   end
 
   defp write(root, path, content) do
@@ -271,6 +297,56 @@ defmodule Factory.Queue.AppCriteriaTest do
     assert cycle.report =~ "needs the app up"
     assert cycle.report =~ "no serve stage"
     refute File.exists?(Path.join(root, "touched.txt"))
+  end
+
+  # R-Z46: the criterion of a PLANNED task (needs_app false) that runs a `gate:*` stage's command
+  # runs with the app up when the tree declares `serve`.
+  test "a. a planned criterion that runs a gate stage's command runs with the app up",
+       %{root: root, port: port} do
+    serve_and_gate!(root, port, "node url.js")
+    task = task!(root, [{"the contrast gate", "node url.js", false}])
+
+    assert :ok = Worker.execute(task.id, :verifier)
+
+    cycle = cycle!(task)
+    assert cycle.outcome == "approved", cycle.report
+    assert cycle.report =~ "node url.js` → **PASSED**"
+    assert starts(root) == 1
+    refute answers?(port)
+  end
+
+  test "b. without a serve stage the same criterion runs as before, with no app-less failure",
+       %{root: root} do
+    serve_and_gate!(root, nil, "node touch.js")
+    task = task!(root, [{"the contrast gate", "node touch.js", false}])
+
+    assert :ok = Worker.execute(task.id, :verifier)
+
+    cycle = cycle!(task)
+    assert cycle.outcome == "approved", cycle.report
+    refute cycle.report =~ "no serve stage"
+    assert File.exists?(Path.join(root, "touched.txt"))
+  end
+
+  test "c. a command that is no gate stage's does not start the app", %{root: root, port: port} do
+    serve_and_gate!(root, port, "node url.js")
+    task = task!(root, [{"unrelated", "node down.js", false}])
+
+    assert :ok = Worker.execute(task.id, :verifier)
+
+    assert cycle!(task).outcome == "approved"
+    assert starts(root) == 0
+  end
+
+  test "d. a task with ci.json in its areas starts the app once", %{root: root, port: port} do
+    serve_and_gate!(root, port, "node url.js")
+    task = task!(root, [{"the contrast gate", "node url.js", false}])
+    Repo.insert!(Area.changeset(%Area{}, %{task_id: task.id, path: "_management/ci.json"}))
+
+    assert :ok = Worker.execute(task.id, :verifier)
+
+    assert cycle!(task).outcome == "approved"
+    assert starts(root) == 1
   end
 
   # FAB-705.9 (h): the terminal driver's replay, marked as the plan marks it, passes the
