@@ -39,6 +39,8 @@ import { pathToFileURL } from "node:url";
 const DEFAULT_VIEWPORTS = ["1280x800", "390x844"];
 const LOAD_MS = 20000;
 const SETTLE_MS = 300;
+const RENDER_MS = 5000;
+const RENDER_POLL_MS = 100;
 
 function parseArgs(argv) {
   const args = { browser: null, viewports: [], timeout: 90000, targets: [], screenshot: null, fontWait: null };
@@ -405,6 +407,27 @@ function measure() {
   return findings;
 }
 
+// True once the <body> paints something: a visible element with its own text or a media/form element.
+// shortcut: a skeleton that is swapped for the content later counts as mounted; upgrade if it matters.
+const PAINTED = `(() => {
+  const media = "img,svg,canvas,video,input,button,select,textarea,picture,iframe";
+  return [...document.body.querySelectorAll("*")].some((el) => {
+    if (!el.getClientRects().length || getComputedStyle(el).visibility === "hidden") return false;
+    if (el.matches(media)) return true;
+    return [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim() !== "");
+  });
+})()`;
+
+// Polls every RENDER_POLL_MS until the page is painted, up to RENDER_MS; running out is not an error.
+async function waitRendered(cdp, sessionId) {
+  const deadline = Date.now() + RENDER_MS;
+  for (;;) {
+    const { result } = await cdp.send("Runtime.evaluate", { expression: PAINTED, returnByValue: true }, sessionId);
+    if (result.value === true || Date.now() >= deadline) return;
+    await sleep(RENDER_POLL_MS);
+  }
+}
+
 // Opens `target` in a new tab laid out at `size`, waits for its load and its fonts (up to
 // `fontWait` ms when given), and gives `work(sessionId, loaded)` the tab before closing it.
 async function visit(cdp, target, size, fontWait, work) {
@@ -430,6 +453,7 @@ async function visit(cdp, target, size, fontWait, work) {
       },
       sessionId
     );
+    await waitRendered(cdp, sessionId);
     await sleep(SETTLE_MS);
     return await work(sessionId, fired);
   } finally {
