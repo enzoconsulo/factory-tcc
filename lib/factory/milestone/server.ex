@@ -269,7 +269,7 @@ defmodule Factory.Milestone.Server do
         end
 
       {:error, reason} ->
-        File.rm_rf(tmp)
+        _ = File.rm_rf(tmp)
 
         {:inconclusive,
          result(
