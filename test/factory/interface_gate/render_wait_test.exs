@@ -4,7 +4,8 @@ defmodule Factory.InterfaceGate.RenderWaitTest do
   an app that mounts after the `load` event is not an empty area; a page empty for good still is.
   """
 
-  use ExUnit.Case, async: true
+  # Wall-clock timing assertion: the serial phase of ExUnit runs it with no concurrent browser.
+  use ExUnit.Case, async: false
 
   alias Factory.Conception.Capture
   alias Factory.InterfaceGate
