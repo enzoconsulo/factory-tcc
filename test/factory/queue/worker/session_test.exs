@@ -592,6 +592,81 @@ defmodule Factory.Queue.Worker.SessionTest do
       assert [_request | _] = Fake.seen(needle)
     end
 
+    # R-Z47 (FAB-407.5): the first builder dispatch of a milestone corrective whose criteria
+    # already run green opens no session.
+    @green "git rev-parse --git-dir"
+    defp ready_corrective!(criteria, cited? \\ true) do
+      root = git_root!()
+      assert {:ok, %{code: 0}} = git(root, ["commit", "--allow-empty", "-m", "init: base"])
+      project = project_at!(root)
+      task = task!(project, %{status: :ready, code: "T-320", title: "fix: gate"})
+      area!(task, "lib/a.ex")
+
+      for command <- criteria do
+        if command,
+          do: criterion_with_command!(task, "c", command),
+          else: criterion_without_command!(task, "c")
+      end
+
+      if cited? do
+        phase =
+          Repo.insert!(
+            Phase.changeset(%Phase{}, %{project_id: project.id, version: "P1", position: 1})
+          )
+
+        Repo.insert!(
+          Milestone.changeset(%Milestone{}, %{
+            phase_id: phase.id,
+            title: "fix: gate x",
+            task_code: task.code,
+            position: 1
+          })
+        )
+      end
+
+      {task, script!([Fake.response()])}
+    end
+
+    test "a corrective whose criteria already run green opens no builder session" do
+      {task, needle} = ready_corrective!([@green, @green])
+
+      assert :ok = Worker.execute(task.id, :builder)
+
+      assert Fake.seen(needle) == []
+      assert Repo.get!(TaskSchema, task.id).status == :in_testing
+      cycle = Repo.one!(from(c in Cycle, where: c.task_id == ^task.id and c.role == "builder"))
+      assert cycle.report =~ "Every criterion already runs green in the task's tree"
+    end
+
+    test "a failing criterion keeps the builder session" do
+      {task, needle} = ready_corrective!([@green, "git rev-parse --verify refs/nope"])
+      assert :ok = Worker.execute(task.id, :builder)
+      assert [_ | _] = Fake.seen(needle)
+    end
+
+    test "an inspected criterion keeps the builder session" do
+      {task, needle} = ready_corrective!([@green, nil])
+      assert :ok = Worker.execute(task.id, :builder)
+      assert [_ | _] = Fake.seen(needle)
+    end
+
+    test "a planned task keeps the builder session even with green criteria" do
+      {task, needle} = ready_corrective!([@green], false)
+      assert :ok = Worker.execute(task.id, :builder)
+      assert [_ | _] = Fake.seen(needle)
+    end
+
+    test "a corrective back from a rejection keeps the builder session" do
+      {task, needle} = ready_corrective!([@green])
+
+      Repo.insert!(
+        Cycle.changeset(%Cycle{}, %{task_id: task.id, number: 1, role: "reviewer", outcome: "x"})
+      )
+
+      assert :ok = Worker.execute(task.id, :builder)
+      assert [_ | _] = Fake.seen(needle)
+    end
+
     test "the reviewer's diff leaves out another task's commit in the same file and says so" do
       root = git_root!()
 

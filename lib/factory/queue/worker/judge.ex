@@ -28,7 +28,7 @@ defmodule Factory.Queue.Worker.Judge do
   alias Factory.Tracks
 
   @doc false
-  def judge(:builder, _task, _summary), do: {:in_testing, :end_turn, nil}
+  def judge(:builder, _task, summary), do: {:in_testing, :end_turn, summary[:closed_report]}
 
   # The software track judges the mechanical pass alone. The generic track also merges the proof
   # levels the checker reported, and keeps the gate report (its `Proof levels:` line is the only

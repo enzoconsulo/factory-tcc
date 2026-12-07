@@ -8,6 +8,8 @@ defmodule Factory.Queue.Worker.Session do
   are called by it and by its other parts, never from outside the queue.
   """
 
+  import Ecto.Query, only: [from: 2]
+
   require Logger
 
   alias Factory.Agents.Loop
@@ -27,6 +29,8 @@ defmodule Factory.Queue.Worker.Session do
   alias Factory.Queue.Battery
   alias Factory.Queue.Worker.Judge
   alias Factory.Queue.Worker.MechanicalPass
+  alias Factory.Repo
+  alias Factory.Tasks.Cycle
   alias Factory.Tasks.Task
   alias Factory.Tools.CatalogEntry
   alias Factory.Tools.ReportResult
@@ -46,6 +50,9 @@ defmodule Factory.Queue.Worker.Session do
   @closed_report "No commit, and every criterion ran green in the task's tree: the milestone's " <>
                    "failure did not reproduce here. Closed without a review session; the " <>
                    "milestone runs again."
+
+  @already_green_report "Every criterion already runs green in the task's tree: the milestone's " <>
+                          "failure did not reproduce here. No builder session."
 
   # Runs the agent, or, when the machine alone decides the verifier gate, skips the session and
   # answers with an empty summary (no turns, no usage, no spend): the cycle and the dispatch are
@@ -86,21 +93,53 @@ defmodule Factory.Queue.Worker.Session do
   end
 
   def run_or_skip(task, :builder, plan, _mechanical, opts) do
-    message = Context.append(%{text: plan.message}, Keyword.get(opts, :inheritance))
-    run_agent(task, :builder, %{plan | message: message}, opts)
+    if green_already?(task, opts) do
+      Logger.info("queue: task #{task.id} - no builder session, criteria already green (R-Z47)")
+
+      {:finished, Map.put(no_session_summary([]), :closed_report, @already_green_report)}
+    else
+      message = Context.append(%{text: plan.message}, Keyword.get(opts, :inheritance))
+      run_agent(task, :builder, %{plan | message: message}, opts)
+    end
+  end
+
+  # R-Z47: the first dispatch of a milestone's corrective whose criteria already run green in its
+  # own tree (the failure did not reproduce): no session, the task goes on to the verifier, whose
+  # full pass and the reviewer's R-Z43 close it. Red, inconclusive, wall, git failing or any doubt:
+  # the session as always, and the result never reaches its message.
+  # shortcut: the criteria run twice when this is green (here and in the verifier); machine time,
+  # not a session.
+  defp green_already?(task, opts) do
+    executed_milestone_corrective?(task) and
+      not Repo.exists?(from(c in Cycle, where: c.task_id == ^task.id)) and
+      no_commit?(task) and
+      case MechanicalPass.criteria_results(task, opts) do
+        [_ | _] = results -> Enum.all?(results, &(&1.state == :passed))
+        _ -> false
+      end
+  rescue
+    _ -> false
+  end
+
+  # A milestone's corrective (cited by a milestone row) whose criteria are all `:executed`: the
+  # one condition of R-Z43 (reviewer) and R-Z47 (builder).
+  defp executed_milestone_corrective?(task) do
+    task.criteria != [] and Enum.all?(task.criteria, &(&1.level == :executed)) and
+      Phases.milestone_corrective?(task)
+  end
+
+  defp no_commit?(task) do
+    match?(
+      {:ok, %{commits: []}},
+      Git.task_diff(task.project.path, task.code, Enum.map(task.areas, & &1.path))
+    )
   end
 
   # R-Z43: a milestone's corrective (cited by a milestone row) with no commit and only `:executed`
   # criteria. The task is in review, so the verifier's mechanical pass approved them all this
   # cycle: nothing for a reviewer to read. Git failing, or any doubt: the session as always.
-  defp green_empty_corrective?(task) do
-    task.criteria != [] and Enum.all?(task.criteria, &(&1.level == :executed)) and
-      Phases.milestone_corrective?(task) and
-      match?(
-        {:ok, %{commits: []}},
-        Git.task_diff(task.project.path, task.code, Enum.map(task.areas, & &1.path))
-      )
-  end
+  defp green_empty_corrective?(task),
+    do: executed_milestone_corrective?(task) and no_commit?(task)
 
   # The reviewer's message ends with the task's committed diff (after the cached prefix, like the
   # verifier's `<mechanical-pass>`): what the machine knows for free is not hunted with turns.

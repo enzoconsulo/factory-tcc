@@ -139,7 +139,7 @@ defmodule Factory.Queue.Worker.MechanicalPass do
       before = loose_paths(task)
 
       task
-      |> run_criteria()
+      |> criteria_run(true)
       |> screens_delivered(task)
       |> package_delivered(task)
       |> interface_gate(task, opts)
@@ -394,8 +394,18 @@ defmodule Factory.Queue.Worker.MechanicalPass do
     end
   end
 
+  # The task's criteria alone (no suite), in the battery slot, as the pass would run them: `[]`
+  # when the slot is not free or anything raises (R-Z47).
+  @doc false
+  def criteria_results(task, opts) do
+    case with_battery(task, opts, fn -> criteria_run(task, false) end) do
+      results when is_list(results) -> results
+      _ -> []
+    end
+  end
+
   # The criteria marked `needs_app` run with the app up, in the task's tree (R-E3e).
-  defp run_criteria(task) do
+  defp criteria_run(task, suite?) do
     root = task.project.path
     gates = gate_commands(root)
     criteria = Enum.map(task.criteria, &mechanical_criterion(&1, gates))
@@ -406,7 +416,7 @@ defmodule Factory.Queue.Worker.MechanicalPass do
       |> Enum.filter(&File.exists?(Path.join(root, &1)))
 
     criteria
-    |> Suite.append(root, detect: false)
+    |> then(&if(suite?, do: Suite.append(&1, root, detect: false), else: &1))
     |> Server.run_criteria(root)
     |> Enum.map(&files_delivered(&1, root, before))
   end
