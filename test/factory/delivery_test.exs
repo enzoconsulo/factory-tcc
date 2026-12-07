@@ -102,6 +102,31 @@ defmodule Factory.DeliveryTest do
     assert Delivery.env_vars_read(root) == []
   end
 
+  test "the factory's own driver does not oblige .env.example", %{root: root} do
+    put!(
+      root,
+      "_management/simulated_users/driver.mjs",
+      "const url = process.env.FACTORY_APP_URL, x = process.env.ONLY_IN_MANAGEMENT;\n"
+    )
+
+    assert items(Delivery.check(root, [".env.example"])) == []
+  end
+
+  test "a project script reading FACTORY_APP_URL does not oblige .env.example", %{root: root} do
+    put!(root, "scripts/gate.mjs", "const url = process.env.FACTORY_APP_URL;\n")
+
+    assert items(Delivery.check(root, [".env.example"])) == []
+  end
+
+  test "PORT read by a project script is still asked", %{root: root} do
+    put!(root, "scripts/serve.mjs", "const port = process.env.PORT;\n")
+
+    assert {:failed, [%{item: :env_example, detail: detail}]} =
+             Delivery.check(root, [".env.example"])
+
+    assert detail =~ "PORT"
+  end
+
   test "the variables every runtime sets are ignored", %{root: root} do
     put!(root, "src/a.js", "if (process.env.NODE_ENV && process.env.CI) {}\n")
     put!(root, "lib/a.ex", "System.get_env(\"MIX_ENV\")\n")

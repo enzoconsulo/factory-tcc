@@ -9,8 +9,9 @@ defmodule Factory.Delivery do
 
     * `:deploy` - `DEPLOY.md` at the root with at least 3 numbered steps (`1.`, `2.`...);
     * `:env_example` - `.env.example` declares (`NAME=` or `export NAME=`; a comment does not)
-      every variable `env_vars_read/1` finds in the code. No variable read is fine, with or
-      without the file;
+      every variable `env_vars_read/1` finds in the code, except what the factory itself sets:
+      `_management/` is not read and `FACTORY_APP_URL` is ignored (`PORT` is still asked). No
+      variable read is fine, with or without the file;
     * `:ci` - a `.github/workflows/*.yml|*.yaml` or a `.gitlab-ci.yml`;
     * `:checklist` - `CHECKLIST.md`, not empty and at most one page (60 non-empty lines): what
       only the human does (accounts, keys, domain, store, privacy law);
@@ -32,12 +33,15 @@ defmodule Factory.Delivery do
   @max_checklist_lines 60
 
   # Set by the runtime, the shell or the CI itself: nobody writes them in a `.env`, and asking for
-  # them would only teach the builder to pad `.env.example`.
-  @ignored_vars ~w[NODE_ENV CI HOME PATH MIX_ENV PWD]
+  # them would only teach the builder to pad `.env.example`. `FACTORY_APP_URL` is the factory's own
+  # (`Milestone.Server`, `Phases.replay_usage/4` set it): no deployment reads it, so a project
+  # script that does (a gate, a served test) does not oblige the app to declare it.
+  @ignored_vars ~w[NODE_ENV CI HOME PATH MIX_ENV PWD FACTORY_APP_URL]
 
   # Dependencies, virtualenvs, build outputs and the repository itself: code the project did not
-  # write, or wrote twice.
-  @skipped_dirs ~w[node_modules deps _build .venv dist build target .git]
+  # write, or wrote twice. `_management` is what the factory itself writes into the project (the
+  # simulated-user driver): not the app's source.
+  @skipped_dirs ~w[node_modules deps _build .venv dist build target .git _management]
   # Tests read variables the deployment never sets.
   @test_dirs ~w[test tests __tests__]
   @test_files ["config/test.exs"]
@@ -115,8 +119,9 @@ defmodule Factory.Delivery do
   The environment variables the project's source reads, sorted and unique: `process.env.X`,
   `process.env["X"]`, `import.meta.env.X`, `os.environ["X"]`, `os.environ.get("X")`,
   `os.getenv("X")`, `System.get_env("X")`, `System.fetch_env!("X")`, `os.Getenv("X")` and
-  `env::var("X")`. Dependencies, build outputs and tests are not read; the variables every
-  runtime sets (#{Enum.join(@ignored_vars, ", ")}) are left out.
+  `env::var("X")`. Dependencies, build outputs, tests and `_management/` (the factory's own
+  files) are not read; the variables the runtime or the factory sets
+  (#{Enum.join(@ignored_vars, ", ")}) are left out.
   """
   @spec env_vars_read(Path.t()) :: [String.t()]
   def env_vars_read(root) do
