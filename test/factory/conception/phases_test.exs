@@ -408,7 +408,8 @@ defmodule Factory.Conception.PhasesTest do
           from(t in Task, where: t.project_id == ^project.id and like(t.title, "P1 fix%"))
         )
 
-      planned = hd(tasks_of(project, "P1 "))
+      # "P1 fix: ..." also matches "P1 " and the DB order is not guaranteed: never pick the corrective.
+      planned = project |> tasks_of("P1 ") |> Enum.reject(&(&1.id == corrective.id)) |> hd()
 
       row = Repo.get_by!(Factory.Projects.Milestone, task_code: corrective.code)
       assert row.corrective
