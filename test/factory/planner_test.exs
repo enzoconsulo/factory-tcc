@@ -1042,6 +1042,38 @@ mix test
         assert text =~ "python -c"
         assert text =~ "write a test"
       end
+
+      test "#{track}: a criterion is proved here, a person or a later phase is a human check" do
+        text = File.read!(Path.join([:code.priv_dir(:factory), "doctrine", @doctrine_path]))
+
+        assert text =~ "another operating system"
+        assert text =~ "human check"
+        assert text =~ "A replan whose motive starts with `environment:`"
+      end
+    end
+
+    test "the generic foundation declares its checker in a valid _management/ci.json" do
+      text =
+        File.read!(Path.join([:code.priv_dir(:factory), "doctrine", "generic", "planner.md"]))
+
+      block =
+        ~r/```json
+(.*?)
+```/s
+        |> Regex.scan(text)
+        |> Enum.map(fn [_, body] -> body end)
+        |> Enum.find(&String.contains?(&1, "ecosystem"))
+
+      assert block, "the generic doctrine has no example json block for _management/ci.json"
+      root = Path.join(System.tmp_dir!(), "ci-gen-example-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(root, "_management"))
+      on_exit(fn -> File.rm_rf(root) end)
+      File.write!(Path.join(root, "_management/ci.json"), block)
+
+      assert {:ok, _command, :declared} = Suite.command(root)
+      assert :ok = Factory.Management.CiFile.validate(block)
+      assert text =~ "_management/ci.json"
+      assert block =~ "\"tests\""
     end
 
     test "states the exact expected response format" do

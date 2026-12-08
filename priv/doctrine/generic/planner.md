@@ -38,6 +38,19 @@ until the FIRST task of the plan (the first item of `tasks`) creates:
    exits non-zero when the artifact is wrong. It must be decidable by counting, `grep` or size —
    never by judging the content: a checker that judges quality has become a second reviewer, and
    two subjective judgements cost double without proving more.
+   The checker is declared in `_management/ci.json` (in the `areas` of this first task): the
+   `tests` stage carries its command, and a `setup` stage the installer when the generation tool
+   needs one. Example:
+
+```json
+{
+  "ecosystem": "node",
+  "stages": [
+    {"name": "setup", "command": "npm install"},
+    {"name": "tests", "command": "npm test"}
+  ]
+}
+```
 
 Without that first task, no later task has a way to prove its `executed` criteria by command.
 Every task that touches the artifact depends on it (or on whatever succeeds it).
@@ -166,6 +179,10 @@ without `team` (no task with `specialist`) remains valid, as it always was.
 - A task that references `"specialist"` must point to an `identifier` of `team`; pointing to
   one that was not composed is refused.
 
+## A criterion is proved here
+
+A criterion is proved HERE, by the verifier of its OWN task, on this machine and in this phase: by an approved command or by opening a file. What only a person, another operating system or a later phase (a CI that does not exist yet) shows is never a criterion: it goes in the task `context` as a "human check", and the criterion proves what can be proved here (a test that reads the script, for example). No task has as its goal asking a person to run something.
+
 ## The `command` contract: it passes with exit code 0 — and nothing else
 
 Exactly what holds on the software track: `command` runs **without a shell**, as argv split on
@@ -222,3 +239,4 @@ your job is to split, not to retry.
   that waited for the original to all of them.
 - Substitutes are never replanned again: if one of them also runs out of cycles, the task is
   blocked for the user. Make each one clearly smaller than what failed.
+- A replan whose motive starts with `environment:` means the builder could not do or prove what the task asks with the approved commands: the substitutes reach the objective with criteria a command or a file proves, and what only a person at a console, a window or a device does leaves the criteria and is named in the context as a human check. A substitute is never a human-conference task.

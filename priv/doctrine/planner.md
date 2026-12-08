@@ -253,6 +253,10 @@ last cited task of a phase is done. An unknown `id` or a repeated `version` refu
 ]
 ```
 
+## A criterion is proved here
+
+A criterion is proved HERE, by the verifier of its OWN task, on this machine and in this phase: by an approved command or by opening a file. What only a person, another operating system or a later phase (a CI that does not exist yet) shows is never a criterion: it goes in the task `context` as a "human check", and the criterion proves what can be proved here (a test that reads the script, for example). No task has as its goal asking a person to run something.
+
 ## The `command` contract: it passes with exit code 0 — and nothing else
 
 When a criterion has a `command`, `Factory.Criteria` runs it — **without a shell**, as argv split
