@@ -1075,14 +1075,9 @@ No findings."
       root: root
     } do
       config = Path.join(Path.dirname(root), "cfg-#{System.unique_integer([:positive])}")
-      previous = System.get_env("CLAUDE_CONFIG_DIR")
-      System.put_env("CLAUDE_CONFIG_DIR", config)
-
-      on_exit(fn ->
-        if previous,
-          do: System.put_env("CLAUDE_CONFIG_DIR", previous),
-          else: System.delete_env("CLAUDE_CONFIG_DIR")
-      end)
+      previous = Application.fetch_env!(:factory, :claude_config_dir)
+      Application.put_env(:factory, :claude_config_dir, config)
+      on_exit(fn -> Application.put_env(:factory, :claude_config_dir, previous) end)
 
       saved = Path.join([config, "projects", "p", "s", "tool-results", "webfetch-1.pdf"])
       other = Path.join([config, "projects", "p", "s", "outra.jsonl"])

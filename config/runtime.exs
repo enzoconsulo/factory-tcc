@@ -29,6 +29,13 @@ if System.get_env("FACTORY_PROVIDER") == "claude_cli" do
   config :factory, :provider, Factory.Provider.ClaudeCLI
 end
 
+# The directory the Claude CLI keeps its session files in (`CLAUDE_CONFIG_DIR`, else `~/.claude`):
+# `Factory.Provider.ClaudeCLI` lets the model read what the CLI saved under it (tool-results).
+# Read here, not in `lib/`: the network adapter is the only module that reads the environment.
+config :factory,
+       :claude_config_dir,
+       System.get_env("CLAUDE_CONFIG_DIR") || Path.join(System.user_home!(), ".claude")
+
 # The builder cap. `config.exs` sets `:auto` (derived from the machine by `Factory.Capacity` at
 # boot); `FACTORY_MAX_BUILDERS` (1 to 16) overrides
 # the scheduler/exclusion limit AND the Oban `builder` and `reviewer` queues, which have to move

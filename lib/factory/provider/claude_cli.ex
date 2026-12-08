@@ -1337,7 +1337,7 @@ defmodule Factory.Provider.ClaudeCLI do
   defp audited_paths(block), do: block_paths(block)
 
   defp cli_tool_result?(path) do
-    config = System.get_env("CLAUDE_CONFIG_DIR") || Path.join(System.user_home!(), ".claude")
+    config = Application.fetch_env!(:factory, :claude_config_dir)
     prefix = config |> Path.expand() |> Path.split() |> Kernel.++(["projects"])
     parts = path |> Path.expand() |> Path.split()
 
