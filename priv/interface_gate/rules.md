@@ -29,6 +29,7 @@ pinned version in `Factory.InterfaceGate.Detector`.
 | `overlap` | error | a control (`a`, `button`, `input`, `select`, `[role=button]`) covers text or another control that is neither its ancestor nor its descendant |
 | `empty-area` | error above 50%, warning from 35% to 50% | a top-level block (at least a quarter of the viewport) is that empty (on a page that fits the screen, rows with nothing do not count towards the error: they only warn); a block out of the flow (`position` `absolute` or `fixed`) that paints nothing is skipped |
 | `clipped-text` | warning (not in the default list until it is measured) | a line of text is cut 8px or more on the right by an ancestor with `overflow-x` `hidden` or `clip` (the nearest or one further up), or by the viewport's edge on a page that does not scroll sideways; not when the nearest ancestor that clips sideways scrolls (`auto`, `scroll`), not with `text-overflow: ellipsis`, not for text wholly out of sight; one finding per ancestor that cuts |
+| `font-outside-contract` | error (default list) | only when the page is checked with the `DESIGN.md` families (the milestone passes them; the conception and the task gate do not): visible text whose computed `font-family` starts with a name that is not in the contract, or is listed but not available (a canvas measure equals the fallback's); one finding per page and viewport with the count and up to 3 examples |
 
 ## The detector (impeccable 4.9.2)
 

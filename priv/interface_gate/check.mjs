@@ -1,6 +1,6 @@
 // The rendered-page half of the interface gate (FAB-404.10, `Factory.InterfaceGate.Page`).
 //
-//   node check.mjs --browser <exe> [--viewport WxH]... [--timeout ms] <file-or-url>...
+//   node check.mjs --browser <exe> [--viewport WxH]... [--fonts A|B] [--timeout ms] <file-or-url>...
 //   node check.mjs --browser <exe> --screenshot <png> [--viewport WxH] [--font-wait ms] [--timeout ms] <target>
 //
 // The second form is the capture (`Factory.Conception.Capture`, R-U20): the one target laid out at
@@ -27,6 +27,13 @@
 //                 not with text-overflow: ellipsis, not for text wholly out of sight; one per
 //                 ancestor that cuts.
 //
+// and, only with --fonts "<A>|<B>" (the DESIGN.md families, FAB-404.14), one error:
+//
+//   font-outside-contract  visible text whose computed font-family starts with a name that is not
+//                          listed, or listed but not available (canvas width equals the fallback's
+//                          in both monospace and serif); one finding per page and viewport, with
+//                          the count and up to 3 examples.
+//
 // Stdout is ONE json object: {"findings": [{target, viewport, rule, severity, detail}],
 // "unavailable": [reason]}. Exit 0 when it measured (findings or not), 3 when the browser could
 // not be used (the reason is in "unavailable"), 64 for bad arguments.
@@ -43,13 +50,14 @@ const RENDER_MS = 5000;
 const RENDER_POLL_MS = 100;
 
 function parseArgs(argv) {
-  const args = { browser: null, viewports: [], timeout: 90000, targets: [], screenshot: null, fontWait: null };
+  const args = { browser: null, viewports: [], timeout: 90000, targets: [], screenshot: null, fontWait: null, fonts: [] };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--browser") args.browser = argv[++i];
     else if (arg === "--viewport") args.viewports.push(argv[++i]);
     else if (arg === "--timeout") args.timeout = Number(argv[++i]);
     else if (arg === "--screenshot") args.screenshot = argv[++i];
+    else if (arg === "--fonts") args.fonts = argv[++i].split("|").filter(Boolean);
     else if (arg === "--font-wait") args.fontWait = Number(argv[++i]);
     else args.targets.push(arg);
   }
@@ -407,6 +415,38 @@ function measure() {
   return findings;
 }
 
+// Runs in the page, like measure(); `fonts` is the contract's list.
+function fontsRule(fonts) {
+  const listed = fonts.map((f) => f.toLowerCase());
+  const generic = ["serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "ui-sans-serif", "ui-serif", "ui-monospace"];
+  const ctx = document.createElement("canvas").getContext("2d");
+  const width = (family) => {
+    ctx.font = `72px ${family}`;
+    return ctx.measureText("mmmmmmmmmmlli0123 Wg").width;
+  };
+  const available = (name) =>
+    generic.includes(name.toLowerCase()) ||
+    width(`"${name}", monospace`) !== width("monospace") ||
+    width(`"${name}", serif`) !== width("serif");
+  const bad = [];
+  for (const el of document.body.querySelectorAll("*")) {
+    const own = [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent.trim()).join(" ").trim();
+    const style = getComputedStyle(el);
+    if (!own || !el.getClientRects().length || style.visibility === "hidden" || style.display === "none") continue;
+    const name = style.fontFamily.split(",")[0].trim().replace(/^["']|["']$/g, "");
+    const reason = !listed.includes(name.toLowerCase()) ? "fora" : available(name) ? null : "não carregada";
+    if (reason) bad.push(`<${el.tagName.toLowerCase()}> "${own.slice(0, 30)}" → ${name}, motivo: ${reason}`);
+  }
+  if (bad.length === 0) return [];
+  return [
+    {
+      rule: "font-outside-contract",
+      severity: "error",
+      detail: `${bad.length} text element(s) outside the DESIGN.md fonts (${fonts.join(", ")}): ${bad.slice(0, 3).join("; ")}`,
+    },
+  ];
+}
+
 // True once the <body> paints something: a visible element with its own text, a media/form element,
 // or a block with area that paints a background colour, a background image or a visible border.
 // shortcut: a skeleton that is swapped for the content later counts as mounted; upgrade if it matters.
@@ -472,7 +512,7 @@ async function visit(cdp, target, size, fontWait, work) {
   }
 }
 
-function check(cdp, target, size) {
+function check(cdp, target, size, fonts) {
   return visit(cdp, target, size, null, async (sessionId) => {
     const { result, exceptionDetails } = await cdp.send(
       "Runtime.evaluate",
@@ -480,7 +520,14 @@ function check(cdp, target, size) {
       sessionId
     );
     if (exceptionDetails) throw new Error(`the measurement failed on ${target}: ${exceptionDetails.text}`);
-    return result.value;
+    if (fonts.length === 0) return result.value;
+    const extra = await cdp.send(
+      "Runtime.evaluate",
+      { expression: `(${fontsRule.toString()})(${JSON.stringify(fonts)})`, returnByValue: true },
+      sessionId
+    );
+    if (extra.exceptionDetails) throw new Error(`the font check failed on ${target}: ${extra.exceptionDetails.text}`);
+    return result.value.concat(extra.result.value);
   });
 }
 
@@ -533,7 +580,7 @@ async function main() {
     for (const target of args.targets) {
       for (let i = 0; i < sizes.length; i++) {
         try {
-          for (const finding of await check(cdp, target, sizes[i])) {
+          for (const finding of await check(cdp, target, sizes[i], args.fonts)) {
             findings.push({ target, viewport: args.viewports[i], ...finding });
           }
         } catch (error) {

@@ -29,7 +29,7 @@ defmodule Factory.InterfaceGate.Page do
   @doc """
   Checks `pages` (local files or `http(s)://` URLs) inside `root`. Options: `:browser` (default
   `Capture.browser/0`), `:node` (default `"node"`), `:timeout` (ms, default 90 000) and
-  `:widths` (viewport widths at a height of 900 px, in place of `viewports/0`). Each
+  `:fonts` (the DESIGN.md families: turns on `font-outside-contract`), `:widths` (viewport widths at a height of 900 px, in place of `viewports/0`). Each
   finding carries the page in `file` (line 0) and the viewport at the head of `detail`.
   """
   @spec run([String.t()], Path.t(), keyword()) ::
@@ -46,7 +46,8 @@ defmodule Factory.InterfaceGate.Page do
   defp measure(pages, root, browser, opts) do
     timeout = Keyword.get(opts, :timeout, @timeout_ms)
     viewports = opts |> viewports() |> Enum.flat_map(&["--viewport", &1])
-    args = [script(), "--browser", browser, "--timeout", to_string(timeout)] ++ viewports
+    fonts = if opts[:fonts] in [nil, []], do: [], else: ["--fonts", Enum.join(opts[:fonts], "|")]
+    args = [script(), "--browser", browser, "--timeout", to_string(timeout)] ++ viewports ++ fonts
 
     # The script has its own deadline; the command's is a margin over it for the browser's exit.
     case Command.run(root, Keyword.get(opts, :node, "node"), args ++ pages,

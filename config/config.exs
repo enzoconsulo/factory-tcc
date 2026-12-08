@@ -223,13 +223,16 @@ config :factory, :visual_foundation_globs, ~w(**/tokens/** tokens/** **/tailwind
 # task only the pattern detector (`npx impeccable@4.9.2 detect`) runs over the task's files;
 # the rendered page (overflow-x, overlap, empty-area) belongs to the conception, the milestone
 # and the milestone's corrective task. `blocking` lists the rule ids that fail the task
-# (`priv/interface_gate/rules.md`); the rest is a warning. In a project with DESIGN.md the
-# colour rule `colour-literal-outside-theme` (FAB-404.13) also runs, on any surface: a warning to
-# the reviewer until it is measured and listed here. Off in the test environment: the real
+# (`priv/interface_gate/rules.md`); the rest is a warning. The font rule `font-outside-contract`
+# (FAB-404.14) runs on the milestone's pages only: text in a family that is not in DESIGN.md or
+# did not load. In a project with DESIGN.md the colour rule `colour-literal-outside-theme`
+# (FAB-404.13) also runs, on any surface: a warning to the reviewer until it is measured and
+# listed here. Off in the test environment: the real
 # detector downloads a package.
 config :factory, :interface_gate,
   enabled: config_env() != :test,
-  blocking: ~w(overflow-x overlap empty-area script-error content-hidden-at-rest)
+  blocking:
+    ~w(overflow-x overlap empty-area script-error content-hidden-at-rest font-outside-contract)
 
 # Configure LiveView
 config :phoenix_live_view,

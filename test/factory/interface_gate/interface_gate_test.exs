@@ -68,7 +68,10 @@ defmodule Factory.InterfaceGateTest do
 
   test "the default list: the three rendered-page rules and the detector's error severity" do
     assert InterfaceGate.default_blocking() ==
-             ~w(overflow-x overlap empty-area script-error content-hidden-at-rest)
+             ~w(overflow-x overlap empty-area script-error content-hidden-at-rest font-outside-contract)
+
+    # the config list REPLACES the default: it must carry the font rule too
+    assert "font-outside-contract" in InterfaceGate.blocking_rules()
   end
 
   test "the configured list decides what blocks", %{dir: dir} do

@@ -61,6 +61,7 @@ defmodule Factory.Milestone.Review do
   alias Factory.Conception
   alias Factory.Cost.Usage, as: CostUsage
   alias Factory.InterfaceGate
+  alias Factory.InterfaceGate.Contract
   alias Factory.JsonAnswer
   alias Factory.Management.Paths
   alias Factory.Projects.PlanningRun
@@ -150,7 +151,7 @@ defmodule Factory.Milestone.Review do
   defp check_page(project, target, page, width, opts) do
     gate_opts =
       [root: project.path, pages: [target], detector: false, widths: [width]] ++
-        Keyword.take(opts, [:page])
+        Keyword.take(opts, [:page]) ++ [fonts: Contract.fonts(project.path)]
 
     {:ok, report} = InterfaceGate.check(target, gate_opts)
 

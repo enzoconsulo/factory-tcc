@@ -418,6 +418,34 @@ defmodule Factory.Milestone.ReviewTest do
       refute review_md =~ "no finding"
     end
 
+    # FAB-404.14 (R-Z63): the page gate hands the DESIGN.md families to the page check.
+    test "the page gate passes the DESIGN.md fonts to the rendered page", ctx do
+      interface_gate_on()
+      test = self()
+      design = Path.join(ctx.project.path, "_management/DESIGN.md")
+      File.mkdir_p!(Path.dirname(design))
+
+      File.write!(
+        design,
+        "---
+name: X
+typography:
+  body:
+    fontFamily: \"'Alegreya Sans', serif\"
+---
+# X
+"
+      )
+
+      page = fn _pages, _root, opts ->
+        send(test, {:fonts, opts[:fonts]})
+        {:ok, [], []}
+      end
+
+      Review.page_gate(ctx.project, "http://127.0.0.1:1", %{"widths" => [375]}, page: page)
+      assert_received {:fonts, ["Alegreya Sans"]}
+    end
+
     # FAB-705.5 (R-Z32): a milestone that fails its mechanical pass also reports what the page
     # gate (no model) finds, so the one failure that decides it is not hidden behind the other.
     test "a red gate and a blocking page: both correctives, ONE failure counted", ctx do

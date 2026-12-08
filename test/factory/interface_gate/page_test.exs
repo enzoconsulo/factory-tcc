@@ -139,6 +139,37 @@ defmodule Factory.InterfaceGate.PageTest do
         assert rule(findings, "clipped-text") == []
       end
     end
+
+    # FAB-404.14 (R-Z63): text outside the DESIGN.md fonts, or in one that did not load.
+    defp fonts(name, fonts) do
+      {:ok, %{findings: findings, unavailable: []}} =
+        InterfaceGate.check(page(name),
+          root: @fixtures,
+          detector: false,
+          widths: [1280],
+          fonts: fonts
+        )
+
+      rule(findings, "font-outside-contract")
+    end
+
+    test "text in a listed, available font: no font finding" do
+      assert fonts("font-arial.html", ["Arial"]) == []
+    end
+
+    test "text in the browser's default font, outside the list: one blocking finding" do
+      assert [%{detail: detail, blocking: true}] = fonts("font-default.html", ["Arial"])
+      assert detail =~ "motivo: fora"
+    end
+
+    test "a listed font that did not load: one finding, not loaded" do
+      assert [%{detail: detail}] = fonts("font-missing.html", ["Alegreya Sans"])
+      assert detail =~ "motivo: não carregada"
+    end
+
+    test "without the list the rule does not run" do
+      assert fonts("font-default.html", []) == []
+    end
   else
     test "without Edge or Chrome the rendered page is unavailable, never a failure" do
       assert {:ok, %{findings: [], unavailable: [reason]}} = check("checkout-sonnet.html")

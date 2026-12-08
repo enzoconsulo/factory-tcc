@@ -20,6 +20,37 @@ defmodule Factory.InterfaceGate.ContractTest do
     File.write!(Path.join(dir, path), text)
   end
 
+  test "fonts/1: the first name of each fontFamily, unique", %{dir: dir} do
+    write!(dir, "_management/DESIGN.md", """
+    ---
+    name: X
+    typography:
+      h1:
+        fontFamily: "'Alegreya Sans', sans-serif"
+      body:
+        fontFamily: Source Sans 3
+      small:
+        fontFamily: "Source Sans 3"
+    ---
+    # X
+    """)
+
+    assert dir |> Contract.fonts() |> Enum.sort() == ["Alegreya Sans", "Source Sans 3"]
+  end
+
+  test "fonts/1: no file, unreadable header or no typography is []", %{dir: dir} do
+    assert Contract.fonts(dir) == []
+    write!(dir, "_management/DESIGN.md", "no header
+")
+    assert Contract.fonts(dir) == []
+    write!(dir, "_management/DESIGN.md", "---
+name: X
+---
+# X
+")
+    assert Contract.fonts(dir) == []
+  end
+
   @table [
     {"  color: '#0E4A47',", ["#0E4A47"]},
     {"    return Color(0xFF0E4A47);", ["0xFF0E4A47"]},

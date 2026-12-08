@@ -10,6 +10,9 @@ defmodule Factory.InterfaceGate.Contract do
   written exceptions and decides what blocks.
   """
 
+  alias Factory.DesignLibrary
+  alias Factory.Management.Paths
+
   @rule "colour-literal-outside-theme"
 
   # Fallback for `config :factory, :visual_foundation_globs`: where the theme's tokens live. No
@@ -26,6 +29,31 @@ defmodule Factory.InterfaceGate.Contract do
   # A line that is a comment in the screen languages: `//`, `/*`, `*`, `<!--`, `{/*`, `--`, and
   # `#` followed by a space (Python, Ruby, Elixir), never `#fff` itself.
   @comment ~r{\A\s*(?://|/\*|\*(?:\s|/|\z)|<!--|\{/\*|--\s|#(?:\s|!|\z))}
+
+  @doc """
+  The font families of the project's `_management/DESIGN.md` header: the first name of each
+  `typography.<level>.fontFamily`, without quotes or fallbacks, unique. `[]` without the file, a
+  readable header or `typography` (FAB-404.14, rule `font-outside-contract` of the page).
+  """
+  @spec fonts(Path.t()) :: [String.t()]
+  def fonts(root) do
+    with {:ok, text} <- File.read(Path.join(root, Paths.design())),
+         {:ok, %{"typography" => %{} = typography}} <- DesignLibrary.parse_header(text) do
+      for {_level, %{"fontFamily" => family}} <- typography,
+          is_binary(family),
+          name =
+            family
+            |> String.split(",")
+            |> hd()
+            |> String.trim()
+            |> String.replace(~r/\A["']|["']\z/, ""),
+          name != "",
+          uniq: true,
+          do: name
+    else
+      _ -> []
+    end
+  end
 
   @doc "The rule id of the findings."
   @spec rule() :: String.t()

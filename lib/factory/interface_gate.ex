@@ -53,7 +53,7 @@ defmodule Factory.InterfaceGate do
   alias Factory.Management.Paths
 
   @page_rules ~w(overflow-x overlap empty-area)
-  @default_blocking @page_rules ++ ~w(script-error content-hidden-at-rest)
+  @default_blocking @page_rules ++ ~w(script-error content-hidden-at-rest font-outside-contract)
 
   @exception_file "_management/interface-gate.json"
   @listed_findings 30
