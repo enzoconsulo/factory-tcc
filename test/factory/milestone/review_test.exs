@@ -569,6 +569,102 @@ defmodule Factory.Milestone.ReviewTest do
       assert captured() == []
       assert Phases.state(ctx.project)["phases"]["P1"]["status"] == "done"
     end
+
+    test "the corrective carries only the findings that block (FAB-404.10)", ctx do
+      blocking = Map.put(finding("/", 375, "the title overflows"), "blocks", true)
+      note = Map.put(finding("/", 768, "the rail could be softer"), "blocks", false)
+
+      needle = script([answer("approved", [blocking, note])])
+
+      assert {:ok, :milestone_failed} =
+               Phases.close_phase(ctx.project, ctx.phase, close_opts(needle))
+
+      assert [fix] = fixes(ctx.project)
+      assert [%{text: text}] = fix.criteria
+      assert text =~ "the title overflows"
+      refute inspect(fix) =~ "the rail could be softer"
+
+      review_md = File.read!(review_path(ctx.project))
+      assert review_md =~ "## Notes"
+      assert review_md =~ "the rail could be softer"
+    end
+  end
+
+  describe "the verdict of the review comes from its blocking findings (FAB-404.10)" do
+    setup do
+      root = Path.join(System.tmp_dir!(), "verdict-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(root)
+      on_exit(fn -> File.rm_rf(root) end)
+      git!(root, ["init"])
+
+      project =
+        %Project{}
+        |> Project.changeset(%{name: "verdict-#{System.unique_integer([:positive])}", path: root})
+        |> Repo.insert!()
+
+      %{project: project}
+    end
+
+    # The two answers of the R-X6 run: the same three findings, one `rejected`, one `approved`.
+    test "the same findings give the same verdict whatever the model said", ctx do
+      findings = [
+        flag(finding("/resumo", 375, "no title of its own", "rubric 1: hierarchy"), true),
+        flag(finding("/", 375, "the rail is papel2 on papel2", "tile 1: bar"), true),
+        flag(finding("/", 375, "fonts are not the tile's", "rubric 4: typography"), false)
+      ]
+
+      for verdict <- ["rejected", "approved"] do
+        needle = script([answer(verdict, findings)])
+        assert {:rejected, blocking} = run(ctx.project, needle)
+        assert length(blocking) == 2
+        assert File.read!(review(ctx.project)) =~ "Model verdict: #{verdict}"
+      end
+    end
+
+    test "rejected with no blocking finding passes, the findings are notes", ctx do
+      needle = script([answer("rejected", [flag(finding("/", 375, "softer rail"), false)])])
+      assert run(ctx.project, needle) == :approved
+
+      [_head, notes] = ctx.project |> review() |> File.read!() |> String.split("## Notes")
+      assert notes =~ "softer rail"
+    end
+
+    test "approved with an anchored blocking finding is rejected", ctx do
+      needle = script([answer("approved", [flag(finding("/", 375, "unreadable"), true)])])
+      assert {:rejected, [%{what: "unreadable"}]} = run(ctx.project, needle)
+    end
+
+    test "no `blocks` anywhere: the verdict decides, as before", ctx do
+      assert {:rejected, [_]} =
+               run(ctx.project, script([answer("rejected", [finding("/", 1, "a")])]))
+
+      assert run(ctx.project, script([answer("approved", [finding("/", 1, "a")])])) == :approved
+    end
+
+    test "the second review reads the first; the first has no such section", ctx do
+      first = script([answer("approved", [flag(finding("/", 375, "softer rail"), false)])])
+      assert run(ctx.project, first) == :approved
+      assert [%{messages: [%{content: message}]}] = Fake.seen(first)
+      refute message =~ "<previous-review>"
+
+      second = script([answer("approved", [])])
+      assert run(ctx.project, second) == :approved
+      assert [%{messages: [%{content: message}]}] = Fake.seen(second)
+      assert message =~ "<previous-review>"
+      assert message =~ "softer rail"
+      assert message =~ "(note)"
+    end
+
+    test "a finding that blocks where the first review did not block is demoted", ctx do
+      same = finding("/", 375, "softer rail", "rubric 3: palette")
+      assert run(ctx.project, script([answer("approved", [flag(same, false)])])) == :approved
+
+      assert run(ctx.project, script([answer("rejected", [flag(same, true)])])) == :approved
+
+      text = File.read!(review(ctx.project))
+      assert text =~ "the previous review did not block it"
+      assert text =~ "(note)"
+    end
   end
 
   test "Review.run with the review disabled approves without calling" do
@@ -673,6 +769,23 @@ defmodule Factory.Milestone.ReviewTest do
 
   defp review_path(project),
     do: Path.join([Conception.directory(project), "milestones", "P1", "review.md"])
+
+  defp finding(page, width, what, anchor \\ "rubric 7: coherence between widths") do
+    %{
+      "kind" => "visual",
+      "page" => page,
+      "width" => width,
+      "what" => what,
+      "anchor" => anchor,
+      "fix" => "fix #{what}"
+    }
+  end
+
+  defp flag(finding, blocks), do: Map.put(finding, "blocks", blocks)
+
+  defp run(project, needle), do: Review.run(project, entry("P1", []), [], needle: needle)
+
+  defp review(project), do: Path.join(Review.directory(project, "P1"), "review.md")
 
   defp answer(verdict, findings, conformity \\ nil) do
     body =

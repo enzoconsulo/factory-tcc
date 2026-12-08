@@ -66,12 +66,20 @@ Reject only for what a user or a maintainer would notice; approve a phase whose 
 professional and coherent even if you would have drawn them differently. At most five findings,
 the most important first.
 
+## Blocking
+
+Each finding says `"blocks": true | false`. It blocks if it would make the user err, not find, or
+not read something, or if it breaks a NAMED rule of the `DESIGN.md`; an improvement is `false`.
+The factory rejects only for blocking findings; your `verdict` does not decide. When a
+`<previous-review>` comes, say of each finding, before the json, whether it was fixed; a new
+blocking finding is about what changed since.
+
 ## Answer
 
 ONE json block and nothing else after it:
 
 ```json
 {"verdict": "approved" | "rejected",
- "findings": [{"kind": "visual" | "architecture", "page": "/", "width": 375,
+ "findings": [{"kind": "visual" | "architecture", "page": "/", "width": 375, "blocks": true,
                "what": "...", "anchor": "...", "fix": "..."}]}
 ```

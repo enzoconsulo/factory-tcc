@@ -25,9 +25,19 @@ defmodule Factory.Milestone.Review do
 
   | answer | result |
   |---|---|
-  | `approved`, or `rejected` with no anchored finding | `:approved` |
-  | `rejected` with anchored findings | `{:rejected, findings}` |
+  | no anchored finding that blocks | `:approved` |
+  | an anchored finding that blocks | `{:rejected, blocking_findings}` |
   | unreadable answer, unknown verdict or provider error | `{:inconclusive, reason}` |
+
+  ## The verdict is the code's (FAB-404.10)
+
+  Each finding says `"blocks": true | false`. The phase is rejected if and only if an anchored
+  finding blocks; the model's `verdict` goes to `review.md` as `Model verdict:` and does not
+  decide. A kept finding that does not block is listed under `## Notes`. An answer in which NO
+  finding carries `blocks` is decided by its `verdict`, as before (a missing field never
+  approves everything). A second review of the phase reads the first (`<previous-review>`, the
+  `[julgado]` lines of the old `review.md`), and a finding that blocks on the page and anchor of
+  one that did not is demoted to a note ("the previous review did not block it").
 
   ## Against the `DESIGN.md` (FAB-705.5)
 
@@ -83,7 +93,8 @@ defmodule Factory.Milestone.Review do
           width: integer() | nil,
           what: String.t(),
           anchor: String.t(),
-          fix: String.t()
+          fix: String.t(),
+          blocks: boolean() | nil
         }
 
   @doc "The review's config: `config :factory, :milestone_review` over the defaults."
@@ -179,11 +190,15 @@ defmodule Factory.Milestone.Review do
   end
 
   defp review(project, entry, screens, opts) do
+    previous = previous_findings(project, entry)
+
     request = %Request{
       model: config().model,
       role: @role,
       prefix: [%Block{text: doctrine(), cache_breakpoint: true}],
-      messages: [%{role: :user, content: message(project, entry, screens, opts[:surface])}],
+      messages: [
+        %{role: :user, content: message(project, entry, screens, opts[:surface], previous)}
+      ],
       tools: [],
       max_turns: @max_turns
     }
@@ -197,7 +212,16 @@ defmodule Factory.Milestone.Review do
             conformity_text(project, answer["design_conformity"]) <>
               gate_section(opts[:page_gate])
 
-          judge(project, entry, screens, request.model, verdict, answer["findings"], extra)
+          judge(
+            project,
+            entry,
+            screens,
+            request.model,
+            verdict,
+            answer["findings"],
+            extra,
+            previous
+          )
 
         _unreadable ->
           write(project, entry, unreadable_text(entry, request.model, raw))
@@ -206,7 +230,7 @@ defmodule Factory.Milestone.Review do
     end
   end
 
-  defp judge(project, entry, screens, model, verdict, raw_findings, extra) do
+  defp judge(project, entry, screens, model, verdict, raw_findings, extra, previous) do
     {kept, discarded} =
       raw_findings
       |> List.wrap()
@@ -214,9 +238,38 @@ defmodule Factory.Milestone.Review do
       |> Enum.map(&normalize/1)
       |> Enum.split_with(&anchored?/1)
 
-    write(project, entry, review_text(entry, model, verdict, screens, kept, discarded) <> extra)
+    {blocking, notes} = split_blocking(kept, verdict, previous)
 
-    if verdict == "rejected" and kept != [], do: {:rejected, kept}, else: :approved
+    text =
+      review_text(entry, model, verdict, screens, blocking, notes, discarded, blocking != []) <>
+        extra
+
+    write(project, entry, text)
+
+    if blocking != [], do: {:rejected, blocking}, else: :approved
+  end
+
+  # No finding says `blocks`: the model's verdict decides, as before. Otherwise only `blocks:
+  # true` (or a missing field next to others that have it) blocks, and a finding that blocks on
+  # the page and anchor of one the previous review did not block is a note.
+  defp split_blocking(kept, verdict, previous) do
+    if Enum.all?(kept, &is_nil(&1.blocks)) do
+      if verdict == "rejected", do: {kept, []}, else: {[], kept}
+    else
+      {blocking, notes} = Enum.split_with(kept, &(&1.blocks != false))
+      {blocking, demoted} = Enum.split_with(blocking, &(not unblocked_before?(&1, previous)))
+
+      reason = "the previous review did not block it"
+      demoted = Enum.map(demoted, &%{&1 | blocks: false, reason: reason})
+      {Enum.map(blocking, &%{&1 | blocks: true}), notes ++ demoted}
+    end
+  end
+
+  defp unblocked_before?(finding, previous) do
+    Enum.any?(
+      previous,
+      &(&1.blocks == false and &1.page == finding.page and &1.anchor == finding.anchor)
+    )
   end
 
   defp normalize(raw) do
@@ -226,7 +279,9 @@ defmodule Factory.Milestone.Review do
       width: raw["width"],
       what: text(raw["what"]),
       anchor: text(raw["anchor"]),
-      fix: text(raw["fix"])
+      fix: text(raw["fix"]),
+      blocks: if(is_boolean(raw["blocks"]), do: raw["blocks"]),
+      reason: nil
     }
   end
 
@@ -285,7 +340,7 @@ defmodule Factory.Milestone.Review do
 
   # --- the message --------------------------------------------------------------------------
 
-  defp message(project, entry, screens, surface) do
+  defp message(project, entry, screens, surface, previous) do
     [
       "Review the milestone of phase #{entry["id"]} of the roadmap. Its mechanical checks " <>
         "already passed; judge the screens and the architecture against the rubrics.",
@@ -297,13 +352,65 @@ defmodule Factory.Milestone.Review do
       section("map", read_management(project, Paths.map())),
       section("decisions", read_management(project, Paths.decisions())),
       design_section(project),
+      previous_section(previous),
       "Open every screen and the tile's PNG with your read tool, then answer with ONE json " <>
-        ~s<block: {"verdict": "approved" | "rejected", "findings": [...]> <>
+        ~s<block: {"verdict": "approved" | "rejected", "findings": [...] (each with "blocks": true | false)> <>
         conformity_key(project) <> "}."
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join("\n\n")
   end
+
+  defp previous_section([]), do: nil
+
+  defp previous_section(previous),
+    do: "<previous-review>\n#{Enum.map_join(previous, "\n", &kept_line/1)}\n</previous-review>"
+
+  # The findings of the phase's last `review.md` (read before this review overwrites it), parsed
+  # from the `kept_line/1` format; a line of the old format (no marker) counts as one that blocked.
+  defp previous_findings(project, entry) do
+    path = Path.join(directory(project, entry["id"]), "review.md")
+
+    case File.read(path) do
+      {:ok, text} -> text |> String.split("\n") |> Enum.flat_map(&parse_line/1)
+      {:error, _reason} -> []
+    end
+  end
+
+  @line ~r/^- \[julgado\] (\w+)(?: \((blocks|note)\))?, (no screen|`[^`]*`(?: at \d+ px)?): (.*) Fix: (.*) Anchor: (.*?)(?: Note: .*)?$/
+
+  defp parse_line(line) do
+    case Regex.run(@line, line) do
+      [_, kind, marker, where, what, fix, anchor] ->
+        {page, width} = parse_where(where)
+
+        [
+          %{
+            kind: kind,
+            page: page,
+            width: width,
+            what: what,
+            fix: fix,
+            anchor: anchor,
+            blocks: marker != "note",
+            reason: nil
+          }
+        ]
+
+      nil ->
+        []
+    end
+  end
+
+  defp parse_where("no screen"), do: {nil, nil}
+
+  defp parse_where(where) do
+    [_, page, width] = Regex.run(~r/^`([^`]*)`(?: at (\d+) px)?$/, where) |> pad_width()
+    {page, width && String.to_integer(width)}
+  end
+
+  defp pad_width([_, _] = match), do: match ++ [nil]
+  defp pad_width(match), do: match
 
   # The approved visual contract, when the project has one, and the item of the answer it asks.
   defp design_section(project) do
@@ -385,13 +492,14 @@ defmodule Factory.Milestone.Review do
     :ok
   end
 
-  defp review_text(entry, model, verdict, screens, kept, discarded) do
+  defp review_text(entry, model, verdict, screens, blocking, notes, discarded, rejected?) do
     """
     # Milestone review - phase #{entry["id"]}
 
     - Reviewed at: #{now()}
     - Model: #{model}
-    - Verdict: #{verdict}#{outcome_note(verdict, kept)}
+    - Verdict: #{if rejected?, do: "rejected", else: "approved"}
+    - Model verdict: #{verdict}#{outcome_note(verdict, blocking, notes)}
 
     ## Screens
 
@@ -399,7 +507,11 @@ defmodule Factory.Milestone.Review do
 
     ## Findings
 
-    #{lines(kept, &kept_line/1)}
+    #{lines(blocking, &kept_line/1)}
+
+    ## Notes
+
+    #{lines(notes, &kept_line/1)}
 
     ## Discarded
 
@@ -407,14 +519,21 @@ defmodule Factory.Milestone.Review do
     """
   end
 
-  defp outcome_note("rejected", []), do: " (no anchored finding: the phase passes)"
-  defp outcome_note(_verdict, _kept), do: ""
+  defp outcome_note("rejected", [], []), do: " (no anchored finding: the phase passes)"
+  defp outcome_note("rejected", [], _notes), do: " (no finding blocks: the phase passes)"
+  defp outcome_note(_verdict, _blocking, _notes), do: ""
 
   defp lines([], _fun), do: "none"
   defp lines(findings, fun), do: Enum.map_join(findings, "\n", fun)
 
-  defp kept_line(f),
-    do: "- [julgado] #{f.kind}, #{where(f)}: #{f.what} Fix: #{f.fix} Anchor: #{f.anchor}"
+  defp kept_line(f) do
+    "- [julgado] #{f.kind}#{marker(f)}, #{where(f)}: #{f.what} Fix: #{f.fix} " <>
+      "Anchor: #{f.anchor}" <> if(f.reason, do: " Note: #{f.reason}", else: "")
+  end
+
+  defp marker(%{blocks: true}), do: " (blocks)"
+  defp marker(%{blocks: false}), do: " (note)"
+  defp marker(_legacy), do: ""
 
   defp discarded_line(f) do
     why = if f.anchor == "", do: "no anchor", else: "kind `#{f.kind}` is not visual/architecture"
