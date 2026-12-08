@@ -1315,6 +1315,22 @@ defmodule Factory.Conception.Phases do
     end
   end
 
+  @doc """
+  Is phase `version` the LAST of the project's roadmap: every other phase `done` (the fact the
+  delivery package is asked on, FAB-707.9 reuses it)? `false` with no roadmap or for a version
+  the roadmap does not have. Not the database's `position`: each phase plan inserts its own row,
+  so the one being planned or audited is always the largest there.
+  """
+  @spec last_phase?(Project.t(), String.t()) :: boolean()
+  def last_phase?(%Project{} = project, version) do
+    with {:ok, roadmap} <- roadmap(project),
+         {:ok, entry} <- find_phase(roadmap, version) do
+      last_phase?(project, roadmap, entry)
+    else
+      _ -> false
+    end
+  end
+
   defp last_phase?(project, roadmap, entry) do
     state = state(project)
 

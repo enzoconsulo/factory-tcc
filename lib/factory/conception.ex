@@ -313,6 +313,20 @@ defmodule Factory.Conception do
     error -> {:warn, error}
   end
 
+  @doc """
+  Commits ONLY `paths` (relative to the project root) with `message`, as `commit_artifacts/2`
+  does for the conception directory (FAB-707.9: the report of the last phase's audit).
+  Returns `:ok`, or `{:warn, reason}` (never raises, never fails the caller).
+  """
+  @spec commit_files(Project.t(), [String.t()], String.t()) :: :ok | {:warn, term()}
+  def commit_files(%Project{path: root}, paths, message) do
+    if File.dir?(Path.join(root, ".git"), [:raw]),
+      do: commit_pending(root, message, paths),
+      else: {:warn, :no_repository}
+  rescue
+    error -> {:warn, error}
+  end
+
   # The conception directory plus `_management/DESIGN.md` (FAB-407.21): the contract written,
   # or removed, by a choice must not be left behind for a builder commit to trip on.
   defp commit_with_design(%Project{path: root} = project, what) do
