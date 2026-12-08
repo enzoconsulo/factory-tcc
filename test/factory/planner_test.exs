@@ -10,6 +10,7 @@ defmodule Factory.PlannerTest do
 
   alias Factory.Autopilot.History
   alias Factory.Criteria.Suite
+  alias Factory.Management.CiFile
   alias Factory.Planner
   alias Factory.Projects.Phase
   alias Factory.Projects.Project
@@ -1071,7 +1072,7 @@ mix test
       File.write!(Path.join(root, "_management/ci.json"), block)
 
       assert {:ok, _command, :declared} = Suite.command(root)
-      assert :ok = Factory.Management.CiFile.validate(block)
+      assert :ok = CiFile.validate(block)
       assert text =~ "_management/ci.json"
       assert block =~ "\"tests\""
     end
