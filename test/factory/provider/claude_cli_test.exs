@@ -1071,6 +1071,46 @@ No findings."
       assert {:ok, %Response{}} = ClaudeCLI.parse(output(lines), root)
     end
 
+    test "what the CLI saved for the session (tool-results) may be read, nothing else there", %{
+      root: root
+    } do
+      config = Path.join(Path.dirname(root), "cfg-#{System.unique_integer([:positive])}")
+      previous = System.get_env("CLAUDE_CONFIG_DIR")
+      System.put_env("CLAUDE_CONFIG_DIR", config)
+
+      on_exit(fn ->
+        if previous,
+          do: System.put_env("CLAUDE_CONFIG_DIR", previous),
+          else: System.delete_env("CLAUDE_CONFIG_DIR")
+      end)
+
+      saved = Path.join([config, "projects", "p", "s", "tool-results", "webfetch-1.pdf"])
+      other = Path.join([config, "projects", "p", "s", "outra.jsonl"])
+
+      escape =
+        Path.join([
+          config,
+          "projects",
+          "p",
+          "s",
+          "tool-results",
+          "..",
+          "..",
+          "..",
+          "..",
+          "segredo.txt"
+        ])
+
+      run = fn name, path ->
+        ClaudeCLI.parse(output([tool_event(name, %{"file_path" => path}), result_event()]), root)
+      end
+
+      assert {:ok, %Response{}} = run.("Read", saved)
+      assert {:error, {:outside_confinement, [^saved]}} = run.("Write", saved)
+      assert {:error, {:outside_confinement, [^other]}} = run.("Read", other)
+      assert {:error, {:outside_confinement, [^escape]}} = run.("Read", escape)
+    end
+
     test "the audit uses Factory.Tools.Confinement.resolve/2, not a path rule of its own" do
       source = File.read!("lib/factory/provider/claude_cli.ex")
 

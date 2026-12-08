@@ -1321,9 +1321,28 @@ defmodule Factory.Provider.ClaudeCLI do
   defp outside_confinement(blocks, root) do
     blocks
     |> Enum.filter(&(&1.type == :tool_use and not tool_server_call?(&1)))
-    |> Enum.flat_map(&block_paths/1)
+    |> Enum.flat_map(&audited_paths/1)
     |> Enum.uniq()
     |> Enum.filter(&outside_root?(root, &1))
+  end
+
+  # The CLI itself saves big tool results (a WebFetch PDF) under
+  # `<config>/projects/<cwd>/<session>/tool-results/` and tells the model to Read them: reading
+  # that is not an escape. Writes there, and reads elsewhere in the config dir, still are.
+  @read_tools ~w(Read Grep Glob)
+
+  defp audited_paths(%{name: name} = block) when name in @read_tools,
+    do: block |> block_paths() |> Enum.reject(&cli_tool_result?/1)
+
+  defp audited_paths(block), do: block_paths(block)
+
+  defp cli_tool_result?(path) do
+    config = System.get_env("CLAUDE_CONFIG_DIR") || Path.join(System.user_home!(), ".claude")
+    prefix = config |> Path.expand() |> Path.split() |> Kernel.++(["projects"])
+    parts = path |> Path.expand() |> Path.split()
+
+    Enum.take(parts, length(prefix)) == prefix and
+      match?([_cwd, _session, "tool-results", _file | _], Enum.drop(parts, length(prefix)))
   end
 
   @served_prefix "mcp__#{ToolServer.server_name()}__"
