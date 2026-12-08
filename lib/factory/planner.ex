@@ -1034,9 +1034,34 @@ Put the file in the `areas` of the " <>
       |> Keyword.put_new(:root, project.path)
 
     case Provider.chat(provider_request, provider_opts) do
-      {:ok, response} -> {:ok, response}
-      {:error, reason} -> {:error, {:provider, reason}}
+      {:ok, response} ->
+        {:ok, response}
+
+      {:error, {:with_usage, reason, usage}} ->
+        record_failed_call(project, reason, model, usage)
+        {:error, {:provider, reason}}
+
+      {:error, reason} ->
+        {:error, {:provider, reason}}
     end
+  end
+
+  # FAB-407.12: a call that failed after being paid has no response to hang its cost on.
+  defp record_failed_call(project, reason, model, usage) do
+    {:ok, record} = CostUsage.to_record(model, usage, dispatch_id: 0, turn: 1)
+
+    _ =
+      %PlanningRun{}
+      |> PlanningRun.changeset(%{
+        project_id: project.id,
+        reason: String.slice(inspect(reason), 0, 2_000),
+        model: model,
+        responses: 1,
+        cost_usd: record.cost_usd
+      })
+      |> Repo.insert()
+
+    :ok
   end
 
   defp role_tools do

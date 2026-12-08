@@ -322,6 +322,22 @@ defmodule Factory.PlannerTest do
 
       assert History.planning_spent(project.id) == 0.0
     end
+
+    test "a paid call that failed records its cost as a planning run (FAB-407.12)",
+         %{project: project} do
+      usage = %Factory.Provider.Usage{input_tokens: 196_000, output_tokens: 50}
+      {:ok, needle} = Fake.start(script: [{:error, {:with_usage, :timeout, usage}}])
+
+      assert {:error, {:provider, :timeout}} =
+               Planner.plan("build module X", project, needle: needle)
+
+      assert [%{responses: 1, reason: ":timeout"}] =
+               Repo.all(
+                 from(r in Factory.Projects.PlanningRun, where: r.project_id == ^project.id)
+               )
+
+      assert History.planning_spent(project.id) > 0.0
+    end
   end
 
   describe "command criteria are validated against the allowlist (Q08 g)" do
