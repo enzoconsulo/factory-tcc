@@ -84,7 +84,9 @@ defmodule Factory.Conception.SimulatedUsersTriggerTest do
           "title" => "#{version} task #{id}",
           "goal" => "part #{id}",
           "context" => "c",
-          "areas" => ["lib/#{String.downcase(version)}_#{id}.ex", "test/x_#{id}_test.exs"],
+          "areas" =>
+            ["lib/#{String.downcase(version)}_#{id}.ex", "test/x_#{id}_test.exs"] ++
+              if(id == 1, do: ["_management/ci.json"], else: []),
           "criteria" => [%{"text" => "ok", "command" => "mix test test/x_#{id}_test.exs"}],
           "dependencies" => [],
           "reads" => []

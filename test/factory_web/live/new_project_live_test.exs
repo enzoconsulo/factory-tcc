@@ -55,7 +55,9 @@ defmodule FactoryWeb.NewProjectLiveTest do
       "title" => "task #{id}",
       "goal" => "part #{id} of the system exists",
       "context" => "builds on what already exists",
-      "areas" => ["lib/example_#{id}.ex", "test/example_#{id}_test.exs"],
+      "areas" =>
+        ["lib/example_#{id}.ex", "test/example_#{id}_test.exs"] ++
+          if(id == 1, do: ["_management/ci.json"], else: []),
       "criteria" => [
         %{
           "text" => "part #{id} works",

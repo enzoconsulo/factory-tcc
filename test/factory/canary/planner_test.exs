@@ -19,7 +19,7 @@ defmodule Factory.Canary.PlannerTest do
       "title" => Keyword.get(opts, :title, "task #{id}"),
       "goal" => Keyword.get(opts, :goal, "part #{id}"),
       "context" => "",
-      "areas" => ["lib/part_#{id}.ex"],
+      "areas" => ["lib/part_#{id}.ex" | if(id == 1, do: ["_management/ci.json"], else: [])],
       "criteria" => [
         %{"text" => "ok #{id}", "command" => Keyword.get(opts, :command, "mix test")}
       ],

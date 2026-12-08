@@ -56,7 +56,7 @@ defmodule Factory.Foundation.P8FormatterTest do
           "title" => "task #{id}",
           "goal" => "part #{id} of the system exists",
           "context" => "builds on what already exists",
-          "areas" => ["src/part_#{id}.txt"],
+          "areas" => ["src/part_#{id}.txt" | if(id == 1, do: ["_management/ci.json"], else: [])],
           "criteria" => [%{"text" => "part #{id} works", "command" => "node --version"}],
           "dependencies" => []
         }

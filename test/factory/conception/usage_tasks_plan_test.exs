@@ -89,7 +89,9 @@ defmodule Factory.Conception.UsageTasksPlanTest do
       "title" => "task #{id}",
       "goal" => "part #{id}",
       "context" => "c",
-      "areas" => ["lib/p1_#{id}.ex", "test/x_#{id}_test.exs"],
+      "areas" =>
+        ["lib/p1_#{id}.ex", "test/x_#{id}_test.exs"] ++
+          if(id == 1, do: ["_management/ci.json"], else: []),
       "criteria" => [%{"text" => "ok", "command" => "mix test test/x_#{id}_test.exs"}],
       "dependencies" => [],
       "reads" => []

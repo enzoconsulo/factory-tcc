@@ -29,7 +29,9 @@ defmodule Factory.Conception.PhasesTest do
 
   setup do
     root = Path.join(System.tmp_dir!(), "phases-#{System.unique_integer([:positive])}")
-    File.mkdir_p!(root)
+    File.mkdir_p!(Path.join(root, "_management"))
+    # a first plan on a tree without ci.json must have a task owning it; these plans do not
+    File.write!(Path.join(root, "_management/ci.json"), "{}")
     on_exit(fn -> File.rm_rf(root) end)
 
     project =
@@ -197,8 +199,9 @@ defmodule Factory.Conception.PhasesTest do
       File.mkdir_p!(Path.join(project.path, "lib"))
       File.write!(Path.join(project.path, "lib/p1_1.ex"), "defmodule P11 do\nend\n")
 
+      # ci.json is the setup's, not the conception's: it travels with the task's areas
       assert {:ok, _} =
-               Git.commit(project.path, ["lib/p1_1.ex"], "T-001: first")
+               Git.commit(project.path, ["lib/p1_1.ex", "_management/ci.json"], "T-001: first")
     end
 
     test "commit_artifacts/1 is idempotent and tolerates a project without a repository", %{
