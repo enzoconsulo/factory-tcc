@@ -268,7 +268,7 @@ defmodule Factory.Queue.Worker.SettleTest do
             "id" => id,
             "title" => "task #{id}",
             "goal" => "part #{id} exists",
-            "areas" => ["lib/part_#{id}.ex"],
+            "areas" => ["lib/part_#{id}.ex" | if(id == 1, do: ["_management/ci.json"], else: [])],
             "criteria" => [%{"text" => "part #{id} works"}]
           }
         end

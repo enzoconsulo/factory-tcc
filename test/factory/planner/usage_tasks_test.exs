@@ -22,6 +22,8 @@ defmodule Factory.Planner.UsageTasksTest do
   setup do
     root = Path.join(System.tmp_dir!(), "usage-#{System.unique_integer([:positive])}")
     File.mkdir_p!(root)
+    File.mkdir_p!(Path.join(root, "_management"))
+    File.write!(Path.join(root, "_management/ci.json"), "{}")
     on_exit(fn -> File.rm_rf(root) end)
 
     project =

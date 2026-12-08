@@ -23,6 +23,8 @@ defmodule Factory.PlannerTest do
   setup do
     root = Path.join(System.tmp_dir!(), "planner-#{System.unique_integer([:positive])}")
     File.mkdir_p!(root)
+    File.mkdir_p!(Path.join(root, "_management"))
+    File.write!(Path.join(root, "_management/ci.json"), "{}")
     on_exit(fn -> File.rm_rf(root) end)
 
     project =
@@ -39,6 +41,8 @@ defmodule Factory.PlannerTest do
   defp generic_project! do
     root = Path.join(System.tmp_dir!(), "planner-#{System.unique_integer([:positive])}")
     File.mkdir_p!(root)
+    File.mkdir_p!(Path.join(root, "_management"))
+    File.write!(Path.join(root, "_management/ci.json"), "{}")
     on_exit(fn -> File.rm_rf(root) end)
 
     %Project{}

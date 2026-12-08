@@ -16,6 +16,8 @@ defmodule Factory.Planner.WidthTest do
   setup do
     root = Path.join(System.tmp_dir!(), "width-#{System.unique_integer([:positive])}")
     File.mkdir_p!(root)
+    File.mkdir_p!(Path.join(root, "_management"))
+    File.write!(Path.join(root, "_management/ci.json"), "{}")
     on_exit(fn -> File.rm_rf(root) end)
 
     project =
@@ -382,6 +384,9 @@ defmodule Factory.Planner.WidthTest do
   end
 
   describe "every task of a first plan waits for the foundation (FAB-407.13)" do
+    # the foundation is what writes ci.json: the tree starts without it
+    setup %{project: project}, do: File.rm!(Path.join(project.path, "_management/ci.json"))
+
     # wide(), with task 1 owning ci.json and slices 2 and 3 declaring no dependency.
     defp first_plan do
       %{"tasks" => [first, two, three | rest]} = wide()

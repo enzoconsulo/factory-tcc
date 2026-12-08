@@ -160,7 +160,10 @@ defmodule Factory.Planner do
       model = Keyword.get(opts, :model, @default_model)
 
       opts =
-        opts |> Keyword.put(:phase, :plan) |> Keyword.put(:project_team, project_team(project))
+        opts
+        |> Keyword.put(:phase, :plan)
+        |> Keyword.put(:project_team, project_team(project))
+        |> Keyword.put(:first_plan, range == default_range())
 
       case converse(message(request, range, project, opts), project, opts, range) do
         {:ok, plan, responses} ->
@@ -850,6 +853,14 @@ Put the file in the `areas` of the " <>
     end)
   end
 
+  defp describe({:foundation_without_ci, roots}, _range),
+    do:
+      "this is the project's first plan and no task has `_management/ci.json` in its `areas`: " <>
+        "the foundation (the first task, with no dependency; candidates: " <>
+        "#{Enum.join(roots, ", ")}) declares it, with a `tests` stage that runs the command " <>
+        "checking the whole project (the test runner, or the artifact's checker) and a `setup` " <>
+        "stage when the project installs anything."
+
   defp describe({:reads_cycle, path}, _range),
     do:
       "a task reads a file another task owns, which makes it depend on that task, and that " <>
@@ -969,6 +980,7 @@ Put the file in the `areas` of the " <>
     :criterion_files_not_owned,
     :reads_cycle,
     :installed_area,
+    :foundation_without_ci,
     :phase_not_declared,
     :usage_tasks_invalid
   ]
@@ -1299,7 +1311,14 @@ Put the file in the `areas` of the " <>
       end
 
     structure = plan_structure(tasks, opts)
-    checks = [validate_phase_plan(phases, tasks, opts), criteria, structure, installed]
+
+    checks = [
+      validate_phase_plan(phases, tasks, opts),
+      criteria,
+      structure,
+      installed,
+      foundation_ci(tasks, opts)
+    ]
 
     case for({:error, error} <- checks, do: error) do
       [] ->
@@ -1320,6 +1339,23 @@ Put the file in the `areas` of the " <>
 
       errors ->
         {:error, {:several, errors}}
+    end
+  end
+
+  # The first plan of a new project (no `done` task, not a replan) on a tree without
+  # `_management/ci.json` must have a task that writes it: nothing else declares the command
+  # that checks the whole project.
+  defp foundation_ci(tasks, opts) do
+    root = Keyword.get(opts, :plan_tree)
+    ci = Paths.ci()
+
+    with true <- Keyword.get(opts, :first_plan, false),
+         true <- is_binary(root) and not File.exists?(Path.join(root, ci)),
+         false <- Enum.any?(tasks, &(ci in List.wrap(&1["areas"]))) do
+      roots = for t <- tasks, List.wrap(t["dependencies"]) == [], do: t["id"]
+      {:error, {:foundation_without_ci, roots}}
+    else
+      _ok -> :ok
     end
   end
 
