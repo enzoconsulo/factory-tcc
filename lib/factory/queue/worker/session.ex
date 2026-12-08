@@ -20,6 +20,7 @@ defmodule Factory.Queue.Worker.Session do
   alias Factory.Conception.Phases
   alias Factory.Criteria
   alias Factory.Criteria.Suite
+  alias Factory.Delivery
   alias Factory.Dispatch
   alias Factory.Gates.Verifier
   alias Factory.InterfaceGate
@@ -87,7 +88,10 @@ defmodule Factory.Queue.Worker.Session do
          closed_report: @closed_report
        })}
     else
-      message = plan.message <> InterfaceGate.review_block(task) <> diff_block(task)
+      message =
+        plan.message <>
+          delivery_block(task) <> InterfaceGate.review_block(task) <> diff_block(task)
+
       run_agent(task, :reviewer, %{plan | message: message}, opts)
     end
   end
@@ -98,7 +102,12 @@ defmodule Factory.Queue.Worker.Session do
 
       {:finished, Map.put(no_session_summary([]), :closed_report, @already_green_report)}
     else
-      message = Context.append(%{text: plan.message}, Keyword.get(opts, :inheritance))
+      message =
+        Context.append(
+          %{text: plan.message <> delivery_block(task)},
+          Keyword.get(opts, :inheritance)
+        )
+
       run_agent(task, :builder, %{plan | message: message}, opts)
     end
   end
@@ -145,6 +154,27 @@ defmodule Factory.Queue.Worker.Session do
   # verifier's `<mechanical-pass>`): what the machine knows for free is not hunted with turns.
   # No commit: a `commits="0"` block says so (R-Z40), so "nothing changed" is not read as "the diff
   # was lost". Git failing: no block (a warning in the log), the dispatch goes on.
+  # R-Z53: a task whose areas hold a file of the delivery package reads what the gate will ask,
+  # computed on its tree; any other task, nothing.
+  defp delivery_block(task) do
+    paths = Enum.map(task.areas, & &1.path)
+
+    if Enum.any?(paths, &(&1 in Delivery.package_files())) do
+      "
+
+<delivery-package>
+" <>
+        Enum.join(Delivery.requirements(task.project.path), "
+") <>
+        "
+Where the task text and this section disagree, this section prevails: it is what the " <>
+        "delivery gate checks.
+</delivery-package>"
+    else
+      ""
+    end
+  end
+
   defp diff_block(task) do
     areas = Enum.map(task.areas, & &1.path)
 

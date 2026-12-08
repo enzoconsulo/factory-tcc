@@ -631,10 +631,18 @@ defmodule Factory.Conception.Phases do
       section("decisions", read_management(project, Paths.decisions())),
       section("lessons", lessons(project)),
       section("changes-since-conception", changes(project, state)),
+      delivery_section(project, roadmap, entry),
       closing(entry, last_planned?(roadmap, entry, state))
     ]
     |> Enum.reject(&is_nil/1)
     |> Enum.join("\n\n")
+  end
+
+  # R-Z53: the plan of the LAST phase (software) reads what the delivery gate will ask.
+  defp delivery_section(project, roadmap, entry) do
+    if Tracks.for_domain(project.domain) == :software and last_phase?(project, roadmap, entry),
+      do: section("delivery-package", Enum.join(Delivery.requirements(project.path), "
+"))
   end
 
   # The replay criteria of the usage task run the surface's driver from the project (FAB-705.4,

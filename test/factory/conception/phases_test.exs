@@ -223,6 +223,13 @@ defmodule Factory.Conception.PhasesTest do
       assert [_one] = all_enqueued(worker: Worker)
     end
 
+    test "the plan of the first phase carries no delivery package (R-Z53)", %{project: project} do
+      needle = script([plan_answer("P1")])
+      {:ok, _} = Phases.plan_phase(approve!(project), "P1", needle: needle)
+      [request] = Fake.seen(needle)
+      refute inspect(request.messages, limit: :infinity) =~ "delivery-package"
+    end
+
     test "the P1 job plans the phase with the first-phase model", %{project: project} do
       approved = approve!(project)
       needle = script([plan_answer("P1")])
@@ -339,6 +346,35 @@ defmodule Factory.Conception.PhasesTest do
       # An old roadmap with no interface phase reads `surface: none` (FAB-407.23): no tile.
       assert text =~ "Visual direction: none"
       assert text =~ "P1 task 1"
+    end
+
+    test "only the plan of the LAST phase of a software project carries the delivery package (R-Z53)",
+         %{project: project, phase: phase} do
+      File.write!(Path.join(project.path, "serve.mjs"), "const p = process.env.PORT;
+")
+      needle = script([plan_answer("P2")])
+
+      {:ok, :planned, _} =
+        Phases.close_phase(project, phase, needle: needle, milestone: &passed/2)
+
+      [request] = Fake.seen(needle)
+      text = inspect(request.messages, limit: :infinity, printable_limit: :infinity)
+      assert text =~ "<delivery-package>"
+      assert text =~ "declares PORT (read by the code)"
+    end
+
+    test "the plan of a generic track carries no delivery package (R-Z53)", %{
+      project: project,
+      phase: phase
+    } do
+      {:ok, _} = project |> Project.changeset(%{domain: "presentation"}) |> Repo.update()
+      needle = script([plan_answer("P2")])
+
+      {:ok, :planned, _} =
+        Phases.close_phase(project, phase, needle: needle, milestone: &passed/2)
+
+      [request] = Fake.seen(needle)
+      refute inspect(request.messages, limit: :infinity) =~ "delivery-package"
     end
 
     test "the closing job is unique per phase", %{project: project, phase: phase} do

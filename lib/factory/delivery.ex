@@ -99,6 +99,28 @@ defmodule Factory.Delivery do
   def check(root, files),
     do: run(root, for({item, file} <- @items, file in files, do: item))
 
+  @doc """
+  What the package will ask of the tree at `root` NOW, one phrase per item with a file, built
+  from the same constants and readers `check/1` uses: what the plan, the builder and the
+  reviewer of a package task must read, since the gate judges by it (R-Z53).
+  """
+  @spec requirements(Path.t()) :: [String.t()]
+  def requirements(root) do
+    vars =
+      case env_vars_read(root) do
+        [] -> "`.env.example` declares no variable: the code reads none"
+        read -> "`.env.example` declares #{Enum.join(read, ", ")} (read by the code)"
+      end
+
+    [
+      "`DEPLOY.md` has at least #{@min_deploy_steps} numbered steps (`1.`, `2.`...)",
+      vars,
+      "a CI: `.github/workflows/*.yml|*.yaml` or `.gitlab-ci.yml`",
+      "`CHECKLIST.md` is not empty and has at most #{@max_checklist_lines} non-empty lines",
+      "`README.md` has a `## Maintenance` section that cites `factory.plan`"
+    ]
+  end
+
   defp run(root, items) do
     problems =
       items

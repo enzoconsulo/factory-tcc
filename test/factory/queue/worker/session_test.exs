@@ -459,6 +459,41 @@ defmodule Factory.Queue.Worker.SessionTest do
       assert count_usages(task.id) == 0
     end
 
+    # R-Z53: a task that writes a file of the delivery package reads what the gate will ask.
+    test "builder and reviewer of a package task read the delivery package; others, nothing",
+         %{project: project} do
+      File.write!(Path.join(project.path, "serve.mjs"), "const p = process.env.PORT;
+")
+      message_of = fn needle -> hd(hd(Fake.seen(needle)).messages).content end
+
+      for {role, status} <- [builder: :ready, reviewer: :in_review] do
+        task =
+          task!(project, %{status: status, code: "T-9#{if role == :builder, do: 10, else: 20}"})
+
+        area!(task, ".env.example")
+
+        other =
+          task!(project, %{status: status, code: "T-9#{if role == :builder, do: 11, else: 21}"})
+
+        area!(other, "lib/a.ex")
+
+        script = if role == :builder, do: [Fake.response()], else: approving_reviewer()
+        {:ok, needle} = Fake.start(script: script)
+        Application.put_env(:factory, :test_needle, needle)
+        assert :ok = Worker.execute(task.id, role)
+        assert message_of.(needle) =~ "<delivery-package>
+"
+        assert message_of.(needle) =~ "declares PORT (read by the code)"
+        assert message_of.(needle) =~ "this section prevails"
+
+        {:ok, needle2} = Fake.start(script: script)
+        Application.put_env(:factory, :test_needle, needle2)
+        assert :ok = Worker.execute(other.id, role)
+        refute message_of.(needle2) =~ "<delivery-package>
+"
+      end
+    end
+
     test "the reviewer's message carries the task's committed diff; without commits, no block" do
       root = git_root!()
       write(root, "lib/a.ex", "code the reviewer must see

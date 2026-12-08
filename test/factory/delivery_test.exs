@@ -37,6 +37,34 @@ defmodule Factory.DeliveryTest do
     put!(root, "src/db.js", "const url = process.env.DATABASE_URL;\n")
   end
 
+  describe "requirements/1 (R-Z53)" do
+    test "names the variables the code reads, and says so when it reads none", %{root: root} do
+      put!(root, "scripts/serve.mjs", "const p = process.env.PORT;
+")
+      put!(root, "_management/driver.mjs", "process.env.FACTORY_APP_URL
+")
+      assert Enum.any?(Delivery.requirements(root), &(&1 =~ "declares PORT (read by the code)"))
+
+      empty = Path.join(root, "empty")
+      File.mkdir_p!(empty)
+      assert Enum.any?(Delivery.requirements(empty), &(&1 =~ "declares no variable"))
+    end
+
+    test "the phrase and check/1 agree on the same tree", %{root: root} do
+      put!(root, "scripts/serve.mjs", "const p = process.env.PORT;
+")
+      put!(root, ".env.example", "PORT=8081
+")
+      assert Delivery.check(root, [".env.example"]) == :ok
+      assert Enum.any?(Delivery.requirements(root), &(&1 =~ "declares PORT"))
+
+      put!(root, ".env.example", "# PORT=8081
+")
+      assert {:failed, [%{item: :env_example}]} = Delivery.check(root, [".env.example"])
+      assert Enum.any?(Delivery.requirements(root), &(&1 =~ "declares PORT"))
+    end
+  end
+
   test "check/2 answers only for the package files asked", %{root: root} do
     put!(root, "src/db.js", "const url = process.env.DATABASE_URL;\n")
     assert items(Delivery.check(root, ["DEPLOY.md"])) == [:deploy]
