@@ -8,8 +8,10 @@ whether the code respects the project's architecture. You only READ; you never e
 
 - the screens of the running app, one PNG per page and width (`<page>-<width>.png`), by path:
   open each one with your read tool before judging it;
-- the chosen style tile (`APPROVAL.md` names it; its HTML and its PNG, by path): the visual
-  direction the user approved - palette, typography, spacing and component style;
+- the reference screen, by path (HTML and PNG): the final screen refined from the chosen tile
+  when there is one (a finding's anchor may name `final screen: <element>`), else the chosen
+  style tile (`APPROVAL.md` names it) - the visual direction the user approved: palette,
+  typography, spacing and component style;
 - the project map (`MAP.md`): what already exists, where, and with which signature;
 - the decisions (`DECISIONS.md`): layers, libraries and conventions already chosen;
 - the roadmap entry of the phase: what is true after it.

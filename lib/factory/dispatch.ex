@@ -271,7 +271,7 @@ defmodule Factory.Dispatch do
           "<design>",
           "The project's approved design contract (`#{Paths.design()}`). Tokens, typography, " <>
             "radius, spacing and components come from it; a color or font outside it is a " <>
-            "deviation and needs a reason in your report.",
+            "deviation and needs a reason in your report." <> final_screen_note(root),
           "",
           text |> cut_design() |> String.trim_trailing(),
           "</design>"
@@ -281,6 +281,16 @@ defmodule Factory.Dispatch do
     else
       _ -> nil
     end
+  end
+
+  @final_screen "_management/conception/style-tiles/final.html"
+
+  defp final_screen_note(root) do
+    if File.exists?(Path.join(root, @final_screen)),
+      do:
+        " The final screen this contract was written from is `#{@final_screen}`: read it for " <>
+          "the exact layout, icons and CSS, and port it to the stack instead of redrawing it.",
+      else: ""
   end
 
   defp cut_design(text) when byte_size(text) <= @design_limit, do: text

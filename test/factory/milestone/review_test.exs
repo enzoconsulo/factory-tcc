@@ -175,6 +175,24 @@ defmodule Factory.Milestone.ReviewTest do
       %{project: approved, phase: finish!(approved, "P1")}
     end
 
+    test "a refined choice makes the final screen the reference, not the raw tile", ctx do
+      tiles = Path.join(Conception.directory(ctx.project), "style-tiles")
+      File.write!(Path.join(tiles, "tile-2.png"), "PNG")
+      File.write!(Path.join(tiles, "final.html"), "<html></html>")
+      File.write!(Path.join(tiles, "final.png"), "PNG")
+      File.write!(Path.join(tiles, "choice.json"), ~s({"tile": 2, "refined": true}))
+      File.write!(Path.join(Conception.directory(ctx.project), "APPROVAL.md"), "tile 2")
+
+      needle = script([answer("approved", []), plan_answer("P2")])
+      Phases.close_phase(ctx.project, ctx.phase, close_opts(needle))
+
+      [review | _] = Fake.seen(needle)
+      message = hd(review.messages).content
+      assert message =~ "final screen (refined from tile 2)"
+      assert message =~ "final.png"
+      refute message =~ "tile-2.png"
+    end
+
     test "three captures reach the Opus reviewer with the chosen tile; the spend is recorded",
          ctx do
       needle = script([answer("approved", []), plan_answer("P2")])

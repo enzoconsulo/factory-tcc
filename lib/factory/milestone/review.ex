@@ -447,6 +447,18 @@ defmodule Factory.Milestone.Review do
 
   # The tile named in `APPROVAL.md` (the project's `conception_tile` when the file names none).
   defp tile_text(project) do
+    case Conception.chosen(project) do
+      %{refined: true, png: png, html: html, tile: tile} when is_binary(png) ->
+        "final screen (refined from tile #{tile})
+- html: #{html}
+- png: #{png}"
+
+      _ ->
+        raw_tile_text(project)
+    end
+  end
+
+  defp raw_tile_text(project) do
     number = approved_tile(project)
 
     case Enum.find(Conception.tiles(project), &(&1.number == number)) do

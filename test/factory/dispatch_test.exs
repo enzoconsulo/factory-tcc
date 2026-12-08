@@ -648,6 +648,26 @@ stack: elixir"
       refute "DESIGN.md" in Dispatch.entries(task, role: :builder)
     end
 
+    test "the block names final.html only when the file exists", %{project: project} do
+      design!(project, @design)
+      without = Dispatch.design_block(project.path)
+      refute without =~ "final.html"
+
+      tiles = Path.join([project.path, "_management", "conception", "style-tiles"])
+      File.mkdir_p!(tiles)
+      File.write!(Path.join(tiles, "final.html"), "<html></html>")
+      with_file = Dispatch.design_block(project.path)
+
+      assert with_file =~ "_management/conception/style-tiles/final.html"
+
+      assert String.replace(
+               with_file,
+               ~r/ The final screen this contract.*?instead of redrawing it\./s,
+               ""
+             ) ==
+               without
+    end
+
     test "a 40 KB file is cut at 12 000 bytes with the cut line", %{project: project} do
       design!(project, String.duplicate("a design line of the project ✓\n", 1_300))
       task = screen_task!(project, "src/pages/Cart.tsx", "cart page")
