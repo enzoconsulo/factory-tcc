@@ -92,6 +92,8 @@ defmodule Factory.Planner do
   alias Factory.Prompt.Prefix
   alias Factory.Provider
   alias Factory.Provider.Request
+  alias Factory.Queue.Inheritance
+  alias Factory.Queue.Workspace
   alias Factory.Repo
   alias Factory.SimulatedUsers
   alias Factory.Stack
@@ -289,7 +291,10 @@ defmodule Factory.Planner do
     case converse(with_absent_notice(replan_request(task, reason)), task.project, opts, range) do
       {:ok, plan, responses} ->
         log_shape(plan)
-        substitutes = Enum.map(plan.tasks, &Map.put(&1, :specialist, nil))
+
+        substitutes =
+          plan.tasks |> Enum.map(&Map.put(&1, :specialist, nil)) |> give_orphans(task, opts)
+
         write_replan(task, substitutes, reason, responses, model)
 
       {:error, {:provider, _reason} = error, []} ->
@@ -299,6 +304,37 @@ defmodule Factory.Planner do
         fail_replan(task, error, responses, model)
     end
   end
+
+  # R-Z54: the original's work that no substitute's areas cover would be adopted by every one of
+  # them, each falling on a suite that needs the other's half. It goes to the LAST substitute's
+  # areas, which then waits for all the others. Not in `:shared` (no branch), not with a single
+  # substitute, not without an orphan; and not when the new edges would close a cycle.
+  defp give_orphans([_, _ | _] = substitutes, task, opts) do
+    claimed = Enum.flat_map(substitutes, & &1.areas)
+
+    orphans =
+      if Workspace.isolation(opts) == :worktree,
+        do:
+          Inheritance.orphans(
+            task.project.path,
+            task.code,
+            Enum.map(task.areas, & &1.path),
+            claimed
+          ),
+        else: []
+
+    {last, others} = List.pop_at(substitutes, -1)
+    waits = Enum.uniq(last.dependencies ++ Enum.map(others, & &1.id))
+    graph = Map.new(substitutes, &{&1.id, &1.dependencies})
+
+    if orphans == [] or cyclic?(Map.put(graph, last.id, waits)) do
+      substitutes
+    else
+      others ++ [%{last | areas: last.areas ++ orphans, dependencies: waits}]
+    end
+  end
+
+  defp give_orphans(substitutes, _task, _opts), do: substitutes
 
   @doc """
   The code of the substitute number `index` (from 0) of the task coded `code`: the WHOLE code of

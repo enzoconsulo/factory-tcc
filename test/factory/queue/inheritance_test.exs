@@ -190,4 +190,12 @@ defmodule Factory.Queue.InheritanceTest do
     refute has?(tree, "c/y_test.exs")
     refute note =~ "c/y_test.exs"
   end
+
+  test "h. orphans/4: what no substitute's areas cover, by the same list adopt/4 uses", ctx do
+    original!(ctx)
+
+    assert Inheritance.orphans(ctx.root, "T-002", [], ["a/", "c/"]) == ["shared/z.ex"]
+    assert Inheritance.orphans(ctx.root, "T-002", [], ["a/", "c/", "shared/"]) == []
+    assert Inheritance.orphans(ctx.root, "T-999", [], ["a/"]) == []
+  end
 end

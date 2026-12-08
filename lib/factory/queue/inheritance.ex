@@ -18,7 +18,8 @@ defmodule Factory.Queue.Inheritance do
   It is adopted once: `refs/factory/inherited/<code>` keeps the original's tip it came from. A replay
   that conflicts with the main leaves the tree on the main, as it was, and `note/3` tells the builder
   where the original's work is. Every substitute of the original adopts that work less the files a
-  sibling's areas claim and its own do not (R-Z29: they stay for that sibling); the first one
+  sibling's areas claim and its own do not (R-Z29: they stay for that sibling; what no area claims,
+  `orphans/4`, the replan gives to the last substitute, which waits for its siblings, R-Z54); the first one
   integrated takes the common part to the main, and the others' copy of it drops out of their
   rebase, leaving in their commit only what is theirs. From then
   on it is the ground the siblings stand on, not the work of the one that took it there: `subject/2`
@@ -221,6 +222,25 @@ defmodule Factory.Queue.Inheritance do
     with {:ok, base} <- git(tree, ["merge-base", "HEAD", tip]),
          {:ok, files} <- changed(tree, base, tip, scope) do
       files
+    else
+      _ -> []
+    end
+  end
+
+  @doc """
+  The files of the original's work that the areas of NO substitute cover (R-Z54): what `adopt/4`
+  would hand to every substitute, the same list (`changed/4`), less what some substitute claims.
+  `areas` are the original's (its `_management/` work), `claimed` the paths of every substitute's
+  areas. Read on `root` (the main), from `task/<origin>`; no branch or no work gives `[]`.
+  """
+  @spec orphans(Path.t(), String.t(), [String.t()], [String.t()]) :: [Path.t()]
+  def orphans(root, origin, areas, claimed) do
+    scope = %{areas: areas, own: [], siblings: []}
+
+    with {:ok, tip} <- rev(root, "refs/heads/task/" <> origin),
+         {:ok, base} <- git(root, ["merge-base", "HEAD", tip]),
+         {:ok, files} <- changed(root, base, tip, scope) do
+      Enum.reject(files, &covered?(claimed, &1))
     else
       _ -> []
     end
