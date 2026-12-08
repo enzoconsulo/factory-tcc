@@ -1515,6 +1515,48 @@ alert(1)
       refute approval =~ "_management/DESIGN.md"
     end
 
+    defp approve_opts(needle),
+      do: [needle: needle, capture: &stub_capture/3, gate: gate_with([])]
+
+    test "approve with no choice refines the tile first (FAB-407.30)", %{root: root, name: name} do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+
+      assert {:ok, %Project{conception_state: "approved", conception_tile: 2}} =
+               Conception.approve(name, [tile: 2] ++ approve_opts(script([refine_answer()])))
+
+      assert File.exists?(design_path(root))
+      assert %{tile: 2, refined: true} = Conception.chosen(project)
+      approval = File.read!(Path.join(Conception.directory(project), "APPROVAL.md"))
+      assert approval =~ "_management/DESIGN.md"
+    end
+
+    test "approve with no choice and a refine refused twice still approves", %{
+      root: root,
+      name: name
+    } do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      bad = refine_answer(design_md(typography: false))
+
+      assert {:ok, %Project{conception_state: "approved", conception_tile: 2}} =
+               Conception.approve(name, [tile: 2] ++ approve_opts(script([bad, bad])))
+
+      approval = File.read!(Path.join(Conception.directory(project), "APPROVAL.md"))
+      assert approval =~ "no DESIGN.md: refine failed"
+    end
+
+    test "approve with an unknown tile and no choice refuses before paying", %{
+      root: root,
+      name: name
+    } do
+      {:ok, _} = conceive(name, root, script(full_script()))
+      needle = script([refine_answer()])
+
+      assert {:error, {:unknown_tile, 7}} =
+               Conception.approve(name, [tile: 7] ++ approve_opts(needle))
+
+      assert Fake.seen(needle) == []
+    end
+
     test "approve after the refine points planners and builders to _management/DESIGN.md", %{
       root: root,
       name: name
@@ -1573,10 +1615,10 @@ alert(1)
       name: name
     } do
       {:ok, %{project: project}} = conceive(name, root, script(full_script()))
-      File.rm!(tiles_path(project, "tiles.json"))
+      File.rm_rf!(tiles_path(project, ""))
       assert Conception.chosen(project) == nil
 
-      assert {:ok, %Project{conception_tile: 3}} = Conception.approve(name, tile: 3)
+      assert {:ok, %Project{conception_tile: 1}} = Conception.approve(name, tile: 1)
       approval = File.read!(Path.join(Conception.directory(project), "APPROVAL.md"))
       assert approval =~ "take palette, typography and component style from that tile"
       refute approval =~ "DESIGN.md"

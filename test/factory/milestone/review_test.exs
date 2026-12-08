@@ -351,7 +351,9 @@ defmodule Factory.Milestone.ReviewTest do
 
       assert [%{messages: [%{content: message}]}, _planner] = Fake.seen(needle)
       refute message =~ "conformity"
-      refute message =~ "DESIGN.md"
+
+      # the approval itself now says "no DESIGN.md: refine failed" (FAB-407.30); the file is not sent
+      refute message =~ "_management/DESIGN.md"
       refute File.read!(review_path(ctx.project)) =~ "Design conformity"
     end
 

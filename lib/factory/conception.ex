@@ -269,7 +269,7 @@ defmodule Factory.Conception do
   def approve(%Project{} = project, opts) do
     case Repo.get!(Project, project.id) do
       %Project{conception_state: "awaiting_approval"} = fresh ->
-        with {:ok, tile, choice} <- approved_tile(fresh, Keyword.get(opts, :tile)),
+        with {:ok, tile, choice} <- approved_tile(fresh, Keyword.get(opts, :tile), opts),
              :ok <- write_approval(fresh, tile, choice),
              _ = commit_with_design(fresh, "approval"),
              {:ok, approved} <-
@@ -375,17 +375,29 @@ defmodule Factory.Conception do
 
   defp choose_tile(_project, other), do: {:error, {:unknown_tile, other}}
 
-  # With no choice on disk, the tile of `approve/2` as before; with one, the chosen tile.
-  defp approved_tile(project, tile) do
+  # With one, the chosen tile. With none and a gallery, the tile is chosen (refined) first, so
+  # approving never skips DESIGN.md (FAB-407.30); with no gallery the tile as before.
+  defp approved_tile(project, tile, opts) do
     case chosen(project) do
       nil ->
-        with {:ok, number} <- choose_tile(project, tile), do: {:ok, number, nil}
+        with {:ok, number} <- choose_tile(project, tile), do: refine_then(project, number, opts)
 
       %{tile: number} = choice when tile in [nil, number] ->
         {:ok, number, choice}
 
       %{tile: number} ->
         {:error, {:not_the_chosen_tile, number}}
+    end
+  end
+
+  defp refine_then(project, number, opts) do
+    if tiles(project) == [], do: {:ok, number, nil}, else: choose_then(project, number, opts)
+  end
+
+  defp choose_then(project, number, opts) do
+    case choose_direction(project, Keyword.put(opts, :tile, number)) do
+      {:ok, choice} -> {:ok, number, choice}
+      {:error, _sentence} = error -> error
     end
   end
 

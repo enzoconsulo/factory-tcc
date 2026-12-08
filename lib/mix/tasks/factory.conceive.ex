@@ -56,6 +56,12 @@ defmodule Mix.Tasks.Factory.Conceive do
             "the plan may start"
         )
 
+        case Conception.chosen(project) do
+          %{refined: true} -> Mix.shell().info("  refined into DESIGN.md")
+          %{error: error} when is_binary(error) -> Mix.shell().info("  not refined: #{error}")
+          _none -> :ok
+        end
+
       {:error, reason} ->
         Mix.raise("approval refused: #{inspect(reason)}")
     end
