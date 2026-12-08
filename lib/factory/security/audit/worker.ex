@@ -53,7 +53,7 @@ defmodule Factory.Security.Audit.Worker do
             "#{length(result.survivors)} surviving finding(s), report at #{result.path}"
         )
 
-        commit_last_phase_report(project, phase, result.path)
+        _ = commit_last_phase_report(project, phase, result.path)
         :ok
 
       {:error, :already_audited} ->
@@ -71,7 +71,7 @@ defmodule Factory.Security.Audit.Worker do
   # largest `position` in the database: the plan of each phase inserts its own row, so the phase
   # being audited is the only (largest) one there until its milestone plans the next.
   defp commit_last_phase_report(project, phase, path) do
-    if is_binary(path) and File.exists?(path) and Phases.last_phase?(project, phase.version) do
+    if File.exists?(path) and Phases.last_phase?(project, phase.version) do
       relative = path |> Path.relative_to(project.path) |> String.replace("\\", "/")
 
       Conception.commit_files(
