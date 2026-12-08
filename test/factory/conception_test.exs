@@ -341,6 +341,42 @@ defmodule Factory.ConceptionTest do
       assert File.exists?(Path.join(dir, "B-research-visual.md"))
     end
 
+    test "a front whose paid call failed keeps its spend in the failed step (FAB-407.4)",
+         %{root: root, name: name} do
+      usage = %Factory.Provider.Usage{input_tokens: 196_000, output_tokens: 50}
+
+      needle =
+        researching([hd(upstream())], fn
+          "platform" -> {:error, {:with_usage, :timeout, usage}}
+          front -> {:ok, research_json(front)}
+        end)
+
+      assert {:error, {"B", {:provider, :timeout}}} =
+               conceive("a habit tracker", name, root, needle, research_concurrency: 3)
+
+      failed = steps(project!(name))["B"]
+      assert failed.status == "failed"
+      assert failed.error == inspect({:provider, :timeout})
+      assert failed.input_tokens >= 196_000
+      assert Decimal.compare(failed.cost_usd, 0) == :gt
+    end
+
+    test "a front that failed without usage does not cut the spend of the ones that finished",
+         %{root: root, name: name} do
+      needle =
+        researching([hd(upstream())], fn
+          "platform" -> {:error, :boom}
+          front -> {:ok, research_json(front)}
+        end)
+
+      assert {:error, {"B", {:provider, :boom}}} =
+               conceive("a habit tracker", name, root, needle, research_concurrency: 3)
+
+      failed = steps(project!(name))["B"]
+      assert failed.output_tokens == 2 * 210
+      assert Decimal.compare(failed.cost_usd, 0) == :gt
+    end
+
     test "research_concurrency: 1 researches one front at a time", %{root: root, name: name} do
       counters = :counters.new(2, [])
 

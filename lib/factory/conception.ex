@@ -839,8 +839,10 @@ defmodule Factory.Conception do
       {:error, reason, %{spend: _} = info} ->
         {:error, reason, %{info | spend: spent}}
 
-      {:error, _reason} = error ->
-        error
+      {:error, reason} = error ->
+        if Decimal.gt?(spent.cost, 0) or spent.output > 0 or spent.input > 0,
+          do: {:error, reason, %{raw: "", spend: spent}},
+          else: error
     end
   end
 
@@ -1974,6 +1976,9 @@ defmodule Factory.Conception do
 
       {:ok, response} ->
         answer(response, config.model)
+
+      {:error, {:with_usage, reason, usage}} ->
+        {:error, {:provider, reason}, %{raw: "", spend: spend(config.model, usage)}}
 
       {:error, reason} ->
         {:error, {:provider, reason}}
