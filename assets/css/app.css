@@ -259,12 +259,6 @@
   background-image: none;
 }
 
-.btn-sm {
-  min-height: 44px;
-  padding: 6px 12px;
-  font-size: 14px;
-}
-
 .btn-xs {
   min-height: 28px;
   padding: 2px 8px;
@@ -1037,7 +1031,10 @@
 
 @media (max-width: 900px) {
   .console-grid,
-  .below,
+  .below {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
   /* Cost per task: id and cost on the first line, the title under it, tokens as label/value pairs */
   .costs thead {
     display: none;
