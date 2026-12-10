@@ -323,7 +323,7 @@ defmodule FactoryWeb.CoreComponents do
     ~H"""
     <header class="headline-block">
       <div>
-        <h1 class="headline">
+        <h1>
           {render_slot(@inner_block)}
         </h1>
 

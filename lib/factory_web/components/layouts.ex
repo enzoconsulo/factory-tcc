@@ -31,33 +31,45 @@ defmodule FactoryWeb.Layouts do
     default: nil,
     doc: "the current [scope](https://phoenix.hexdocs.pm/scopes.html)"
 
+  attr :project, :string, default: nil, doc: "the name of the project the page is about"
+
   slot :inner_block, required: true
 
   def app(assigns) do
     ~H"""
-    <header class="top">
-      <.link navigate={~p"/board"} class="brand">
-        <svg viewBox="0 0 28 20" aria-hidden="true">
-          <path d="M2 14h24M8 14l7-8h11" /><circle cx="8" cy="14" r="2.5" fill="currentColor" />
-        </svg>
-        Factory panel
-      </.link>
+    <div class="wrap">
+      <header class="top">
+        <.link navigate={~p"/board"} class="brand">
+          <svg viewBox="0 0 30 30" aria-hidden="true">
+            <defs>
+              <linearGradient id="brand-line" x1="0" x2="1">
+                <stop class="stop-build" /><stop offset=".55" class="stop-review" />
+                <stop offset="1" class="stop-test" />
+              </linearGradient>
+            </defs>
+            <path d="M4 22c8 0 6-14 13-14h9M4 22h22" stroke="url(#brand-line)" />
+          </svg>
+          <span>Factory</span>
+        </.link>
 
-      <nav aria-label="Main">
-        <.link navigate={~p"/board"} data-nav-href="/board">Projects</.link>
-        <.link navigate={~p"/console"} data-nav-href="/console">Console</.link>
-      </nav>
+        <nav aria-label="Main" class="pills">
+          <.link navigate={~p"/board"} data-nav-href={if !@project, do: "/board"}>Projects</.link>
+          <span :if={@project} class="here" aria-current="page">{@project}</span>
+          <.link navigate={~p"/console"} data-nav-href="/console">Console</.link>
+        </nav>
 
-      <span id="data-source" class="source">
-        Data source: {if Factory.Provider.configured() == Factory.Provider.Fake,
-          do: "local simulation",
-          else: "live run"}
-      </span>
-    </header>
+        <span id="data-source" class="source">
+          {if Factory.Provider.configured() == Factory.Provider.Fake,
+            do: "Local simulation",
+            else: "Live run"}
+        </span>
+        <.link navigate={~p"/projects/new"} id="new-project-link" class="btn">New project</.link>
+      </header>
 
-    <main class="shell-main">
-      {render_slot(@inner_block)}
-    </main>
+      <main>
+        {render_slot(@inner_block)}
+      </main>
+    </div>
     <.flash_group flash={@flash} />
     """
   end
