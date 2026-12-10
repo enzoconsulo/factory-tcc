@@ -555,7 +555,7 @@ defmodule FactoryWeb.BoardLiveTest do
       assert html =~ "50.0"
       assert html =~ "100.0"
       assert html =~ "1.5"
-      assert html =~ "criteria_failed"
+      assert html =~ "criteria failed"
       # v2 against v1: 100.0 - 50.0 = +50.0 percentage points
       assert html =~ "+50.0"
     end

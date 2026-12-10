@@ -139,7 +139,7 @@ defmodule FactoryWeb.NewProjectLive do
     {"hero-light-bulb", "pale", "Conceive",
      "The request becomes a written concept, with the rules of the project."},
     {"hero-swatch", "pale", "Choose the look",
-     "Three directions to see; you pick one before anything is built."},
+     "Directions to see; you pick one before anything is built."},
     {"hero-map", "pale", "Plan",
      "The roadmap and the tasks, ordered, each with how it will be checked."},
     {"hero-pencil", "build", "Build",

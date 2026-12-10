@@ -49,7 +49,8 @@ defmodule FactoryWeb.Components.Team do
             </div>
           </dl>
           <p :if={row.top_rejection} class="reject">
-            <.icon name="hero-arrow-uturn-left" class="size-4" /> Top rejection {row.top_rejection}
+            <.icon name="hero-arrow-uturn-left" class="size-4" />
+            Most sent back: {String.replace(row.top_rejection, "_", " ")}
           </p>
         </div>
       </article>

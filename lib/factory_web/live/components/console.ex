@@ -140,7 +140,7 @@ defmodule FactoryWeb.Components.Console do
                 {line.phrase}
                 <small>{line.role}{if line.model, do: ", #{line.model}"}</small>
               </span>
-              <em :if={cost(line)}>US$ {cost(line)}</em>
+              <em>{if cost(line), do: "US$ #{cost(line)}"}</em>
               <time>{Calendar.strftime(ConsoleLog.local(line.at), "%H:%M:%S")}</time>
             </li>
           </ul>

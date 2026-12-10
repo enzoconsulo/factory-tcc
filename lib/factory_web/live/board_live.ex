@@ -607,12 +607,12 @@ defmodule FactoryWeb.BoardLive do
     }
   end
 
-  # An empty column keeps only the room of its name; a long Done takes the room of two.
+  # An empty column keeps only the room of its name; a long one takes a little more.
   defp column_widths(columns) do
     "--columns:" <>
       Enum.map_join(columns, " ", fn
         {_state, []} -> "96px"
-        {_state, tasks} when length(tasks) > 8 -> "minmax(0,2fr)"
+        {_state, tasks} when length(tasks) > 8 -> "minmax(150px,1.3fr)"
         _some -> "minmax(150px,1fr)"
       end)
   end
@@ -759,7 +759,7 @@ defmodule FactoryWeb.BoardLive do
           </section>
           <section :if={@projects != []} id="project-list" class="projects" aria-label="Projects">
             <Components.Projects.row
-              :for={project <- @projects}
+              :for={project <- Enum.sort_by(@projects, &(&1.live == []))}
               project={project}
               tone={elem(run_state(project), 0)}
               icon={elem(run_state(project), 1)}
