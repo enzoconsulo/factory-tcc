@@ -1484,110 +1484,166 @@
 }
 
 /* ---- Project list ---- */
-.cols,
-.row {
+.projects {
   display: grid;
-  grid-template-columns: 232px minmax(0, 1fr) 132px;
-  gap: 20px;
-  align-items: center;
-}
-
-.cols {
-  font-size: 13px;
-  color: var(--soft);
-  padding: 0 26px 10px;
-}
-
-.cols > :last-child {
-  text-align: right;
-}
-
-.row {
-  padding: 16px 26px;
-  border-top: 1px solid var(--line);
-  transition: background 0.2s;
-}
-
-.row:first-child {
-  border: 0;
-}
-
-.row:hover {
-  background: rgba(255, 255, 255, 0.03);
-}
-
-.name {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.name a:hover {
-  text-decoration: underline;
-}
-
-.name small,
-.cost small {
-  font-size: 13px;
-  color: var(--soft);
-}
-
-.row .state {
+  gap: 16px;
   margin-top: 4px;
 }
 
-.track {
+.project {
+  position: relative;
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 5px;
-  text-align: center;
+  grid-template-columns: 250px minmax(0, 1fr) 250px;
+  gap: 8px 36px;
+  align-items: center;
+  padding: 26px 30px;
+  transition: transform 0.25s var(--ease), box-shadow 0.25s;
 }
 
-.row .track span {
+.project:hover {
+  transform: translateY(-2px);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.16),
+    inset 0 1px 0 var(--lit),
+    0 30px 60px -20px rgba(0, 0, 0, 0.7);
+}
+
+.project.alive {
+  box-shadow:
+    inset 0 0 0 1px rgba(98, 182, 255, 0.35),
+    inset 0 1px 0 var(--lit),
+    0 24px 60px -20px rgba(0, 0, 0, 0.6),
+    0 0 70px -14px rgba(98, 182, 255, 0.8);
+}
+
+.project .who h2 {
+  font-size: 30px;
+  line-height: 1.05;
+  letter-spacing: -0.03em;
+  font-weight: 600;
+  font-stretch: 90%;
+  overflow-wrap: anywhere;
+}
+
+/* The whole row is the link. */
+.project .who h2 a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 18px;
+}
+
+.project .who small {
+  display: block;
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--soft);
+}
+
+.project .who .state {
+  margin-top: 14px;
+}
+
+.split .seg {
+  display: flex;
+  gap: 4px;
+  height: 38px;
+}
+
+.split .seg i {
   position: relative;
-  padding-bottom: 14px;
-  font-size: 20px;
-  line-height: 1.3;
+  min-width: 16px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--c);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.split .seg.none {
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.split .done,
+.split .done::before { --c: linear-gradient(160deg, #eef5fd, #b5c8dd); }
+.split .review { --c: var(--review); --glow: 63, 224, 197; }
+.split .test { --c: var(--test); --glow: 255, 192, 97; }
+.split .build { --c: var(--build); --glow: 98, 182, 255; }
+.split .wait { --c: rgba(255, 255, 255, 0.1); }
+.split .stop { --c: var(--bad); }
+
+.split .seg i.live {
+  box-shadow: 0 0 0 1px rgba(var(--glow), 0.9), 0 0 30px rgba(var(--glow), 0.9);
+}
+
+.split .seg i.live::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 40%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+  animation: sweep 1.9s linear infinite;
+}
+
+@keyframes sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(260%); }
+}
+
+.split ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  margin-top: 14px;
+  color: var(--soft);
+  font-size: 13px;
+}
+
+.split li::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 8px;
+  border-radius: 50%;
+  background: var(--c, var(--dim));
+}
+
+.split li b {
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.project .cost {
+  text-align: right;
+  font-size: 22px;
+  line-height: 1.2;
   font-weight: 600;
   letter-spacing: -0.02em;
 }
 
-.row .track span::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 2px;
-  height: 6px;
-  border-radius: 3px;
-  background: linear-gradient(160deg, #eef5fd, #b5c8dd);
-}
-
-.row .track .z {
-  color: var(--dim);
-  font-weight: 400;
-}
-
-.row .track .z::after {
-  background: rgba(255, 255, 255, 0.07);
-}
-
-.row .track .run { color: var(--build); }
-.row .track .run::after { background: var(--build); box-shadow: 0 0 14px rgba(98, 182, 255, 0.8); }
-.row .track .stop { color: var(--bad); }
-.row .track .stop::after { background: var(--bad); }
-
-.cost {
-  text-align: right;
-  font-size: 18px;
-  line-height: 1.2;
-  font-weight: 600;
-}
-
-.cost small {
+.project .cost small {
   display: block;
+  font-size: 13px;
   font-weight: 400;
+  letter-spacing: 0;
+  color: var(--soft);
+}
+
+.curve.spark {
+  height: 56px;
+  margin: 8px 0 6px;
+}
+
+.curve.spark.flat {
+  border-bottom: 2px dotted rgba(255, 255, 255, 0.18);
+  height: 40px;
+}
+
+.curve.spark .area {
+  fill: rgba(98, 182, 255, 0.2);
+  clip-path: none;
 }
 
 .meter {
@@ -1609,10 +1665,19 @@
   background: var(--bad);
 }
 
-.below {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 24px 32px;
+.needs {
+  margin-bottom: 20px;
+  padding: 20px 26px 10px;
+  border-radius: 18px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--test) 10%, var(--raise)), var(--deep));
+  box-shadow: inset 0 0 0 1px rgba(255, 192, 97, 0.35), 0 0 40px -16px rgba(255, 192, 97, 0.5);
+}
+
+.needs li {
+  align-items: center;
+}
+
+.conlive {
   margin-top: 32px;
 }
 
@@ -1658,7 +1723,6 @@
 .needs li > a {
   align-self: center;
   white-space: nowrap;
-  text-decoration: underline;
 }
 
 .needs > .note,
@@ -1667,9 +1731,7 @@
 }
 
 .conlive > a {
-  display: inline-block;
-  margin-top: 12px;
-  text-decoration: underline;
+  margin-top: 14px;
 }
 
 /* ---- Console and new project ---- */
@@ -1968,29 +2030,21 @@
     display: block;
   }
 
-  .cols {
-    display: none;
+  .project {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 22px 18px;
   }
 
-  .row {
-    grid-template-columns: minmax(0, 1fr) 96px;
-    gap: 12px;
-    padding: 16px 18px;
+  .project .who h2 {
+    font-size: 26px;
   }
 
-  .row .track {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    row-gap: 12px;
+  .project .cost {
+    text-align: left;
   }
 
-  .row .track span::before {
-    content: attr(data-l);
-    display: block;
-    font: 400 12px/1.4 var(--sans);
-    letter-spacing: 0;
-    color: var(--soft);
+  .curve.spark {
+    height: 44px;
   }
 
   .below,

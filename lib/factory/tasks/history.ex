@@ -76,10 +76,8 @@ defmodule Factory.Tasks.History do
   @spec in_flight(integer()) :: [entry()]
   def in_flight(project_id) do
     Repo.all(
-      from(j in Oban.Job,
-        join: t in Task,
-        on: fragment("?->>'task_id'", j.args) == fragment("?::text", t.id),
-        where: j.worker == @worker and j.state == "executing" and t.project_id == ^project_id,
+      from([j, t] in executing(),
+        where: t.project_id == ^project_id,
         order_by: [asc: j.attempted_at, asc: j.id],
         select: %{
           id: nil,
@@ -96,6 +94,75 @@ defmodule Factory.Tasks.History do
         }
       )
     )
+  end
+
+  @doc """
+  The roles working right now in every project, `%{project_id => ["builder", ...]}`: the list of
+  projects reads the same queue as the project page, never the autopilot.
+  """
+  @spec running() :: %{integer() => [String.t()]}
+  def running do
+    from([j, t] in executing(), select: {t.project_id, fragment("?->>'role'", j.args)})
+    |> Repo.all()
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+  end
+
+  defp executing do
+    from(j in Oban.Job,
+      join: t in Task,
+      on: fragment("?->>'task_id'", j.args) == fragment("?::text", t.id),
+      where: j.worker == @worker and j.state == "executing"
+    )
+  end
+
+  @doc """
+  The cost of each dispatch of every project, oldest first, `%{project_id => [cost]}`: the spend
+  curve of a project in the list. Bounded: the newest `limit` dispatches, of all projects.
+  """
+  @spec costs(pos_integer()) :: %{integer() => [float()]}
+  def costs(limit \\ 2000) do
+    from(d in Dispatch,
+      join: c in assoc(d, :cycle),
+      join: t in assoc(c, :task),
+      join: u in assoc(d, :usages),
+      group_by: [d.id, t.project_id],
+      order_by: [desc: d.id],
+      limit: ^limit,
+      select: {t.project_id, sum(u.cost_usd)}
+    )
+    |> Repo.all()
+    |> Enum.reverse()
+    |> Enum.group_by(&elem(&1, 0), &(&1 |> elem(1) |> Decimal.to_float()))
+  end
+
+  @doc """
+  The dispatches of every project that have a place in time and are over, newest `limit`, oldest
+  first: the activity strip of the console.
+  """
+  @spec activity(pos_integer()) :: [map()]
+  def activity(limit \\ 120) do
+    from(d in Dispatch,
+      join: c in assoc(d, :cycle),
+      join: t in assoc(c, :task),
+      where:
+        c.role in ["builder", "verifier", "reviewer"] and not is_nil(d.started_at) and
+          not is_nil(d.finished_at),
+      order_by: [desc: d.id],
+      limit: ^limit,
+      select: %{
+        id: d.id,
+        role: c.role,
+        outcome: d.outcome,
+        started_at: d.started_at,
+        finished_at: d.finished_at
+      }
+    )
+    |> Repo.all()
+    |> Enum.reverse()
+    |> Enum.map(fn row ->
+      {outcome, row} = Map.pop(row, :outcome)
+      Map.put(row, :passed?, passed?(row.role, outcome))
+    end)
   end
 
   @doc "How many dispatches of each role passed and were sent back, over the whole project."

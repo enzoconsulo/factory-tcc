@@ -396,7 +396,9 @@ defmodule FactoryWeb.Components.Run do
 
   # By dispatch and not by the clock, so the idle hours do not flatten it. The height is the cap,
   # or a little above the total without one.
-  defp curve(costs, before, total, cap) do
+  @doc "The path of a spend curve in a 300 by 112 box, and where its head sits (in %)."
+  @spec curve([float()], float(), float(), number() | nil) :: map()
+  def curve(costs, before, total, cap) do
     top = if cap, do: max(cap / 1, total), else: total * 1.12
     right = if cap && total < cap * 0.95, do: 250, else: 292
     sums = [before | Enum.scan(costs, before, &(&1 + &2))]

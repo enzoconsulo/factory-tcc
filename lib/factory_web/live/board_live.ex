@@ -509,6 +509,8 @@ defmodule FactoryWeb.BoardLive do
   defp project_summaries do
     counts = counts_per_project()
     costs = costs_per_project()
+    running = History.running()
+    series = History.costs()
 
     Repo.all(from(p in Project, order_by: [asc: p.name]))
     |> Enum.map(fn project ->
@@ -518,8 +520,10 @@ defmodule FactoryWeb.BoardLive do
         domain: project.domain,
         conception_state: project.conception_state,
         autopilot: autopilot_state(project.id),
+        live: Map.get(running, project.id, []),
         counts: Map.get(counts, project.id, %{}),
-        cost_usd: Map.get(costs, project.id, Decimal.new(0))
+        cost_usd: Map.get(costs, project.id, Decimal.new(0)),
+        spend: series |> Map.get(project.id, []) |> Enum.take(-60)
       }
     end)
   end
@@ -537,6 +541,9 @@ defmodule FactoryWeb.BoardLive do
   # {tone, icon, words}: the run state of a project row, a signal colour always with an icon and a word.
   defp run_state(%{conception_state: "awaiting_approval"}),
     do: {"tone-warn", "hero-exclamation-triangle", "Awaiting approval"}
+
+  # An agent at work is running, whoever started it: the queue says so, not the autopilot.
+  defp run_state(%{live: [_ | _]}), do: {"tone-ok", "hero-play-circle", "Running"}
 
   defp run_state(%{autopilot: %{enabled?: true, sleeping_until: %DateTime{} = time}}),
     do:
@@ -584,14 +591,14 @@ defmodule FactoryWeb.BoardLive do
        ),
        do: "Waiting until #{Calendar.strftime(ConsoleLog.local(time), "%H:%M")}"
 
-  defp situation(_project, _pilot, columns, _live) do
+  defp situation(project, _pilot, columns, _live) do
     %{done: done, total: total, blocked: blocked} = tally(columns)
 
     cond do
       blocked == 1 -> "Blocked: 1 task needs you"
       blocked > 1 -> "Blocked: #{blocked} tasks need you"
       total == 0 -> "No tasks yet"
-      done == total -> "Finished"
+      done == total -> "#{project.name} is finished"
       true -> "Between tasks"
     end
   end
@@ -638,14 +645,11 @@ defmodule FactoryWeb.BoardLive do
 
   defp running?(project), do: match?({"tone-ok", _, _}, run_state(project))
 
-  # One section of a project's track: lit only when occupied; in progress is green only while running.
-  defp track_class(0, _state, _project), do: "z"
-  defp track_class(_n, :blocked, _project), do: "stop"
-  defp track_class(_n, :in_progress, project), do: if(running?(project), do: "run")
-  defp track_class(_n, _state, _project), do: nil
-
   defp cap(%{autopilot: %{enabled?: true, spend_cap: cap}}) when is_number(cap), do: cap
   defp cap(_project), do: nil
+
+  defp cap_label(project),
+    do: if(cap(project), do: format_usd(Decimal.from_float(cap(project) / 1)))
 
   defp cap_percent(project, cap),
     do:
@@ -683,9 +687,18 @@ defmodule FactoryWeb.BoardLive do
     end)
   end
 
-  defp headline(0), do: "Nothing needs you"
-  defp headline(1), do: "1 thing needs you"
-  defp headline(n), do: "#{n} things need you"
+  # The title of the list: what a person must do, else who works, else calm.
+  defp headline(projects) do
+    agents = projects |> Enum.map(&length(&1.live)) |> Enum.sum()
+
+    case {length(needs(projects)), agents} do
+      {1, _} -> "1 thing needs you"
+      {n, _} when n > 1 -> "#{n} things need you"
+      {0, 0} -> "All quiet"
+      {0, 1} -> "One agent working"
+      {0, n} -> "#{number_word(n)} agents working"
+    end
+  end
 
   defp total_spent(projects),
     do: projects |> Enum.reduce(Decimal.new(0), &Decimal.add(&2, &1.cost_usd)) |> format_usd()
@@ -725,97 +738,58 @@ defmodule FactoryWeb.BoardLive do
     ~H"""
     <Layouts.app flash={@flash} project={@page == :project && @project.name}>
       <div>
-        <.header :if={@page != :project}>
-          {if @page == :select,
-            do: headline(length(needs(@projects))),
-            else: "No such project"}
-          <:subtitle :if={@page == :select}>
-            <b>{Enum.count(@projects, &running?/1)}</b>
-            running of <b>{length(@projects)}</b>
-            projects. Spent so far <b>US$ {total_spent(@projects)}</b>.
-          </:subtitle>
-        </.header>
+        <section :if={@page != :project} class="hero">
+          <div>
+            <h1 id="situation">
+              {if @page == :select, do: headline(@projects), else: "No such project"}
+            </h1>
+            <p :if={@page == :select} class="hero-sub">
+              <b>{Enum.count(@projects, &running?/1)}</b>
+              running of <b>{length(@projects)}</b>
+              projects. Spent so far <b>US$ {total_spent(@projects)}</b>.
+            </p>
+          </div>
+        </section>
 
         <div :if={@page == :select} id="board-empty">
           <p :if={@projects == []} class="empty">
             There are no projects yet.
           </p>
-          <div :if={@projects != []} class="cols" aria-hidden="true">
-            <span>Project and run state</span>
-            <div class="track">
-              <span :for={state <- columns()}>{label(state)}</span>
-            </div>
-            <span>Cost, US$</span>
-          </div>
-          <section :if={@projects != []} id="project-list" class="board" aria-label="Projects">
-            <article :for={project <- @projects} id={"project-#{project.id}"} class="row">
-              <% {tone, icon, words} = run_state(project) %>
-              <div>
-                <div class="name">
-                  <h2>
-                    <.link navigate={~p"/board?project_id=#{project.id}"}>{project.name}</.link>
-                  </h2>
-                  <small>{project.domain}</small>
-                </div>
-                <p class={["state", tone]}>
-                  <span class={[icon, "size-4"]} aria-hidden="true"></span>{words}
-                </p>
-              </div>
-              <div
-                class="track"
-                role="img"
-                aria-label={
-                  Enum.map_join(columns(), ", ", &"#{label(&1)} #{Map.get(project.counts, &1, 0)}")
-                }
-              >
-                <span
-                  :for={state <- columns()}
-                  class={track_class(Map.get(project.counts, state, 0), state, project)}
-                  data-l={label(state)}
-                >
-                  {Map.get(project.counts, state, 0)}
-                </span>
-              </div>
-              <div class="cost">
-                <span class="whitespace-nowrap">{format_usd(project.cost_usd)}</span>
-                <span :if={cap(project)} class="meter">
-                  <i
-                    class={cap_percent(project, cap(project)) == 100 && "full"}
-                    style={"width:#{cap_percent(project, cap(project))}%"}
-                  ></i>
-                </span>
-                <small>{if cap(project),
-                  do: "cap #{format_usd(Decimal.from_float(cap(project) / 1))}",
-                  else: "no cap set"}</small>
-              </div>
-            </article>
+          <section :if={needs(@projects) != []} id="needs-you" class="needs">
+            <h2>Needs you</h2>
+            <ul>
+              <li :for={item <- needs(@projects)}>
+                <span class={[item.icon, item.tone, "size-5"]} aria-hidden="true"></span>
+                <p>{item.title}<em>{item.project.name}</em></p>
+                <.link navigate={~p"/board?project_id=#{item.project.id}"} class="btn btn-sm">
+                  {item.action}
+                </.link>
+              </li>
+            </ul>
+          </section>
+          <section :if={@projects != []} id="project-list" class="projects" aria-label="Projects">
+            <Components.Projects.row
+              :for={project <- @projects}
+              project={project}
+              tone={elem(run_state(project), 0)}
+              icon={elem(run_state(project), 1)}
+              words={elem(run_state(project), 2)}
+              spark={Components.Projects.spark(project, project.spend)}
+              cost={format_usd(project.cost_usd)}
+              cap={cap_label(project)}
+              percent={cap(project) && cap_percent(project, cap(project))}
+            />
           </section>
 
-          <div :if={@projects != []} class="below">
-            <section id="needs-you" class="needs">
-              <h2>Needs you</h2>
-              <p :if={needs(@projects) == []} id="needs-you-empty" class="note">
-                Nothing needs you right now. A conception to approve or a blocked task shows up here.
-              </p>
-              <ul :if={needs(@projects) != []}>
-                <li :for={item <- needs(@projects)}>
-                  <span class={[item.icon, item.tone, "size-4"]} aria-hidden="true"></span>
-                  <p>{item.title}<em>{item.project.name}</em></p>
-                  <.link navigate={~p"/board?project_id=#{item.project.id}"}>{item.action}</.link>
-                </li>
-              </ul>
-            </section>
-
-            <section id="live-console" class="conlive">
-              <h2>Live console</h2>
-              <ConsoleLog.lines
-                id="live-console-log"
-                lines={Enum.take(@events, 6)}
-                empty="No event yet. The log fills as agents work on tasks."
-              />
-              <.link navigate={~p"/console"}>Open the full console</.link>
-            </section>
-          </div>
+          <section :if={@projects != []} id="live-console" class="conlive">
+            <h2>Latest events</h2>
+            <ConsoleLog.lines
+              id="live-console-log"
+              lines={Enum.take(@events, 6)}
+              empty="No event yet. The log fills as agents work on tasks."
+            />
+            <.link navigate={~p"/console"} class="btn btn-sm">Open the full console</.link>
+          </section>
         </div>
 
         <div :if={@page == :not_found} id="board-error" class="empty tone-bad">

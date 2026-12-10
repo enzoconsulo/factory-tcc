@@ -88,4 +88,28 @@ defmodule Factory.Tasks.HistoryTest do
              "reviewer" => %{passed: 0, failed: 0}
            }
   end
+
+  test "running/0: the roles at work in each project, from the queue" do
+    task = task!()
+    executing!(task, :builder)
+    executing!(task, :verifier)
+    other = task!()
+    Repo.insert!(Worker.new_job(other.id, :reviewer))
+
+    running = History.running()
+    assert Enum.sort(running[task.project_id]) == ["builder", "verifier"]
+    refute Map.has_key?(running, other.project_id)
+  end
+
+  test "costs/1 and activity/1: per project, oldest first; only finished work of a role" do
+    task = task!()
+    dispatch!(task, "builder", 1, "end_turn", 0, "0.25")
+    dispatch!(task, "reviewer", 1, "approved", 2, "0.50")
+    dispatch!(task, "plan", 1, nil, nil, "0.10")
+
+    assert [0.5, 1.0, 0.2] == History.costs()[task.project_id]
+
+    assert [%{role: "builder", passed?: true}, %{role: "reviewer", passed?: true}] =
+             Enum.filter(History.activity(), &(&1.started_at.year == 2026))
+  end
 end

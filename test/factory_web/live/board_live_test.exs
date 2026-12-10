@@ -266,18 +266,38 @@ defmodule FactoryWeb.BoardLiveTest do
     end
   end
 
-  describe "needs you and live console (FAB-702.7)" do
-    test "exist beside each other with a sentence when empty, and vanish with no project",
-         %{conn: conn} do
+  describe "needs you and the latest events (FAB-702.7, FAB-702.10)" do
+    test "the list is quiet with nothing to do, and vanishes with no project", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/board")
       refute has_element?(view, "#needs-you")
       refute has_element?(view, "#live-console")
 
       project_fixture()
       {:ok, view, _html} = live(conn, ~p"/board")
-      assert has_element?(view, "#needs-you-empty")
+      assert has_element?(view, "#situation", "All quiet")
+      refute has_element?(view, "#needs-you")
       assert has_element?(view, "#live-console-log-empty")
       assert has_element?(view, "#live-console a[href='/console']", "Open the full console")
+    end
+
+    test "a blocked task is the title and shows under it", %{conn: conn} do
+      project = project_fixture()
+      task_fixture(project, %{status: :blocked})
+      {:ok, view, _html} = live(conn, ~p"/board")
+
+      assert has_element?(view, "#situation", "1 thing needs you")
+      assert has_element?(view, "#needs-you", "1 blocked task")
+    end
+
+    test "an agent in flight makes the project run, whatever the autopilot says", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :in_progress})
+      in_flight(task, :builder)
+      {:ok, view, _html} = live(conn, ~p"/board")
+
+      assert has_element?(view, "#situation", "One agent working")
+      assert has_element?(view, "#project-#{project.id}.alive", "Running")
+      assert has_element?(view, "#project-#{project.id} .seg .build.live")
     end
   end
 
