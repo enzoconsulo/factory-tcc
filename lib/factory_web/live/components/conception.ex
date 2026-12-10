@@ -225,7 +225,7 @@ defmodule FactoryWeb.Components.Conception do
         Planning starts when you approve. Pick a direction: it is refined into the final screen and its design contract, then you approve it.
       </p>
 
-      <div :if={@summary} id={"#{@id}-summary"} class="conception-summary" phx-no-format>{@summary}</div>
+      <div :if={@summary} id={"#{@id}-summary"} class="conception-summary" phx-no-format>{headed(@summary)}</div>
       <p :if={is_nil(@summary)} id={"#{@id}-no-summary"} class="conception-lead">
         No summary was written for this conception.
       </p>
@@ -444,4 +444,14 @@ defmodule FactoryWeb.Components.Conception do
     do:
       "flex h-32 items-center justify-center rounded border border-dashed border-base-300 " <>
         "text-xs text-base-content/70"
+
+  # The summary is escaped BEFORE its heading marks become headings: it is text of a model.
+  defp headed(summary) do
+    {:safe, escaped} = Phoenix.HTML.html_escape(summary)
+
+    escaped
+    |> IO.iodata_to_binary()
+    |> String.replace(~r/^#+ +(.+)$/m, "<strong>\\1</strong>")
+    |> Phoenix.HTML.raw()
+  end
 end
