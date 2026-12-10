@@ -485,6 +485,14 @@ defmodule FactoryWeb.BoardLive do
     end
   end
 
+  # The same `run_state/1` as the list, fed from the board's own columns.
+  defp board_state(project, columns),
+    do: %{
+      conception_state: project.conception_state,
+      autopilot: autopilot_state(project.id),
+      counts: Map.new(columns, fn {state, tasks} -> {state, length(tasks)} end)
+    }
+
   defp running?(project), do: match?({"tone-ok", _, _}, run_state(project))
 
   # One section of a project's track: lit only when occupied; in progress is green only while running.
@@ -685,10 +693,16 @@ defmodule FactoryWeb.BoardLive do
             </div>
           </:failed>
 
-          <p id="board-total-cost" class="run-line">
-            Total project cost:
-            <span class="whitespace-nowrap tabular">US$ {format_usd(total_cost(columns))}</span>
-          </p>
+          <% {tone, icon, words} = run_state(board_state(@project, columns)) %>
+          <div class="run-line">
+            <p id="board-run-state" class={["state", tone]}>
+              <span class={[icon, "size-4"]} aria-hidden="true"></span>{words}
+            </p>
+            <p id="board-total-cost" class="cost">
+              <span class="whitespace-nowrap tabular">US$ {format_usd(total_cost(columns))}</span>
+              <small>total project cost</small>
+            </p>
+          </div>
 
           <div id="operation-bar" class="strip">
             <.live_component

@@ -75,7 +75,7 @@ defmodule FactoryWeb.Components.Queues do
           id={"#{@id}-pause"}
           phx-click="pause"
           phx-target={@myself}
-          class="btn btn-sm btn-warning"
+          class="btn btn-sm"
         >
           Pause queues
         </button>

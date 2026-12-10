@@ -47,6 +47,12 @@ defmodule FactoryWeb.Layouts do
         <.link navigate={~p"/board"} data-nav-href="/board">Projects</.link>
         <.link navigate={~p"/console"} data-nav-href="/console">Console</.link>
       </nav>
+
+      <span id="data-source" class="source">
+        Data source: {if Factory.Provider.configured() == Factory.Provider.Fake,
+          do: "local simulation",
+          else: "live run"}
+      </span>
     </header>
 
     <main class="shell-main">

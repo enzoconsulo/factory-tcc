@@ -200,44 +200,42 @@ defmodule FactoryWeb.Components.Autopilot do
   def render(assigns) do
     ~H"""
     <div id={"autopilot-#{@project_id}"} class="strip-cell">
-      <div class="flex items-start justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span class="font-semibold">Autopilot</span>
         <span id={"autopilot-status-#{@project_id}"} class={["run-state", status_class(@autopilot)]}>
           {status_text(@autopilot)}
         </span>
-      </div>
-
-      <div
-        id={"autopilot-capacity-#{@project_id}"}
-        class="mt-2 flex flex-wrap items-center gap-3 text-sm"
-      >
-        <span
-          :if={@autopilot.capacity.text}
-          id={"autopilot-capacity-text-#{@project_id}"}
-          class="text-base-content/70"
+        <div
+          id={"autopilot-capacity-#{@project_id}"}
+          class="ml-auto flex flex-wrap items-center gap-3 note"
         >
-          {@autopilot.capacity.text}
-        </span>
-        <label class="flex items-center gap-1">
-          <input
-            type="checkbox"
-            id={"autopilot-grow-back-#{@project_id}"}
-            class="toggle toggle-sm"
-            checked={@autopilot.capacity.grow_back?}
-            phx-click="grow_back"
+          <span :if={@autopilot.capacity.text} id={"autopilot-capacity-text-#{@project_id}"}>
+            {@autopilot.capacity.text}
+          </span>
+          <label class="flex items-center gap-2">
+            <input
+              type="checkbox"
+              id={"autopilot-grow-back-#{@project_id}"}
+              class="toggle toggle-xs"
+              checked={@autopilot.capacity.grow_back?}
+              phx-click="grow_back"
+              phx-target={@myself}
+            /> Grow back by itself
+            <b id={"autopilot-grow-back-word-#{@project_id}"} class="toggle-word">
+              {if @autopilot.capacity.grow_back?, do: "On", else: "Off"}
+            </b>
+          </label>
+          <button
+            :if={@autopilot.capacity.limit}
+            type="button"
+            id={"autopilot-restore-#{@project_id}"}
+            phx-click="restore_capacity"
             phx-target={@myself}
-          /> Grow back by itself
-        </label>
-        <button
-          :if={@autopilot.capacity.limit}
-          type="button"
-          id={"autopilot-restore-#{@project_id}"}
-          phx-click="restore_capacity"
-          phx-target={@myself}
-          class="btn btn-ghost btn-xs"
-        >
-          Restore capacity
-        </button>
+            class="btn btn-ghost btn-xs"
+          >
+            Restore capacity
+          </button>
+        </div>
       </div>
 
       <p

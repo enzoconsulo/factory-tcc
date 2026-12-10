@@ -260,7 +260,7 @@
 }
 
 .btn-sm {
-  min-height: 36px;
+  min-height: 44px;
   padding: 6px 12px;
   font-size: 14px;
 }
@@ -666,18 +666,50 @@
 
 /* Board: run line, the ruled strip of autopilot and queues, the seven columns, team beside lessons */
 .run-line {
-  font-size: 15px;
-  color: var(--soft);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 28px;
 }
 
-.run-line .tabular {
+.run-line .state {
+  margin-top: 0;
+}
+
+.run-line .cost {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.run-line .cost small {
+  display: inline;
+}
+
+.name a {
+  text-decoration: underline;
+}
+
+.top .source {
+  margin-left: auto;
+  padding: 4px 10px;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--ink);
+  border: 1px dashed var(--line);
+  border-radius: 3px;
+}
+
+.toggle-word {
+  min-width: 3ch;
+  font-size: 13px;
   color: var(--ink);
 }
 
 .strip {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
-  margin-top: 16px;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
+  margin-top: 12px;
   background: var(--deep);
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -808,26 +840,27 @@
 /* The enable form: the two caps side by side, the foundation box under them. */
 @media (min-width: 1101px) {
   .strip-cell form {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    display: flex;
+    flex-wrap: wrap;
     column-gap: 16px;
-    align-items: start;
+    align-items: flex-end;
+  }
+
+  .strip-cell form > div:not(:nth-child(2)) {
+    flex: 0 1 170px;
   }
 
   .strip-cell form > :nth-child(2) {
     order: 3;
-    grid-column: 1 / -1;
   }
 
   .strip-cell form > fieldset {
-    order: 4;
-    grid-column: 1 / -1;
+    order: 5;
+    flex: 1 0 100%;
   }
 
   .strip-cell form > button {
-    order: 5;
-    grid-column: 1 / -1;
-    justify-self: start;
+    order: 4;
   }
 }
 
