@@ -11,7 +11,8 @@ whether the code respects the project's architecture. You only READ; you never e
 - the reference screen, by path (HTML and PNG): the final screen refined from the chosen tile
   when there is one (a finding's anchor may name `final screen: <element>`), else the chosen
   style tile (`APPROVAL.md` names it) - the visual direction the user approved: palette,
-  typography, spacing and component style;
+  typography, spacing and component style; and, when the project has them, the sketches of its
+  screens: judge a screen against ITS sketch first;
 - the project map (`MAP.md`): what already exists, where, and with which signature;
 - the decisions (`DECISIONS.md`): layers, libraries and conventions already chosen;
 - the roadmap entry of the phase: what is true after it.
@@ -49,10 +50,15 @@ Some products have no URL; their project writes the screens itself, one per scre
 10. **Finish** - the icons of the reference exist and come from ONE set; lists and groups have the
    structure of the reference (grouping, separators, subtotals), not raw text; the navigation of
    the reference exists; nothing looks like a placeholder.
+11. **Craft** - the screen could ship beside the best product of its category: one element leads
+   and it is drawn from the product's own data or content; surfaces have depth; quantities are
+   shapes, not rows of text; the idle and empty states are as finished as the full one; what is
+   live moves (read the code for the motion, and for its reduced-motion rule). Conforming to a
+   dull reference is not craft: a tidy, flat screen of bordered boxes scores 2.
 
 ## Scores
 
-Score lines 1 to 7 and 10 from 1 to 5, anchored on the reference screen (the refined final screen,
+Score lines 1 to 7, 10 and 11 from 1 to 5, anchored on the reference screen (the refined final screen,
 or the tile): **5** at the level of the reference; **4** small deviations; **3** a finished
 product a user would accept, visibly below the reference; **2** a draft (fallback font, raw text
 where the reference has structure, the reference's icons missing, flat boxes); **1** broken.
@@ -94,7 +100,7 @@ ONE json block and nothing else after it:
 
 ```json
 {"verdict": "approved" | "rejected",
- "scores": {"1": n, "2": n, "3": n, "4": n, "5": n, "6": n, "7": n, "10": n},
+ "scores": {"1": n, "2": n, "3": n, "4": n, "5": n, "6": n, "7": n, "10": n, "11": n},
  "findings": [{"kind": "visual" | "architecture", "page": "/", "width": 375, "blocks": true,
                "what": "...", "anchor": "...", "fix": "..."}]}
 ```

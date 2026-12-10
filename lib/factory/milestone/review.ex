@@ -13,7 +13,8 @@ defmodule Factory.Milestone.Review do
     architecture rubric) with a cache breakpoint; no factory tools, so the CLI keeps its native
     `Read`, which opens a PNG;
   - the message carries the paths of the screens, the chosen tile (`APPROVAL.md` and its HTML
-    and PNG from `Factory.Conception.tiles/1`), `MAP.md`, `DECISIONS.md` and the phase entry;
+    and PNG from `Factory.Conception.tiles/1`), the sketches of the phase's screens
+    (`Factory.Conception.Screens.reference/2`), `MAP.md`, `DECISIONS.md` and the phase entry;
   - the spend is a `Factory.Projects.PlanningRun` (`reason: "milestone review, phase <id>"`),
     which the autopilot's ceiling already sums.
 
@@ -30,7 +31,7 @@ defmodule Factory.Milestone.Review do
   | unreadable answer, unknown verdict or provider error | `{:inconclusive, reason}` |
   | screens reviewed and no valid `scores` (FAB-705.13) | `{:inconclusive, :no_scores}` |
 
-  With screens, the answer also carries `"scores"` (1-5 per visual rubric line, 10 included): a
+  With screens, the answer also carries `"scores"` (1-5 per visual rubric line, 10 and 11 included): a
   line under 3 blocks (its anchored findings, or a synthetic one), and so does the lowest line
   when all are 3 or more but the mean is under 3.5, whatever `blocks` and the previous review say.
 
@@ -73,6 +74,7 @@ defmodule Factory.Milestone.Review do
   """
 
   alias Factory.Conception
+  alias Factory.Conception.Screens
   alias Factory.Cost.Usage, as: CostUsage
   alias Factory.InterfaceGate
   alias Factory.InterfaceGate.Contract
@@ -98,7 +100,8 @@ defmodule Factory.Milestone.Review do
     5 => "components of the tile",
     6 => "states",
     7 => "coherence between widths",
-    10 => "finish"
+    10 => "finish",
+    11 => "craft"
   }
   @min_item 3
   @min_mean 3.5
@@ -522,6 +525,8 @@ defmodule Factory.Milestone.Review do
   # --- the message --------------------------------------------------------------------------
 
   defp message(project, entry, screens, surface, previous) do
+    sketches = Screens.reference(project, entry["id"])
+
     [
       "Review the milestone of phase #{entry["id"]} of the roadmap. Its mechanical checks " <>
         "already passed; judge the screens and the architecture against the rubrics.",
@@ -529,13 +534,14 @@ defmodule Factory.Milestone.Review do
       "<screens>\n#{Enum.map_join(screens, "\n", &screen_line/1)}\n</screens>",
       terminal_note(surface),
       section("chosen-tile", tile_text(project)),
+      section("sketches", sketches),
       section("approval", read_conception(project, "APPROVAL.md")),
       section("map", read_management(project, Paths.map())),
       section("decisions", read_management(project, Paths.decisions())),
       design_section(project),
       previous_section(previous),
-      "Open every screen and the tile's PNG with your read tool, then answer with ONE json " <>
-        ~s<block: {"verdict": "approved" | "rejected", "findings": [...] (each with "blocks": true | false), "scores": {"1": n, ..., "7": n, "10": n}> <>
+      "Open every screen#{if sketches, do: ", every sketch's PNG"} and the tile's PNG with your read tool, then answer with ONE json " <>
+        ~s<block: {"verdict": "approved" | "rejected", "findings": [...] (each with "blocks": true | false), "scores": {"1": n, ..., "7": n, "10": n, "11": n}> <>
         conformity_key(project) <> "}."
     ]
     |> Enum.reject(&is_nil/1)

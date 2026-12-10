@@ -355,7 +355,7 @@ defmodule Factory.Milestone.ScreensStageTest do
       Jason.encode!(%{
         "verdict" => verdict,
         "findings" => [],
-        "scores" => Map.new([1, 2, 3, 4, 5, 6, 7, 10], &{"#{&1}", 4})
+        "scores" => Map.new([1, 2, 3, 4, 5, 6, 7, 10, 11], &{"#{&1}", 4})
       })
 
     Fake.response(blocks: [%{type: :text, text: "Reviewed.\n```json\n#{body}\n```"}])

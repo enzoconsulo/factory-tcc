@@ -28,7 +28,7 @@ defmodule Factory.Milestone.ReviewTest do
   alias Factory.Tools.Command
   alias Factory.Tools.ProcessTree
 
-  @scores Map.new([1, 2, 3, 4, 5, 6, 7, 10], &{"#{&1}", 4})
+  @scores Map.new([1, 2, 3, 4, 5, 6, 7, 10, 11], &{"#{&1}", 4})
 
   @gates ~w(contrast axe perf overflow e2e visual)
 
@@ -765,6 +765,36 @@ typography:
                scored(ctx.project, answer)
 
       assert what == "rubric 10 (finish) scored 2, below the minimum 3"
+    end
+
+    # FAB-705.15: conforming to a dull reference is not craft.
+    test "a tidy screen without craft is rejected, and an answer without line 11 is no scores",
+         ctx do
+      assert {:rejected, [%{anchor: "rubric 11: craft"}]} =
+               scored(ctx.project, answer("approved", [], nil, with_scores(%{11 => 2})))
+
+      old = answer("approved", [], nil, Map.delete(@scores, "11"))
+      assert {:inconclusive, :no_scores} = scored(ctx.project, old)
+    end
+
+    test "the sketches of the phase's screens are in the reference, by path", ctx do
+      dir = Path.join(Conception.directory(ctx.project), "screens")
+      File.mkdir_p!(dir)
+      screens = for {id, p} <- [{"month", "P1"}, {"later", "P2"}], do: %{"id" => id, "phase" => p}
+      File.write!(Path.join(dir, "screens.json"), Jason.encode!(%{"screens" => screens}))
+      for id <- ~w(month later), do: File.write!(Path.join(dir, id <> ".html"), "<html></html>")
+      File.write!(Path.join(dir, "month.png"), "png")
+
+      needle = script([answer("approved", [])])
+      shot = %{page: "/", width: 375, path: Path.join(ctx.project.path, "shot.png")}
+      assert Review.run(ctx.project, entry("P1", []), [shot], needle: needle) == :approved
+
+      [%{messages: [%{content: asked}]}] = Fake.seen(needle)
+      [_, sketches] = Regex.run(~r/<sketches>(.*)<\/sketches>/s, asked)
+      assert sketches =~ "screens/month.html" and sketches =~ "screens/month.png"
+      refute sketches =~ "later"
+      assert asked =~ "every sketch's PNG"
+      assert asked =~ ~s("11": n)
     end
 
     test "all 3 or more but the mean under 3.5 blocks the lowest lines", ctx do
