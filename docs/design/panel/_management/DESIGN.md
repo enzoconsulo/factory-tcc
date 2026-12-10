@@ -126,7 +126,7 @@ Instrument Sans, variable in weight and width, served as woff2 by the app. Figur
 
 **Spend.** The figure, the cap as a dashed line when there is one, and the area of what was spent, attempt by attempt. A white point marks today.
 
-**Flow.** Waiting, builds, tests, reviews, approved; the thickness of a line is its count. The ways back are coral. Points of light run along the lines only while an agent works. On a phone it stands up.
+**Flow.** Waiting, builds, tests, reviews, approved; the thickness of a line is its count. The ways back are coral at a third of its strength and without glow: the way forward leads. Points of light run along the lines only while an agent works. On a phone it stands up.
 
 **Board.** Seven columns; an empty one keeps only the room of its name. A task is a raised card: id, cost, title, note. One sent back or blocked is coral. A long column that nobody works on shows twelve and "Show all".
 

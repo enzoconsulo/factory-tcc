@@ -634,6 +634,10 @@
     0 32px 80px -12px rgba(0, 0, 0, 0.85);
 }
 
+.ops:not([open]) > .ops-panel {
+  display: none;
+}
+
 .ops[open] > .ops-panel {
   animation: rise 0.25s var(--ease);
 }
@@ -1171,22 +1175,17 @@
   filter: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.45));
 }
 
-.flow .back.on {
-  fill: var(--night);
-}
-
 .flow .loop {
   fill: none;
   stroke: url(#flow-back);
 }
 
 .flow .loop.near {
-  stroke-opacity: 0.82;
-  filter: drop-shadow(0 0 22px rgba(255, 111, 94, 0.35));
+  stroke-opacity: 0.3;
 }
 
 .flow .loop.far {
-  stroke-opacity: 0.38;
+  stroke-opacity: 0.2;
 }
 
 .flow .node {

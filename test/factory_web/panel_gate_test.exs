@@ -113,7 +113,18 @@ defmodule FactoryWeb.PanelGateTest do
       end
 
     # Costs a run really shows: cents to a few tens of dollars, by position and not by database id.
-    for {task, n} <- Enum.with_index(tasks, 1), do: spend!(task, 0.37 + 1.83 * n)
+    for {task, n} <- Enum.with_index(tasks, 1), do: spend!(task, 0.37 + 1.83 * n, n)
+
+    # Two agents in flight, as the queue records them.
+    for {task, role} <- [{Enum.at(tasks, 2), :builder}, {Enum.at(tasks, 3), :verifier}] do
+      task.id
+      |> Factory.Queue.Worker.new_job(role)
+      |> Ecto.Changeset.change(
+        state: "executing",
+        attempted_at: DateTime.add(DateTime.utc_now(), -90, :second)
+      )
+      |> Repo.insert!()
+    end
 
     blocked = List.last(tasks)
 
@@ -148,13 +159,30 @@ defmodule FactoryWeb.PanelGateTest do
     project
   end
 
-  defp spend!(task, cost) do
-    cycle = insert!(Cycle, %{task_id: task.id, number: 1, role: "builder"})
+  # A build and its test, some minutes ago; the test of every third task failed.
+  defp spend!(task, cost, n) do
+    start = DateTime.add(DateTime.utc_now(), -n * 150, :second)
 
-    dispatch =
-      insert!(Dispatch, %{cycle_id: cycle.id, provider: "claude_cli", model: "sonnet"})
+    for {role, from, to, outcome, cost} <- [
+          {"builder", 0, 80, "end_turn", cost},
+          {"verifier", 85, 130, if(rem(n, 3) == 0, do: "criterion_failed", else: "approved"), 0},
+          {"reviewer", 132, 140, if(rem(n, 2) == 0, do: "defects", else: "approved"), 0}
+        ] do
+      cycle =
+        insert!(Cycle, %{task_id: task.id, number: 1, role: role, outcome: outcome})
 
-    insert!(Usage, %{dispatch_id: dispatch.id, turn: 1, cost_usd: cost})
+      dispatch =
+        insert!(Dispatch, %{
+          cycle_id: cycle.id,
+          provider: "claude_cli",
+          model: "sonnet",
+          outcome: outcome,
+          started_at: DateTime.add(start, from, :second),
+          finished_at: DateTime.add(start, to, :second)
+        })
+
+      insert!(Usage, %{dispatch_id: dispatch.id, turn: 1, cost_usd: cost})
+    end
   end
 
   # A second project awaiting approval, with the gallery of six tiles.
@@ -225,7 +253,19 @@ defmodule FactoryWeb.PanelGateTest do
     assert_page_clean("#{base}/board", FactoryWeb.BoardLive)
   end
 
-  test "the board", %{base: base, board: project} do
+  for view <- ~w(run flow board team) do
+    test "the #{view} view of a project", %{base: base, board: project} do
+      assert_page_clean(
+        "#{base}/board?project_id=#{project.id}&view=#{unquote(view)}",
+        FactoryWeb.BoardLive
+      )
+    end
+  end
+
+  # At rest: no agent works, so the page shows the last activity and Replay.
+  test "the run view at rest", %{base: base, board: project} do
+    Repo.delete_all(Oban.Job)
+
     assert_page_clean("#{base}/board?project_id=#{project.id}", FactoryWeb.BoardLive)
   end
 

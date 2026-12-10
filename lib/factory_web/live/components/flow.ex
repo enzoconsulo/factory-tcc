@@ -123,6 +123,7 @@ defmodule FactoryWeb.Components.Flow do
           {:approved, s.approvals, "approved"}
         ],
         height: s.bottom + if(s.returns > 0, do: 44, else: 20),
+        scale: {0.6, across},
         turn: "matrix(0 #{n(0.6)} #{n(across)} 0 #{n(104 - @y * across)} #{n(@node)})",
         label:
           Enum.join(
@@ -180,7 +181,7 @@ defmodule FactoryWeb.Components.Flow do
       </g>
       <text
         :if={@shape.failures > 0}
-        class={["back", @shape.failed >= 22 && "on"]}
+        class="back"
         text-anchor="middle"
         x={(@x.builder + @x.verifier) / 2}
         y={n(@shape.near + if(@shape.failed >= 22, do: 5, else: -@shape.failed / 2 - 10))}
@@ -209,7 +210,14 @@ defmodule FactoryWeb.Components.Flow do
       role="img"
       aria-label={@label}
     >
-      <g transform={@turn}><.shapes shape={@shape} live?={@live != []} id="tall" /></g>
+      <g transform={@turn}>
+        <.shapes
+          shape={@shape}
+          live?={@live != []}
+          id="tall"
+          scale={@scale}
+        />
+      </g>
       <g :for={{stage, count, word} <- @stages}>
         <text x="0" y={n(@x[stage] * 0.6 + 30)} class="n">{count}</text>
         <text x="0" y={n(@x[stage] * 0.6 + 50)}>{word}</text>
@@ -234,6 +242,10 @@ defmodule FactoryWeb.Components.Flow do
   attr :shape, :map, required: true
   attr :live?, :boolean, required: true
   attr :id, :string, required: true
+
+  attr :scale, :any,
+    default: {1, 1},
+    doc: "what the drawing is stretched by, so a light stays round"
 
   defp shapes(assigns) do
     s = assigns.shape
@@ -302,7 +314,12 @@ defmodule FactoryWeb.Components.Flow do
     </g>
     <g :for={{{path, count, seconds}, index} <- @lights} :if={@live?}>
       <path id={"flow-#{@id}-#{index}"} class="path" d={path} />
-      <circle :for={i <- 1..count} r="3.2" class="dot">
+      <ellipse
+        :for={i <- 1..count}
+        rx={n(3.2 / elem(@scale, 0))}
+        ry={n(3.2 / elem(@scale, 1))}
+        class="dot"
+      >
         <animateMotion
           dur={"#{seconds}s"}
           begin={"-#{n(i * seconds / count)}s"}
@@ -310,7 +327,7 @@ defmodule FactoryWeb.Components.Flow do
         >
           <mpath href={"#flow-#{@id}-#{index}"} />
         </animateMotion>
-      </circle>
+      </ellipse>
     </g>
     <rect
       :for={{class, x, height} <- @nodes}
