@@ -31,6 +31,7 @@ defmodule FactoryWeb.ConsoleLive do
   alias Factory.Quota
   alias Factory.Repo
   alias Factory.Tasks.Task
+  alias FactoryWeb.ConsoleLog
 
   @in_flight_interval :timer.seconds(3)
   @console_limit_per_agent 200
@@ -46,6 +47,7 @@ defmodule FactoryWeb.ConsoleLive do
     {:ok,
      socket
      |> assign(selected: nil, console: [], quota: quota_now())
+     |> refresh_events()
      |> refresh_in_flight()
      |> refresh_costs()}
   end
@@ -62,7 +64,12 @@ defmodule FactoryWeb.ConsoleLive do
   end
 
   def handle_info({:factory, [:factory, :task, :transition], _measurements, _metadata}, socket) do
-    {:noreply, socket |> refresh_in_flight() |> refresh_costs()}
+    {:noreply, socket |> refresh_events() |> refresh_in_flight() |> refresh_costs()}
+  end
+
+  # A dispatch that ends closes a cycle: the log line gets its outcome. Turns do not query.
+  def handle_info({:factory, [:factory, :dispatch, :stop], _measurements, _metadata}, socket) do
+    {:noreply, refresh_events(socket)}
   end
 
   def handle_info({:factory, [:factory, :dispatch, :turn], measurements, metadata}, socket) do
@@ -82,6 +89,8 @@ defmodule FactoryWeb.ConsoleLive do
 
   defp schedule_refresh,
     do: Process.send_after(self(), :refresh_in_flight, @in_flight_interval)
+
+  defp refresh_events(socket), do: assign(socket, events: ConsoleLog.recent(20))
 
   defp refresh_in_flight(socket) do
     in_flight = AgentSupervisor.list() |> Enum.map(&with_task/1)
@@ -280,12 +289,25 @@ defmodule FactoryWeb.ConsoleLive do
         </div>
       </div>
 
-      <div class="console-grid">
+      <section id="events" class="mt-2">
+        <h2 class="section-title">Events</h2>
+        <ConsoleLog.lines
+          id="event-log"
+          lines={@events}
+          empty="No event yet. The log fills as agents work on tasks."
+        />
+      </section>
+
+      <div class={["console-grid", @in_flight == [] && "solo"]}>
         <section id="in-flight">
           <h2 class="section-title">In flight</h2>
 
           <p :if={@in_flight == []} id="in-flight-empty" class="empty">
-            <.icon name="hero-moon" class="size-5 shrink-0" /> No agent in flight right now.
+            <.icon name="hero-moon" class="size-5 shrink-0" />
+            <span>
+              No agent in flight right now. <.link navigate={~p"/board"}>Open a project</.link>
+              and turn on its autopilot to start one.
+            </span>
           </p>
 
           <ul class="flight">
@@ -308,7 +330,7 @@ defmodule FactoryWeb.ConsoleLive do
           </ul>
         </section>
 
-        <section id="console">
+        <section :if={@in_flight != []} id="console">
           <h2 class="section-title">Turns</h2>
 
           <p :if={@selected == nil} id="console-select" class="empty">
@@ -334,12 +356,8 @@ defmodule FactoryWeb.ConsoleLive do
           </ul>
         </section>
 
-        <section :if={@worktrees != nil} id="worktrees" class="lg:col-span-2">
+        <section :if={@worktrees not in [nil, []]} id="worktrees" class="lg:col-span-2">
           <h2 class="section-title">Live worktrees</h2>
-
-          <p :if={@worktrees == []} id="worktrees-empty" class="empty">
-            <.icon name="hero-moon" class="size-5 shrink-0" /> No task has a worktree right now.
-          </p>
 
           <ul class="log">
             <li :for={item <- @worktrees} id={"worktree-#{item.code}"}>
@@ -358,11 +376,11 @@ defmodule FactoryWeb.ConsoleLive do
           <.icon name="hero-moon" class="size-5 shrink-0" /> No spend recorded yet.
         </p>
 
-        <div :if={@costs != []} class="table-wrap">
+        <div :if={@costs != []} class="table-wrap costs">
           <table class="table">
             <thead>
               <tr>
-                <th>Task</th>
+                <th colspan="2">Task</th>
                 <th>Project</th>
                 <th class="text-right">Input</th>
                 <th class="text-right">Cache write</th>
@@ -374,16 +392,18 @@ defmodule FactoryWeb.ConsoleLive do
 
             <tbody>
               <tr :for={row <- @costs} id={"cost-#{row.task_id}"}>
-                <td class="whitespace-nowrap">
-                  <span class="mono mr-2 font-bold">{row.code}</span>
-                  <span class="text-(--soft)">{row.title}</span>
+                <td class="code mono font-bold whitespace-nowrap">{row.code}</td>
+                <td class="title text-(--soft)">{row.title}</td>
+                <td class="whitespace-nowrap" data-l="Project">{row.project}</td>
+                <td class="num text-right" data-l="Input">{format_integer(row.input_tokens)}</td>
+                <td class="num text-right" data-l="Cache write">
+                  {format_integer(row.cache_write_tokens)}
                 </td>
-                <td class="whitespace-nowrap">{row.project}</td>
-                <td class="num text-right">{format_integer(row.input_tokens)}</td>
-                <td class="num text-right">{format_integer(row.cache_write_tokens)}</td>
-                <td class="num text-right">{format_integer(row.cache_read_tokens)}</td>
-                <td class="num text-right">{format_integer(row.output_tokens)}</td>
-                <td class="num text-right font-bold">{format_cost(row.cost_usd)}</td>
+                <td class="num text-right" data-l="Cache read">
+                  {format_integer(row.cache_read_tokens)}
+                </td>
+                <td class="num text-right" data-l="Output">{format_integer(row.output_tokens)}</td>
+                <td class="num cost text-right font-bold">{format_cost(row.cost_usd)}</td>
               </tr>
             </tbody>
           </table>

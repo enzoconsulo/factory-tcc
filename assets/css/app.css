@@ -957,7 +957,13 @@
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   gap: 24px 28px;
-  margin-top: 8px;
+  margin-top: 24px;
+}
+
+.empty a {
+  text-decoration: underline;
+  text-decoration-color: var(--soft);
+  text-underline-offset: 4px;
 }
 
 .new-project {
@@ -967,10 +973,96 @@
   margin-top: 8px;
 }
 
+/* Project list, below the board: Needs you beside the live console */
+.below {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px 28px;
+  margin-top: 24px;
+}
+
+.below .needs {
+  margin-top: 0;
+}
+
+.conlive h2 {
+  padding-bottom: 8px;
+  border-bottom: 2px solid var(--ink);
+}
+
+.conlive > a {
+  display: inline-block;
+  margin-top: 12px;
+  text-decoration: underline;
+  text-decoration-color: var(--soft);
+  text-underline-offset: 4px;
+}
+
+.needs > .note,
+.conlive .empty {
+  margin-top: 8px;
+}
+
+.console-grid.solo {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 @media (max-width: 900px) {
   .console-grid,
+  .below,
   .new-project {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Cost per task: id and cost on the first line, the title under it, tokens as label/value pairs */
+  .costs thead {
+    display: none;
+  }
+
+  .costs table,
+  .costs tbody,
+  .costs td {
+    display: block;
+  }
+
+  .costs tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 4px 12px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .costs td {
+    padding: 0;
+    border: 0;
+  }
+
+  .costs td.code {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .costs td.cost {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .costs td.title {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+
+  .costs td[data-l] {
+    display: flex;
+    grid-column: 1 / -1;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .costs td[data-l]::before {
+    content: attr(data-l);
+    color: var(--soft);
   }
 }
 
@@ -1039,6 +1131,15 @@
 
 .log time {
   color: var(--soft);
+}
+
+.events li {
+  grid-template-columns: 80px minmax(0, 1fr) auto;
+  font-family: var(--mono);
+}
+
+.events time {
+  font-variant-numeric: tabular-nums;
 }
 
 .log span {

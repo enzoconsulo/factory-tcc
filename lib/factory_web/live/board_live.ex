@@ -60,6 +60,7 @@ defmodule FactoryWeb.BoardLive do
   alias Factory.Team.Lessons
   alias Factory.Team.Performance
   alias FactoryWeb.Components
+  alias FactoryWeb.ConsoleLog
   alias Phoenix.LiveView.AsyncResult
 
   @columns Task.states() ++ [:blocked]
@@ -94,6 +95,7 @@ defmodule FactoryWeb.BoardLive do
        page: :select,
        project: nil,
        projects: [],
+       events: [],
        board: AsyncResult.loading(),
        team: AsyncResult.loading(),
        lessons: AsyncResult.loading(),
@@ -125,7 +127,13 @@ defmodule FactoryWeb.BoardLive do
   end
 
   def handle_params(_params, _uri, socket) do
-    {:noreply, assign(socket, page: :select, project: nil, projects: project_summaries())}
+    {:noreply,
+     assign(socket,
+       page: :select,
+       project: nil,
+       projects: project_summaries(),
+       events: ConsoleLog.recent(6)
+     )}
   end
 
   @impl true
@@ -295,7 +303,7 @@ defmodule FactoryWeb.BoardLive do
 
   # Used by the user's own clicks (promote/reject) and by the debounced timer.
   defp reload(%{assigns: %{page: :select}} = socket) do
-    assign(socket, :projects, project_summaries())
+    assign(socket, projects: project_summaries(), events: ConsoleLog.recent(6))
   end
 
   defp reload(
@@ -657,16 +665,31 @@ defmodule FactoryWeb.BoardLive do
             </article>
           </section>
 
-          <section :if={needs(@projects) != []} id="needs-you" class="needs">
-            <h2>Needs you</h2>
-            <ul>
-              <li :for={item <- needs(@projects)}>
-                <span class={[item.icon, item.tone, "size-4"]} aria-hidden="true"></span>
-                <p>{item.title}<em>{item.project.name}</em></p>
-                <.link navigate={~p"/board?project_id=#{item.project.id}"}>{item.action}</.link>
-              </li>
-            </ul>
-          </section>
+          <div :if={@projects != []} class="below">
+            <section id="needs-you" class="needs">
+              <h2>Needs you</h2>
+              <p :if={needs(@projects) == []} id="needs-you-empty" class="note">
+                Nothing needs you right now. A conception to approve or a blocked task shows up here.
+              </p>
+              <ul>
+                <li :for={item <- needs(@projects)}>
+                  <span class={[item.icon, item.tone, "size-4"]} aria-hidden="true"></span>
+                  <p>{item.title}<em>{item.project.name}</em></p>
+                  <.link navigate={~p"/board?project_id=#{item.project.id}"}>{item.action}</.link>
+                </li>
+              </ul>
+            </section>
+
+            <section id="live-console" class="conlive">
+              <h2>Live console</h2>
+              <ConsoleLog.lines
+                id="live-console-log"
+                lines={Enum.take(@events, 6)}
+                empty="No event yet. The log fills as agents work on tasks."
+              />
+              <.link navigate={~p"/console"}>Open the full console</.link>
+            </section>
+          </div>
         </div>
 
         <div :if={@page == :not_found} id="board-error" class="empty tone-bad">

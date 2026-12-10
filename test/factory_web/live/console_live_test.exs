@@ -262,6 +262,21 @@ defmodule FactoryWeb.ConsoleLiveTest do
     end
   end
 
+  describe "event log" do
+    test "opens with the newest cycle first and says so when there is none", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/console")
+      assert has_element?(view, "#event-log-empty")
+      refute has_element?(view, "#console")
+
+      task = task_fixture(project_fixture())
+      spend(task, %{input_tokens: 1, output_tokens: 1, cost_usd: 0.25})
+      Events.task_transition(%{task_id: task.id, project_id: task.project_id})
+
+      assert has_element?(view, "#event-log li", task.code)
+      assert has_element?(view, "#event-log li", "US$ 0.25")
+    end
+  end
+
   describe "live worktrees" do
     alias Factory.Publishing.Worktree
     alias Factory.Tools.Command
@@ -311,7 +326,6 @@ defmodule FactoryWeb.ConsoleLiveTest do
       assert has_element?(view, "#worktrees")
       assert has_element?(view, "#worktree-T-900", "task/T-900")
       assert has_element?(view, "#worktree-T-900", "builder")
-      refute has_element?(view, "#worktrees-empty")
 
       send(pid, :finish_normally)
     end
@@ -320,12 +334,11 @@ defmodule FactoryWeb.ConsoleLiveTest do
          %{conn: conn} do
       Application.put_env(:factory, :isolation, :worktree)
       {:ok, view, _html} = live(conn, ~p"/console")
-      assert has_element?(view, "#worktrees-empty")
+      refute has_element?(view, "#worktrees")
 
       Application.put_env(:factory, :isolation, :shared)
       {:ok, view, _html} = live(conn, ~p"/console")
       refute has_element?(view, "#worktrees")
-      refute has_element?(view, "#worktrees-empty")
     end
 
     test "a project with no task in flight is not asked about its worktrees",
@@ -339,7 +352,7 @@ defmodule FactoryWeb.ConsoleLiveTest do
       send(view.pid, :refresh_in_flight)
 
       refute has_element?(view, "#worktree-T-901")
-      assert has_element?(view, "#worktrees-empty")
+      refute has_element?(view, "#worktrees")
     end
   end
 end

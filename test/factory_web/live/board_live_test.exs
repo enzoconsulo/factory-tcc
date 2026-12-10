@@ -249,6 +249,21 @@ defmodule FactoryWeb.BoardLiveTest do
     end
   end
 
+  describe "needs you and live console (FAB-702.7)" do
+    test "exist beside each other with a sentence when empty, and vanish with no project",
+         %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/board")
+      refute has_element?(view, "#needs-you")
+      refute has_element?(view, "#live-console")
+
+      project_fixture()
+      {:ok, view, _html} = live(conn, ~p"/board")
+      assert has_element?(view, "#needs-you-empty")
+      assert has_element?(view, "#live-console-log-empty")
+      assert has_element?(view, "#live-console a[href='/console']", "Open the full console")
+    end
+  end
+
   describe "cancelled tasks (FAB-702.6)" do
     test "a project with done and cancelled tasks is Done in the list", %{conn: conn} do
       project = project_fixture()
