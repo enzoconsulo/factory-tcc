@@ -69,7 +69,6 @@ defmodule FactoryWeb.Components.Projects do
         role="img"
         aria-label={Enum.map_join(@parts, ", ", fn {_, label, n, _} -> "#{n} #{label}" end)}
       >
-        <div :if={@parts == []} class="seg none"></div>
         <div :if={@parts != []} class="seg">
           <i
             :for={{key, _label, n, alive?} <- @parts}

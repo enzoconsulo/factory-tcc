@@ -613,7 +613,7 @@ defmodule FactoryWeb.BoardLive do
       Enum.map_join(columns, " ", fn
         {_state, []} -> "96px"
         {_state, tasks} when length(tasks) > 8 -> "minmax(0,2fr)"
-        _some -> "minmax(0,1fr)"
+        _some -> "minmax(150px,1fr)"
       end)
   end
 
