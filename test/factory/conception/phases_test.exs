@@ -2275,7 +2275,7 @@ exit 1
         Jason.encode!(%{
           "verdict" => "rejected",
           "findings" => [finding],
-          "scores" => Map.new([1, 2, 3, 4, 5, 6, 7, 10], &{"#{&1}", 4})
+          "scores" => Map.new([1, 2, 3, 4, 5, 6, 7, 10, 11], &{"#{&1}", 4})
         })
 
       needle = script([Fake.response(blocks: [%{type: :text, text: "```json\n#{body}\n```"}])])
@@ -2608,7 +2608,7 @@ exit 1
         Jason.encode!(%{
           "verdict" => "approved",
           "findings" => [],
-          "scores" => Map.new([1, 2, 3, 4, 5, 6, 7, 10], &{"#{&1}", 4})
+          "scores" => Map.new([1, 2, 3, 4, 5, 6, 7, 10, 11], &{"#{&1}", 4})
         })
 
       review = Fake.response(blocks: [%{type: :text, text: "```json\n#{body}\n```"}])
@@ -2862,6 +2862,45 @@ exit 1
 
       areas = project |> tasks_of("P1") |> Repo.preload(:areas) |> Enum.flat_map(& &1.areas)
       assert "internal/ui/list.go" in Enum.map(areas, & &1.path)
+    end
+
+    # FAB-707.39: the sketches of the phase reach its planner, and a screen left out goes back.
+    test "the sketched screens of the phase reach the planner; one left out goes back", %{
+      project: project,
+      dir: dir
+    } do
+      roadmap = roadmap(["P1", "P2"])
+      roadmap = put_in(roadmap, ["phases", Access.at(0), "interface"], true)
+
+      File.write!(
+        Path.join(dir, "roadmap.json"),
+        Jason.encode!(Map.put(roadmap, "surface", "web"))
+      )
+
+      File.mkdir_p!(Path.join(dir, "screens"))
+
+      File.write!(
+        Path.join(dir, "screens/screens.json"),
+        Jason.encode!(%{
+          "screens" => [
+            %{"id" => "month-view", "title" => "Month", "phase" => "P1", "final" => true},
+            %{"id" => "later-view", "title" => "Later", "phase" => "P2"}
+          ]
+        })
+      )
+
+      File.write!(Path.join(dir, "screens/month-view.html"), "<html></html>")
+      needle = script([plan_answer("P1"), plan_answer("P1")])
+      assert {:ok, _} = Phases.plan_phase(approve!(project), "P1", needle: needle)
+
+      assert [first, second] = Fake.seen(needle)
+      asked = hd(first.messages).content
+      [_, block] = Regex.run(~r/<screens>(.*)<\/screens>/s, asked)
+      assert block =~ "`month-view` Month"
+      assert block =~ "`_management/conception/screens/month-view.html`"
+      refute asked =~ "later-view"
+
+      assert List.last(second.messages).content =~ "no task names the screen `month-view`"
     end
   end
 end

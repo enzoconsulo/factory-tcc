@@ -428,6 +428,7 @@ defmodule Factory.Planner do
             management: [],
             unbuildable: [],
             no_screen: false,
+            uncited: [],
             no_specialist: 0
         }
 
@@ -477,6 +478,7 @@ defmodule Factory.Planner do
         Enum.map(review.management, &management_line/1) ++
         Enum.map(review.unbuildable, &unbuildable_line/1) ++
         if(review.no_screen, do: [no_screen_line(review.surface)], else: []) ++
+        Enum.map(review.uncited, &uncited_line/1) ++
         Enum.map(review.chains, fn ids ->
           "- tasks #{Enum.join(ids, " -> ")} form a chain where nobody else waits for each " <>
             "link: merge them into one task, or cut the dependencies."
@@ -484,6 +486,29 @@ defmodule Factory.Planner do
         if(review.narrow, do: ["- the shape is narrow (see the numbers above)."], else: [])
 
     Enum.join(width_frame(shape, review, Enum.join(lines, "\n")), "\n\n")
+  end
+
+  defp width_frame(
+         _shape,
+         %{
+           edges: [],
+           chains: [],
+           narrow: false,
+           hubs: [],
+           contracts: [],
+           management: [],
+           unbuildable: [],
+           no_screen: false
+         },
+         lines
+       ) do
+    [
+      "The plan is valid, but the client approved a sketch of every screen of this phase " <>
+        "(`<screens>`) and the plan leaves some out.",
+      lines,
+      "Answer again with the WHOLE plan in a JSON block, with every screen the subject of a " <>
+        "task. If it genuinely cannot be done, answer with the same plan."
+    ]
   end
 
   defp width_frame(
@@ -565,6 +590,11 @@ defmodule Factory.Planner do
       Selection.screen_rule(surface) <> " Put the screen code in such files."
   end
 
+  defp uncited_line(id) do
+    "- no task names the screen `#{id}`: name the id and its sketch " <>
+      "(`_management/conception/screens/#{id}.html`) in the context of the task that builds it."
+  end
+
   defp management_line(%{task: task, criterion: number, path: path}) do
     "- criterion #{number} of task #{task} needs `#{path}`, which no task writes and the " <>
       "factory only writes later: prove it with an example file inside the areas of task #{task}."
@@ -626,6 +656,7 @@ defmodule Factory.Planner do
       management: ManagementFiles.unwritten(tasks, scope, root),
       unbuildable: Unbuildable.findings(tasks),
       no_screen: no_screen?(tasks, root, opts),
+      uncited: uncited_screens(tasks, opts),
       no_specialist: screen_without_specialist(tasks, opts),
       surface: Keyword.get(opts, :surface, :web),
       narrow: shape.depth > 0.6 * shape.tasks or shape.width < 2,
@@ -643,6 +674,16 @@ defmodule Factory.Planner do
       not Enum.any?(tasks, fn task ->
         Enum.any?(List.wrap(task["areas"]), &Selection.screen_path?(String.trim(&1), surface))
       end)
+  end
+
+  # FAB-707.39: the sketched screens of the phase (`opts[:screens]`, their ids, from
+  # `Factory.Conception.Phases`) that no task names in its title, goal or context.
+  defp uncited_screens(tasks, opts) do
+    text = Enum.map_join(tasks, "\n", &"#{&1["title"]}\n#{&1["goal"]}\n#{&1["context"]}")
+
+    for id <- Keyword.get(opts, :screens, []),
+        not Regex.match?(~r/(?<![a-z0-9-])#{Regex.escape(id)}(?![a-z0-9-])/, text),
+        do: id
   end
 
   # R-U53: a NEW plan of an interface phase that writes screen files and gives none of those tasks
@@ -672,6 +713,7 @@ defmodule Factory.Planner do
   defp review_count(review) do
     length(review.edges) + length(review.hubs) + length(review.contracts) +
       length(review.chains) + length(review.management) + length(review.unbuildable) +
+      length(review.uncited) +
       if(review.narrow, do: 1, else: 0) +
       if(review.no_screen, do: 1, else: 0)
   end

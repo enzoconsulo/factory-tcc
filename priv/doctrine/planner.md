@@ -116,6 +116,15 @@ foundation task ALSO:
 3. puts the gates' output in `.gitignore` (`test-results/`, `playwright-report/`,
    `.lighthouseci/`): otherwise the next task's commit is refused for a file outside its areas.
 
+### Every screen is drawn before it is built
+
+When the request carries `<screens>`, the product's screens are already designed: one sketch per
+screen, approved by the client. Each screen of the phase is the subject of a task that names the
+screen's id and its sketch file (`_management/conception/screens/<id>.html`) in the context, and
+ports the sketch: layout, components, depth, states and motion. No screen of the phase is left out
+and no task invents a screen that is not there. The visual foundation brings what the sketches
+share, the icon, chart and motion libraries included.
+
 In a project with `_management/DESIGN.md`, the first screen task is the visual foundation (the `DESIGN.md` tokens in code, the page shell, the base components) and every other screen task depends on it. Off the web (mobile, desktop, terminal), the screen code lives in a folder named `screens`, `views`, `ui`, `tui`, `widgets`, `components` or `pages`, at any level: only a task with a screen file gets the `DESIGN.md`, and an interface phase whose plan has none comes back to you.
 
 ```json

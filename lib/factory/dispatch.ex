@@ -62,7 +62,9 @@ defmodule Factory.Dispatch do
   bytes with the line `[DESIGN.md truncated]`. The verifier never gets it, and no file means the
   text is byte-for-byte what it was before. `plan_entries/2` records it as the id `"DESIGN.md"`
   under `:design`, so the dispatch row lists it next to the catalog entries (`recorded/1`).
-  `opts[:design]: :none` disables it. `design_block/1` is public so the phase planner
+  In a project whose screens were sketched (`_management/SCREENS.md`, FAB-407.32) the sentence of
+  use also sends the builder to the sketch of the task's screen. `opts[:design]: :none` disables
+  it. `design_block/1` is public so the phase planner
   (`Factory.Planner`) shares the bytes.
 
   Retrieved project memory (`Factory.Memory.Context`) is appended AFTER the prefix, never
@@ -271,7 +273,8 @@ defmodule Factory.Dispatch do
           "<design>",
           "The project's approved design contract (`#{Paths.design()}`). Tokens, typography, " <>
             "radius, spacing and components come from it; a color or font outside it is a " <>
-            "deviation and needs a reason in your report." <> final_screen_note(root),
+            "deviation and needs a reason in your report." <>
+            final_screen_note(root) <> screens_note(root),
           "",
           text |> cut_design() |> String.trim_trailing(),
           "</design>"
@@ -290,6 +293,16 @@ defmodule Factory.Dispatch do
       do:
         " The final screen this contract was written from is `#{@final_screen}`: read it for " <>
           "the exact layout, icons and CSS, and port it to the stack instead of redrawing it.",
+      else: ""
+  end
+
+  # FAB-707.39: the same sentence in every screen task, so the block stays the same bytes.
+  defp screens_note(root) do
+    if File.exists?(Path.join(root, Paths.screens())),
+      do:
+        " Every screen of the product is already drawn (`#{Paths.screens()}` lists them): open " <>
+          "the sketch of YOUR task's screen, `_management/conception/screens/<id>.html`, before " <>
+          "writing it, and port its layout, components, depth, states and motion.",
       else: ""
   end
 

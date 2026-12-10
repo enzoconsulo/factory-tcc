@@ -18,7 +18,8 @@ defmodule Factory.Conception.Phases do
   ## The planner of a phase
 
   `plan_phase/3` calls `Factory.Planner.plan/3` with a request made of the roadmap entry, the
-  approval (`APPROVAL.md`, the chosen tile), the project map (`MAP.md`), the decisions, the
+  approval (`APPROVAL.md`, the chosen tile), the sketched screens of the phase
+  (`Factory.Conception.Screens`), the project map (`MAP.md`), the decisions, the
   promoted lessons and what changed since the conception (finished tasks and phases). The model
   comes from `config :factory, :phase_planner` (`first:` for the first phase, `rest:` for the
   others). It asks the plan to declare ONE `phases` entry whose `version` is the roadmap id, so
@@ -87,6 +88,7 @@ defmodule Factory.Conception.Phases do
   alias Factory.Conception.Capture
   alias Factory.Conception.Phases.Worker
   alias Factory.Conception.Roadmap
+  alias Factory.Conception.Screens
   alias Factory.Conception.Surface
   alias Factory.Cost.Usage, as: CostUsage
   alias Factory.Criteria
@@ -555,7 +557,8 @@ defmodule Factory.Conception.Phases do
           stack_request: read(project, "request.md") || "",
           usage_tasks: usage?,
           interface: entry["interface"] == true,
-          surface: Roadmap.surface(roadmap)
+          surface: Roadmap.surface(roadmap),
+          screens: project |> Screens.of_phase(phase_id) |> Enum.map(& &1.id)
         )
 
       with {:ok, %{tasks: tasks} = planned} <-
@@ -627,6 +630,7 @@ defmodule Factory.Conception.Phases do
       "<roadmap-phase>\n#{Jason.encode!(entry, pretty: true)}\n</roadmap-phase>",
       if(usage?, do: section("usage-tasks", usage_brief(roadmap, entry))),
       section("approval", read(project, "APPROVAL.md")),
+      section("screens", project |> Screens.of_phase(entry["id"]) |> Screens.table()),
       section("map", read_management(project, Paths.map())),
       section("decisions", read_management(project, Paths.decisions())),
       section("lessons", lessons(project)),

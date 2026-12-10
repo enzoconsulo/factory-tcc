@@ -1588,6 +1588,42 @@ mix test
       assert [_] = Fake.seen(needle)
     end
 
+    # FAB-707.39: every sketched screen of the phase is the subject of a task.
+    defp named(plan, text), do: put_in(plan, ["tasks", Access.at(0), "context"], text)
+
+    test "a sketched screen no task names sends the plan back once", %{project: project} do
+      design_file!(project)
+      first = named(ui_plan(true), "Builds `month` (_management/conception/screens/month.html).")
+      second = named(ui_plan(true), "Builds `month` and `edit`.")
+      {result, needle} = plan_ui(project, [first, second], screens: ["month", "edit"])
+
+      assert {:ok, %{width_left: 0}} = result
+      [_first, asked] = Fake.seen(needle)
+      text = asked.messages |> List.last() |> Map.fetch!(:content)
+      assert text =~ "no task names the screen `edit`"
+      assert text =~ "_management/conception/screens/edit.html"
+      refute text =~ "the screen `month`"
+      refute text =~ "gives it no reader"
+    end
+
+    test "the id counts whole, and the second time the plan goes on", %{project: project} do
+      design_file!(project)
+      near = named(ui_plan(true), "Builds `edit-goal` and the credit list.")
+      {result, needle} = plan_ui(project, [near, near], screens: ["edit"])
+
+      assert {:ok, %{width_left: 1}} = result
+      assert length(Fake.seen(needle)) == 2
+    end
+
+    test "every sketched screen named: one call", %{project: project} do
+      design_file!(project)
+      plan = named(ui_plan(true), "Ports _management/conception/screens/edit.html.")
+      {result, needle} = plan_ui(project, [plan], screens: ["edit"])
+
+      assert {:ok, %{width_left: 0}} = result
+      assert [_] = Fake.seen(needle)
+    end
+
     test "in a phase with no interface, no call more", %{project: project} do
       design_file!(project)
       {result, needle} = plan_ui(project, [ui_plan(false)], interface: false)
