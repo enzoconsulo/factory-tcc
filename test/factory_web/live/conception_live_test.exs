@@ -252,6 +252,78 @@ defmodule FactoryWeb.ConceptionLiveTest do
       assert render(view) =~ "Conception approved"
     end
 
+    # FAB-407.32: the sketches of the screens, in the same choice.
+    test "the screens are drawn with the choice: the wait says so, then each one opens in motion",
+         %{conn: conn, root: root} do
+      before = Application.get_env(:factory, :conception)
+      Application.put_env(:factory, :conception, Map.put(before, :screens, true))
+      on_exit(fn -> Application.put_env(:factory, :conception, before) end)
+
+      screen = fn id, title, final ->
+        %{
+          "id" => id,
+          "title" => title,
+          "phase" => "P1",
+          "final" => final,
+          "purpose" => "why #{id}"
+        }
+      end
+
+      map =
+        Jason.encode!(%{
+          "screens" => [screen.("month", "Month", true), screen.("edit", "Edit", false)]
+        })
+
+      test = self()
+      answer = &{:ok, Fake.response(blocks: [%{type: :text, text: &1}])}
+
+      responder = fn request ->
+        case hd(request.messages).content do
+          "Refine" <> _ ->
+            {:ok, refine_answer()}
+
+          "Step S - SCREENS" <> _ ->
+            answer.("```json\n#{map}\n```")
+
+          "Step S - SCREEN SKETCH" <> _ ->
+            send(test, {:drawing, self()})
+            receive(do: (:go -> :ok), after: (20_000 -> :ok))
+            answer.("```html\n<html>a sketch</html>\n```")
+        end
+      end
+
+      {:ok, needle} = Fake.start(script: [], responder: responder)
+      forward_to(needle)
+      project = awaiting_project!(root)
+      id = "#conception-#{project.id}"
+
+      File.write!(
+        Path.join(Conception.directory(project), "roadmap.json"),
+        Jason.encode!(%{"surface" => "web", "phases" => [%{"id" => "P1", "interface" => true}]})
+      )
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      view |> element("#{id}-choose-3") |> render_click()
+
+      assert_receive {:drawing, drawer}, 20_000
+      assert view |> element("#{id}-stage") |> render() =~ "drawing 2 of 2 screens"
+      refute has_element?(view, "#{id}-approve-chosen")
+      send(drawer, :go)
+      render_async(view, 30_000)
+
+      assert has_element?(view, "#{id}-screens")
+      assert has_element?(view, "#{id}-screen-month", "why month")
+      frame = view |> element("dialog#{id}-sketch-edit[popover] iframe[sandbox]") |> render()
+      assert frame =~ "a sketch"
+
+      assert has_element?(
+               view,
+               "button[popovertarget='#{String.trim_leading(id, "#")}-sketch-edit']"
+             )
+
+      refute has_element?(view, "#{id}-screens-error")
+    end
+
     test "a refine that fails says so in a sentence and still approves the original", %{
       conn: conn,
       root: root

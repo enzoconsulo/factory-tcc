@@ -186,7 +186,13 @@ config :factory, :conception, %{
   direction_refine: %{model: "opus-5", effort: "high", max_turns: 6},
   # One look at the final screen AS RENDERED, raised once (FAB-407.31). `polish: false` skips it.
   polish: true,
-  direction_polish: %{model: "opus-5", effort: "high", max_turns: 6}
+  direction_polish: %{model: "opus-5", effort: "high", max_turns: 6},
+  # Every screen of the product sketched before it is built (FAB-407.32,
+  # `Factory.Conception.Screens`): one map in the strong model, one sketch per screen in Sonnet.
+  # `screens: false` draws none.
+  screens: true,
+  screen_map: %{model: "opus-5", effort: "medium", max_turns: 6},
+  screen: %{model: "sonnet-5", effort: "medium", max_turns: 6}
 }
 
 # Research fronts of the conception (step B) in flight at once; 1 = one at a time (FAB-407.14).

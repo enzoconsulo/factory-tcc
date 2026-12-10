@@ -17,7 +17,10 @@ defmodule FactoryWeb.Components.Conception do
   on the final screen. A conception with no tiles keeps the single "Approve" button.
 
   The thumbnails are read from disk and inlined as data URIs, so no route has to serve files
-  from the project directory. A tile whose preview could not be rendered (no browser on the
+  from the project directory. Under the final screen, "All screens" shows the sketch of every
+  screen of the product (`Factory.Conception.Screens`, FAB-407.32), each opened in motion in a
+  native popover with a sandboxed iframe, no script. While a choice runs, the panel says what it
+  is doing (`:on_progress`). A tile whose preview could not be rendered (no browser on the
   machine) shows a placeholder, and the buttons still work.
 
   Below the gallery, a selector with `Factory.DesignLibrary.catalog/0` asks for one more
@@ -30,9 +33,13 @@ defmodule FactoryWeb.Components.Conception do
   use FactoryWeb, :live_component
 
   alias Factory.Conception
+  alias Factory.Conception.Screens
+  alias Factory.Conception.Surface
   alias Factory.DesignLibrary
 
   @impl true
+  def update(%{stage: stage}, socket), do: {:ok, assign(socket, stage: stage)}
+
   def update(%{project: project} = assigns, socket) do
     {:ok,
      socket
@@ -42,6 +49,7 @@ defmodule FactoryWeb.Components.Conception do
      |> assign_new(:add_error, fn -> nil end)
      |> assign_new(:refining, fn -> nil end)
      |> assign_new(:choose_error, fn -> nil end)
+     |> assign_new(:stage, fn -> nil end)
      |> assign_new(:browsing, fn -> false end)
      |> assign_new(:catalog, &catalog/0)
      |> assign(
@@ -70,8 +78,24 @@ defmodule FactoryWeb.Components.Conception do
 
         Map.merge(choice, %{
           original: data_uri(original && original.png),
-          final: data_uri(choice.png)
+          final: data_uri(choice.png),
+          screens: load_screens(project)
         })
+    end
+  end
+
+  defp load_screens(project) do
+    for screen <- Screens.list(project) do
+      {width, height} = project |> Conception.surface() |> Surface.frame()
+
+      %{
+        id: screen.id,
+        title: screen.title,
+        purpose: screen.purpose,
+        image: data_uri(screen.png),
+        sketch: screen.html && File.read!(screen.html),
+        size: "width: #{width}px; height: #{height}px"
+      }
     end
   end
 
@@ -104,12 +128,16 @@ defmodule FactoryWeb.Components.Conception do
   def handle_event("choose", %{"tile" => tile}, socket) do
     case {socket.assigns.refining, Integer.parse(tile)} do
       {nil, {number, ""}} ->
-        project = socket.assigns.project
+        %{project: project, id: id} = socket.assigns
+        page = self()
+        tell = &send_update(page, __MODULE__, id: id, stage: &1)
 
         {:noreply,
          socket
-         |> assign(refining: number, choose_error: nil, error: nil)
-         |> start_async(:choose, fn -> Conception.choose_direction(project, tile: number) end)}
+         |> assign(refining: number, choose_error: nil, error: nil, stage: nil)
+         |> start_async(:choose, fn ->
+           Conception.choose_direction(project, tile: number, on_progress: tell)
+         end)}
 
       _busy_or_unknown ->
         {:noreply, socket}
@@ -202,7 +230,11 @@ defmodule FactoryWeb.Components.Conception do
         No summary was written for this conception.
       </p>
 
-      <div :if={@choice && !@browsing} id={"#{@id}-final"} class="mt-4 flex flex-col gap-3">
+      <div
+        :if={@choice && !@browsing && is_nil(@refining)}
+        id={"#{@id}-final"}
+        class="mt-4 flex flex-col gap-3"
+      >
         <span class="text-sm font-semibold">
           Tile {@choice.tile}{if @choice.refined, do: ", refined", else: ""}
         </span>
@@ -240,6 +272,65 @@ defmodule FactoryWeb.Components.Conception do
         <p :if={!@choice.refined} id={"#{@id}-refine-error"} class="text-sm text-error">
           {@choice.error}
         </p>
+        <p
+          :if={@choice.screens_error}
+          id={"#{@id}-screens-error"}
+          class="text-xs text-base-content/70"
+        >
+          {@choice.screens_error}
+        </p>
+        <div :if={@choice.screens != []} id={"#{@id}-screens"}>
+          <span class="text-sm font-semibold">All screens</span>
+          <div class="tile-grid">
+            <div :for={screen <- @choice.screens} id={"#{@id}-screen-#{screen.id}"} class="tile-card">
+              <div class="tile-frame">
+                <img :if={screen.image} src={screen.image} alt={"Sketch of #{screen.title}"} />
+                <span :if={is_nil(screen.image)}>
+                  {if screen.sketch, do: "Preview not captured", else: "No sketch"}
+                </span>
+              </div>
+              <div class="tile-body">
+                <div>
+                  <h3>{screen.title}</h3>
+                  <span class="tile-kind">{screen.purpose}</span>
+                </div>
+                <button
+                  :if={screen.sketch}
+                  type="button"
+                  aria-label={"Open #{screen.title}"}
+                  class="btn btn-sm"
+                  popovertarget={"#{@id}-sketch-#{screen.id}"}
+                >
+                  Open
+                </button>
+              </div>
+              <dialog
+                :if={screen.sketch}
+                id={"#{@id}-sketch-#{screen.id}"}
+                popover
+                aria-label={screen.title}
+                class="m-auto max-h-full max-w-full overflow-auto rounded border border-base-300 bg-base-100 p-2"
+              >
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  popovertarget={"#{@id}-sketch-#{screen.id}"}
+                  popovertargetaction="hide"
+                >
+                  Close
+                </button>
+                <iframe
+                  sandbox
+                  srcdoc={screen.sketch}
+                  title={screen.title}
+                  loading="lazy"
+                  class="mt-2 block max-w-full"
+                  style={screen.size}
+                ></iframe>
+              </dialog>
+            </div>
+          </div>
+        </div>
         <div class="flex gap-2">
           <button
             type="button"
@@ -262,9 +353,10 @@ defmodule FactoryWeb.Components.Conception do
         </div>
       </div>
 
-      <div :if={is_nil(@choice) || @browsing}>
+      <div :if={is_nil(@choice) || @browsing || @refining}>
         <p :if={@refining} id={"#{@id}-refining"} class="mt-4 text-sm">
           Tile {@refining}: refining… the final screen and its design contract take a few minutes.
+          <span :if={@stage} id={"#{@id}-stage"}>Now: {@stage}.</span>
         </p>
         <p :if={@choose_error} id={"#{@id}-choose-error"} class="mt-4 text-sm text-error">
           {@choose_error}

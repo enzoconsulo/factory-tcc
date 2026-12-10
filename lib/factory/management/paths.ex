@@ -29,4 +29,8 @@ defmodule Factory.Management.Paths do
   """
   @spec design() :: String.t()
   def design, do: "_management/DESIGN.md"
+
+  @doc "The table of the product's screens and their sketches (`Factory.Conception.Screens`)."
+  @spec screens() :: String.t()
+  def screens, do: "_management/SCREENS.md"
 end

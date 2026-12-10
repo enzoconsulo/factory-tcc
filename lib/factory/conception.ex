@@ -96,6 +96,12 @@ defmodule Factory.Conception do
   same `refined_answer/2`. Accepted, it replaces the final screen, its preview and `DESIGN.md`;
   refused, or with the provider down, the refine stays and `error` says why.
 
+  ## The screens (FAB-407.32)
+
+  Then every screen of the product is sketched (`Factory.Conception.Screens`), in the same
+  choice and the same commit. What did not come is a sentence in `screens_error`, never a refusal
+  of the choice.
+
   ## The gate
 
   When F passes, `projects.conception_state` becomes `"awaiting_approval"`. Nothing plans a
@@ -107,8 +113,8 @@ defmodule Factory.Conception do
   `config :factory, :conception` maps `:briefing | :research | :concept | :critic` to
   `%{model:, effort:, max_turns:}`; `step_config/1` reads it (`:summary` and `:direction` too;
   `:direction` also carries `max_tokens`, `timeout` and `font_wait_ms`). Opus only in
-  `:concept`, `:critic`, `:direction_refine` and `:direction_polish` (the calls of
-  `choose_direction/2`); `polish: false` skips the last. `effort` is recorded on the step and passed to the provider, which
+  `:concept`, `:critic`, `:direction_refine`, `:direction_polish` and `:screen_map` (the calls of
+  `choose_direction/2`); `polish: false` skips the polish and `screens: false` the sketches. `effort` is recorded on the step and passed to the provider, which
   the CLI adapter turns into `--effort <level>`.
 
   Running against the real `claude` CLI consumes subscription quota. Tests use
@@ -122,6 +128,7 @@ defmodule Factory.Conception do
   alias Factory.Conception.Capture
   alias Factory.Conception.Phases
   alias Factory.Conception.Roadmap
+  alias Factory.Conception.Screens
   alias Factory.Conception.Step
   alias Factory.Conception.Surface
   alias Factory.Cost.Pricing
@@ -182,6 +189,21 @@ defmodule Factory.Conception do
     direction_refine: %{
       model: "opus-5",
       effort: "high",
+      max_turns: 6,
+      max_tokens: 64_000,
+      timeout: :timer.minutes(20)
+    },
+    # FAB-407.32: the list of the product's screens, then one sketch per screen, as long as a tile.
+    screen_map: %{
+      model: "opus-5",
+      effort: "medium",
+      max_turns: 6,
+      max_tokens: 64_000,
+      timeout: :timer.minutes(20)
+    },
+    screen: %{
+      model: "sonnet-5",
+      effort: "medium",
       max_turns: 6,
       max_tokens: 64_000,
       timeout: :timer.minutes(20)
@@ -343,11 +365,18 @@ defmodule Factory.Conception do
     error -> {:warn, error}
   end
 
-  # The conception directory plus `_management/DESIGN.md` (FAB-407.21): the contract written,
-  # or removed, by a choice must not be left behind for a builder commit to trip on.
-  defp commit_with_design(%Project{path: root} = project, what) do
+  @doc false
+  # The conception directory plus `_management/DESIGN.md` (FAB-407.21) and `SCREENS.md`: what is
+  # written, or removed, by a choice must not be left behind for a builder commit to trip on.
+  @spec commit_with_design(Project.t(), String.t()) :: :ok | {:warn, term()}
+  def commit_with_design(%Project{path: root} = project, what) do
     if File.dir?(Path.join(root, ".git"), [:raw]),
-      do: commit_pending(root, "chore(conception): #{what}", [@relative_dir, Paths.design()]),
+      do:
+        commit_pending(root, "chore(conception): #{what}", [
+          @relative_dir,
+          Paths.design(),
+          Paths.screens()
+        ]),
       else: commit_artifacts(project, what)
   rescue
     error -> {:warn, error}
@@ -1076,7 +1105,10 @@ defmodule Factory.Conception do
   # A refused answer is asked once more with the refusal attached; a second refusal (or a
   # provider error, which has no answer to correct) leaves the tile out. `tile` carries the
   # prefix, the HTML path, the number and the spend so far.
-  defp ask_tile(ctx, config, tile, text, attempt) do
+  @doc false
+  @spec ask_tile(map(), map(), map(), String.t(), 1..2) ::
+          {term(), {:ok, Path.t()} | {:absent, term()}, map()}
+  def ask_tile(ctx, config, tile, text, attempt) do
     tile = Map.put_new(tile, :spent, zero())
 
     case chat(ctx, config, "planner", tile.prefix, text) do
@@ -1141,16 +1173,18 @@ defmodule Factory.Conception do
     end
   end
 
-  defp tile_problem({:html_blocks, 0}), do: "carried no fenced html block"
-  defp tile_problem({:html_blocks, n}), do: "carried #{n} html blocks instead of one"
-  defp tile_problem(:fence_inside), do: "put a ``` fence inside the file"
-  defp tile_problem(:unclosed), do: "left the html block unclosed"
-  defp tile_problem(:empty_html), do: "sent an empty html block"
-  defp tile_problem({:empty_answer, _stop}), do: "was empty"
-  defp tile_problem(:refusal), do: "was a refusal"
-  defp tile_problem({:provider, _reason}), do: "never came: the provider failed"
-  defp tile_problem({:crashed, _reason}), do: "never came: the call crashed"
-  defp tile_problem(_other), do: "could not be read"
+  @doc false
+  @spec tile_problem(term()) :: String.t()
+  def tile_problem({:html_blocks, 0}), do: "carried no fenced html block"
+  def tile_problem({:html_blocks, n}), do: "carried #{n} html blocks instead of one"
+  def tile_problem(:fence_inside), do: "put a ``` fence inside the file"
+  def tile_problem(:unclosed), do: "left the html block unclosed"
+  def tile_problem(:empty_html), do: "sent an empty html block"
+  def tile_problem({:empty_answer, _stop}), do: "was empty"
+  def tile_problem(:refusal), do: "was a refusal"
+  def tile_problem({:provider, _reason}), do: "never came: the provider failed"
+  def tile_problem({:crashed, _reason}), do: "never came: the call crashed"
+  def tile_problem(_other), do: "could not be read"
 
   defp too_few_tiles(results, valid) do
     absent =
@@ -1188,7 +1222,10 @@ defmodule Factory.Conception do
     end
   end
 
-  defp render_tile(ctx, config, html_path, png) do
+  @doc false
+  @spec render_tile(map(), map(), Path.t(), Path.t()) ::
+          :ok | {:notes, [atom()]} | {:missing, term()}
+  def render_tile(ctx, config, html_path, png) do
     if File.exists?(png) do
       :ok
     else
@@ -1301,10 +1338,9 @@ defmodule Factory.Conception do
   end
 
   defp draw_direction(project, tile, opts) do
-    dir = directory(project)
-    tiles_dir = Path.join(dir, "style-tiles")
+    tiles_dir = Path.join(directory(project), "style-tiles")
     File.mkdir_p!(tiles_dir)
-    ctx = %{project: project, dir: dir, request: optional(%{dir: dir}, "request.md"), opts: opts}
+    ctx = context(project, opts)
     config = step_config(:direction)
 
     {number, outcome, spend} =
@@ -1325,12 +1361,27 @@ defmodule Factory.Conception do
     end
   end
 
-  defp charge_direction(project, spend) do
+  @doc false
+  @spec charge_direction(Project.t(), map()) :: term()
+  def charge_direction(project, spend) do
     case Repo.get_by(Step, project_id: project.id, key: "G") do
       nil -> :ok
       row -> save(row, spent_attrs(row, spend))
     end
   end
+
+  @doc false
+  # What a call on a conception already run needs, as `run/3` builds it.
+  @spec context(Project.t(), keyword()) :: map()
+  def context(project, opts) do
+    dir = directory(project)
+    %{project: project, dir: dir, request: optional(%{dir: dir}, "request.md"), opts: opts}
+  end
+
+  @doc false
+  # What a choice is doing now, to whoever asked to be told (the option `:on_progress`).
+  @spec progress(keyword(), String.t()) :: term()
+  def progress(opts, sentence), do: if(fun = opts[:on_progress], do: fun.(sentence))
 
   # The tile lines already in the `## Style tiles` section of SUMMARY.md.
   defp footer_lines(ctx) do
@@ -1350,12 +1401,14 @@ defmodule Factory.Conception do
   @typedoc """
   The choice of `choose_direction/2`: the tile chosen and whether the refine delivered. `html`,
   `png` and `design` are the final screen, its preview and `_management/DESIGN.md` (`nil` when
-  absent); `error` is a sentence for a human (`nil`: nothing to say).
+  absent); `error` is a sentence for a human (`nil`: nothing to say), and so is `screens_error`,
+  why a screen of the product has no sketch.
   """
   @type choice :: %{
           tile: pos_integer(),
           refined: boolean(),
           error: String.t() | nil,
+          screens_error: String.t() | nil,
           html: Path.t() | nil,
           png: Path.t() | nil,
           design: Path.t() | nil
@@ -1387,7 +1440,8 @@ defmodule Factory.Conception do
   original tile, with no `DESIGN.md` and the reason in `error`. Choosing again replaces the
   previous result. The spend goes to step G.
 
-  Options as in `run/3` (`:needle`, `:capture`), plus `:gate`, a function `(html_path, opts) ->
+  Options as in `run/3` (`:needle`, `:capture`), plus `:polish` and `:screens` (over the config),
+  `:on_progress`, a function told in a sentence what is being done, and `:gate`, a function `(html_path, opts) ->
   {:ok, report}` in place of `Factory.InterfaceGate.check/2` (tests); `opts` carries `:root` and
   the surface's widths (`Factory.Conception.Surface.gate_opts/1`). Returns `{:ok, choice}`,
   or `{:error, sentence}` when nothing could be chosen.
@@ -1415,6 +1469,7 @@ defmodule Factory.Conception do
         tile: tile,
         refined: refined,
         error: record["error"],
+        screens_error: record["screens_error"],
         html: refined_file(refined, Path.join(tiles_dir, "final.html")),
         png: refined_file(refined, Path.join(tiles_dir, "final.png")),
         design: refined_file(refined, design_file(project))
@@ -1436,10 +1491,9 @@ defmodule Factory.Conception do
   defp design_file(%Project{path: root}), do: Path.join(root, Paths.design())
 
   defp refine_direction(project, tile, opts) do
-    dir = directory(project)
-    tiles_dir = Path.join(dir, "style-tiles")
+    tiles_dir = Path.join(directory(project), "style-tiles")
     clear_choice(project, tiles_dir)
-    ctx = %{project: project, dir: dir, request: optional(%{dir: dir}, "request.md"), opts: opts}
+    ctx = context(project, opts)
     config = step_config(:direction_refine)
 
     text =
@@ -1448,20 +1502,30 @@ defmodule Factory.Conception do
     {outcome, spend} = ask_refine(ctx, config, refine_prefix(ctx, tile), text, 1)
     charge_direction(project, spend)
     record = ctx |> settle_choice(tiles_dir, tile, outcome) |> polish(ctx, tiles_dir, tile)
-    _ = write_tiles_footer(ctx, footer_lines(ctx))
-
+    # The choice is on disk before the screens: what fails there never costs the refine.
     File.write!(Path.join(tiles_dir, @choice), Jason.encode_to_iodata!(record, pretty: true))
+    _ = Screens.draw(project, opts)
+    _ = write_tiles_footer(ctx, footer_lines(ctx))
     _ = commit_with_design(project, "direction #{tile.number} chosen")
     chosen(project)
   end
 
-  # A new choice starts clean: the previous final screen goes, and the DESIGN.md only when a
+  @doc false
+  # Why the screens were not all drawn (`nil`: they were), beside the choice.
+  @spec record_screens(Project.t(), String.t() | nil) :: :ok
+  def record_screens(project, error) do
+    path = Path.join([directory(project), "style-tiles", @choice])
+    record = path |> File.read!() |> Jason.decode!() |> Map.put("screens_error", error)
+    File.write!(path, Jason.encode_to_iodata!(record, pretty: true))
+  end
+
+  # A new choice starts clean: the previous final screen and the screens go, and the DESIGN.md only when a
   # previous refine wrote it (a file the conception did not write is not ours to delete).
   defp clear_choice(project, tiles_dir) do
     previous = chosen(project)
     _ = if previous && previous.design, do: File.rm(previous.design)
     for file <- ["final.html", "final.png", @choice], do: _ = File.rm(Path.join(tiles_dir, file))
-    :ok
+    Screens.clear(project)
   end
 
   defp settle_choice(ctx, tiles_dir, tile, {:ok, html, design}) do
@@ -1499,6 +1563,7 @@ defmodule Factory.Conception do
     png = Path.join(tiles_dir, "final.png")
 
     if on?(ctx.opts, :polish) and File.exists?(png) do
+      progress(ctx.opts, "polishing the final screen")
       config = step_config(:direction_polish)
       values = [{"png", png} | Surface.values(surface(ctx.project))]
       prefix = polish_prefix(ctx, tiles_dir)
@@ -1538,8 +1603,10 @@ defmodule Factory.Conception do
     doctrine_prefix() ++ [%Block{text: context, cache_breakpoint: true}]
   end
 
+  @doc false
   # The paid extras of a choice: the option of the call wins over the config (on when absent).
-  defp on?(opts, key) do
+  @spec on?(keyword(), :polish | :screens) :: boolean()
+  def on?(opts, key) do
     configured = Application.get_env(:factory, :conception, %{})
     Keyword.get(opts, key, Map.get(configured, key, true))
   end
@@ -2001,7 +2068,9 @@ defmodule Factory.Conception do
 
   # --- provider -------------------------------------------------------------------------
 
-  defp doctrine_prefix do
+  @doc false
+  @spec doctrine_prefix() :: [Block.t()]
+  def doctrine_prefix do
     [%Block{text: read_priv("shared.md"), cache_breakpoint: true}]
   end
 
@@ -2038,7 +2107,10 @@ defmodule Factory.Conception do
   # Every request names its vocabulary, never `report_result` (FAB-407.22): the conception opens
   # no tool server and reads nobody's report, and the CLI adapter would teach the model to end
   # its answer with a fenced `report_result` block (refused in a tile, written into every file).
-  defp chat(ctx, config, role, prefix, text, vocabulary \\ nil) do
+  @doc false
+  @spec chat(map(), map(), String.t(), [Block.t()], String.t(), [String.t()] | nil) ::
+          {:ok, String.t(), map()} | {:error, term(), map()} | {:error, term()}
+  def chat(ctx, config, role, prefix, text, vocabulary \\ nil) do
     tools = role_tools(role) -- ["report_result"]
 
     request = %Request{
@@ -2164,7 +2236,9 @@ defmodule Factory.Conception do
     |> File.read!()
   end
 
-  defp template(name, values) do
+  @doc false
+  @spec template(String.t(), [{String.t(), String.t()}]) :: String.t()
+  def template(name, values) do
     Enum.reduce(values, read_priv(name <> ".md"), fn {key, value}, text ->
       String.replace(text, "{{#{key}}}", value)
     end)
