@@ -600,6 +600,178 @@ defmodule FactoryWeb.BoardLiveTest do
     end
   end
 
+  describe "the run and flow views (FAB-702.9)" do
+    defp dispatched(task, role, number, outcome) do
+      cycle =
+        Repo.insert!(
+          Cycle.changeset(%Cycle{}, %{
+            task_id: task.id,
+            number: number,
+            role: role,
+            outcome: outcome
+          })
+        )
+
+      Repo.insert!(
+        Dispatch.changeset(%Dispatch{}, %{
+          cycle_id: cycle.id,
+          provider: "fake",
+          model: "sonnet-5",
+          outcome: outcome,
+          started_at: DateTime.add(DateTime.utc_now(), -120, :second),
+          finished_at: DateTime.utc_now()
+        })
+      )
+    end
+
+    defp in_flight(task, role) do
+      task.id
+      |> Factory.Queue.Worker.new_job(role)
+      |> Ecto.Changeset.change(state: "executing", attempted_at: DateTime.utc_now())
+      |> Repo.insert!()
+    end
+
+    defp open(conn, project, view) do
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=#{view}")
+      render_async(view)
+      view
+    end
+
+    test "run is the view that opens, and the pills change it without a new mount", %{conn: conn} do
+      project = project_fixture()
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      render_async(view)
+      assert has_element?(view, "#run")
+
+      for {pill, id} <- [{"Flow", "#flow"}, {"Board", "#board-columns"}, {"Team", "#team"}] do
+        view |> element(".views a", pill) |> render_click()
+        assert has_element?(view, id)
+        assert has_element?(view, ".views a[aria-current=page]", pill)
+        refute has_element?(view, "#run")
+      end
+
+      view |> element(".views a", "Run") |> render_click()
+      assert has_element?(view, "#run[data-run]")
+      assert has_element?(open(conn, project, "nonsense"), "#run")
+    end
+
+    test "with nothing dispatched, both say so and what to do", %{conn: conn} do
+      project = project_fixture()
+      view = open(conn, project, "run")
+
+      assert has_element?(view, "#situation", "No tasks yet")
+      assert has_element?(view, "#run-empty", "Start the autopilot")
+      refute has_element?(view, "#replay")
+
+      assert has_element?(open(conn, project, "flow"), "#flow-empty", "Start the autopilot")
+    end
+
+    test "at rest: the last activity, Replay, and no light running in the flow", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :in_progress, attempts: 1})
+      dispatched(task, "builder", 1, "end_turn")
+      dispatched(task, "verifier", 1, "criterion_failed")
+
+      view = open(conn, project, "run")
+      assert has_element?(view, "#situation", "Between tasks")
+      assert has_element?(view, "#replay", "Replay")
+      assert has_element?(view, "#agents-now .verifier", "Failed")
+      assert has_element?(view, "#latest", "failed the tests")
+
+      assert %{"live" => [], "items" => [built, failed], "tasks" => tasks} = seed(view)
+      assert %{"role" => "builder", "passed" => true} = built
+      assert %{"role" => "verifier", "passed" => false, "finish" => finish} = failed
+      assert finish > failed["start"]
+      assert tasks == %{"#{task.id}" => [task.code, task.title]}
+
+      flow = open(conn, project, "flow")
+      assert has_element?(flow, "#flow svg.wide", "1 failed the tests")
+      refute has_element?(flow, "#flow svg.wide", "sent back by review")
+      refute has_element?(flow, "#flow .dot")
+    end
+
+    test "alive: the title counts the agents, each has a card with its clock", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :in_progress})
+      other = task_fixture(project, %{status: :in_testing})
+      dispatched(task, "builder", 1, "end_turn")
+      in_flight(task, :builder)
+      in_flight(other, :verifier)
+
+      view = open(conn, project, "run")
+      assert has_element?(view, "#situation", "Two agents working")
+      assert has_element?(view, "#board-run-state", "Running")
+      assert has_element?(view, "#agents-now .builder time[data-since]")
+      assert has_element?(view, "#agents-now .verifier", other.title)
+      assert has_element?(view, "#cells .build[data-task='#{task.id}']")
+      refute has_element?(view, "#replay")
+      assert %{"live" => [%{"finish" => nil}, _]} = seed(view)
+
+      flow = open(conn, project, "flow")
+      assert has_element?(flow, "#flow .dot")
+      assert has_element?(flow, "#flow svg.wide .chip.builder", task.code)
+    end
+
+    test "a dispatch that starts and one that ends reach the open tape as events", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :in_progress})
+      dispatched(task, "builder", 1, "end_turn")
+      view = open(conn, project, "run")
+      seeded = seed(view)
+
+      job = in_flight(task, :builder)
+      Events.dispatch_start(%{task_id: task.id, role: :builder, model: "sonnet-5"})
+      task_id = task.id
+      assert_push_event(view, "run", %{live: [%{task: ^task_id}], items: []}, 2_000)
+      eventually(fn -> assert has_element?(view, "#situation", "One agent working") end)
+
+      Repo.delete!(job)
+      %{id: id} = dispatched(task, "verifier", 1, "approved")
+      Events.dispatch_stop(%{task_id: task.id, outcome: :ok, turns: 1, spent_usd: 0.0})
+      assert_push_event(view, "run", %{live: [], items: [%{id: ^id}]}, 2_000)
+      assert seed(view) == seeded
+    end
+
+    test "a blocked task is in the title, with the way to the board", %{conn: conn} do
+      project = project_fixture()
+      task_fixture(project, %{status: :blocked})
+      view = open(conn, project, "run")
+
+      assert has_element?(view, "#situation", "Blocked: 1 task needs you")
+      assert has_element?(view, ".hero a[href*='view=board']", "1 blocked task needs you")
+    end
+
+    test "a long Done column shows twelve and unfolds", %{conn: conn} do
+      project = project_fixture()
+      for _ <- 1..14, do: task_fixture(project, %{status: :done})
+      view = open(conn, project, "board")
+
+      assert has_element?(view, "#column-done .col-count", "14")
+      assert cards(view) == 12
+      view |> element("#show-all-done", "Show all 14") |> render_click()
+      assert cards(view) == 14
+    end
+
+    defp cards(view),
+      do:
+        view
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("#column-done article")
+        |> Enum.count()
+
+    defp seed(view) do
+      [json] =
+        view
+        |> element("#run")
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.attribute("data-run")
+
+      Jason.decode!(json)
+    end
+  end
+
   describe "a blocked task (FAB-405.5): the motive and the human's two doors" do
     defp blocked_fixture(project) do
       task = task_fixture(project, %{status: :blocked, attempts: 3})

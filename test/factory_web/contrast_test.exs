@@ -17,6 +17,9 @@ defmodule FactoryWeb.ContrastTest do
       `<role>-content`, is what daisyUI uses as the `outline-color` of the focus ring
       (`deps/daisyui/packages/bundle/daisyui.js`, `.btn` rule).
 
+    * the tokens of `:root` (>= 4.5:1), which the panel's own CSS uses: every text colour on the
+      page and on both ends of a panel's gradient, and the dark text on every coloured surface.
+
   The maths (hex -> relative luminance) lives in the private functions below; it only
   needs luminance, because the WCAG contrast formula works on relative luminance.
   """
@@ -45,8 +48,25 @@ defmodule FactoryWeb.ContrastTest do
     {"warning", "base-100"}
   ]
 
+  # The text colours of the panel's own CSS on its surfaces, and the dark text on the coloured ones.
+  @token_pairs for(
+                 text <- ~w(ink soft dim build test review bad),
+                 surface <- ~w(ground raise deep),
+                 do: {text, surface}
+               ) ++ for(surface <- ~w(build test review bad done ink), do: {"night", surface})
+
   setup_all do
     {:ok, themes: read_themes!()}
+  end
+
+  test "every text token meets AA 4.5:1 on every surface it is written on" do
+    [[_whole, block]] = Regex.scan(~r/^:root \{([^}]*)\}/m, File.read!(@css_path))
+    tokens = block_tokens(block, ~r/--([\w-]+):\s*#([0-9a-fA-F]{6})/)
+
+    for {text, surface} <- @token_pairs do
+      ratio = contrast_ratio(fetch!(tokens, text), fetch!(tokens, surface))
+      assert ratio >= 4.5, "#{text} on #{surface} gave #{Float.round(ratio, 2)}:1, below 4.5:1"
+    end
   end
 
   test "app.css declara exatamente um theme, o escuro do DESIGN.md" do
@@ -95,8 +115,8 @@ defmodule FactoryWeb.ContrastTest do
 
   # Map token => RELATIVE LUMINANCE (not the full colour): it is all the WCAG contrast
   # ratio uses, and it avoids carrying whole RGB values through the module.
-  defp block_tokens(block) do
-    ~r/--color-([\w-]+):\s*#([0-9a-fA-F]{6})/
+  defp block_tokens(block, token \\ ~r/--color-([\w-]+):\s*#([0-9a-fA-F]{6})/) do
+    token
     |> Regex.scan(block)
     |> Map.new(fn [_whole, token, hex] -> {token, relative_luminance(hex)} end)
   end
