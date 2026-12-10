@@ -281,9 +281,7 @@ defmodule FactoryWeb.ConsoleLive do
       <.header>
         {headline(@in_flight)}
         <:subtitle>
-          <b class="tabular">{format_cost(total(@costs))}</b>
-          spent on
-          <b class="tabular">{length(@costs)}</b> {if length(@costs) == 1, do: "task", else: "tasks"} so far.
+          <b class="tabular">{format_cost(total(@costs))}</b> spent so far, replanned tasks included.
         </:subtitle>
       </.header>
 
