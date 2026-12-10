@@ -23,6 +23,7 @@ defmodule FactoryWeb.PanelGateTest do
   alias Factory.InterfaceGate.Contract
   alias Factory.Projects.Project
   alias Factory.Projects.Specialist
+  alias Factory.Queue.Worker
   alias Factory.Repo
   alias Factory.Tasks.Cycle
   alias Factory.Tasks.Dispatch
@@ -118,7 +119,7 @@ defmodule FactoryWeb.PanelGateTest do
     # Two agents in flight, as the queue records them.
     for {task, role} <- [{Enum.at(tasks, 2), :builder}, {Enum.at(tasks, 3), :verifier}] do
       task.id
-      |> Factory.Queue.Worker.new_job(role)
+      |> Worker.new_job(role)
       |> Ecto.Changeset.change(
         state: "executing",
         attempted_at: DateTime.add(DateTime.utc_now(), -90, :second)

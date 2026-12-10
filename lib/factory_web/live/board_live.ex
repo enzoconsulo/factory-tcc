@@ -123,17 +123,8 @@ defmodule FactoryWeb.BoardLive do
     case Integer.parse(project_id) do
       {id, ""} ->
         case Repo.get(Project, id) do
-          nil ->
-            {:noreply, assign(socket, page: :not_found, project: nil)}
-
-          project ->
-            same? = match?(%{id: ^id}, socket.assigns.project) and socket.assigns.board.ok?
-            view = if params["view"] in @views, do: params["view"], else: "run"
-            pilot = autopilot_state(project.id)
-            socket = assign(socket, page: :project, project: project, view: view, pilot: pilot)
-
-            # Only the view changed: the tape of a Run view that opens now needs a whole history.
-            {:noreply, if(same?, do: socket |> reload() |> seed_run(), else: load_board(socket))}
+          nil -> {:noreply, assign(socket, page: :not_found, project: nil)}
+          project -> {:noreply, open_view(socket, project, params["view"])}
         end
 
       _ ->
@@ -149,6 +140,22 @@ defmodule FactoryWeb.BoardLive do
        projects: project_summaries(),
        events: ConsoleLog.recent(6)
      )}
+  end
+
+  defp open_view(socket, project, view) do
+    same? = match?(%{id: id} when id == project.id, socket.assigns.project)
+    loaded? = same? and socket.assigns.board.ok?
+
+    socket =
+      assign(socket,
+        page: :project,
+        project: project,
+        view: if(view in @views, do: view, else: "run"),
+        pilot: autopilot_state(project.id)
+      )
+
+    # Only the view changed: the tape of a Run view that opens now needs a whole history.
+    if loaded?, do: socket |> reload() |> seed_run(), else: load_board(socket)
   end
 
   @impl true

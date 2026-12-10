@@ -9,6 +9,7 @@ defmodule FactoryWeb.BoardLiveTest do
   alias Factory.Events
   alias Factory.Projects.Project
   alias Factory.Projects.Specialist
+  alias Factory.Queue.Worker
   alias Factory.Repo
   alias Factory.Tasks.Cycle
   alias Factory.Tasks.Dispatch
@@ -626,7 +627,7 @@ defmodule FactoryWeb.BoardLiveTest do
 
     defp in_flight(task, role) do
       task.id
-      |> Factory.Queue.Worker.new_job(role)
+      |> Worker.new_job(role)
       |> Ecto.Changeset.change(state: "executing", attempted_at: DateTime.utc_now())
       |> Repo.insert!()
     end

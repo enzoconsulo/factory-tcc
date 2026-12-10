@@ -328,19 +328,19 @@ defmodule FactoryWeb.Components.Run do
     """
   end
 
+  @working %{"builder" => "build", "verifier" => "test", "reviewer" => "review"}
+  @standing %{
+    done: "done",
+    in_review: "review",
+    in_testing: "test",
+    in_progress: "build",
+    blocked: "blocked"
+  }
+
   # What the grid shows of a task: the agent on it, or else where it stands.
   defp cell(task, live) do
-    case {Map.get(live, task.id), task.status} do
-      {"builder", _} -> "build"
-      {"verifier", _} -> "test"
-      {"reviewer", _} -> "review"
-      {_, :done} -> "done"
-      {_, :in_review} -> "review"
-      {_, :in_testing} -> "test"
-      {_, :in_progress} -> "build"
-      {_, :blocked} -> "blocked"
-      {_, _} -> if task.attempts > 0, do: "rework", else: "queued"
-    end
+    waiting = if task.attempts > 0, do: "rework", else: "queued"
+    Map.get(@working, live[task.id]) || Map.get(@standing, task.status, waiting)
   end
 
   defp order(kind),
