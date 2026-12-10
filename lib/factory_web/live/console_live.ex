@@ -30,8 +30,8 @@ defmodule FactoryWeb.ConsoleLive do
   alias Factory.Queue.Workspace
   alias Factory.Quota
   alias Factory.Repo
-  alias Factory.Tasks.Task
   alias Factory.Tasks.History
+  alias Factory.Tasks.Task
   alias FactoryWeb.Components
   alias FactoryWeb.ConsoleLog
 
