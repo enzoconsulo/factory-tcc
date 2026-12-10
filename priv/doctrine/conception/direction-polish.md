@@ -4,6 +4,7 @@ Polish - look at the final screen as rendered, and raise it once.
 direction. The screen as the browser draws it is the image `{{png}}`: OPEN IT with your read tool
 before answering. You are the art director: judge the image, not the code.
 
+{{craft}}
 Name to yourself the five weakest things against the best-designed product of this category:
 what is flat, empty, crowded, misaligned, cut, generic or dull; whether one element leads, and belongs to this subject alone; whether
 quantities are drawn; whether the planes separate; whether it would look at home in a store or on

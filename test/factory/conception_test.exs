@@ -1621,6 +1621,64 @@ alert(1)
       assert length(Fake.seen(needle)) == 2
     end
 
+    # FAB-705.16: the judge of finish decides whether the polish is paid.
+    defp judged(score, better) do
+      body = Jason.encode!(%{"score" => score, "better_in_references" => better})
+      text("```json\n#{body}\n```")
+    end
+
+    defp craft_on do
+      previous = Application.get_env(:factory, :craft_judge)
+      Application.put_env(:factory, :craft_judge, %{model: "opus-5", enabled: true})
+      on_exit(fn -> Application.put_env(:factory, :craft_judge, previous) end)
+    end
+
+    test "a final screen the judge scores 4 is not polished", %{root: root, name: name} do
+      craft_on()
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      needle = script([refine_answer(), judged(4, [])])
+
+      assert {:ok, %{refined: true}} = polish(project, needle)
+      assert [_refine, judge] = Fake.seen(needle)
+      assert judge.role == "reviewer"
+      assert hd(judge.messages).content =~ tiles_path(project, "final.png")
+      refute hd(judge.messages).content =~ "DESIGN"
+      assert File.read!(tiles_path(project, "choice.json")) =~ ~s("craft_score": 4)
+    end
+
+    test "under 4 the polish is asked with what the references do better", %{
+      root: root,
+      name: name
+    } do
+      craft_on()
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      better = String.replace(final_html(), "the final screen", "the polished screen")
+      sentence = "the reference draws the total as a huge numeral"
+
+      needle =
+        script([refine_answer(), judged(2, [sentence]), refine_answer(design_md(), better)])
+
+      assert {:ok, %{refined: true}} = polish(project, needle)
+      assert [_refine, _judge, polish] = Fake.seen(needle)
+      assert hd(polish.messages).content =~ sentence
+      assert hd(polish.messages).content =~ "scored it 2 of 5"
+      assert File.read!(tiles_path(project, "final.html")) =~ "the polished screen"
+      assert File.read!(tiles_path(project, "choice.json")) =~ ~s("craft_score": 2)
+    end
+
+    test "a judge that failed leaves the polish as it was", %{root: root, name: name} do
+      craft_on()
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      better = String.replace(final_html(), "the final screen", "the polished screen")
+      needle = script([refine_answer(), {:error, :timeout}, refine_answer(design_md(), better)])
+
+      assert {:ok, %{refined: true, error: nil}} = polish(project, needle)
+      assert [_refine, _judge, polish] = Fake.seen(needle)
+      refute hd(polish.messages).content =~ "scored it"
+      refute hd(polish.messages).content =~ "{{"
+      assert File.read!(tiles_path(project, "final.html")) =~ "the polished screen"
+    end
+
     test "refused twice: the choice stands on the original tile and approval says so", %{
       root: root,
       name: name

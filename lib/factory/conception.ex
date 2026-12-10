@@ -96,6 +96,10 @@ defmodule Factory.Conception do
   same `refined_answer/2`. Accepted, it replaces the final screen, its preview and `DESIGN.md`;
   refused, or with the provider down, the refine stays and `error` says why.
 
+  Before it, the judge of finish (`Factory.Milestone.Craft`, FAB-705.16) scores the PNG against real
+  products (`craft_score` in `choice.json`): 4 or more, no polish is paid; less, the polish gets
+  what the references do better. A judge that is off or failed changes nothing: the polish runs.
+
   ## The screens (FAB-407.32)
 
   Then every screen of the product is sketched (`Factory.Conception.Screens`), in the same
@@ -138,6 +142,7 @@ defmodule Factory.Conception do
   alias Factory.InterfaceGate
   alias Factory.Management.Json
   alias Factory.Management.Paths
+  alias Factory.Milestone.Craft
   alias Factory.Projects.Project
   alias Factory.Provider
   alias Factory.Provider.Block
@@ -1603,20 +1608,57 @@ defmodule Factory.Conception do
     if on?(ctx.opts, :polish) and File.exists?(png) do
       progress(ctx.opts, "polishing the final screen")
       config = step_config(:direction_polish)
-      values = [{"png", png} | Surface.values(surface(ctx.project))]
-      prefix = polish_prefix(ctx, tiles_dir)
+      {score, better} = craft_judge(ctx, png)
 
-      {outcome, spend} =
-        ask_refine(ctx, config, prefix, template("direction-polish", values), 2)
+      if score && score >= 4 do
+        Map.put(record, "craft_score", score)
+      else
+        values = [{"png", png}, {"craft", craft_text(score, better)}]
+        values = values ++ Surface.values(surface(ctx.project))
+        prefix = polish_prefix(ctx, tiles_dir)
 
-      charge_direction(ctx.project, spend)
-      polished(outcome, record, ctx, tiles_dir, tile)
+        {outcome, spend} =
+          ask_refine(ctx, config, prefix, template("direction-polish", values), 2)
+
+        charge_direction(ctx.project, spend)
+        outcome |> polished(record, ctx, tiles_dir, tile) |> put_craft(score)
+      end
     else
       record
     end
   end
 
   defp polish(record, _ctx, _tiles_dir, _tile), do: record
+
+  defp put_craft(record, nil), do: record
+  defp put_craft(record, score), do: Map.put(record, "craft_score", score)
+
+  # `{score, sentences}` of the judge of finish on the final screen; `{nil, []}` when it is off or
+  # failed (its spend, if any, is charged all the same).
+  defp craft_judge(ctx, png) do
+    opts = [
+      surface: surface(ctx.project),
+      product: String.slice(String.trim(ctx.request), 0, 600),
+      root: ctx.project.path
+    ]
+
+    case Craft.judge([png], opts ++ Keyword.take(ctx.opts, [:needle])) do
+      {:ok, result, usage} ->
+        charge_direction(ctx.project, spend(Craft.config().model, usage))
+        {result.score, result.better}
+
+      {:error, _reason, usage} ->
+        if usage, do: charge_direction(ctx.project, spend(Craft.config().model, usage))
+        {nil, []}
+    end
+  end
+
+  defp craft_text(nil, _better), do: ""
+
+  defp craft_text(score, better) do
+    "A judge compared this screen with real, consolidated products and scored it #{score} of 5. " <>
+      "What they do better:\n" <> Enum.map_join(better, "\n", &"- #{&1}") <> "\n"
+  end
 
   # `render_tile/4` keeps a PNG that is there: the refine's goes first.
   defp polished({:ok, _html, _design} = outcome, _record, ctx, tiles_dir, tile) do
