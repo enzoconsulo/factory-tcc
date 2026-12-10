@@ -134,64 +134,88 @@ defmodule FactoryWeb.NewProjectLive do
     end
   end
 
+  # The road of every project: {icon, tone, step, what happens}.
+  @road [
+    {"hero-light-bulb", "pale", "Conceive",
+     "The request becomes a written concept, with the rules of the project."},
+    {"hero-swatch", "pale", "Choose the look",
+     "Three directions to see; you pick one before anything is built."},
+    {"hero-map", "pale", "Plan",
+     "The roadmap and the tasks, ordered, each with how it will be checked."},
+    {"hero-pencil", "build", "Build",
+     "An agent takes one task and writes the code, then commits it."},
+    {"hero-beaker", "test", "Test",
+     "The checks of the task run for real. A failure goes back to the builder."},
+    {"hero-eye", "review", "Review", "A second agent reads the change against what was asked."},
+    {"hero-flag", "done", "Deliver",
+     "Every task done: the project is finished and the page says so."}
+  ]
+
   @impl true
   def render(assigns) do
+    assigns = assign(assigns, road: @road)
+
     ~H"""
     <Layouts.app flash={@flash}>
-      <.header>
-        New project
-        <:subtitle>Describe the request; planning runs in the background.</:subtitle>
-      </.header>
+      <section class="hero">
+        <div>
+          <h1 id="situation">New project</h1>
+          <p class="hero-sub">Describe what you want. Planning runs in the background.</p>
+        </div>
+      </section>
 
       <div class="new-project">
-        <.form for={@form} id="new-project-form" phx-submit="create" class="flex flex-col gap-2">
+        <.form
+          for={@form}
+          id="new-project-form"
+          phx-submit="create"
+          class="panel pad flex flex-col gap-2"
+        >
           <.input
-            field={@form[:name]}
-            type="text"
-            label="Name"
-            placeholder="my-project"
+            field={@form[:request]}
+            type="textarea"
+            label="What should it be?"
+            rows="9"
+            placeholder="A small expense tracker for two people: add a spend in three taps, see the month by category, share it with a link."
             disabled={@planning?}
             required
           />
-          <.input
-            field={@form[:domain]}
-            type="text"
-            label="Domain"
-            list="domain-suggestions"
-            disabled={@planning?}
-          />
+          <div class="pair">
+            <.input
+              field={@form[:name]}
+              type="text"
+              label="Name"
+              placeholder="my-project"
+              disabled={@planning?}
+              required
+            />
+            <.input
+              field={@form[:domain]}
+              type="text"
+              label="Domain"
+              list="domain-suggestions"
+              disabled={@planning?}
+            />
+          </div>
           <datalist id="domain-suggestions">
             <option value="presentation" />
             <option value="document" />
             <option value="data" />
           </datalist>
-          <.input
-            field={@form[:request]}
-            type="textarea"
-            label="Request"
-            rows="6"
-            disabled={@planning?}
-            required
-          />
 
           <div class="mt-2 flex flex-wrap gap-3">
-            <button
-              type="submit"
-              id="new-project-create"
-              class="btn btn-primary"
-              disabled={@planning?}
-            >
-              {if @planning? and not @conceiving?, do: "Planning…", else: "Create"}
-            </button>
             <button
               type="submit"
               id="new-project-conceive"
               name="mode"
               value="conceive"
-              class="btn btn-outline"
+              class="btn btn-primary"
               disabled={@planning?}
             >
               {if @conceiving?, do: "Conceiving…", else: "Conceive first (with approval)"}
+            </button>
+            <button type="submit" id="new-project-create" class="btn" disabled={@planning?}>
+              {if @planning? and not @conceiving?, do: "Planning…", else: "Create"}
             </button>
           </div>
 
@@ -201,28 +225,20 @@ defmodule FactoryWeb.NewProjectLive do
           </p>
         </.form>
 
-        <aside aria-labelledby="after-submit">
-          <h2 id="after-submit" class="section-title">What happens next</h2>
-          <ul class="next-list">
-            <li>
-              <.icon name="hero-play" class="mt-0.5 size-5 shrink-0" />
-              <p>
-                Create <em>Plans the roadmap and the tasks, then opens the board.</em>
-              </p>
+        <aside aria-labelledby="after-submit" class="road">
+          <h2 id="after-submit">The road of the project</h2>
+          <p class="note">
+            Conceive first walks all seven steps. Create starts at the plan.
+          </p>
+          <ol>
+            <li :for={{{icon, tone, step, text}, i} <- Enum.with_index(@road)} style={"--i:#{i}"}>
+              <span class={["dot", tone]}><.icon name={icon} class="size-5" /></span>
+              <div>
+                <b>{step}</b>
+                <p>{text}</p>
+              </div>
             </li>
-            <li>
-              <.icon name="hero-document-text" class="mt-0.5 size-5 shrink-0" />
-              <p>
-                Conceive first <em>Runs the design conception and waits for your approval.</em>
-              </p>
-            </li>
-            <li>
-              <.icon name="hero-pause-circle" class="mt-0.5 size-5 shrink-0" />
-              <p>
-                Autopilot <em>Stays off until you turn it on, with both caps.</em>
-              </p>
-            </li>
-          </ul>
+          </ol>
         </aside>
       </div>
     </Layouts.app>

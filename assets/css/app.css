@@ -1871,9 +1871,77 @@
 
 .new-project {
   display: grid;
-  grid-template-columns: minmax(0, 640px);
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
   gap: 28px;
-  margin-top: 8px;
+  align-items: start;
+}
+
+.new-project .pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 16px;
+}
+
+.road {
+  padding: 4px 8px 0 12px;
+}
+
+.road ol {
+  position: relative;
+  margin-top: 22px;
+}
+
+/* The rail: a line of light behind the steps, from the first to the last. */
+.road ol::before {
+  content: "";
+  position: absolute;
+  left: 21px;
+  top: 22px;
+  bottom: 40px;
+  width: 2px;
+  border-radius: 1px;
+  background: linear-gradient(180deg, var(--done), var(--build) 45%, var(--test) 62%, var(--review) 80%, var(--done));
+  opacity: 0.55;
+}
+
+.road li {
+  position: relative;
+  display: flex;
+  gap: 18px;
+  padding-bottom: 22px;
+  animation: rise 0.5s var(--ease) backwards;
+  animation-delay: calc(var(--i) * 0.07s);
+}
+
+.road .dot {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  color: var(--night);
+  background: var(--c);
+  box-shadow: 0 0 0 5px var(--ground), 0 0 22px -2px var(--c);
+}
+
+.road .pale { --c: color-mix(in srgb, var(--done) 72%, var(--build)); }
+.road .build { --c: var(--build); }
+.road .test { --c: var(--test); }
+.road .review { --c: var(--review); }
+.road .done { --c: var(--done); }
+
+.road li b {
+  display: block;
+  padding-top: 2px;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.road li p {
+  margin-top: 2px;
+  color: var(--soft);
 }
 
 .callout-warn,
@@ -2186,6 +2254,14 @@
 
   .curve.spark {
     height: 44px;
+  }
+
+  .new-project {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .new-project .pair {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .below,

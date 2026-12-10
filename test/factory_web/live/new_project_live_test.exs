@@ -240,4 +240,13 @@ defmodule FactoryWeb.NewProjectLiveTest do
       assert has_element?(view, "#new-project-link[href='/projects/new']")
     end
   end
+
+  test "the page draws the road of the project: seven steps, the request first", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/projects/new")
+
+    assert has_element?(view, ".road li", "Conceive")
+    assert has_element?(view, ".road li", "Deliver")
+    assert view |> render() |> String.split("<li style=\"--i:") |> length() == 8
+    assert has_element?(view, "#new-project-form textarea")
+  end
 end
