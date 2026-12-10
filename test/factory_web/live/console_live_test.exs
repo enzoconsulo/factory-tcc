@@ -272,8 +272,49 @@ defmodule FactoryWeb.ConsoleLiveTest do
       spend(task, %{input_tokens: 1, output_tokens: 1, cost_usd: 0.25})
       Events.task_transition(%{task_id: task.id, project_id: task.project_id})
 
-      assert has_element?(view, "#event-log li", task.code)
+      assert has_element?(view, "#event-log .group", task.code)
       assert has_element?(view, "#event-log li", "US$ 0.25")
+    end
+
+    test "the pills filter what was sent back and what was approved, and the strip draws them",
+         %{conn: conn} do
+      task = task_fixture(project_fixture())
+      now = DateTime.utc_now()
+
+      for {role, outcome, ago} <- [
+            {"verifier", "criterion_failed", 240},
+            {"reviewer", "approved", 60}
+          ] do
+        cycle =
+          Repo.insert!(
+            Cycle.changeset(%Cycle{}, %{task_id: task.id, number: 1, role: role, outcome: outcome})
+          )
+
+        Repo.insert!(
+          Dispatch.changeset(%Dispatch{}, %{
+            cycle_id: cycle.id,
+            provider: "fake",
+            model: "sonnet",
+            outcome: outcome,
+            started_at: DateTime.add(now, -ago, :second),
+            finished_at: DateTime.add(now, -ago + 30, :second)
+          })
+        )
+      end
+
+      {:ok, view, _html} = live(conn, ~p"/console")
+      assert has_element?(view, "#strip rect.back")
+      assert has_element?(view, "#strip rect.reviewer")
+      assert has_element?(view, "#event-log li", "failed the tests")
+      assert has_element?(view, "#event-log li", "approved it")
+
+      view |> element("#events button", "Sent back") |> render_click()
+      assert has_element?(view, "#event-log li", "failed the tests")
+      refute has_element?(view, "#event-log li", "approved it")
+
+      view |> element("#events button", "Approved") |> render_click()
+      refute has_element?(view, "#event-log li", "failed the tests")
+      assert has_element?(view, "#event-log li", "approved it")
     end
   end
 

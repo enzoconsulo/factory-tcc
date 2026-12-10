@@ -24,14 +24,17 @@ defmodule FactoryWeb.ConsoleLog do
   def recent(limit \\ 20) do
     from(c in Cycle,
       join: t in assoc(c, :task),
+      join: p in assoc(t, :project),
       left_join: d in assoc(c, :dispatches),
       left_join: u in assoc(d, :usages),
-      group_by: [c.id, t.code],
+      group_by: [c.id, t.code, t.title, p.name],
       order_by: [desc: c.updated_at, desc: c.id],
       limit: ^limit,
       select: %{
         at: c.updated_at,
         code: t.code,
+        title: t.title,
+        project: p.name,
         role: c.role,
         outcome: c.outcome,
         model: max(d.model),
@@ -51,9 +54,31 @@ defmodule FactoryWeb.ConsoleLog do
       at: row.at,
       text: Enum.join([row.code, row.role] ++ if(detail == "", do: [], else: [detail]), " "),
       result: result(row.outcome),
-      tone: tone(row.outcome)
+      tone: tone(row.outcome),
+      project: row.project,
+      code: row.code,
+      title: row.title,
+      role: row.role,
+      model: if(row.model not in [nil, "none"], do: row.model),
+      cost: row.cost,
+      phrase: phrase(row.role, row.outcome),
+      kind: kind(row.outcome)
     }
   end
+
+  # What happened, in words: the role and the outcome it recorded.
+  defp phrase(_role, nil), do: "is working"
+  defp phrase("builder", "end_turn"), do: "built it"
+  defp phrase("verifier", "approved"), do: "passed the tests"
+  defp phrase("verifier", _outcome), do: "failed the tests"
+  defp phrase("reviewer", "approved"), do: "approved it"
+  defp phrase("reviewer", _outcome), do: "sent it back"
+  defp phrase(_role, outcome), do: result(outcome)
+
+  # `:back` is a gate that sent the work back; `:ok` a gate that let it through.
+  defp kind(outcome) when outcome in @failing, do: :back
+  defp kind(outcome) when outcome in @passing, do: :ok
+  defp kind(_outcome), do: :step
 
   defp cost(value), do: value |> Decimal.round(2) |> Decimal.to_string(:normal)
 

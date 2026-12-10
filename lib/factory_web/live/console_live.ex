@@ -31,6 +31,8 @@ defmodule FactoryWeb.ConsoleLive do
   alias Factory.Quota
   alias Factory.Repo
   alias Factory.Tasks.Task
+  alias Factory.Tasks.History
+  alias FactoryWeb.Components
   alias FactoryWeb.ConsoleLog
 
   @in_flight_interval :timer.seconds(3)
@@ -46,13 +48,16 @@ defmodule FactoryWeb.ConsoleLive do
 
     {:ok,
      socket
-     |> assign(selected: nil, console: [], quota: quota_now())
+     |> assign(selected: nil, console: [], filter: "all", quota: quota_now())
      |> refresh_events()
      |> refresh_in_flight()
      |> refresh_costs()}
   end
 
   @impl true
+  def handle_event("filter", %{"filter" => filter}, socket) when filter in ~w(all back ok),
+    do: {:noreply, assign(socket, filter: filter)}
+
   def handle_event("select", %{"task_id" => task_id}, socket) do
     {:noreply, assign(socket, selected: task_id, console: [])}
   end
@@ -90,7 +95,8 @@ defmodule FactoryWeb.ConsoleLive do
   defp schedule_refresh,
     do: Process.send_after(self(), :refresh_in_flight, @in_flight_interval)
 
-  defp refresh_events(socket), do: assign(socket, events: ConsoleLog.recent(20))
+  defp refresh_events(socket),
+    do: assign(socket, events: ConsoleLog.recent(40), activity: History.activity())
 
   defp refresh_in_flight(socket) do
     in_flight = AgentSupervisor.list() |> Enum.map(&with_task/1)
@@ -227,6 +233,15 @@ defmodule FactoryWeb.ConsoleLive do
 
   defp total(costs), do: Enum.reduce(costs, Decimal.new(0), &Decimal.add(&2, &1.cost_usd || 0))
 
+  # The bar of a task is its cost against the dearest one.
+  defp share(%{cost_usd: cost}, costs) do
+    top = costs |> Enum.map(&(&1.cost_usd || Decimal.new(0))) |> Enum.max(Decimal)
+
+    if cost && Decimal.gt?(top, 0),
+      do: cost |> Decimal.div(top) |> Decimal.mult(100) |> Decimal.to_float() |> round(),
+      else: 0
+  end
+
   defp format_cost(nil), do: "US$ 0.00"
 
   defp format_cost(value) do
@@ -298,14 +313,8 @@ defmodule FactoryWeb.ConsoleLive do
         </div>
       </div>
 
-      <section id="events" class="mt-2">
-        <h2 class="section-title">Events</h2>
-        <ConsoleLog.lines
-          id="event-log"
-          lines={@events}
-          empty="No event yet. The log fills as agents work on tasks."
-        />
-      </section>
+      <Components.Console.strip items={@activity} />
+      <Components.Console.feed lines={@events} filter={@filter} />
 
       <div class={["console-grid", @in_flight == [] && "solo"]}>
         <section id="in-flight">
@@ -412,7 +421,13 @@ defmodule FactoryWeb.ConsoleLive do
                   {format_integer(row.cache_read_tokens)}
                 </td>
                 <td class="num text-right" data-l="Output">{format_integer(row.output_tokens)}</td>
-                <td class="num cost text-right font-bold">{format_cost(row.cost_usd)}</td>
+                <td class="num cost text-right font-bold">
+                  <span class="share" aria-hidden="true">
+                    <i style={"width:#{share(row, @costs)}%"}></i>
+                  </span>{format_cost(
+                    row.cost_usd
+                  )}
+                </td>
               </tr>
             </tbody>
           </table>
