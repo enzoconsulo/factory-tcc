@@ -445,3 +445,474 @@
   color: var(--bad);
   border-color: var(--bad);
 }
+
+/* projects and board */
+.tone-ok { color: var(--ok); }
+.tone-warn { color: var(--warn); }
+.tone-bad { color: var(--bad); }
+.tone-dim,
+.soft { color: var(--soft); }
+
+.headline-block p b {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.note {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--soft);
+}
+
+.empty {
+  padding: 24px;
+  text-align: center;
+  color: var(--soft);
+  border: 1px dashed var(--line);
+  border-radius: 4px;
+}
+
+.cols,
+.row {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr) 132px;
+  gap: 20px;
+  align-items: center;
+}
+
+.cols {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--soft);
+  padding: 0 17px 6px;
+}
+
+.cols > :last-child {
+  text-align: right;
+}
+
+.board {
+  background: var(--deep);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.row {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.row:last-child {
+  border: 0;
+}
+
+.row:hover {
+  background: var(--raise);
+}
+
+.name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.name h2 {
+  font-size: 17px;
+  line-height: 1.3;
+}
+
+.name small {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--soft);
+}
+
+.state {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-weight: 700;
+  font-size: 15px;
+  line-height: 1.4;
+}
+
+.track {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 4px;
+  text-align: center;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.cols .track {
+  font-family: var(--sans);
+}
+
+.row .track span {
+  position: relative;
+  padding-bottom: 14px;
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 500;
+}
+
+.row .track span::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 2px;
+  height: 6px;
+  border-radius: 1px;
+  background: var(--ink);
+}
+
+.row .track .z {
+  color: var(--soft);
+  font-weight: 400;
+}
+
+.row .track .z::after {
+  height: 2px;
+  bottom: 4px;
+  background: var(--line);
+}
+
+.row .track .run {
+  color: var(--ok);
+}
+
+.row .track .run::after {
+  background: var(--ok);
+}
+
+.row .track .stop {
+  color: var(--bad);
+}
+
+.row .track .stop::after {
+  background: var(--bad);
+}
+
+.cost {
+  text-align: right;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 18px;
+  line-height: 1.2;
+  font-weight: 700;
+}
+
+.cost small {
+  display: block;
+  font: 400 12px/1.4 var(--mono);
+  color: var(--soft);
+}
+
+.meter {
+  display: block;
+  height: 4px;
+  margin: 4px 0;
+  background: var(--line);
+}
+
+.meter i {
+  display: block;
+  height: 100%;
+  background: var(--ink);
+}
+
+.meter i.full {
+  background: var(--bad);
+}
+
+.needs,
+.lower {
+  margin-top: 24px;
+}
+
+.needs h2,
+.lower h2 {
+  padding-bottom: 8px;
+  border-bottom: 2px solid var(--ink);
+}
+
+.needs li {
+  display: flex;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.needs li > span {
+  margin-top: 2px;
+}
+
+.needs p {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.needs em {
+  display: block;
+  font-style: normal;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--soft);
+}
+
+.needs li > a {
+  align-self: center;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+/* Board: run line, the ruled strip of autopilot and queues, the seven columns, team beside lessons */
+.run-line {
+  font-size: 15px;
+  color: var(--soft);
+}
+
+.run-line .tabular {
+  color: var(--ink);
+}
+
+.strip {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  margin-top: 16px;
+  background: var(--deep);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.strip-cell {
+  min-width: 0;
+  padding: 16px;
+}
+
+.strip-cell + .strip-cell {
+  border-left: 1px solid var(--line);
+}
+
+.run-state {
+  min-width: 0;
+  max-width: 46ch;
+  font-weight: 700;
+  font-size: 15px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  align-items: start;
+  margin-top: 24px;
+}
+
+.column {
+  min-width: 0;
+}
+
+.column + .column {
+  border-left: 1px solid var(--line);
+}
+
+.column-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.column-head h3 {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.col-count {
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 500;
+}
+
+.column-none {
+  padding: 12px;
+  font-size: 13px;
+  color: var(--soft);
+}
+
+.task {
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.task:last-child {
+  border-bottom: 0;
+}
+
+.task > :first-child {
+  font-weight: 700;
+}
+
+.task .note {
+  margin-top: 4px;
+}
+
+.lower {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 28px;
+}
+
+.lower h2 + * {
+  margin-top: 8px;
+}
+
+.team .num {
+  white-space: nowrap;
+}
+
+.lessons li {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.lessons p {
+  max-width: 70ch;
+  overflow-wrap: anywhere;
+}
+
+.lessons .link {
+  display: block;
+  margin-top: 4px;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--ink);
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--soft);
+}
+
+.lessons .actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.strip-cell .label {
+  white-space: normal;
+}
+
+/* The enable form: the two caps side by side, the foundation box under them. */
+@media (min-width: 1101px) {
+  .strip-cell form {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 16px;
+    align-items: start;
+  }
+
+  .strip-cell form > :nth-child(2) {
+    order: 3;
+    grid-column: 1 / -1;
+  }
+
+  .strip-cell form > fieldset {
+    order: 4;
+    grid-column: 1 / -1;
+  }
+
+  .strip-cell form > button {
+    order: 5;
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+}
+
+@media (max-width: 1100px) {
+  .columns,
+  .lower,
+  .strip {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .column + .column {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .strip-cell + .strip-cell {
+    border-left: 0;
+    border-top: 1px solid var(--line);
+  }
+
+  .column-none {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .cols {
+    display: none;
+  }
+
+  .row {
+    grid-template-columns: minmax(0, 1fr) 96px;
+    gap: 12px;
+  }
+
+  .row .track {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    row-gap: 12px;
+  }
+
+  .row .track span::before {
+    content: attr(data-l);
+    display: block;
+    font: 400 12px/1.4 var(--sans);
+    color: var(--soft);
+  }
+
+  .team thead {
+    display: none;
+  }
+
+  .team table,
+  .team tbody,
+  .team tr,
+  .team td {
+    display: block;
+  }
+
+  .team tr {
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .team td {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 4px 0;
+    border: 0;
+    text-align: right;
+  }
+
+  .team td::before {
+    content: attr(data-l);
+    color: var(--soft);
+    text-align: left;
+  }
+}

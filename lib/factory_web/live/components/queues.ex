@@ -58,12 +58,12 @@ defmodule FactoryWeb.Components.Queues do
   @impl true
   def render(assigns) do
     ~H"""
-    <div id={@id} class="rounded border border-base-300 p-4">
-      <div class="flex items-center justify-between">
+    <div id={@id} class="strip-cell">
+      <div class="flex items-start justify-between gap-3">
         <span class="font-semibold">Queues</span>
         <span
           id={"#{@id}-status"}
-          class={["badge", (@paused? && "badge-warning") || "badge-success"]}
+          class={["run-state", (@paused? && "tone-warn") || "tone-ok"]}
         >
           {if @paused?, do: "Paused", else: "Active"}
         </span>

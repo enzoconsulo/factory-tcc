@@ -258,7 +258,7 @@ defmodule FactoryWeb.BoardLiveTest do
 
       {:ok, view, _html} = live(conn, ~p"/board")
 
-      assert has_element?(view, "#project-#{project.id} .whitespace-nowrap", "US$ 0.00")
+      assert has_element?(view, "#project-#{project.id} .cost .whitespace-nowrap", "0.00")
     end
   end
 
@@ -305,9 +305,9 @@ defmodule FactoryWeb.BoardLiveTest do
         assert has_element?(view, "#column-#{state}")
       end
 
-      assert has_element?(view, "#column-backlog .badge", "1")
-      assert has_element?(view, "#column-in_progress .badge", "1")
-      assert has_element?(view, "#column-blocked .badge", "1")
+      assert has_element?(view, "#column-backlog .col-count", "1")
+      assert has_element?(view, "#column-in_progress .col-count", "1")
+      assert has_element?(view, "#column-blocked .col-count", "1")
 
       assert html =~ in_progress_task.code
       assert html =~ specialist.name
@@ -367,8 +367,8 @@ defmodule FactoryWeb.BoardLiveTest do
 
       render_async(view)
 
-      assert has_element?(view, "#column-backlog .badge", "1")
-      assert has_element?(view, "#column-ready .badge", "0")
+      assert has_element?(view, "#column-backlog .col-count", "1")
+      assert has_element?(view, "#column-ready .col-count", "0")
 
       task
       |> TaskSchema.changeset(%{status: :ready})
@@ -377,8 +377,8 @@ defmodule FactoryWeb.BoardLiveTest do
       Events.task_transition(%{task_id: task.id, from: :backlog, to: :ready})
 
       eventually(fn ->
-        assert has_element?(view, "#column-backlog .badge", "0")
-        assert has_element?(view, "#column-ready .badge", "1")
+        assert has_element?(view, "#column-backlog .col-count", "0")
+        assert has_element?(view, "#column-ready .col-count", "1")
       end)
     end
   end

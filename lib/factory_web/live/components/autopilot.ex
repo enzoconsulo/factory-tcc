@@ -143,10 +143,10 @@ defmodule FactoryWeb.Components.Autopilot do
   defp reason_text(:foundation_failed), do: "the foundation did not pass"
   defp reason_text(reason), do: reason |> to_string() |> String.replace("_", " ")
 
-  defp status_class(%{enabled?: false, stop_reason: nil}), do: "badge-neutral"
-  defp status_class(%{enabled?: false}), do: "badge-error"
-  defp status_class(%{enabled?: true, sleeping_until: nil}), do: "badge-success"
-  defp status_class(%{enabled?: true}), do: "badge-warning"
+  defp status_class(%{enabled?: false, stop_reason: nil}), do: "tone-dim"
+  defp status_class(%{enabled?: false}), do: "tone-bad"
+  defp status_class(%{enabled?: true, sleeping_until: nil}), do: "tone-ok"
+  defp status_class(%{enabled?: true}), do: "tone-warn"
 
   defp format(nil), do: "-"
   defp format(number) when is_float(number), do: :erlang.float_to_binary(number, decimals: 2)
@@ -199,10 +199,10 @@ defmodule FactoryWeb.Components.Autopilot do
   @impl true
   def render(assigns) do
     ~H"""
-    <div id={"autopilot-#{@project_id}"} class="rounded border border-base-300 p-4">
-      <div class="flex items-center justify-between">
+    <div id={"autopilot-#{@project_id}"} class="strip-cell">
+      <div class="flex items-start justify-between gap-3">
         <span class="font-semibold">Autopilot</span>
-        <span id={"autopilot-status-#{@project_id}"} class={["badge", status_class(@autopilot)]}>
+        <span id={"autopilot-status-#{@project_id}"} class={["run-state", status_class(@autopilot)]}>
           {status_text(@autopilot)}
         </span>
       </div>

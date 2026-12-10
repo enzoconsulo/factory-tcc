@@ -51,6 +51,7 @@ defmodule FactoryWeb.BoardLive do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Factory.Autopilot.Server
   alias Factory.Events
   alias Factory.Projects.Project
   alias Factory.Repo
@@ -445,11 +446,100 @@ defmodule FactoryWeb.BoardLive do
         id: project.id,
         name: project.name,
         domain: project.domain,
+        conception_state: project.conception_state,
+        autopilot: autopilot_state(project.id),
         counts: Map.get(counts, project.id, %{}),
         cost_usd: Map.get(costs, project.id, Decimal.new(0))
       }
     end)
   end
+
+  # Only the autopilot that already runs: listing must not start one process per project.
+  defp autopilot_state(project_id) do
+    case GenServer.whereis(Server.name(project_id)) do
+      nil -> nil
+      pid -> Server.state(pid)
+    end
+  catch
+    :exit, _ -> nil
+  end
+
+  # {tone, icon, words}: the run state of a project row, a signal colour always with an icon and a word.
+  defp run_state(%{conception_state: "awaiting_approval"}),
+    do: {"tone-warn", "hero-exclamation-triangle", "Awaiting approval"}
+
+  defp run_state(%{autopilot: %{enabled?: true, sleeping_until: %DateTime{} = time}}),
+    do: {"tone-warn", "hero-clock", "Quota pause, #{Calendar.strftime(time, "%H:%M")}"}
+
+  defp run_state(%{autopilot: %{enabled?: true}}), do: {"tone-ok", "hero-play-circle", "Running"}
+
+  defp run_state(%{counts: counts}) do
+    others = counts |> Map.delete(:done) |> Map.values() |> Enum.sum()
+
+    cond do
+      Map.get(counts, :blocked, 0) > 0 -> {"tone-bad", "hero-no-symbol", "Blocked"}
+      others == 0 and Map.get(counts, :done, 0) > 0 -> {"tone-dim", "hero-check-circle", "Done"}
+      true -> {"tone-dim", "hero-minus-circle", "Idle"}
+    end
+  end
+
+  defp running?(project), do: match?({"tone-ok", _, _}, run_state(project))
+
+  # One section of a project's track: lit only when occupied; in progress is green only while running.
+  defp track_class(0, _state, _project), do: "z"
+  defp track_class(_n, :blocked, _project), do: "stop"
+  defp track_class(_n, :in_progress, project), do: if(running?(project), do: "run")
+  defp track_class(_n, _state, _project), do: nil
+
+  defp cap(%{autopilot: %{enabled?: true, spend_cap: cap}}) when is_number(cap), do: cap
+  defp cap(_project), do: nil
+
+  defp cap_percent(project, cap),
+    do:
+      project.cost_usd
+      |> Decimal.to_float()
+      |> Kernel./(cap)
+      |> Kernel.*(100)
+      |> min(100)
+      |> round()
+
+  # What a person must do: a conception to approve, blocked tasks to read.
+  defp needs(projects) do
+    Enum.flat_map(projects, fn project ->
+      blocked = Map.get(project.counts, :blocked, 0)
+
+      [
+        project.conception_state == "awaiting_approval" &&
+          %{
+            icon: "hero-exclamation-triangle",
+            tone: "tone-warn",
+            title: "Choose a visual direction",
+            action: "Review",
+            project: project
+          },
+        blocked > 0 &&
+          %{
+            icon: "hero-no-symbol",
+            tone: "tone-bad",
+            title: "#{blocked} blocked #{if blocked == 1, do: "task", else: "tasks"}",
+            action: "Open board",
+            project: project
+          }
+      ]
+      |> Enum.filter(& &1)
+    end)
+  end
+
+  defp headline(0), do: "Nothing needs you"
+  defp headline(1), do: "1 thing needs you"
+  defp headline(n), do: "#{n} things need you"
+
+  defp total_spent(projects),
+    do: projects |> Enum.reduce(Decimal.new(0), &Decimal.add(&2, &1.cost_usd)) |> format_usd()
+
+  # A long lesson is clamped to four lines with a "Show all" link.
+  # shortcut: length stands in for measured overflow; measure in the browser if lessons get short lines.
+  defp long_lesson?(text), do: String.length(text) > 280
 
   defp counts_per_project do
     Repo.all(
@@ -481,65 +571,99 @@ defmodule FactoryWeb.BoardLive do
   def render(assigns) do
     ~H"""
     <Layouts.app flash={@flash}>
-      <div class="mx-auto max-w-7xl px-4 py-8">
+      <div>
         <.header>
-          Task board
+          {if @page == :select,
+            do: headline(length(needs(@projects))),
+            else: @project && @project.name}
           <:subtitle>
-            {if @project, do: "#{@project.name} · #{@project.domain}", else: "Select a project"}
+            <%= if @page == :select do %>
+              <b class="tabular">{Enum.count(@projects, &running?/1)}</b>
+              running of <b class="tabular">{length(@projects)}</b>
+              projects. Spent so far <b class="tabular">US$ {total_spent(@projects)}</b>.
+            <% else %>
+              {if @project, do: @project.domain, else: "Select a project"}
+            <% end %>
           </:subtitle>
           <:actions :if={@page == :select}>
             <.button navigate={~p"/projects/new"} variant="primary" id="new-project-link">
-              New project
+              <span class="hero-plus size-4" aria-hidden="true"></span> New project
             </.button>
           </:actions>
         </.header>
 
-        <div :if={@page == :select} id="board-empty" class="mt-6">
-          <p
-            :if={@projects == []}
-            class="rounded-lg border border-dashed border-base-300 p-8 text-center text-base-content/70"
-          >
+        <div :if={@page == :select} id="board-empty">
+          <p :if={@projects == []} class="empty">
             There are no projects yet.
           </p>
-          <div
-            :if={@projects != []}
-            id="project-list"
-            class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
-          >
-            <.link
-              :for={project <- @projects}
-              navigate={~p"/board?project_id=#{project.id}"}
-              id={"project-#{project.id}"}
-              class="block rounded-lg border border-base-300 bg-base-100 p-4 transition-colors hover:border-primary"
-            >
-              <div class="flex items-center justify-between">
-                <span class="font-semibold">{project.name}</span>
-                <span class="font-mono text-xs text-base-content/60">{project.domain}</span>
+          <div :if={@projects != []} class="cols" aria-hidden="true">
+            <span>Project and run state</span>
+            <div class="track">
+              <span :for={state <- columns()}>{label(state)}</span>
+            </div>
+            <span>Cost, US$</span>
+          </div>
+          <section :if={@projects != []} id="project-list" class="board" aria-label="Projects">
+            <article :for={project <- @projects} id={"project-#{project.id}"} class="row">
+              <% {tone, icon, words} = run_state(project) %>
+              <div>
+                <div class="name">
+                  <h2>
+                    <.link navigate={~p"/board?project_id=#{project.id}"}>{project.name}</.link>
+                  </h2>
+                  <small>{project.domain}</small>
+                </div>
+                <p class={["state", tone]}>
+                  <span class={[icon, "size-4"]} aria-hidden="true"></span>{words}
+                </p>
               </div>
-              <div class="mt-2 flex flex-wrap gap-1">
-                <span :for={state <- columns()} class="badge badge-sm badge-neutral">
-                  {label(state)}: {Map.get(project.counts, state, 0)}
+              <div
+                class="track"
+                role="img"
+                aria-label={
+                  Enum.map_join(columns(), ", ", &"#{label(&1)} #{Map.get(project.counts, &1, 0)}")
+                }
+              >
+                <span
+                  :for={state <- columns()}
+                  class={track_class(Map.get(project.counts, state, 0), state, project)}
+                  data-l={label(state)}
+                >
+                  {Map.get(project.counts, state, 0)}
                 </span>
               </div>
-              <p class="mt-2 text-xs text-base-content/70">
-                Accumulated cost:
-                <span class="whitespace-nowrap font-mono tabular-nums">US$ {format_usd(
-                  project.cost_usd
-                )}</span>
-              </p>
-            </.link>
-          </div>
+              <div class="cost">
+                <span class="whitespace-nowrap">{format_usd(project.cost_usd)}</span>
+                <span :if={cap(project)} class="meter">
+                  <i
+                    class={cap_percent(project, cap(project)) == 100 && "full"}
+                    style={"width:#{cap_percent(project, cap(project))}%"}
+                  ></i>
+                </span>
+                <small>{if cap(project),
+                  do: "cap #{format_usd(Decimal.from_float(cap(project) / 1))}",
+                  else: "no cap set"}</small>
+              </div>
+            </article>
+          </section>
+
+          <section :if={needs(@projects) != []} id="needs-you" class="needs">
+            <h2>Needs you</h2>
+            <ul>
+              <li :for={item <- needs(@projects)}>
+                <span class={[item.icon, item.tone, "size-4"]} aria-hidden="true"></span>
+                <p>{item.title}<em>{item.project.name}</em></p>
+                <.link navigate={~p"/board?project_id=#{item.project.id}"}>{item.action}</.link>
+              </li>
+            </ul>
+          </section>
         </div>
 
-        <div
-          :if={@page == :not_found}
-          id="board-error"
-          class="mt-6 rounded-lg border border-error/40 bg-error/10 p-8 text-center text-error"
-        >
+        <div :if={@page == :not_found} id="board-error" class="empty tone-bad">
           Project not found.
         </div>
 
-        <div :if={@page == :project and @project.conception_state == "awaiting_approval"} class="mt-6">
+        <div :if={@page == :project and @project.conception_state == "awaiting_approval"}>
           <.live_component
             module={Components.Conception}
             id={"conception-#{@project.id}"}
@@ -549,20 +673,22 @@ defmodule FactoryWeb.BoardLive do
 
         <.async_result :let={columns} :if={@page == :project} assign={@board}>
           <:loading>
-            <div id="board-loading" class="mt-6 p-8 text-center text-base-content/70">
+            <div id="board-loading" class="empty">
               Loading tasks…
             </div>
           </:loading>
           <:failed :let={_failure}>
-            <div
-              id="board-error"
-              class="mt-6 rounded-lg border border-error/40 bg-error/10 p-8 text-center text-error"
-            >
+            <div id="board-error" class="empty tone-bad">
               Could not load the tasks.
             </div>
           </:failed>
 
-          <div id="operation-bar" class="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <p id="board-total-cost" class="run-line">
+            Total project cost:
+            <span class="whitespace-nowrap tabular">US$ {format_usd(total_cost(columns))}</span>
+          </p>
+
+          <div id="operation-bar" class="strip">
             <.live_component
               module={Components.Autopilot}
               id={"autopilot-#{@project.id}"}
@@ -571,173 +697,160 @@ defmodule FactoryWeb.BoardLive do
             <.live_component module={Components.Queues} id="queues" />
           </div>
 
-          <p id="board-total-cost" class="mt-4 text-xs text-base-content/70">
-            Total project cost:
-            <span class="whitespace-nowrap font-mono tabular-nums">US$ {format_usd(
-              total_cost(columns)
-            )}</span>
-          </p>
-
-          <div id="team" class="mt-6">
-            <h3 class="text-sm font-semibold uppercase tracking-wide">Team</h3>
-
-            <.async_result :let={team_rows} assign={@team}>
-              <:loading>
-                <p id="team-loading" class="mt-2 text-xs text-base-content/70">Loading team…</p>
-              </:loading>
-              <:failed :let={_failure}>
-                <p id="team-error" class="mt-2 text-xs text-error">
-                  Could not load the team performance.
-                </p>
-              </:failed>
-
-              <p
-                :if={team_rows == []}
-                id="team-empty"
-                class="mt-2 rounded-lg border border-dashed border-base-300 p-4 text-center text-xs text-base-content/70"
-              >
-                No specialists in this project yet.
-              </p>
-
-              <div :if={team_rows != []} id="team-table" class="mt-2 overflow-x-auto">
-                <table class="table table-sm">
-                  <thead>
-                    <tr>
-                      <th>Identifier</th>
-                      <th>Version</th>
-                      <th>Origin</th>
-                      <th class="text-right">Done</th>
-                      <th class="text-right">% first attempt</th>
-                      <th class="text-right">Δ pp</th>
-                      <th class="text-right">Average cycles</th>
-                      <th>Top rejection</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr :for={row <- team_rows} id={"team-#{row.identifier}-v#{row.version}"}>
-                      <td class="font-mono text-xs">
-                        {row.identifier}{if !row.active, do: " (inactive)"}
-                      </td>
-                      <td>{row.version}</td>
-                      <td>{row.origin || "-"}</td>
-                      <td class="text-right font-mono tabular-nums">{row.tasks_done}</td>
-                      <td class="text-right font-mono tabular-nums">
-                        {format_decimal(row.first_attempt_percent)}%
-                      </td>
-                      <td class="text-right font-mono tabular-nums">
-                        {format_delta(row.delta_points)}
-                      </td>
-                      <td class="text-right font-mono tabular-nums">
-                        {format_decimal(row.average_cycles)}
-                      </td>
-                      <td class="text-xs">{row.top_rejection || "-"}</td>
-                    </tr>
-                  </tbody>
-                </table>
+          <h2 class="sr-only">Tasks</h2>
+          <div id="board-columns" class="board columns">
+            <div :for={{state, tasks} <- columns} id={"column-#{state}"} class="column">
+              <div class="column-head">
+                <h3>{label(state)}</h3>
+                <span class="col-count tabular">{length(tasks)}</span>
               </div>
-            </.async_result>
-
-            <h4 class="mt-4 text-xs font-semibold uppercase tracking-wide">Pending lessons</h4>
-
-            <.async_result :let={lessons} assign={@lessons}>
-              <:loading>
-                <p id="lessons-loading" class="mt-2 text-xs text-base-content/70">
-                  Loading lessons…
-                </p>
-              </:loading>
-              <:failed :let={_failure}>
-                <p id="lessons-error" class="mt-2 text-xs text-error">
-                  Could not load the lessons.
-                </p>
-              </:failed>
-
-              <p
-                :if={lessons == []}
-                id="lessons-empty"
-                class="mt-2 rounded-lg border border-dashed border-base-300 p-4 text-center text-xs text-base-content/70"
-              >
-                No pending lessons.
-              </p>
-
-              <ul :if={lessons != []} id="lessons-list" class="mt-2 flex flex-col gap-2">
-                <li
-                  :for={lesson <- lessons}
-                  id={"lesson-#{lesson.id}"}
-                  class="flex items-center justify-between gap-2 rounded border border-base-200 p-2 text-xs"
-                >
-                  <span>
-                    <span class="font-mono text-base-content/60">{lesson.identifier}</span>
-                    — {lesson.text}
-                  </span>
-                  <span class="flex gap-1">
-                    <button
-                      type="button"
-                      id={"lesson-promote-#{lesson.id}"}
-                      phx-click="promote_lesson"
-                      phx-value-id={lesson.id}
-                      class="btn btn-xs btn-primary"
-                    >
-                      Promote
-                    </button>
-                    <button
-                      type="button"
-                      id={"lesson-reject-#{lesson.id}"}
-                      phx-click="reject_lesson"
-                      phx-value-id={lesson.id}
-                      class="btn btn-xs btn-error"
-                    >
-                      Reject
-                    </button>
-                  </span>
-                </li>
-              </ul>
-            </.async_result>
-          </div>
-
-          <div id="board-columns" class="mt-6 overflow-x-auto">
-            <div class="flex gap-4 pb-2">
-              <div
-                :for={{state, tasks} <- columns}
-                id={"column-#{state}"}
-                class="w-64 flex-none rounded-lg border border-base-300 bg-base-100 p-3"
-              >
-                <div class="mb-3 flex items-center justify-between">
-                  <h3 class="text-sm font-semibold uppercase tracking-wide">{label(state)}</h3>
-                  <span class="badge badge-neutral">{length(tasks)}</span>
+              <p :if={tasks == []} class="column-none">No tasks</p>
+              <div :for={task <- tasks} id={"task-#{task.id}"} class="task">
+                <div class="tabular">{task.code}</div>
+                <div>{task.title}</div>
+                <div class="note">
+                  attempts: {task.attempts} · {task.specialist || "no specialist"} ·
+                  <span class="whitespace-nowrap tabular">US$ {format_usd(task.cost_usd)}</span>
                 </div>
-                <p :if={tasks == []} class="text-xs text-base-content/50">No tasks</p>
-                <div
-                  :for={task <- tasks}
-                  id={"task-#{task.id}"}
-                  class="mb-2 rounded border border-base-200 p-2 text-sm last:mb-0"
-                >
-                  <div class="font-mono text-xs font-semibold">{task.code}</div>
-                  <div class="truncate">{task.title}</div>
-                  <div class="mt-1 text-xs text-base-content/60">
-                    attempts: {task.attempts} · {task.specialist || "no specialist"} ·
-                    <span class="whitespace-nowrap font-mono tabular-nums">US$ {format_usd(
-                      task.cost_usd
-                    )}</span>
-                  </div>
-                  <div :if={task.controls?} class="mt-2">
-                    <.live_component
-                      module={Components.Controls}
-                      id={"controls-#{task.id}"}
-                      task_id={task.id}
-                    />
-                  </div>
-                  <div :if={task.status == :blocked} class="mt-2">
-                    <.live_component
-                      module={Components.Blocked}
-                      id={"blocked-card-#{task.id}"}
-                      task_id={task.id}
-                      motive={task.motive}
-                      human={task.human}
-                    />
-                  </div>
+                <div :if={task.controls?} class="mt-2">
+                  <.live_component
+                    module={Components.Controls}
+                    id={"controls-#{task.id}"}
+                    task_id={task.id}
+                  />
+                </div>
+                <div :if={task.status == :blocked} class="mt-2">
+                  <.live_component
+                    module={Components.Blocked}
+                    id={"blocked-card-#{task.id}"}
+                    task_id={task.id}
+                    motive={task.motive}
+                    human={task.human}
+                  />
                 </div>
               </div>
             </div>
+          </div>
+
+          <div id="team" class="lower">
+            <section>
+              <h2>Team</h2>
+
+              <.async_result :let={team_rows} assign={@team}>
+                <:loading>
+                  <p id="team-loading" class="note">Loading team…</p>
+                </:loading>
+                <:failed :let={_failure}>
+                  <p id="team-error" class="note tone-bad">
+                    Could not load the team performance.
+                  </p>
+                </:failed>
+
+                <p :if={team_rows == []} id="team-empty" class="note">
+                  No specialists in this project yet.
+                </p>
+
+                <div :if={team_rows != []} id="team-table" class="table-wrap team">
+                  <table class="table table-sm">
+                    <thead>
+                      <tr>
+                        <th>Identifier</th>
+                        <th>Version</th>
+                        <th>Origin</th>
+                        <th class="text-right">Done</th>
+                        <th class="text-right">% first attempt</th>
+                        <th class="text-right">Δ pp</th>
+                        <th class="text-right">Average cycles</th>
+                        <th>Top rejection</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr :for={row <- team_rows} id={"team-#{row.identifier}-v#{row.version}"}>
+                        <td class="mono" data-l="Identifier">
+                          {row.identifier}{if !row.active, do: " (inactive)"}
+                        </td>
+                        <td class="num" data-l="Version">{row.version}</td>
+                        <td data-l="Origin">{row.origin || "-"}</td>
+                        <td class="num text-right" data-l="Done">{row.tasks_done}</td>
+                        <td class="num text-right" data-l="% first attempt">
+                          {format_decimal(row.first_attempt_percent)}%
+                        </td>
+                        <td class="num text-right" data-l="Δ pp">
+                          {format_delta(row.delta_points)}
+                        </td>
+                        <td class="num text-right" data-l="Average cycles">
+                          {format_decimal(row.average_cycles)}
+                        </td>
+                        <td data-l="Top rejection">{row.top_rejection || "-"}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </.async_result>
+            </section>
+
+            <section>
+              <h2>Pending lessons</h2>
+
+              <.async_result :let={lessons} assign={@lessons}>
+                <:loading>
+                  <p id="lessons-loading" class="note">
+                    Loading lessons…
+                  </p>
+                </:loading>
+                <:failed :let={_failure}>
+                  <p id="lessons-error" class="note tone-bad">
+                    Could not load the lessons.
+                  </p>
+                </:failed>
+
+                <p :if={lessons == []} id="lessons-empty" class="note">
+                  No pending lessons.
+                </p>
+
+                <ul :if={lessons != []} id="lessons-list" class="lessons">
+                  <li :for={lesson <- lessons} id={"lesson-#{lesson.id}"}>
+                    <p
+                      id={"lesson-text-#{lesson.id}"}
+                      class={long_lesson?(lesson.text) && "line-clamp-4"}
+                    >
+                      <span class="mono soft">{lesson.identifier}</span> — {lesson.text}
+                    </p>
+                    <button
+                      :if={long_lesson?(lesson.text)}
+                      type="button"
+                      class="link"
+                      phx-click={
+                        JS.remove_class("line-clamp-4", to: "#lesson-text-#{lesson.id}")
+                        |> JS.hide()
+                      }
+                    >
+                      Show all
+                    </button>
+                    <span class="actions">
+                      <button
+                        type="button"
+                        id={"lesson-promote-#{lesson.id}"}
+                        phx-click="promote_lesson"
+                        phx-value-id={lesson.id}
+                        class="btn btn-sm"
+                      >
+                        Promote
+                      </button>
+                      <button
+                        type="button"
+                        id={"lesson-reject-#{lesson.id}"}
+                        phx-click="reject_lesson"
+                        phx-value-id={lesson.id}
+                        class="btn btn-sm"
+                      >
+                        Reject
+                      </button>
+                    </span>
+                  </li>
+                </ul>
+              </.async_result>
+            </section>
           </div>
         </.async_result>
       </div>
