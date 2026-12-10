@@ -804,6 +804,99 @@ typography:
     end
   end
 
+  describe "the second judge only rejects (FAB-705.14)" do
+    setup do
+      previous = Application.get_env(:factory, :milestone_review)
+      on_exit(fn -> Application.put_env(:factory, :milestone_review, previous) end)
+      second_model("sonnet-5")
+
+      root = Path.join(System.tmp_dir!(), "second-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(root)
+      on_exit(fn -> File.rm_rf(root) end)
+      git!(root, ["init"])
+
+      project =
+        %Project{}
+        |> Project.changeset(%{name: "second-#{System.unique_integer([:positive])}", path: root})
+        |> Repo.insert!()
+
+      %{project: project}
+    end
+
+    defp second_model(model),
+      do:
+        Application.put_env(:factory, :milestone_review, %{
+          model: "opus-5",
+          enabled: true,
+          second_model: model
+        })
+
+    defp two_judges(project, answers) do
+      {:ok, needle} = Fake.start(script: answers)
+      shot = %{page: "/", width: 375, path: Path.join(project.path, "shot.png")}
+      {Review.run(project, entry("P1", []), [shot], needle: needle), needle}
+    end
+
+    test "a: the first approves, the second scores 4 as 2: rejected, lowest score stands", ctx do
+      second = answer("approved", [], nil, Map.put(@scores, "4", 2))
+      {result, needle} = two_judges(ctx.project, [answer("approved", []), second])
+
+      assert {:rejected, [%{anchor: "rubric 4: typography of the tile"}]} = result
+      assert [%{model: "opus-5"}, %{model: "sonnet-5"}] = Fake.seen(needle)
+
+      text = File.read!(review(ctx.project))
+      assert text =~ "- rubric 4 typography of the tile: 2 (first 4, second 2)"
+      assert text =~ "Second judge: sonnet-5"
+    end
+
+    test "a: the finding of the second judge is the one that rejects", ctx do
+      f = flag(finding("/", 375, "tile font", "rubric 4: typography of the tile"), true)
+      second = answer("approved", [f], nil, Map.put(@scores, "4", 2))
+      {result, _needle} = two_judges(ctx.project, [answer("approved", []), second])
+
+      assert {:rejected, [%{what: "tile font"}]} = result
+    end
+
+    test "b: the first rejects, the second is never called", ctx do
+      f = flag(finding("/", 375, "overlap"), true)
+      {result, needle} = two_judges(ctx.project, [answer("rejected", [f])])
+
+      assert {:rejected, [_]} = result
+      assert [_one] = Fake.seen(needle)
+    end
+
+    test "c: second_model nil, one call and the first verdict", ctx do
+      second_model(nil)
+      {result, needle} = two_judges(ctx.project, [answer("approved", [])])
+
+      assert result == :approved
+      assert [_one] = Fake.seen(needle)
+      refute File.read!(review(ctx.project)) =~ "Second judge"
+    end
+
+    test "d: both approve, two PlanningRuns with their reasons", ctx do
+      {result, _needle} =
+        two_judges(ctx.project, [answer("approved", []), answer("approved", [])])
+
+      assert result == :approved
+
+      reasons =
+        Repo.all(from(r in PlanningRun, where: r.project_id == ^ctx.project.id, select: r.reason))
+
+      assert Enum.sort(reasons) == [
+               "milestone review (second judge), phase P1",
+               "milestone review, phase P1"
+             ]
+    end
+
+    test "e: the second answers without json: inconclusive, never approved", ctx do
+      prose = Fake.response(blocks: [%{type: :text, text: "Looks fine to me."}])
+      {result, _needle} = two_judges(ctx.project, [answer("approved", []), prose])
+
+      assert {:inconclusive, {:second_judge, _reason}} = result
+    end
+  end
+
   test "Review.run with the review disabled approves without calling" do
     previous = Application.get_env(:factory, :milestone_review)
     on_exit(fn -> Application.put_env(:factory, :milestone_review, previous) end)

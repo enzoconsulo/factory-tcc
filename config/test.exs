@@ -92,3 +92,6 @@ config :factory, :verify_batch, 1
 # The scripted fake answers in arrival order, so the suite researches one front at a time;
 # the tests of the parallel step B ask for more through the `:research_concurrency` option.
 config :factory, :research_concurrency, 1
+
+# The second judge of the milestone review (FAB-705.14) is off in tests; its own tests turn it on.
+config :factory, :milestone_review, %{model: "opus-5", enabled: true, second_model: nil}

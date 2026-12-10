@@ -203,8 +203,10 @@ config :factory, :phase_planner, %{
 
 # Reviewer of an interface phase's milestone (FAB-705.3, `Factory.Milestone.Review`): ONE paid
 # call in Opus judges the screens at every width against the rubric and the chosen tile, after
-# the mechanical pass approved. `enabled: false` approves without calling.
-config :factory, :milestone_review, %{model: "opus-5", enabled: true}
+# the mechanical pass approved. `enabled: false` approves without calling. `second_model`
+# (FAB-705.14): when the first approves, another model judges blind and the lower score per line
+# stands; `nil` turns it off.
+config :factory, :milestone_review, %{model: "opus-5", enabled: true, second_model: "sonnet-5"}
 
 # Visual foundation (FAB-405.7, `Factory.Queue.Worker.Plan`): in a project with
 # `_management/DESIGN.md`, the task of lowest code whose areas match these globs (with no earlier

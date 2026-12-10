@@ -34,6 +34,15 @@ defmodule Factory.Milestone.Review do
   line under 3 blocks (its anchored findings, or a synthetic one), and so does the lowest line
   when all are 3 or more but the mean is under 3.5, whatever `blocks` and the previous review say.
 
+  ## The second judge (FAB-705.14)
+
+  With screens and `second_model` set, a phase the first judge APPROVED is asked again, the same
+  request in the other model and without the first answer (a rejection already blocks, so it
+  costs nothing there). The scores become the minimum per line and the anchored findings of both
+  answers are judged together; `review.md` shows both columns and `Second judge: <model>`. An
+  unreadable answer or provider error of the second is `{:inconclusive, {:second_judge, reason}}`;
+  its spend is a `PlanningRun` of `reason: "milestone review (second judge), phase <id>"`.
+
   ## The verdict is the code's (FAB-404.10)
 
   Each finding says `"blocks": true | false`. The phase is rejected if and only if an anchored
@@ -76,7 +85,7 @@ defmodule Factory.Milestone.Review do
   alias Factory.Provider.Request
   alias Factory.Repo
 
-  @defaults %{model: "opus-5", enabled: true}
+  @defaults %{model: "opus-5", enabled: true, second_model: nil}
   @role "reviewer"
   @max_turns 25
   @kinds ~w(visual architecture)
@@ -117,7 +126,7 @@ defmodule Factory.Milestone.Review do
         }
 
   @doc "The review's config: `config :factory, :milestone_review` over the defaults."
-  @spec config() :: %{model: String.t(), enabled: boolean()}
+  @spec config() :: %{model: String.t(), enabled: boolean(), second_model: String.t() | nil}
   def config, do: Map.merge(@defaults, Application.get_env(:factory, :milestone_review, %{}))
 
   @doc "Whether the milestone reviews at all (`enabled`)."
@@ -227,7 +236,7 @@ defmodule Factory.Milestone.Review do
 
       case JsonAnswer.decode(raw, "verdict") do
         {:ok, %{"verdict" => verdict} = answer} when verdict in ["approved", "rejected"] ->
-          answered(project, entry, screens, request.model, answer, raw, {opts, previous})
+          answered(project, entry, screens, request, answer, raw, {opts, previous})
 
         _unreadable ->
           write(project, entry, unreadable_text(entry, request.model, raw))
@@ -236,29 +245,89 @@ defmodule Factory.Milestone.Review do
     end
   end
 
-  defp answered(project, entry, screens, model, answer, raw, {opts, previous}) do
+  defp answered(project, entry, screens, request, answer, raw, {opts, previous}) do
     scores = valid_scores(answer["scores"])
 
     if screens != [] and scores == nil do
-      write(project, entry, unreadable_text(entry, model, raw))
+      write(project, entry, unreadable_text(entry, request.model, raw))
       {:inconclusive, :no_scores}
     else
-      extra =
-        conformity_text(project, answer["design_conformity"]) <>
-          gate_section(opts[:page_gate]) <> scores_text(scores)
+      base =
+        conformity_text(project, answer["design_conformity"]) <> gate_section(opts[:page_gate])
 
-      findings = answer["findings"]
+      result =
+        judge(
+          project,
+          entry,
+          screens,
+          request.model,
+          answer["verdict"],
+          answer["findings"],
+          base <> scores_text(scores),
+          {previous, scores}
+        )
 
-      judge(
-        project,
-        entry,
-        screens,
-        model,
-        answer["verdict"],
-        findings,
-        extra,
-        {previous, scores}
-      )
+      second = config()[:second_model]
+
+      if result == :approved and screens != [] and second do
+        second_judge(
+          {project, entry, screens, request},
+          {answer, scores, base},
+          {opts, previous},
+          second
+        )
+      else
+        result
+      end
+    end
+  end
+
+  # FAB-705.14: a second model, blind to the first answer, asks the same question of an approved
+  # phase; the lower score per line stands, so the pair can only be stricter than either judge.
+  defp second_judge({project, entry, screens, request}, {answer, scores, base}, ctx, second) do
+    {opts, previous} = ctx
+
+    case second_answer(project, entry, %{request | model: second}, opts) do
+      {:ok, answer2, scores2} ->
+        lowest =
+          Map.new(@items, fn {n, _name} -> {"#{n}", min(scores["#{n}"], scores2["#{n}"])} end)
+
+        verdict = if "rejected" in [answer["verdict"], answer2["verdict"]], do: "rejected"
+        findings = List.wrap(answer["findings"]) ++ List.wrap(answer2["findings"])
+
+        extra =
+          base <>
+            scores_text(lowest, {scores, scores2}) <> "\nSecond judge: #{second}\n"
+
+        judge(
+          project,
+          entry,
+          screens,
+          request.model,
+          verdict || "approved",
+          findings,
+          extra,
+          {previous, lowest}
+        )
+
+      {:inconclusive, reason} ->
+        {:inconclusive, {:second_judge, reason}}
+    end
+  end
+
+  defp second_answer(project, entry, request, opts) do
+    with {:ok, response} <- chat(project, entry, request, opts, "milestone review (second judge)") do
+      raw = answer_text(response)
+
+      with {:ok, %{"verdict" => verdict} = answer} when verdict in ["approved", "rejected"] <-
+             JsonAnswer.decode(raw, "verdict"),
+           %{} = scores <- valid_scores(answer["scores"]) do
+        {:ok, answer, scores}
+      else
+        _unreadable ->
+          write(project, entry, unreadable_text(entry, request.model, raw))
+          {:inconclusive, :unreadable_answer}
+      end
     end
   end
 
@@ -334,13 +403,19 @@ defmodule Factory.Milestone.Review do
     }
   end
 
-  defp scores_text(nil), do: ""
+  # `columns`: the two judges' scores when there was a second one (`scores` is then their minimum).
+  defp scores_text(scores, columns \\ nil)
+  defp scores_text(nil, _columns), do: ""
 
-  defp scores_text(scores) do
+  defp scores_text(scores, columns) do
     marks = for {n, name} <- @items, do: {n, name, scores["#{n}"]}
     mean = Enum.sum(for {_n, _name, s} <- marks, do: s) / length(marks)
     failed? = Enum.any?(marks, &(elem(&1, 2) < @min_item)) or mean < @min_mean
-    lines = Enum.map_join(marks, "\n", fn {n, name, s} -> "- rubric #{n} #{name}: #{s}" end)
+
+    lines =
+      Enum.map_join(marks, "\n", fn {n, name, s} ->
+        "- rubric #{n} #{name}: #{s}" <> columns_text(columns, n)
+      end)
 
     """
 
@@ -351,6 +426,9 @@ defmodule Factory.Milestone.Review do
     Result: #{if failed?, do: "failed by scores", else: "passed"}
     """
   end
+
+  defp columns_text(nil, _n), do: ""
+  defp columns_text({first, second}, n), do: " (first #{first["#{n}"]}, second #{second["#{n}"]})"
 
   # No finding says `blocks`: the model's verdict decides, as before. Otherwise only `blocks:
   # true` (or a missing field next to others that have it) blocks, and a finding that blocks on
@@ -397,17 +475,17 @@ defmodule Factory.Milestone.Review do
 
   # --- the call -----------------------------------------------------------------------------
 
-  defp chat(project, entry, request, opts) do
+  defp chat(project, entry, request, opts, label \\ "milestone review") do
     provider_opts = opts |> Keyword.take([:needle]) |> Keyword.put(:root, project.path)
 
     case Provider.chat_paid(request, provider_opts) do
       {:ok, response} ->
-        record_spend(project, entry, request.model, response.usage)
+        record_spend(project, entry, request.model, response.usage, label)
         {:ok, response}
 
       # A session cut by the quota wall was paid for all the same.
       {:error, {:with_usage, reason, usage}} ->
-        record_spend(project, entry, request.model, usage)
+        record_spend(project, entry, request.model, usage, label)
         {:inconclusive, {:provider, reason}}
 
       {:error, reason} ->
@@ -415,14 +493,14 @@ defmodule Factory.Milestone.Review do
     end
   end
 
-  defp record_spend(project, entry, model, usage) do
+  defp record_spend(project, entry, model, usage, label) do
     {:ok, record} = CostUsage.to_record(model, usage, dispatch_id: 0, turn: 1)
 
     _ =
       %PlanningRun{}
       |> PlanningRun.changeset(%{
         project_id: project.id,
-        reason: "milestone review, phase #{entry["id"]}",
+        reason: "#{label}, phase #{entry["id"]}",
         model: model,
         responses: 1,
         cost_usd: record.cost_usd
