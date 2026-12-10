@@ -44,7 +44,8 @@ defmodule FactoryWeb.ConsoleLog do
 
   defp line(row) do
     spent = if row.cost && Decimal.gt?(row.cost, 0), do: "US$ " <> cost(row.cost)
-    detail = [row.model, spent] |> Enum.reject(&is_nil/1) |> Enum.join(", ")
+    # "none" is the verification done by code: no model ran.
+    detail = [row.model, spent] |> Enum.reject(&(&1 in [nil, "none"])) |> Enum.join(", ")
 
     %{
       at: row.at,
