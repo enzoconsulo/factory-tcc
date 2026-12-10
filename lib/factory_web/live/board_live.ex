@@ -341,7 +341,9 @@ defmodule FactoryWeb.BoardLive do
       |> Enum.map(&card(&1, costs, details))
       |> Enum.group_by(& &1.status)
 
-    Enum.map(@columns, fn state -> {state, Map.get(by_state, state, [])} end)
+    # `:cancelled` is no column, but its spend is real: it rides along so `total_cost/1` counts it
+    # and live `:turn` costs find the card.
+    Enum.map(@columns ++ [:cancelled], fn state -> {state, Map.get(by_state, state, [])} end)
   end
 
   # A version's difference is always against the previous version of the SAME identifier -
@@ -474,7 +476,7 @@ defmodule FactoryWeb.BoardLive do
   defp run_state(%{autopilot: %{enabled?: true}}), do: {"tone-ok", "hero-play-circle", "Running"}
 
   defp run_state(%{counts: counts}) do
-    others = counts |> Map.delete(:done) |> Map.values() |> Enum.sum()
+    others = counts |> Map.drop([:done, :cancelled]) |> Map.values() |> Enum.sum()
 
     cond do
       Map.get(counts, :blocked, 0) > 0 -> {"tone-bad", "hero-no-symbol", "Blocked"}
@@ -699,7 +701,11 @@ defmodule FactoryWeb.BoardLive do
 
           <h2 class="sr-only">Tasks</h2>
           <div id="board-columns" class="board columns">
-            <div :for={{state, tasks} <- columns} id={"column-#{state}"} class="column">
+            <div
+              :for={{state, tasks} <- List.keydelete(columns, :cancelled, 0)}
+              id={"column-#{state}"}
+              class="column"
+            >
               <div class="column-head">
                 <h3>{label(state)}</h3>
                 <span class="col-count tabular">{length(tasks)}</span>

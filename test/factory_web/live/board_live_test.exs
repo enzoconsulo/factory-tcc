@@ -249,6 +249,51 @@ defmodule FactoryWeb.BoardLiveTest do
     end
   end
 
+  describe "cancelled tasks (FAB-702.6)" do
+    test "a project with done and cancelled tasks is Done in the list", %{conn: conn} do
+      project = project_fixture()
+      task_fixture(project, %{status: :done})
+      task_fixture(project, %{status: :cancelled})
+
+      {:ok, view, _html} = live(conn, ~p"/board")
+
+      assert has_element?(view, "#project-#{project.id}", "Done")
+    end
+
+    test "a project with only cancelled tasks stays Idle", %{conn: conn} do
+      project = project_fixture()
+      task_fixture(project, %{status: :cancelled})
+
+      {:ok, view, _html} = live(conn, ~p"/board")
+
+      assert has_element?(view, "#project-#{project.id}", "Idle")
+    end
+
+    test "the board total keeps the money spent on cancelled tasks", %{conn: conn} do
+      project = project_fixture()
+      spend(task_fixture(project, %{status: :done}), Decimal.new("1.00"))
+      spend(task_fixture(project, %{status: :cancelled}), Decimal.new("2.00"))
+
+      view = mount_board(conn, project)
+
+      assert has_element?(view, "#board-total-cost .whitespace-nowrap", "US$ 3.00")
+      refute has_element?(view, "#column-cancelled")
+    end
+
+    test "a live turn of a cancelled task counts once", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :cancelled})
+      view = mount_board(conn, project)
+
+      for turn <- 1..3,
+          do: Events.dispatch_turn(%{cost_usd: 0.5}, %{task_id: task.id, turn: turn})
+
+      eventually(fn ->
+        assert has_element?(view, "#board-total-cost .whitespace-nowrap", "US$ 1.50")
+      end)
+    end
+  end
+
   describe "project list" do
     test "the accumulated cost of the project card sits inside a whitespace-nowrap element",
          %{conn: conn} do
