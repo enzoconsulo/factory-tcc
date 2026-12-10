@@ -12,13 +12,14 @@ labels: visual-craft
 ## The bar
 
 - The screen could ship today beside the best product of its category. Correct and tidy is not
-  enough: flat bordered boxes on a flat ground, rows of text and a lone accent are a draft.
-- `DESIGN.md` and the screen's sketch decide the look; this entry is how far to take it.
+  enough: bordered boxes on a plain ground, rows of text and a lone accent are a draft.
+- `DESIGN.md` and the screen's sketch decide the look; this entry is how far to take it, always
+  by the means of THAT look: never bring in a finish it does not have.
 
 ## Composition
 
-- ONE signature element per screen, drawn from the product's own data or content (a timeline, a
-  flow, a map, a product shot, a large chart). It takes a third or more of the first view; all
+- ONE signature element per screen, drawn from the product's own data or content (a photograph,
+  a board, a route, a score, a large chart). It takes a third or more of the first view; all
   else stays quiet around it.
 - Read order in three sizes: a display line (40-64 px desktop, 30-40 phone, tight tracking), the
   signature, the detail. Figures that matter are large.
@@ -26,10 +27,10 @@ labels: visual-craft
 
 ## Depth and colour
 
-- Three planes: a ground that carries light (one to three large soft radial tints), raised
-  surfaces (a light top edge, a soft offset shadow), floating ones. Each plane differs in tone.
-- A committed ground, then three or four hues that MEAN something (stage, category, state),
-  the same on every screen. The live or selected thing glows or lifts; the past is dimmer.
+- Three planes, ground, raised and floating, told apart by what the contract is made of: light,
+  layers of paper, photography, blocks of colour, scale of type, line or texture.
+- A committed ground, then few hues that MEAN something (stage, category, state), the same on
+  every screen. The live or selected thing stands out; the past recedes.
 
 ## Data becomes shape
 

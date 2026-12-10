@@ -5,9 +5,10 @@ direction. The screen as the browser draws it is the image `{{png}}`: OPEN IT wi
 before answering. You are the art director: judge the image, not the code.
 
 Name to yourself the five weakest things against the best-designed product of this category:
-what is flat, empty, crowded, misaligned, cut, generic or dull; whether one element leads; whether
+what is flat, empty, crowded, misaligned, cut, generic or dull; whether one element leads, and belongs to this subject alone; whether
 quantities are drawn; whether the planes separate; whether it would look at home in a store or on
-a stage. Then fix all five in the HTML, keeping the direction, its palette, its families and its
+a stage. Then fix all five in the HTML, by the means of its own world (never a glow or a
+gradient it does not have), keeping the direction, its palette, its families and its
 content, and bring the contract in line. The screen stays complete with the animation off, and the
 layout holds: {{fit}}
 

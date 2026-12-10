@@ -13,8 +13,8 @@ builders who see only your `DESIGN.md`, so it must say exactly what the final sc
 - Then the finish: walk the checklist in `<checklist>` item by item and correct what the tile
   misses (contrast, states, spacing rhythm, tabular figures, focus ring, selection colour).
 - Then raise it to the bar: beside the best-designed product of its category it has to hold. Where
-  the tile is flat, give it depth (a ground that carries light, raised surfaces, one thing that
-  glows or floats); where a quantity is bare text, draw it; make the signature element lead; make
+  the tile is flat, give it depth by the means of its own world (light, paper, photography, blocks
+  of colour, scale of type, line, texture), never by a finish borrowed from another; where a quantity is bare text, draw it; make the signature element lead; make
   what is live move, in CSS, with a `prefers-reduced-motion` rule. The screen is complete at every
   instant, with the animation off too: nothing starts hidden.
 - No added section and no new colour beyond a tint or shade the palette needs for a state.

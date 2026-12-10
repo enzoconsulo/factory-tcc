@@ -1054,6 +1054,48 @@ alert(1)
       assert File.read!(Path.join(Conception.directory(project), "SUMMARY.md")) =~ "habits slip"
     end
 
+    test "the tiles hear the styles of the last products, and nothing without one (FAB-407.33)",
+         %{
+           root: root,
+           name: name
+         } do
+      context = fn needle ->
+        needle |> directions() |> hd() |> Map.fetch!(:prefix) |> Enum.map_join("\n", & &1.text)
+      end
+
+      alone = script(full_script())
+      {:ok, _} = conceive(name, root, alone)
+      refute context.(alone) =~ "<already_used>"
+
+      other = Path.join(root, "other")
+      File.mkdir_p!(Path.join(other, "_management"))
+      {:ok, _} = Plan.ensure_project(name <> "-other", other, nil)
+
+      File.write!(Path.join(other, "_management/DESIGN.md"), """
+      ---
+      colors:
+        ground: "#0c3550"
+      typography:
+        body:
+          fontFamily: "Bitter"
+        note:
+          fontFamily: "Bitter"
+      ---
+      ## Overview
+      A night train board.
+      ## Colors
+      not this
+      """)
+
+      again = script(full_script())
+      {:ok, _} = conceive(name <> "-again", Path.join(root, "again"), again)
+      text = context.(again)
+
+      assert text =~ "<already_used>\n#{name}-other\ncolours: ground #0c3550\nfamilies: Bitter\n"
+      assert text =~ "A night train board."
+      refute text =~ "not this"
+    end
+
     test "the three authored calls each carry their own variety constraint", %{
       root: root,
       name: name

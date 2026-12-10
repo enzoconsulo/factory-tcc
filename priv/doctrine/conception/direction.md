@@ -17,6 +17,9 @@ sample board.
 - List five concrete visual worlds the audience of THIS product knows by heart (objects,
   places, packaging, publications, notations, tools of the trade), each with its ground
   colour, its type voice and the one signature that makes it recognisable.
+- `<already_used>`, when the context has it, lists the styles of the last products made here. This
+  one is another product: no ground, type pairing or signature of that list comes back, unless the
+  request asks for the same brand.
 - Commit to one that fits the variety constraint. Put the name of the direction and two lines
   on why in an HTML comment at the top of the file. Do not hedge between two.
 - The kind of business decides the means: a shop of physical goods is carried by the
@@ -26,18 +29,20 @@ sample board.
   a costume.
 
 **The bar.** Put the tile beside the best-designed product of its category today: it has to hold.
-Tidy, flat and correct is the failure this step exists to avoid. What reaches the bar:
+Tidy, inert and correct is the failure this step exists to avoid. The bar is the same for every
+product; the MEANS come from the world you chose, so two products never look alike:
 
 - **One signature**: the biggest thing on the screen, drawn from the product's real content (a
-  live timeline, a flow, a map, a chart, a product shot), a third of the canvas or more.
-- **Depth**: a ground that carries light (one to three large, soft radial tints), raised surfaces
-  with a light top edge and a soft offset shadow, one thing that glows or floats above them.
-- **Data drawn**: quantities as bars, rings, cells, areas; a process as a flow. Text rows are for
-  detail.
-- **Colour that means something**: a committed ground and three or four hues for the stages or
-  categories of the product.
-- **Motion in CSS**: what is live moves (a sweep, a pulse, a travelling point), controls answer
-  hover and press, and one short entrance. The screen is complete at every instant, with the
+  photograph or an object, a route, a board, a score, a page of type, a chart), a third of the
+  canvas or more. It belongs to this subject: moved to another product it would make no sense.
+- **Depth by the means of that world**: light, layers of paper, photography, blocks of colour,
+  scale of type, line, texture, overlap. A soft glow on a dark ground is one means among these,
+  and the one everybody already uses: take it only when the world is truly made of light.
+- **Data drawn**: a quantity becomes a shape of that world (a gauge, a stack, a ruler, a tally, an
+  area), and a process becomes a path. Text rows are for detail.
+- **Colour that means something**: a committed ground and few hues, each with one job.
+- **Motion in CSS**: what is live moves the way that world moves (a needle swings, a page turns,
+  a point travels), controls answer hover and press, and one short entrance. The screen is complete at every instant, with the
   animation off too, since the client also sees a still image: nothing starts hidden. A
   `prefers-reduced-motion` rule turns it all off.
 - In a terminal the same bar is met by the grid, the colour roles and drawn data (bars, trees,
@@ -68,7 +73,8 @@ Tidy, flat and correct is the failure this step exists to avoid. What reaches th
 - Violet or lavender anywhere in the page's own design.
 - Gradient text; blur that covers nothing; a coloured side border on cards.
 - A row of same-size cards of icon plus heading plus text as the page structure.
-- Flat bordered boxes on a flat ground with one accent: it is the draft, not the product.
+- Bordered boxes on a plain ground with one accent, and the dark dashboard with gradient glows:
+  they are what every other product already looks like.
 
 ## 5. Verify before answering
 
@@ -79,7 +85,7 @@ Tidy, flat and correct is the failure this step exists to avoid. What reaches th
 - Shadows, if any, carry an offset and a soft blur.
 - Style the parts browsers leave default: text selection, focus ring, link underline offset.
 - Hover, press and focus-visible states are written in the CSS, and the live part animates.
-- Squint at it: one thing leads, three planes are visible, no region looks unfinished. If it could
+- Squint at it: one thing leads, the planes separate, no region looks unfinished. If it could
   be any dashboard or any template, redraw it before answering.
 
 ## Answer

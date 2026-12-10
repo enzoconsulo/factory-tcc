@@ -28,7 +28,7 @@ and weights, spacing, radius, elevation, component shapes and its do's and don't
 
 - The bar is the best product of the category, not a tidy draft: one signature element drawn from
   the product's real content (a third of the canvas or more), quantities drawn as shapes, depth
-  as far as the language allows, and CSS motion on what is live, with a `prefers-reduced-motion`
+  by the means of this language, and CSS motion on what is live, with a `prefers-reduced-motion`
   rule. The screen is complete at every instant, with the animation off too: nothing starts hidden.
 
 ## 3. Imagery

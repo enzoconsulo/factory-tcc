@@ -1022,11 +1022,49 @@ defmodule Factory.Conception do
           "<request>\n#{String.trim(ctx.request)}\n</request>",
           "<conception>\n#{String.trim(read!(ctx, "CONCEPCAO.md"))}\n</conception>",
           "<visual_research>\n#{visual_research(ctx)}\n</visual_research>"
+          | already_used(ctx.project)
         ],
         "\n\n"
       )
 
     doctrine_prefix() ++ [%Block{text: context, cache_breakpoint: true}]
+  end
+
+  # FAB-407.33: the styles of the last products, so that this one gets its own.
+  @styles_shown 5
+
+  defp already_used(%Project{id: id}) do
+    from(p in Project, where: p.id != ^id, order_by: [desc: p.id])
+    |> Repo.all()
+    |> Stream.flat_map(&style_of/1)
+    |> Enum.take(@styles_shown)
+    |> case do
+      [] -> []
+      styles -> ["<already_used>\n#{Enum.join(styles, "\n\n")}\n</already_used>"]
+    end
+  end
+
+  defp style_of(project) do
+    case File.read(design_file(project)) do
+      {:ok, design} -> ["#{project.name}\n#{style_summary(design)}"]
+      {:error, _none} -> []
+    end
+  end
+
+  # What makes a style recognisable: its colours, its families and the opening of its Overview.
+  defp style_summary(design) do
+    colors = Regex.scan(~r/^\s+(\w+):\s*"?(#[0-9a-fA-F]{3,8})/m, design, capture: :all_but_first)
+    families = Regex.scan(~r/fontFamily:\s*"?([^"\r\n]+)/, design, capture: :all_but_first)
+    overview = Regex.run(~r/^## Overview\s*(.*?)(?=^## |\z)/ms, design, capture: :all_but_first)
+
+    Enum.join(
+      [
+        "colours: " <> Enum.map_join(colors, ", ", &Enum.join(&1, " ")),
+        "families: " <> (families |> List.flatten() |> Enum.uniq() |> Enum.join(", ")),
+        String.slice("#{overview}", 0, 600)
+      ],
+      "\n"
+    )
   end
 
   @visual_section ~r/^## Front: visual\s*$(.*?)(?=^## Front: |\z)/ms
