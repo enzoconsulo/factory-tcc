@@ -767,14 +767,69 @@ typography:
       assert what == "rubric 10 (finish) scored 2, below the minimum 3"
     end
 
-    # FAB-705.15: conforming to a dull reference is not craft.
-    test "a tidy screen without craft is rejected, and an answer without line 11 is no scores",
+    # FAB-705.16: line 11 is the craft judge's, which sees only screens and real references.
+    test "the craft judge scores line 11: a tidy flat screen is rejected, its sentences become findings",
          ctx do
-      assert {:rejected, [%{anchor: "rubric 11: craft"}]} =
-               scored(ctx.project, answer("approved", [], nil, with_scores(%{11 => 2})))
+      with_craft()
 
-      old = answer("approved", [], nil, Map.delete(@scores, "11"))
-      assert {:inconclusive, :no_scores} = scored(ctx.project, old)
+      craft =
+        craft_answer(2, ["the reference draws the balance as a big numeral; here it is a row"])
+
+      needle = script([answer("approved", [], nil, @scores), craft])
+      shot = %{page: "/", width: 375, path: Path.join(ctx.project.path, "shot.png")}
+
+      assert {:rejected, [%{anchor: "rubric 11: craft", what: what}]} =
+               Review.run(ctx.project, entry("P1", []), [shot], needle: needle)
+
+      assert what =~ "big numeral"
+      text = File.read!(review(ctx.project))
+      assert text =~ "- rubric 11 craft: 2"
+      assert text =~ "## Craft judge"
+
+      [reviewer, judge] = Fake.seen(needle)
+      refute reviewer.prefix |> hd() |> Map.fetch!(:text) =~ "rubric 11"
+      [%{content: asked}] = judge.messages
+      assert asked =~ "shot.png"
+      assert asked =~ "Surface: web"
+      refute asked =~ "DESIGN" or asked =~ "sketch" or asked =~ "tile"
+
+      assert length(
+               String.split(asked, "\n- ")
+               |> Enum.filter(&(&1 =~ "image:" or &1 =~ "no image"))
+             ) == 3
+
+      assert Enum.sort(
+               Repo.all(
+                 from(r in PlanningRun, where: r.project_id == ^ctx.project.id, select: r.reason)
+               )
+             ) == [
+               "milestone review (craft judge), phase P1",
+               "milestone review, phase P1"
+             ]
+    end
+
+    test "a craft score of 4 passes and an answer without line 11 is fine", ctx do
+      with_craft()
+
+      needle =
+        script([answer("approved", [], nil, Map.delete(@scores, "11")), craft_answer(4, [])])
+
+      shot = %{page: "/", width: 375, path: Path.join(ctx.project.path, "shot.png")}
+      assert Review.run(ctx.project, entry("P1", []), [shot], needle: needle) == :approved
+      assert File.read!(review(ctx.project)) =~ "- rubric 11 craft: 4"
+    end
+
+    test "a failed craft judge leaves line 11 out, never a false rejection", ctx do
+      with_craft()
+
+      needle =
+        script([answer("approved", []), Fake.response(blocks: [%{type: :text, text: "no json"}])])
+
+      shot = %{page: "/", width: 375, path: Path.join(ctx.project.path, "shot.png")}
+      assert Review.run(ctx.project, entry("P1", []), [shot], needle: needle) == :approved
+      text = File.read!(review(ctx.project))
+      assert text =~ "line 11 is out of the account"
+      refute text =~ "rubric 11 craft"
     end
 
     test "the sketches of the phase's screens are in the reference, by path", ctx do
@@ -794,7 +849,7 @@ typography:
       assert sketches =~ "screens/month.html" and sketches =~ "screens/month.png"
       refute sketches =~ "later"
       assert asked =~ "every sketch's PNG"
-      assert asked =~ ~s("11": n)
+      refute asked =~ ~s("11": n)
     end
 
     test "all 3 or more but the mean under 3.5 blocks the lowest lines", ctx do
@@ -1039,6 +1094,23 @@ typography:
       "anchor" => anchor,
       "fix" => "fix #{what}"
     }
+  end
+
+  defp with_craft do
+    previous = Application.get_env(:factory, :craft_judge)
+    Application.put_env(:factory, :craft_judge, %{model: "opus-5", enabled: true})
+    on_exit(fn -> Application.put_env(:factory, :craft_judge, previous) end)
+  end
+
+  defp craft_answer(score, better) do
+    body =
+      Jason.encode!(%{
+        "score" => score,
+        "better_in_references" => better,
+        "strengths" => ["type"]
+      })
+
+    Fake.response(blocks: [%{type: :text, text: "```json\n#{body}\n```"}])
   end
 
   defp flag(finding, blocks), do: Map.put(finding, "blocks", blocks)

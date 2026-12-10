@@ -31,9 +31,16 @@ defmodule Factory.Milestone.Review do
   | unreadable answer, unknown verdict or provider error | `{:inconclusive, reason}` |
   | screens reviewed and no valid `scores` (FAB-705.13) | `{:inconclusive, :no_scores}` |
 
-  With screens, the answer also carries `"scores"` (1-5 per visual rubric line, 10 and 11 included): a
-  line under 3 blocks (its anchored findings, or a synthetic one), and so does the lowest line
+  With screens, the answer also carries `"scores"` (1-5 per visual rubric line, 1 to 7 and 10; line 11,
+  craft, is not the model's, see below): a line under 3 blocks (its anchored findings, or a synthetic one), and so does the lowest line
   when all are 3 or more but the mean is under 3.5, whatever `blocks` and the previous review say.
+
+  ## Line 11, craft (FAB-705.16)
+
+  Line 11 is the score of `Factory.Milestone.Craft.judge/2`, which sees only the screens and real
+  products' references (never the `DESIGN.md`, a sketch or the tile): the WEAKEST screen's score,
+  and its `better_in_references` are findings anchored `rubric 11: craft`. A judge that is off or
+  failed leaves line 11 out of the account (a note in `review.md`), never a false rejection.
 
   ## The second judge (FAB-705.14)
 
@@ -80,6 +87,7 @@ defmodule Factory.Milestone.Review do
   alias Factory.InterfaceGate.Contract
   alias Factory.JsonAnswer
   alias Factory.Management.Paths
+  alias Factory.Milestone.Craft
   alias Factory.Projects.PlanningRun
   alias Factory.Projects.Project
   alias Factory.Provider
@@ -103,6 +111,7 @@ defmodule Factory.Milestone.Review do
     10 => "finish",
     11 => "craft"
   }
+  @craft 11
   @min_item 3
   @min_mean 3.5
   # Already a gate of the project (`Factory.Milestone.Gates`, `gate:overflow`): not repeated.
@@ -255,8 +264,12 @@ defmodule Factory.Milestone.Review do
       write(project, entry, unreadable_text(entry, request.model, raw))
       {:inconclusive, :no_scores}
     else
+      {scores, craft_findings, craft_note} = craft(project, entry, screens, scores, opts)
+      answer = Map.update(answer, "findings", craft_findings, &(craft_findings ++ List.wrap(&1)))
+
       base =
-        conformity_text(project, answer["design_conformity"]) <> gate_section(opts[:page_gate])
+        conformity_text(project, answer["design_conformity"]) <>
+          gate_section(opts[:page_gate]) <> craft_note
 
       result =
         judge(
@@ -293,7 +306,7 @@ defmodule Factory.Milestone.Review do
     case second_answer(project, entry, %{request | model: second}, opts) do
       {:ok, answer2, scores2} ->
         lowest =
-          Map.new(@items, fn {n, _name} -> {"#{n}", min(scores["#{n}"], scores2["#{n}"])} end)
+          Map.merge(scores, Map.new(scores2, fn {k, v} -> {k, min(v, scores[k] || v)} end))
 
         verdict = if "rejected" in [answer["verdict"], answer2["verdict"]], do: "rejected"
         findings = List.wrap(answer["findings"]) ++ List.wrap(answer2["findings"])
@@ -355,10 +368,12 @@ defmodule Factory.Milestone.Review do
     if blocking != [], do: {:rejected, blocking}, else: :approved
   end
 
-  # All the lines of `@items`, integers 1..5; anything else is no scores at all.
+  # All the lines the model scores (`@items` but craft), integers 1..5; anything else is no scores
+  # at all. Only those lines are kept.
   defp valid_scores(%{} = scores) do
-    values = for {n, _name} <- @items, do: scores["#{n}"]
-    if Enum.all?(values, &(is_integer(&1) and &1 in 1..5)), do: scores
+    keys = for {n, _name} <- @items, n != @craft, do: "#{n}"
+    values = for key <- keys, do: scores[key]
+    if Enum.all?(values, &(is_integer(&1) and &1 in 1..5)), do: Map.take(scores, keys)
   end
 
   defp valid_scores(_missing), do: nil
@@ -368,7 +383,7 @@ defmodule Factory.Milestone.Review do
   defp force_by_scores(kept, nil), do: {[], kept}
 
   defp force_by_scores(kept, scores) do
-    marks = for {n, name} <- @items, do: {n, name, scores["#{n}"]}
+    marks = marks(scores)
     low = for {_n, _name, s} = m <- marks, s < @min_item, do: m
     mean = Enum.sum(for {_n, _name, s} <- marks, do: s) / length(marks)
     floor = marks |> Enum.map(&elem(&1, 2)) |> Enum.min()
@@ -385,6 +400,11 @@ defmodule Factory.Milestone.Review do
       mine = if mine == [], do: [synthetic(n, name, score, low == [] && mean)], else: mine
       {forced ++ Enum.map(mine, &%{&1 | blocks: true}), rest}
     end)
+  end
+
+  # The scored lines present in `scores` (craft may be missing).
+  defp marks(scores) do
+    for {n, name} <- @items, Map.has_key?(scores, "#{n}"), do: {n, name, scores["#{n}"]}
   end
 
   # `mean` is false when the line itself is under the floor, else the mean that failed the phase.
@@ -411,7 +431,7 @@ defmodule Factory.Milestone.Review do
   defp scores_text(nil, _columns), do: ""
 
   defp scores_text(scores, columns) do
-    marks = for {n, name} <- @items, do: {n, name, scores["#{n}"]}
+    marks = marks(scores)
     mean = Enum.sum(for {_n, _name, s} <- marks, do: s) / length(marks)
     failed? = Enum.any?(marks, &(elem(&1, 2) < @min_item)) or mean < @min_mean
 
@@ -475,6 +495,71 @@ defmodule Factory.Milestone.Review do
   defp text(nil), do: ""
   defp text(value) when is_binary(value), do: String.trim(value)
   defp text(value), do: value |> to_string() |> String.trim()
+
+  # Line 11: the craft judge on the screens' PNGs. `{scores, findings, note}`; off or failed, the
+  # scores stay as they are (line 11 out of the account) and the note says why.
+  defp craft(_project, _entry, [], scores, _opts), do: {scores, [], ""}
+
+  defp craft(project, entry, screens, scores, opts) do
+    judge_opts =
+      [surface: opts[:surface] || :web, product: entry["goal"] || "", root: project.path] ++
+        Keyword.take(opts, [:needle])
+
+    case Craft.judge(Enum.map(screens, & &1.path), judge_opts) do
+      {:ok, result, usage} ->
+        record_spend(
+          project,
+          entry,
+          Craft.config().model,
+          usage,
+          "milestone review (craft judge)"
+        )
+
+        {Map.put(scores, "#{@craft}", result.score), craft_findings(result), craft_text(result)}
+
+      {:error, :disabled, _usage} ->
+        {scores, [], ""}
+
+      {:error, reason, usage} ->
+        if usage,
+          do:
+            record_spend(
+              project,
+              entry,
+              Craft.config().model,
+              usage,
+              "milestone review (craft judge)"
+            )
+
+        {scores, [],
+         "\n## Craft judge\n\n- not available (#{inspect(reason)}): line 11 is out of the account\n"}
+    end
+  end
+
+  defp craft_findings(%{score: score, better: better}) when score < 4 do
+    for what <- better do
+      %{
+        "kind" => "visual",
+        "what" => what,
+        "anchor" => "rubric #{@craft}: craft",
+        "fix" => "bring the screen to the level of the real products it was compared with",
+        "blocks" => false
+      }
+    end
+  end
+
+  defp craft_findings(_good), do: []
+
+  defp craft_text(result) do
+    """
+
+    ## Craft judge
+
+    - Score: #{result.score} (the weakest screen)
+    - Confidence: #{result.confidence || "not given"}
+    - Strengths: #{if result.strengths == [], do: "none", else: Enum.join(result.strengths, " | ")}
+    """
+  end
 
   # --- the call -----------------------------------------------------------------------------
 
@@ -541,7 +626,7 @@ defmodule Factory.Milestone.Review do
       design_section(project),
       previous_section(previous),
       "Open every screen#{if sketches, do: ", every sketch's PNG"} and the tile's PNG with your read tool, then answer with ONE json " <>
-        ~s<block: {"verdict": "approved" | "rejected", "findings": [...] (each with "blocks": true | false), "scores": {"1": n, ..., "7": n, "10": n, "11": n}> <>
+        ~s<block: {"verdict": "approved" | "rejected", "findings": [...] (each with "blocks": true | false), "scores": {"1": n, ..., "7": n, "10": n}> <>
         conformity_key(project) <> "}."
     ]
     |> Enum.reject(&is_nil/1)
