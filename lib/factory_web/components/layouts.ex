@@ -35,31 +35,23 @@ defmodule FactoryWeb.Layouts do
 
   def app(assigns) do
     ~H"""
-    <header class="navbar border-b border-base-300 px-4 sm:px-6 lg:px-8">
-      <div class="flex-1 flex items-center gap-6">
-        <.link navigate={~p"/board"} class="text-sm font-semibold tracking-tight">
-          Factory
-        </.link>
-        <nav class="flex items-center gap-4 text-sm">
-          <.link navigate={~p"/board"} data-nav-href="/board" class="nav-link">
-            Projects
-          </.link>
-          <.link navigate={~p"/console"} data-nav-href="/console" class="nav-link">
-            Console
-          </.link>
-        </nav>
-      </div>
-      <div class="flex-none">
-        <.theme_toggle />
-      </div>
+    <header class="top">
+      <.link navigate={~p"/board"} class="brand">
+        <svg viewBox="0 0 28 20" aria-hidden="true">
+          <path d="M2 14h24M8 14l7-8h11" /><circle cx="8" cy="14" r="2.5" fill="currentColor" />
+        </svg>
+        Factory panel
+      </.link>
+
+      <nav aria-label="Main">
+        <.link navigate={~p"/board"} data-nav-href="/board">Projects</.link>
+        <.link navigate={~p"/console"} data-nav-href="/console">Console</.link>
+      </nav>
     </header>
 
-    <main class="px-4 py-6 sm:px-6 lg:px-8">
-      <div class="mx-auto max-w-7xl">
-        {render_slot(@inner_block)}
-      </div>
+    <main class="shell-main">
+      {render_slot(@inner_block)}
     </main>
-
     <.flash_group flash={@flash} />
     """
   end
@@ -79,7 +71,6 @@ defmodule FactoryWeb.Layouts do
     <div id={@id} aria-live="polite">
       <.flash kind={:info} flash={@flash} />
       <.flash kind={:error} flash={@flash} />
-
       <.flash
         id="client-error"
         kind={:error}
@@ -109,43 +100,6 @@ defmodule FactoryWeb.Layouts do
         Attempting to reconnect
         <.icon name="hero-arrow-path" class="ml-1 size-3 motion-safe:animate-spin" />
       </.flash>
-    </div>
-    """
-  end
-
-  @doc """
-  Provides dark vs light theme toggle based on themes defined in app.css.
-
-  See <head> in root.html.heex which applies the theme before page load.
-  """
-  def theme_toggle(assigns) do
-    ~H"""
-    <div class="card relative flex flex-row items-center border-2 border-base-300 bg-base-300 rounded-full">
-      <div class="absolute w-1/3 h-full rounded-full border-1 border-base-200 bg-base-100 brightness-200 left-0 [[data-theme=light]_&]:left-1/3 [[data-theme=dark]_&]:left-2/3 [[data-theme-source=system]_&]:!left-0 transition-[left]" />
-
-      <button
-        class="flex p-2 cursor-pointer w-1/3"
-        phx-click={JS.dispatch("phx:set-theme")}
-        data-phx-theme="system"
-      >
-        <.icon name="hero-computer-desktop-micro" class="size-4 opacity-75 hover:opacity-100" />
-      </button>
-
-      <button
-        class="flex p-2 cursor-pointer w-1/3"
-        phx-click={JS.dispatch("phx:set-theme")}
-        data-phx-theme="light"
-      >
-        <.icon name="hero-sun-micro" class="size-4 opacity-75 hover:opacity-100" />
-      </button>
-
-      <button
-        class="flex p-2 cursor-pointer w-1/3"
-        phx-click={JS.dispatch("phx:set-theme")}
-        data-phx-theme="dark"
-      >
-        <.icon name="hero-moon-micro" class="size-4 opacity-75 hover:opacity-100" />
-      </button>
     </div>
     """
   end

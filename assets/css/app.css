@@ -18,88 +18,59 @@
   themes: false;
 }
 
-/* daisyUI theme plugin.
-  We ship with two themes, a light one inspired on Phoenix colors and a dark one inspired
-  on Elixir colors. Build your own at: https://daisyui.com/theme-generator/ */
+/* The only theme: tokens of docs/design/panel/_management/DESIGN.md (the contract the factory's
+   conception generated for this panel). DESIGN.md declares one dark variant, so there is no
+   light theme and no theme switcher. Colour is written here and in nowhere else. */
 @plugin "daisyui/packages/bundle/daisyui-theme" {
   name: "dark";
   default: true;
   prefersdark: true;
   color-scheme: "dark";
-  --color-base-100: oklch(18% 0.014 255);
-  --color-base-200: oklch(22% 0.016 255);
-  --color-base-300: oklch(27% 0.018 255);
-  --color-base-content: oklch(96% 0.01 255);
-  /* 55% (not 62%): in the dark theme, --color-primary-content (near white) needs a background
-     <=56% for 4.5:1 - see priv/specialists/interface.md, "Visual base" (FAB-702.2). */
-  --color-primary: oklch(55% 0.214 259.815);
-  /* Sibling of --color-primary (same hue/chroma) for when the colour carries TEXT on
-     --color-base-100 instead of being a button background (active nav: >=59% for 4.5:1 on
-     the dark base; the --color-primary range cannot reach both ends). */
-  --color-primary-ink: oklch(64% 0.214 259.815);
-  --color-primary-content: oklch(98% 0.01 255);
-  --color-secondary: oklch(48% 0.02 255);
-  --color-secondary-content: oklch(96% 0.01 255);
-  --color-accent: oklch(55% 0.214 259.815);
-  --color-accent-content: oklch(98% 0.01 255);
-  --color-neutral: oklch(30% 0.02 255);
-  --color-neutral-content: oklch(96% 0.01 255);
-  --color-info: oklch(50% 0.158 241.966);
-  --color-info-content: oklch(97% 0.013 236.62);
-  --color-success: oklch(50% 0.118 184.704);
-  --color-success-content: oklch(98% 0.014 180.72);
-  --color-warning: oklch(52% 0.179 58.318);
-  --color-warning-content: oklch(98% 0.022 95.277);
-  --color-error: oklch(50% 0.253 17.585);
-  --color-error-content: oklch(96% 0.015 12.422);
-  --radius-selector: 0.25rem;
-  --radius-field: 0.25rem;
-  --radius-box: 0.5rem;
+  --color-base-100: #0c3550; /* ground */
+  --color-base-200: #08283e; /* deep */
+  --color-base-300: #12425f; /* raise */
+  --color-base-content: #f6f1e3; /* ink */
+  --color-primary: #f6f1e3;
+  --color-primary-content: #0c3550;
+  --color-secondary: #12425f;
+  --color-secondary-content: #f6f1e3;
+  --color-accent: #f6f1e3;
+  --color-accent-content: #0c3550;
+  --color-neutral: #12425f;
+  --color-neutral-content: #f6f1e3;
+  --color-info: #b9d0de; /* soft */
+  --color-info-content: #0c3550;
+  --color-success: #6fe3a3; /* ok */
+  --color-success-content: #0c3550;
+  --color-warning: #ffc247; /* warn */
+  --color-warning-content: #0c3550;
+  --color-error: #ff9482; /* bad */
+  --color-error-content: #0c3550;
+  --radius-selector: 3px;
+  --radius-field: 4px;
+  --radius-box: 6px;
   --size-selector: 0.21875rem;
   --size-field: 0.21875rem;
-  --border: 1.5px;
-  --depth: 1;
+  --border: 1px;
+  --depth: 0;
   --noise: 0;
 }
 
-@plugin "daisyui/packages/bundle/daisyui-theme" {
-  name: "light";
-  default: false;
-  prefersdark: false;
-  color-scheme: "light";
-  --color-base-100: oklch(98% 0 0);
-  --color-base-200: oklch(96% 0.001 286.375);
-  --color-base-300: oklch(92% 0.004 286.32);
-  --color-base-content: oklch(21% 0.006 285.885);
-  /* 55% (not 70%): needs 4.5:1 against --color-primary-content AND --color-base-100 at the
-     same time; both ends are light here, so no conflict. */
-  --color-primary: oklch(55% 0.213 47.604);
-  --color-primary-content: oklch(98% 0.016 73.684);
-  /* No end conflict in this theme: the --color-primary value already works as text on
-     --color-base-100. */
-  --color-primary-ink: oklch(55% 0.213 47.604);
-  --color-secondary: oklch(55% 0.027 264.364);
-  --color-secondary-content: oklch(98% 0.002 247.839);
-  --color-accent: oklch(0% 0 0);
-  --color-accent-content: oklch(100% 0 0);
-  --color-neutral: oklch(44% 0.017 285.786);
-  --color-neutral-content: oklch(98% 0 0);
-  --color-info: oklch(50% 0.214 259.815);
-  --color-info-content: oklch(97% 0.014 254.604);
-  --color-success: oklch(50% 0.14 182.503);
-  --color-success-content: oklch(98% 0.014 180.72);
-  --color-warning: oklch(52% 0.179 58.318);
-  --color-warning-content: oklch(98% 0.022 95.277);
-  --color-error: oklch(50% 0.253 17.585);
-  --color-error-content: oklch(96% 0.015 12.422);
-  --radius-selector: 0.25rem;
-  --radius-field: 0.25rem;
-  --radius-box: 0.5rem;
-  --size-selector: 0.21875rem;
-  --size-field: 0.21875rem;
-  --border: 1.5px;
-  --depth: 1;
-  --noise: 0;
+/* Fonts of the contract, served by the app (priv/static/fonts, OFL licences beside them). */
+@font-face {
+  font-family: "Schibsted Grotesk";
+  src: url("/fonts/SchibstedGrotesk-latin.woff2") format("woff2");
+  font-weight: 400 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Red Hat Mono";
+  src: url("/fonts/RedHatMono-latin.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
 }
 
 /* Add variants based on LiveView classes */
@@ -107,25 +78,370 @@
 @custom-variant phx-submit-loading (.phx-submit-loading&, .phx-submit-loading &);
 @custom-variant phx-change-loading (.phx-change-loading&, .phx-change-loading &);
 
-/* Use the data attribute for dark mode  */
-@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
-
 /* Make LiveView wrapper divs transparent for layout */
 [data-phx-session], [data-phx-teleported-src] { display: contents }
 
-/* Highlight of the active navigation item (see the script in root.html.heex) */
-[data-nav-href] {
-  color: color-mix(in oklch, var(--color-base-content) 70%, transparent);
-  transition: color 0.15s ease;
-}
-[data-nav-href]:hover {
-  color: var(--color-base-content);
-}
-[data-nav-href][aria-current="page"] {
-  /* -ink, not plain --color-primary: this text sits on --color-base-100, not on a primary
-     button - see "Visual base" in priv/specialists/interface.md. */
-  color: var(--color-primary-ink);
-  font-weight: 600;
+/* Tailwind's font-sans / font-mono utilities resolve to the contract fonts. */
+@theme {
+  --font-sans: "Schibsted Grotesk", sans-serif;
+  --font-mono: "Red Hat Mono", monospace;
 }
 
-/* This file is for your main application CSS */
+/* ---- Contract (DESIGN.md): tokens, base, shell and components ---- */
+:root {
+  --ground: #0c3550;
+  --deep: #08283e;
+  --raise: #12425f;
+  --line: #34688a;
+  --ink: #f6f1e3;
+  --bright: #ffffff;
+  --soft: #b9d0de;
+  --ok: #6fe3a3;
+  --warn: #ffc247;
+  --bad: #ff9482;
+  --sans: "Schibsted Grotesk", sans-serif;
+  --mono: "Red Hat Mono", monospace;
+  --gutter: max(28px, calc((100% - 1384px) / 2));
+  color-scheme: dark;
+}
+
+@layer base {
+  body {
+    font: 14px/1.45 var(--sans);
+    background: var(--ground);
+    color: var(--ink);
+    min-height: 100vh;
+  }
+
+  ::selection {
+    background: var(--ink);
+    color: var(--ground);
+  }
+
+  a {
+    text-underline-offset: 4px;
+    text-decoration-color: var(--soft);
+    text-decoration-thickness: 1px;
+  }
+
+  a:hover {
+    text-decoration-color: var(--ink);
+    text-decoration-thickness: 2px;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--warn);
+    outline-offset: 3px;
+  }
+
+  h1,
+  h2 {
+    text-wrap: balance;
+    letter-spacing: -0.015em;
+  }
+
+  h2 {
+    font-size: 18px;
+    line-height: 1.25;
+    font-weight: 700;
+  }
+
+  .mono,
+  time,
+  code,
+  td.num,
+  .tabular {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Shell */
+.top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 28px;
+  min-height: 52px;
+  padding: 0 var(--gutter);
+  background: var(--deep);
+  border-bottom: 1px solid var(--line);
+}
+
+.top .brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 800;
+  font-size: 16px;
+  text-decoration: none;
+}
+
+.top .brand svg {
+  width: 28px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.top nav {
+  display: flex;
+  gap: 20px;
+}
+
+[data-nav-href] {
+  color: var(--soft);
+  text-decoration: none;
+  padding: 15px 0 13px;
+  border-bottom: 3px solid transparent;
+}
+
+[data-nav-href]:hover {
+  color: var(--ink);
+  border-color: var(--line);
+}
+
+[data-nav-href][aria-current="page"] {
+  color: var(--ink);
+  border-color: var(--ink);
+  font-weight: 700;
+}
+
+.shell-main {
+  padding: 0 var(--gutter) 24px;
+}
+
+/* Headline block (core_components header/1) */
+.headline-block {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 24px 0 16px;
+}
+
+.headline {
+  font-size: 44px;
+  line-height: 1.05;
+  font-weight: 800;
+}
+
+.headline-block p {
+  margin-top: 4px;
+  font-size: 15px;
+  color: var(--soft);
+}
+
+@media (max-width: 900px) {
+  :root {
+    --gutter: 16px;
+  }
+
+  .headline {
+    font-size: 34px;
+  }
+}
+
+/* Unlayered on purpose: daisyUI's own rules sit in cascade layers, and the contract must win over them. */
+/* Buttons: primary is cream; the default (secondary) is outlined; no shadows */
+.btn {
+  --btn-shadow: none;
+  --btn-noise: none;
+  min-height: 44px;
+  padding: 10px 18px;
+  font: 700 15px/1.4 var(--sans);
+  border-radius: 4px;
+  box-shadow: none;
+  background-image: none;
+}
+
+.btn-sm {
+  min-height: 36px;
+  padding: 6px 12px;
+  font-size: 14px;
+}
+
+.btn-xs {
+  min-height: 28px;
+  padding: 2px 8px;
+  font-size: 13px;
+}
+
+.btn,
+.btn-soft {
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--ink);
+}
+
+.btn:hover,
+.btn-soft:hover {
+  background: var(--raise);
+  border-color: var(--ink);
+}
+
+.btn-primary {
+  background: var(--ink);
+  color: var(--ground);
+  border-color: var(--ink);
+}
+
+.btn-primary:hover {
+  background: var(--bright);
+  border-color: var(--bright);
+}
+
+.btn-primary:active {
+  background: var(--soft);
+  border-color: var(--soft);
+}
+
+.btn-error,
+.btn-warning {
+  background: transparent;
+  color: var(--bad);
+  border-color: var(--bad);
+}
+
+.btn-warning {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.btn-ghost {
+  border-color: transparent;
+}
+
+.btn:disabled,
+.btn[disabled],
+.btn-disabled {
+  background: transparent;
+  color: var(--soft);
+  border: 1px dashed var(--line);
+}
+
+/* Fields: deep well, soft border, 44px */
+.input,
+.select,
+.textarea {
+  --input-color: var(--soft);
+  background: var(--deep);
+  color: var(--ink);
+  border: 1px solid var(--soft);
+  border-radius: 4px;
+  box-shadow: none;
+  min-height: 44px;
+  padding: 10px 12px;
+  font-size: 14px;
+}
+
+.input-sm,
+.select-sm {
+  min-height: 36px;
+}
+
+.textarea {
+  min-height: 88px;
+}
+
+.input-error,
+.select-error,
+.textarea-error {
+  border-color: var(--bad);
+}
+
+.fieldset .label {
+  opacity: 1;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.checkbox {
+  border-color: var(--soft);
+  border-radius: 3px;
+}
+
+.toggle {
+  color: var(--soft);
+  background: var(--line);
+  border-color: var(--line);
+  box-shadow: none;
+}
+
+.toggle:checked {
+  color: var(--ground);
+  background: var(--ok);
+  border-color: var(--ok);
+}
+
+/* Boards: deep, 1px line, 6px radius; no shadow */
+.card {
+  background: var(--deep);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+.table,
+.table :where(thead, tbody, tfoot, tr, th, td) {
+  background: transparent;
+  color: var(--ink);
+  border-color: var(--line);
+}
+
+.table-wrap {
+  background: var(--deep);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow-x: auto;
+}
+
+.table :where(th) {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--soft);
+}
+
+.table tbody tr:hover {
+  background: var(--raise);
+}
+
+/* Chips (not pills): 3px radius, outlined */
+.badge {
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ink);
+  border: 1px solid var(--line);
+}
+
+.badge-warning {
+  color: var(--warn);
+}
+
+.badge-success {
+  color: var(--ok);
+}
+
+.badge-error {
+  color: var(--bad);
+}
+
+/* Flash */
+.alert {
+  background: var(--deep);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  box-shadow: none;
+  background-image: none;
+}
+
+.alert-error {
+  color: var(--bad);
+  border-color: var(--bad);
+}

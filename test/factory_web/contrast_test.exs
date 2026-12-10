@@ -1,7 +1,7 @@
 defmodule FactoryWeb.ContrastTest do
   @moduledoc """
   AA proof (WCAG 2.1, 1.4.3/1.4.11) over the colour TOKENS of the daisyUI theme declared in
-  `assets/css/app.css`, in both themes (light and dark) - not over rendered pixels, which
+  `assets/css/app.css` (the single dark theme of the panel DESIGN.md) - not over rendered pixels, which
   would fail on every visual tweak unrelated to colour. Rule from
   `priv/specialists/interface.md`: "AA contrast: 4.5:1 for normal text, 3:1 for large text
   and control outlines."
@@ -10,17 +10,15 @@ defmodule FactoryWeb.ContrastTest do
   never drift from it:
 
     * normal text (>= 4.5:1) - content on the base (body text, three card depths) and each
-      `<role>-content` pair on `<role>` (button/badge/alert text, see `core_components.ex`),
-      plus `primary-ink` on `base-100` (the active navigation link, see `app.css`);
+      `<role>-content` pair on `<role>` (button/badge/alert text, see `core_components.ex`);
     * control outline (>= 3:1) - the button colour (`--btn-color`) on `base-100`, for the
       three only roles used as a button variant in this board (`btn-primary`, `btn-error`,
       `btn-warning`, see `grep -rohE "btn-[a-z]+" lib/factory_web`): that colour, not
       `<role>-content`, is what daisyUI uses as the `outline-color` of the focus ring
       (`deps/daisyui/packages/bundle/daisyui.js`, `.btn` rule).
 
-  The maths (OKLCH -> relative luminance) lives in the private functions below; it only
-  needs luminance, not the full colour, because the WCAG contrast formula already works on
-  relative luminance.
+  The maths (hex -> relative luminance) lives in the private functions below; it only
+  needs luminance, because the WCAG contrast formula works on relative luminance.
   """
 
   use ExUnit.Case, async: true
@@ -38,8 +36,7 @@ defmodule FactoryWeb.ContrastTest do
     {"info-content", "info"},
     {"success-content", "success"},
     {"warning-content", "warning"},
-    {"error-content", "error"},
-    {"primary-ink", "base-100"}
+    {"error-content", "error"}
   ]
 
   @outline_pairs [
@@ -52,13 +49,13 @@ defmodule FactoryWeb.ContrastTest do
     {:ok, themes: read_themes!()}
   end
 
-  test "app.css declara exatamente os dois themes (claro e escuro)" do
+  test "app.css declara exatamente um theme, o escuro do DESIGN.md" do
     themes = read_themes!()
 
-    assert Map.keys(themes) |> Enum.sort() == ["dark", "light"]
+    assert Map.keys(themes) == ["dark"]
   end
 
-  test "normal-text pairs meet AA 4.5:1 in both themes", %{themes: themes} do
+  test "normal-text pairs meet AA 4.5:1 in the theme", %{themes: themes} do
     for {theme_name, tokens} <- themes, {text, background} <- @normal_text_pairs do
       ratio = contrast_ratio(fetch!(tokens, text), fetch!(tokens, background))
 
@@ -67,7 +64,7 @@ defmodule FactoryWeb.ContrastTest do
     end
   end
 
-  test "the focus ring (outline: 2px solid <button colour>) meets AA 3:1 in both themes",
+  test "the focus ring (outline: 2px solid <button colour>) meets AA 3:1 in the theme",
        %{themes: themes} do
     for {theme_name, tokens} <- themes, {color, background} <- @outline_pairs do
       ratio = contrast_ratio(fetch!(tokens, color), fetch!(tokens, background))
@@ -99,45 +96,21 @@ defmodule FactoryWeb.ContrastTest do
   # Map token => RELATIVE LUMINANCE (not the full colour): it is all the WCAG contrast
   # ratio uses, and it avoids carrying whole RGB values through the module.
   defp block_tokens(block) do
-    ~r/--color-([\w-]+):\s*oklch\(([\d.]+)%\s+([\d.]+)\s+([\d.]+)\)/
+    ~r/--color-([\w-]+):\s*#([0-9a-fA-F]{6})/
     |> Regex.scan(block)
-    |> Map.new(fn [_whole, token, l, c, h] ->
-      {value_l, _} = Float.parse(l)
-      {value_c, _} = Float.parse(c)
-      {value_h, _} = Float.parse(h)
-      {token, relative_luminance(value_l, value_c, value_h)}
-    end)
+    |> Map.new(fn [_whole, token, hex] -> {token, relative_luminance(hex)} end)
   end
 
-  # ----- OKLCH -> relative luminance (WCAG) -----
-  #
-  # OKLCH -> OKLab -> RGB linear follows Björn Ottosson's constants
-  # (https://bottosson.github.io/posts/oklab/, public domain). WCAG relative luminance is
-  # already defined over LINEAR RGB (without the gamma curve back to sRGB), so the `r`/`g`/`b`
-  # below do not need the gamma step - only the gamut clamping a browser also applies when
-  # rendering a colour outside sRGB.
-  defp relative_luminance(l_percent, chroma, hue_degrees) do
-    l = l_percent / 100
-    rad = hue_degrees * :math.pi() / 180
-    a = chroma * :math.cos(rad)
-    b = chroma * :math.sin(rad)
+  # WCAG 2.1 relative luminance of an sRGB hex colour.
+  defp relative_luminance(hex) do
+    [r, g, b] =
+      for <<channel::binary-size(2) <- hex>> do
+        c = String.to_integer(channel, 16) / 255
+        if c <= 0.03928, do: c / 12.92, else: :math.pow((c + 0.055) / 1.055, 2.4)
+      end
 
-    l_ = l + 0.3963377774 * a + 0.2158037573 * b
-    m_ = l - 0.1055613458 * a - 0.0638541728 * b
-    s_ = l - 0.0894841775 * a - 1.2914855480 * b
-
-    l3 = l_ * l_ * l_
-    m3 = m_ * m_ * m_
-    s3 = s_ * s_ * s_
-
-    r = 4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3
-    g = -1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3
-    blue = -0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3
-
-    0.2126 * clamp(r) + 0.7152 * clamp(g) + 0.0722 * clamp(blue)
+    0.2126 * r + 0.7152 * g + 0.0722 * b
   end
-
-  defp clamp(value), do: value |> max(0.0) |> min(1.0)
 
   defp contrast_ratio(luminance_a, luminance_b) do
     {light, dark} =
