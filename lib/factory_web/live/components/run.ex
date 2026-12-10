@@ -79,7 +79,8 @@ defmodule FactoryWeb.Components.Run do
     assigns =
       assign(assigns,
         timed: timed(assigns.run.recent),
-        live?: assigns.run.live != []
+        live?: assigns.run.live != [],
+        finished?: finished?(assigns.columns)
       )
 
     ~H"""
@@ -104,7 +105,7 @@ defmodule FactoryWeb.Components.Run do
             :if={not @live? and @timed != []}
             type="button"
             id="replay"
-            class="btn btn-sm replay-button"
+            class={["btn replay-button", @finished? && "btn-primary"]}
             data-replay-toggle
           >
             <.icon name="hero-play-solid" class="size-4" /><span>Replay</span>
@@ -147,6 +148,12 @@ defmodule FactoryWeb.Components.Run do
       </div>
     </div>
     """
+  end
+
+  # Every task that counts is done.
+  defp finished?(columns) do
+    tasks = for {state, tasks} <- columns, state != :cancelled, task <- tasks, do: task
+    tasks != [] and Enum.all?(tasks, &(&1.status == :done))
   end
 
   # The bars of the empty state: role, left %, top px, width %.
@@ -237,8 +244,16 @@ defmodule FactoryWeb.Components.Run do
 
   defp duration(%{started_at: from, finished_at: to}) do
     total = max(DateTime.diff(to || DateTime.utc_now(), from), 0)
-    "#{div(total, 60)}:#{total |> rem(60) |> Integer.to_string() |> String.pad_leading(2, "0")}"
+    clock_text(total)
   end
+
+  # "2:05", and "4h 46m" once it passes the hour: the same as the hook writes.
+  defp clock_text(total) when total >= 3600,
+    do: "#{div(total, 3600)}h #{div(rem(total, 3600), 60)}m"
+
+  defp clock_text(total),
+    do:
+      "#{div(total, 60)}:#{total |> rem(60) |> Integer.to_string() |> String.pad_leading(2, "0")}"
 
   defp icon_of(role), do: Map.fetch!(@icons, role)
 

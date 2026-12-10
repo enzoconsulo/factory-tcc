@@ -753,6 +753,38 @@ defmodule FactoryWeb.BoardLiveTest do
       assert seed(view) == seeded
     end
 
+    test "a finished project names itself, makes Replay the main button and the pilot second",
+         %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :done})
+      dispatched(task, "builder", 1, "end_turn")
+
+      view = open(conn, project, "run")
+      assert has_element?(view, "#situation", "#{project.name} is finished")
+      assert has_element?(view, "#replay.btn-primary", "Replay")
+      refute has_element?(view, "#operation-bar summary.btn-primary")
+      assert has_element?(open(conn, project, "board"), "#board-columns[data-finished]")
+
+      other = project_fixture()
+      task_fixture(other, %{status: :in_progress})
+      refute has_element?(open(conn, other, "board"), "#board-columns[data-finished]")
+    end
+
+    test "a clock past the hour reads hours and minutes", %{conn: conn} do
+      project = project_fixture()
+      task = task_fixture(project, %{status: :in_progress})
+
+      task.id
+      |> Worker.new_job(:builder)
+      |> Ecto.Changeset.change(
+        state: "executing",
+        attempted_at: DateTime.add(DateTime.utc_now(), -(4 * 3600 + 46 * 60 + 5), :second)
+      )
+      |> Repo.insert!()
+
+      assert has_element?(open(conn, project, "run"), "#agents-now time", "4h 46m")
+    end
+
     test "a blocked task is in the title, with the way to the board", %{conn: conn} do
       project = project_fixture()
       task_fixture(project, %{status: :blocked})

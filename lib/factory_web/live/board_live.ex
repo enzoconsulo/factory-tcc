@@ -435,16 +435,6 @@ defmodule FactoryWeb.BoardLive do
     Float.round(row.first_attempt_percent - previous.first_attempt_percent, 1)
   end
 
-  defp format_delta(nil), do: "-"
-
-  defp format_delta(value) do
-    sign = if value > 0, do: "+", else: ""
-    sign <> format_decimal(value)
-  end
-
-  defp format_decimal(nil), do: "-"
-  defp format_decimal(value), do: :erlang.float_to_binary(value, decimals: 1)
-
   defp project_tasks(project_id) do
     Repo.all(
       from(t in Task,
@@ -850,7 +840,10 @@ defmodule FactoryWeb.BoardLive do
                 phx-mounted={JS.ignore_attributes(["open"])}
                 phx-click-away={JS.remove_attribute("open", to: "#operation-bar")}
               >
-                <summary class="btn btn-primary">
+                <summary class={[
+                  "btn",
+                  !(count.total > 0 and count.done == count.total) && "btn-primary"
+                ]}>
                   <span
                     class={if @pilot && @pilot.enabled?, do: "lamp", else: "hero-play-solid size-4"}
                     aria-hidden="true"
@@ -904,6 +897,7 @@ defmodule FactoryWeb.BoardLive do
             :if={@view == "board"}
             id="board-columns"
             class="columns"
+            data-finished={count.total > 0 and count.done == count.total}
             style={column_widths(lanes)}
             aria-label="Tasks"
           >
@@ -983,48 +977,7 @@ defmodule FactoryWeb.BoardLive do
                   No specialists in this project yet.
                 </p>
 
-                <div :if={team_rows != []} id="team-table" class="team overflow-x-auto">
-                  <table class="table table-sm">
-                    <thead>
-                      <tr>
-                        <th>Identifier</th>
-                        <th>Version</th>
-                        <th>Origin</th>
-                        <th class="text-right">Done</th>
-                        <th class="text-right">% first attempt</th>
-                        <th class="text-right">Δ pp</th>
-                        <th class="text-right">Average cycles</th>
-                        <th>Top rejection</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr :for={row <- team_rows} id={"team-#{row.identifier}-v#{row.version}"}>
-                        <td class="mono" data-l="Identifier">
-                          {row.identifier}{if !row.active, do: " (inactive)"}
-                        </td>
-                        <td class="num" data-l="Version">{row.version}</td>
-                        <td data-l="Origin">{row.origin || "-"}</td>
-                        <td class="num text-right" data-l="Done">{row.tasks_done}</td>
-                        <td class="num text-right" data-l="% first attempt">
-                          <span class="whitespace-nowrap">
-                            <span class="share" aria-hidden="true">
-                              <i style={"width:#{row.first_attempt_percent || 0}%"}></i>
-                            </span>{format_decimal(
-                              row.first_attempt_percent
-                            )}%
-                          </span>
-                        </td>
-                        <td class="num text-right" data-l="Δ pp">
-                          {format_delta(row.delta_points)}
-                        </td>
-                        <td class="num text-right" data-l="Average cycles">
-                          {format_decimal(row.average_cycles)}
-                        </td>
-                        <td data-l="Top rejection">{row.top_rejection || "-"}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
+                <Components.Team.cards :if={team_rows != []} rows={team_rows} />
               </.async_result>
             </section>
 

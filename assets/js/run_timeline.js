@@ -13,7 +13,11 @@ const WORD = {builder: "Building", verifier: "Testing", reviewer: "In review"}
 const CELL = {builder: "build", verifier: "test", reviewer: "review"}
 
 const pad = n => String(n).padStart(2, "0")
-const mmss = s => `${Math.floor(Math.max(0, s) / 60)}:${pad(Math.floor(Math.max(0, s)) % 60)}`
+const mmss = s => {
+  const total = Math.floor(Math.max(0, s))
+  if (total >= 3600) return `${Math.floor(total / 3600)}h ${Math.floor((total % 3600) / 60)}m`
+  return `${Math.floor(total / 60)}:${pad(total % 60)}`
+}
 const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches
 
 function add(parent, className, tag = "div") {
@@ -105,7 +109,8 @@ export const RunTimeline = {
         this.ticked = at
         this.clocks()
       }
-      if (calm()) this.later = setTimeout(() => this.tick(), 5000)
+      // Reduced motion: an idle page wakes rarely, a replay moves in steps.
+      if (calm()) this.later = setTimeout(() => this.tick(), this.replay ? 700 : 5000)
       else this.raf = requestAnimationFrame(() => this.tick())
     }
   },

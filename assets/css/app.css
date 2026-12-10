@@ -1344,6 +1344,7 @@
 
 .column-head h3 {
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .col-count {
@@ -1439,8 +1440,114 @@
   align-items: start;
 }
 
-.team-grid h2 {
+.team-grid > section > h2 {
   padding: 22px 26px 12px;
+}
+
+.specs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 16px;
+  padding: 4px 22px 24px;
+}
+
+.spec {
+  display: flex;
+  gap: 20px;
+  align-items: center;
+  padding: 20px 22px;
+  transition: transform 0.25s var(--ease);
+}
+
+.spec:hover {
+  transform: translateY(-2px);
+}
+
+.spec.off {
+  opacity: 0.7;
+}
+
+.ring {
+  flex: none;
+  position: relative;
+  display: grid;
+  place-content: center;
+  width: 104px;
+  height: 104px;
+  border-radius: 50%;
+  text-align: center;
+  background:
+    radial-gradient(closest-side, var(--deep) 78%, transparent 80% 100%),
+    conic-gradient(var(--build) calc(var(--p) * 1%), rgba(255, 255, 255, 0.1) 0);
+  box-shadow: 0 0 34px -10px rgba(98, 182, 255, 0.7);
+}
+
+.ring b {
+  font-size: 22px;
+  line-height: 1.1;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.ring small {
+  font-size: 12px;
+  color: var(--soft);
+}
+
+.team-grid .spec .note {
+  margin-top: 2px;
+  padding: 0;
+}
+
+.spec .body {
+  min-width: 0;
+}
+
+.spec h3 {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+
+.chip {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--soft);
+  background: rgba(255, 255, 255, 0.07);
+  vertical-align: 2px;
+}
+
+.spec dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 22px;
+  margin-top: 12px;
+}
+
+.spec dt {
+  font-size: 12px;
+  color: var(--soft);
+}
+
+.spec dd {
+  font-size: 20px;
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.spec .reject {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--bad);
 }
 
 .team-grid .note {
@@ -2105,13 +2212,32 @@
 
   .lower,
   .two,
-  .team-grid,
-  .columns {
+  .team-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  /* Columns with tasks take the width; the empty ones become one line of pills. */
+  .columns {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  .column {
+    flex: 1 1 100%;
+  }
+
+  .columns[data-finished] .column-done {
+    order: -1;
+  }
+
   .column.z {
-    padding: 10px 12px;
+    flex: 0 0 auto;
+    padding: 8px 14px;
+    border-radius: 999px;
+  }
+
+  .column.z .column-head {
+    gap: 10px;
   }
 
   .column.z .column-head {
@@ -2367,8 +2493,7 @@
     transition: none !important;
   }
 
-  .flow .dot,
-  .replay-button {
+  .flow .dot {
     display: none !important;
   }
 }
