@@ -46,6 +46,17 @@ Some products have no URL; their project writes the screens itself, one per scre
    and look designed, not raw (no bare "undefined", no blank area, no stack trace).
 7. **Coherence between widths** - the same screen at 375, 768 and 1280 px is the same product:
    nothing cut, overlapped or hidden by accident; layout adapts, content survives.
+10. **Finish** - the icons of the reference exist and come from ONE set; lists and groups have the
+   structure of the reference (grouping, separators, subtotals), not raw text; the navigation of
+   the reference exists; nothing looks like a placeholder.
+
+## Scores
+
+Score lines 1 to 7 and 10 from 1 to 5, anchored on the reference screen (the refined final screen,
+or the tile): **5** at the level of the reference; **4** small deviations; **3** a finished
+product a user would accept, visibly below the reference; **2** a draft (fallback font, raw text
+where the reference has structure, the reference's icons missing, flat boxes); **1** broken.
+Every line scored under 4 carries at least one finding anchored `rubric N: ...`.
 
 ## Architecture rubric (one line = one possible anchor)
 
@@ -72,7 +83,8 @@ the most important first.
 
 Each finding says `"blocks": true | false`. It blocks if it would make the user err, not find, or
 not read something, or if it breaks a NAMED rule of the `DESIGN.md`; an improvement is `false`.
-The factory rejects only for blocking findings; your `verdict` does not decide. When a
+The factory rejects only for blocking findings; your `verdict` does not decide. The factory also
+rejects by the scores; you score, the code decides. When a
 `<previous-review>` comes, say of each finding, before the json, whether it was fixed; a new
 blocking finding is about what changed since.
 
@@ -82,6 +94,7 @@ ONE json block and nothing else after it:
 
 ```json
 {"verdict": "approved" | "rejected",
+ "scores": {"1": 4, "2": 4, "3": 4, "4": 4, "5": 4, "6": 4, "7": 4, "10": 4},
  "findings": [{"kind": "visual" | "architecture", "page": "/", "width": 375, "blocks": true,
                "what": "...", "anchor": "...", "fix": "..."}]}
 ```
