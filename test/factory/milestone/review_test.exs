@@ -770,6 +770,8 @@ typography:
     test "all 3 or more but the mean under 3.5 blocks the lowest lines", ctx do
       scores = with_scores(%{1 => 3, 2 => 3, 3 => 3, 5 => 3, 6 => 3})
       assert {:rejected, found} = scored(ctx.project, answer("approved", [], nil, scores))
+      assert Enum.all?(found, &(&1.what =~ ~r/the mean 3\.\d+ is below 3\.5/))
+      refute Enum.any?(found, &(&1.what =~ "below the minimum 3"))
 
       assert Enum.sort(Enum.map(found, & &1.anchor)) ==
                Enum.sort(

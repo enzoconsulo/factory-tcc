@@ -94,7 +94,9 @@ ONE json block and nothing else after it:
 
 ```json
 {"verdict": "approved" | "rejected",
- "scores": {"1": 4, "2": 4, "3": 4, "4": 4, "5": 4, "6": 4, "7": 4, "10": 4},
+ "scores": {"1": n, "2": n, "3": n, "4": n, "5": n, "6": n, "7": n, "10": n},
  "findings": [{"kind": "visual" | "architecture", "page": "/", "width": 375, "blocks": true,
                "what": "...", "anchor": "...", "fix": "..."}]}
 ```
+
+`n`: an integer 1-5, the score you give that line (see Scores); the example suggests none.

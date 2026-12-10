@@ -310,17 +310,23 @@ defmodule Factory.Milestone.Review do
 
     Enum.reduce(failing, {[], kept}, fn {n, name, score}, {forced, rest} ->
       {mine, rest} = Enum.split_with(rest, &Regex.match?(~r/^rubric #{n}\b/i, &1.anchor))
-      mine = if mine == [], do: [synthetic(n, name, score)], else: mine
+      mine = if mine == [], do: [synthetic(n, name, score, low == [] && mean)], else: mine
       {forced ++ Enum.map(mine, &%{&1 | blocks: true}), rest}
     end)
   end
 
-  defp synthetic(n, name, score) do
+  # `mean` is false when the line itself is under the floor, else the mean that failed the phase.
+  defp synthetic(n, name, score, mean) do
+    why =
+      if mean,
+        do: "the mean #{Float.round(mean, 2)} is below #{@min_mean}",
+        else: "below the minimum #{@min_item}"
+
     %{
       kind: "visual",
       page: nil,
       width: nil,
-      what: "rubric #{n} (#{name}) scored #{score}, below the minimum #{@min_item}",
+      what: "rubric #{n} (#{name}) scored #{score}, #{why}",
       anchor: "rubric #{n}: #{name}",
       fix: "bring #{name} to the level of the reference screen",
       blocks: true,
