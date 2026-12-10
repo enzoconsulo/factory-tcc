@@ -408,7 +408,9 @@ defmodule Factory.DesignLibrary do
 
   # -- words --------------------------------------------------------------------------------
 
-  defp words(text) do
+  @doc false
+  @spec words(String.t()) :: MapSet.t()
+  def words(text) do
     text
     |> String.downcase()
     |> String.split(~r/[^\p{L}\p{N}]+/u, trim: true)

@@ -183,3 +183,8 @@ if config_env() == :prod do
   #
   # Check `Plug.SSL` for all available options in `force_ssl`.
 end
+
+# The folder of the reference images of the craft judge (not versioned); see `Factory.Design.References`.
+with dir when is_binary(dir) <- System.get_env("DESIGN_REFERENCES_DIR") do
+  config :factory, :design_references, dir: dir
+end

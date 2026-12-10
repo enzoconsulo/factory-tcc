@@ -291,6 +291,12 @@ config :factory, :pg_bin, System.get_env("FACTORY_PG_BIN", "C:/pgsql/18/bin")
 # Data directory of the local PostgreSQL cluster started by `mix factory.db start`.
 config :factory, :pg_data, System.get_env("FACTORY_PG_DATA", "C:/pgsql/data")
 
+# The judge of finish (FAB-705.16, `Factory.Milestone.Craft`): sees only screens and real products'
+# references. The reference images are not versioned (third-party rights): `dir` holds them
+# (`DESIGN_REFERENCES_DIR`); without it the references go in text only.
+config :factory, :craft_judge, %{model: "opus-5", enabled: true}
+config :factory, :design_references, dir: nil
+
 # Import environment specific config. This must remain at the bottom
 # of this file so it overrides the configuration defined above.
 import_config "#{config_env()}.exs"
