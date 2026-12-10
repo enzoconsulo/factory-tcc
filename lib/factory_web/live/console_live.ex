@@ -262,166 +262,133 @@ defmodule FactoryWeb.ConsoleLive do
   def render(assigns) do
     ~H"""
     <Layouts.app flash={@flash}>
-      <div class="mx-auto max-w-7xl px-4 py-8">
-        <.header>
-          Console
-          <:subtitle>Agents in flight, cost per task and the quota wall, live</:subtitle>
-        </.header>
+      <.header>
+        Console
+        <:subtitle>Agents in flight, cost per task and the quota wall, live</:subtitle>
+      </.header>
 
-        <div
-          :if={@quota.hit?}
-          id="quota-hit"
-          class="mt-6 rounded-lg border border-warning/40 bg-warning/10 p-4 text-warning"
-        >
-          <p class="font-semibold">The subscription quota has been hit.</p>
+      <div :if={@quota.hit?} id="quota-hit" class="callout-warn">
+        <.icon name="hero-pause-circle" class="mt-0.5 size-5 shrink-0" />
+        <div>
+          <p class="font-bold">The subscription quota has been hit.</p>
 
-          <p class="text-sm">
-            Reopens at {if @quota.reopens_at,
+          <p>
+            Reopens at <time>{if @quota.reopens_at,
               do: Calendar.strftime(@quota.reopens_at, "%d/%m %H:%M UTC"),
-              else: "unknown time"}.
+              else: "unknown time"}</time>.
           </p>
-        </div>
-
-        <div class="mt-6 grid grid-cols-1 gap-4 lg:grid-cols-3">
-          <div id="in-flight" class="rounded-lg border border-base-300 bg-base-100 p-4">
-            <h3 class="mb-3 text-sm font-semibold uppercase tracking-wide">In flight</h3>
-
-            <p :if={@in_flight == []} id="in-flight-empty" class="text-xs text-base-content/50">
-              No agent in flight right now.
-            </p>
-
-            <ul class="flex flex-col gap-2">
-              <li :for={agent <- @in_flight} id={"agent-#{agent.task_id}"}>
-                <button
-                  type="button"
-                  phx-click="select"
-                  phx-value-task_id={agent.task_id}
-                  class={[
-                    "w-full rounded border p-2 text-left text-sm",
-                    (to_string(agent.task_id) == @selected && "border-primary bg-primary/10") ||
-                      "border-base-200"
-                  ]}
-                >
-                  <div class="font-mono text-xs font-semibold">
-                    {if agent.task, do: agent.task.code, else: inspect(agent.task_id)}
-                  </div>
-
-                  <div class="truncate text-xs text-base-content/60">
-                    {if agent.task, do: agent.task.title, else: "unknown task"} · {agent.role}
-                  </div>
-                </button>
-              </li>
-            </ul>
-          </div>
-
-          <div
-            :if={@worktrees != nil}
-            id="worktrees"
-            class="rounded-lg border border-base-300 bg-base-100 p-4 lg:col-span-3"
-          >
-            <h3 class="mb-3 text-sm font-semibold uppercase tracking-wide">Live worktrees</h3>
-
-            <p :if={@worktrees == []} id="worktrees-empty" class="text-xs text-base-content/50">
-              No task has a worktree right now.
-            </p>
-
-            <ul class="flex flex-col gap-1">
-              <li
-                :for={item <- @worktrees}
-                id={"worktree-#{item.code}"}
-                class="font-mono text-xs"
-              >
-                {item.project} · {item.code} · {item.branch} · {item.role || "idle"}
-              </li>
-            </ul>
-          </div>
-
-          <div id="console" class="rounded-lg border border-base-300 bg-base-100 p-4 lg:col-span-2">
-            <h3 class="mb-3 text-sm font-semibold uppercase tracking-wide">Console</h3>
-
-            <p :if={@selected == nil} id="console-select" class="text-xs text-base-content/50">
-              Select an agent in flight to see its turns.
-            </p>
-
-            <p
-              :if={@selected != nil and @console == []}
-              id="console-empty"
-              class="text-xs text-base-content/50"
-            >
-              No turn recorded yet for this agent.
-            </p>
-
-            <ul :if={@selected != nil and @console != []} class="flex flex-col gap-2">
-              <li :for={entry <- @console} class="rounded border border-base-200 p-2 text-xs">
-                <span class="font-mono font-semibold">turn {entry.turn}</span>
-                · tool: {entry.tool} · input {entry.input_tokens} · cache-write {entry.cache_write_tokens} · cache-read {entry.cache_read_tokens} · output {entry.output_tokens} · US$ {entry.cost_usd}
-              </li>
-            </ul>
-          </div>
-        </div>
-
-        <div id="cost-per-task" class="mt-6 rounded-lg border border-base-300 bg-base-100 p-4">
-          <h3 class="mb-3 text-sm font-semibold uppercase tracking-wide">Cost per task</h3>
-
-          <p :if={@costs == []} id="cost-empty" class="text-xs text-base-content/50">
-            No spend recorded yet.
-          </p>
-
-          <div :if={@costs != []} class="overflow-x-auto">
-            <table class="w-full text-left text-xs">
-              <thead>
-                <tr class="text-base-content/60">
-                  <th class="pb-2">Task</th>
-
-                  <th class="pb-2">Project</th>
-
-                  <th class="pb-2 text-right">Input</th>
-
-                  <th class="pb-2 text-right">Cache write</th>
-
-                  <th class="pb-2 text-right">Cache read</th>
-
-                  <th class="pb-2 text-right">Output</th>
-
-                  <th class="pb-2 text-right">Cost</th>
-                </tr>
-              </thead>
-
-              <tbody>
-                <tr
-                  :for={row <- @costs}
-                  id={"cost-#{row.task_id}"}
-                  class="border-t border-base-200"
-                >
-                  <td class="py-1 whitespace-nowrap font-mono">{row.code} — {row.title}</td>
-
-                  <td class="py-1 whitespace-nowrap">{row.project}</td>
-
-                  <td class="py-1 text-right font-mono tabular-nums">
-                    {format_integer(row.input_tokens)}
-                  </td>
-
-                  <td class="py-1 text-right font-mono tabular-nums">
-                    {format_integer(row.cache_write_tokens)}
-                  </td>
-
-                  <td class="py-1 text-right font-mono tabular-nums">
-                    {format_integer(row.cache_read_tokens)}
-                  </td>
-
-                  <td class="py-1 text-right font-mono tabular-nums">
-                    {format_integer(row.output_tokens)}
-                  </td>
-
-                  <td class="py-1 text-right font-mono tabular-nums">
-                    {format_cost(row.cost_usd)}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
         </div>
       </div>
+
+      <div class="console-grid">
+        <section id="in-flight">
+          <h2 class="section-title">In flight</h2>
+
+          <p :if={@in_flight == []} id="in-flight-empty" class="empty">
+            <.icon name="hero-moon" class="size-5 shrink-0" /> No agent in flight right now.
+          </p>
+
+          <ul class="flight">
+            <li :for={agent <- @in_flight} id={"agent-#{agent.task_id}"}>
+              <button
+                type="button"
+                phx-click="select"
+                phx-value-task_id={agent.task_id}
+                aria-pressed={to_string(to_string(agent.task_id) == @selected)}
+              >
+                <span class="mono font-bold">
+                  {if agent.task, do: agent.task.code, else: inspect(agent.task_id)}
+                </span>
+                <span class="mono text-right text-(--ok)">{agent.role}</span>
+                <span class="truncate text-[13px] text-(--soft)">
+                  {if agent.task, do: agent.task.title, else: "unknown task"}
+                </span>
+              </button>
+            </li>
+          </ul>
+        </section>
+
+        <section id="console">
+          <h2 class="section-title">Turns</h2>
+
+          <p :if={@selected == nil} id="console-select" class="empty">
+            <.icon name="hero-cursor-arrow-rays" class="size-5 shrink-0" />
+            Select an agent in flight to see its turns.
+          </p>
+
+          <p :if={@selected != nil and @console == []} id="console-empty" class="empty">
+            <.icon name="hero-clock" class="size-5 shrink-0" /> No turn recorded yet for this agent.
+          </p>
+
+          <ul :if={@selected != nil and @console != []} class="log">
+            <li :for={entry <- @console}>
+              <time>turn {entry.turn}</time>
+              <span>
+                {entry.tool}
+                <small>
+                  in {entry.input_tokens} · cache-write {entry.cache_write_tokens} · cache-read {entry.cache_read_tokens} · out {entry.output_tokens}
+                </small>
+              </span>
+              <span>US$ {entry.cost_usd}</span>
+            </li>
+          </ul>
+        </section>
+
+        <section :if={@worktrees != nil} id="worktrees" class="lg:col-span-2">
+          <h2 class="section-title">Live worktrees</h2>
+
+          <p :if={@worktrees == []} id="worktrees-empty" class="empty">
+            <.icon name="hero-moon" class="size-5 shrink-0" /> No task has a worktree right now.
+          </p>
+
+          <ul class="log">
+            <li :for={item <- @worktrees} id={"worktree-#{item.code}"}>
+              <time>{item.code}</time>
+              <span>{item.project} · {item.branch}</span>
+              <span class="text-(--soft)">{item.role || "idle"}</span>
+            </li>
+          </ul>
+        </section>
+      </div>
+
+      <section id="cost-per-task" class="mt-6">
+        <h2 class="section-title">Cost per task</h2>
+
+        <p :if={@costs == []} id="cost-empty" class="empty">
+          <.icon name="hero-moon" class="size-5 shrink-0" /> No spend recorded yet.
+        </p>
+
+        <div :if={@costs != []} class="table-wrap">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Task</th>
+                <th>Project</th>
+                <th class="text-right">Input</th>
+                <th class="text-right">Cache write</th>
+                <th class="text-right">Cache read</th>
+                <th class="text-right">Output</th>
+                <th class="text-right">Cost</th>
+              </tr>
+            </thead>
+
+            <tbody>
+              <tr :for={row <- @costs} id={"cost-#{row.task_id}"}>
+                <td class="whitespace-nowrap">
+                  <span class="mono mr-2 font-bold">{row.code}</span>
+                  <span class="text-(--soft)">{row.title}</span>
+                </td>
+                <td class="whitespace-nowrap">{row.project}</td>
+                <td class="num text-right">{format_integer(row.input_tokens)}</td>
+                <td class="num text-right">{format_integer(row.cache_write_tokens)}</td>
+                <td class="num text-right">{format_integer(row.cache_read_tokens)}</td>
+                <td class="num text-right">{format_integer(row.output_tokens)}</td>
+                <td class="num text-right font-bold">{format_cost(row.cost_usd)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
     </Layouts.app>
     """
   end

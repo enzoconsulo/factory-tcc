@@ -138,18 +138,13 @@ defmodule FactoryWeb.NewProjectLive do
   def render(assigns) do
     ~H"""
     <Layouts.app flash={@flash}>
-      <div class="mx-auto max-w-2xl px-4 py-8">
-        <.header>
-          New project
-          <:subtitle>Describe the request; planning runs in the background.</:subtitle>
-        </.header>
+      <.header>
+        New project
+        <:subtitle>Describe the request; planning runs in the background.</:subtitle>
+      </.header>
 
-        <.form
-          for={@form}
-          id="new-project-form"
-          phx-submit="create"
-          class="mt-6 flex flex-col gap-2"
-        >
+      <div class="new-project">
+        <.form for={@form} id="new-project-form" phx-submit="create" class="flex flex-col gap-2">
           <.input
             field={@form[:name]}
             type="text"
@@ -179,29 +174,56 @@ defmodule FactoryWeb.NewProjectLive do
             required
           />
 
-          <button
-            type="submit"
-            id="new-project-create"
-            class="btn btn-primary mt-2 self-start"
-            disabled={@planning?}
-          >
-            {if @planning? and not @conceiving?, do: "Planning…", else: "Create"}
-          </button>
-          <button
-            type="submit"
-            id="new-project-conceive"
-            name="mode"
-            value="conceive"
-            class="btn btn-outline mt-2 self-start"
-            disabled={@planning?}
-          >
-            {if @conceiving?, do: "Conceiving…", else: "Conceive first (with approval)"}
-          </button>
+          <div class="mt-2 flex flex-wrap gap-3">
+            <button
+              type="submit"
+              id="new-project-create"
+              class="btn btn-primary"
+              disabled={@planning?}
+            >
+              {if @planning? and not @conceiving?, do: "Planning…", else: "Create"}
+            </button>
+            <button
+              type="submit"
+              id="new-project-conceive"
+              name="mode"
+              value="conceive"
+              class="btn btn-outline"
+              disabled={@planning?}
+            >
+              {if @conceiving?, do: "Conceiving…", else: "Conceive first (with approval)"}
+            </button>
+          </div>
+
+          <p :if={@error} id="new-project-error" class="callout-bad mt-3">
+            <.icon name="hero-no-symbol" class="mt-0.5 size-5 shrink-0" />
+            <span>{@error}</span>
+          </p>
         </.form>
 
-        <p :if={@error} id="new-project-error" class="mt-3 text-sm text-error">
-          {@error}
-        </p>
+        <aside aria-labelledby="after-submit">
+          <h2 id="after-submit" class="section-title">What happens next</h2>
+          <ul class="next-list">
+            <li>
+              <.icon name="hero-play" class="mt-0.5 size-5 shrink-0" />
+              <p>
+                Create <em>Plans the roadmap and the tasks, then opens the board.</em>
+              </p>
+            </li>
+            <li>
+              <.icon name="hero-document-text" class="mt-0.5 size-5 shrink-0" />
+              <p>
+                Conceive first <em>Runs the design conception and waits for your approval.</em>
+              </p>
+            </li>
+            <li>
+              <.icon name="hero-pause-circle" class="mt-0.5 size-5 shrink-0" />
+              <p>
+                Autopilot <em>Stays off until you turn it on, with both caps.</em>
+              </p>
+            </li>
+          </ul>
+        </aside>
       </div>
     </Layouts.app>
     """
