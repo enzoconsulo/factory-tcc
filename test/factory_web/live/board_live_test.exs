@@ -125,7 +125,7 @@ defmodule FactoryWeb.BoardLiveTest do
   end
 
   defp mount_board(conn, project) do
-    {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+    {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=board")
     render_async(view)
     view
   end
@@ -373,7 +373,7 @@ defmodule FactoryWeb.BoardLiveTest do
       task_fixture(project, %{status: :done})
       task_fixture(project, %{status: :blocked})
 
-      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=board")
 
       html = render_async(view)
 
@@ -395,7 +395,7 @@ defmodule FactoryWeb.BoardLiveTest do
       task = task_fixture(project, %{status: :in_progress})
       spend(task, Decimal.new("0.42"))
 
-      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=board")
 
       assert render_async(view) =~ "0.42"
     end
@@ -405,7 +405,7 @@ defmodule FactoryWeb.BoardLiveTest do
       task = task_fixture(project, %{status: :in_progress})
       spend(task, Decimal.new("0.412024"))
 
-      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=board")
 
       html = render_async(view)
 
@@ -418,7 +418,7 @@ defmodule FactoryWeb.BoardLiveTest do
       task = task_fixture(project, %{status: :in_progress})
       spend(task, Decimal.new("0.00"))
 
-      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=board")
       render_async(view)
 
       assert has_element?(view, "#task-#{task.id} .whitespace-nowrap", "US$ 0.00")
@@ -429,7 +429,7 @@ defmodule FactoryWeb.BoardLiveTest do
       task = task_fixture(project, %{status: :in_progress})
       spend(task, Decimal.new("0.00"))
 
-      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=board")
       render_async(view)
 
       assert has_element?(view, "#board-total-cost .whitespace-nowrap", "US$ 0.00")
@@ -439,7 +439,7 @@ defmodule FactoryWeb.BoardLiveTest do
       project = project_fixture()
       task = task_fixture(project, %{status: :backlog})
 
-      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=board")
 
       render_async(view)
 
@@ -464,7 +464,7 @@ defmodule FactoryWeb.BoardLiveTest do
          %{conn: conn} do
       project = project_fixture()
 
-      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=board")
       render_async(view)
 
       assert has_element?(view, "#autopilot-form-#{project.id}")
@@ -484,7 +484,7 @@ defmodule FactoryWeb.BoardLiveTest do
           end
         end)
 
-      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=board")
       render_async(view)
 
       assert has_element?(view, "#controls-stop-#{task.id}")
@@ -497,7 +497,7 @@ defmodule FactoryWeb.BoardLiveTest do
     test "with no specialist in the project, shows the readable empty state", %{conn: conn} do
       project = project_fixture()
 
-      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=team")
       render_async(view)
 
       assert has_element?(view, "#team-empty")
@@ -524,7 +524,7 @@ defmodule FactoryWeb.BoardLiveTest do
 
       task_fixture(project, %{status: :done, attempts: 1, specialist_id: v2.id})
 
-      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=team")
       html = render_async(view)
 
       assert has_element?(view, "#team-table")
@@ -556,7 +556,7 @@ defmodule FactoryWeb.BoardLiveTest do
     test "with no pending lesson, shows the readable empty state", %{conn: conn} do
       project = project_fixture()
 
-      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=team")
       render_async(view)
 
       assert has_element?(view, "#lessons-empty")
@@ -569,7 +569,7 @@ defmodule FactoryWeb.BoardLiveTest do
       task = task_fixture(project, %{status: :in_review})
       lesson = lesson_fixture(project, %{task_id: task.id})
 
-      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=team")
       render_async(view)
 
       assert has_element?(view, "#lesson-promote-#{lesson.id}")
@@ -588,7 +588,7 @@ defmodule FactoryWeb.BoardLiveTest do
       task = task_fixture(project, %{status: :in_review})
       lesson = lesson_fixture(project, %{task_id: task.id})
 
-      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=team")
       render_async(view)
 
       view |> element("#lesson-reject-#{lesson.id}") |> render_click()
@@ -622,7 +622,7 @@ defmodule FactoryWeb.BoardLiveTest do
       project = project_fixture()
       task = blocked_fixture(project)
 
-      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=board")
       _ = render_async(view)
 
       assert view |> element("#blocked-motive-#{task.id}") |> render() =~
@@ -637,7 +637,7 @@ defmodule FactoryWeb.BoardLiveTest do
       project = project_fixture()
       task = blocked_fixture(project)
 
-      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=board")
       _ = render_async(view)
 
       view |> element("#blocked-reopen-#{task.id}") |> render_click()
@@ -656,7 +656,7 @@ defmodule FactoryWeb.BoardLiveTest do
       project = project_fixture()
       task = blocked_fixture(project)
 
-      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}&view=board")
       _ = render_async(view)
 
       html =

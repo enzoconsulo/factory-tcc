@@ -1,7 +1,14 @@
 defmodule FactoryWeb.BoardLive do
   @moduledoc """
-  The factory's main screen: the project list and, inside a project, the board in columns
-  plus the operation bar, live.
+  The factory's main screen: the project list and, inside a project, its page, live.
+
+  ## The project page (FAB-702.9)
+
+  The title is the situation in words; under it, four views of the same project
+  (`?project_id=N&view=run|flow|board|team`, `run` by default): `Components.Run` (the timeline of
+  the agents, the tasks, the spend, the latest events), `Components.Flow` (where every attempt
+  went), the seven columns, and the team with its lessons. Changing view is a patch: the state
+  is loaded once and the same events refresh all of them.
 
   "Live" means no polling: `mount/3` subscribes to `Factory.Events` and `handle_info/2`
   reacts to the events of THIS project only (FAB-702.3). The screen reads the same database
@@ -23,19 +30,14 @@ defmodule FactoryWeb.BoardLive do
 
   ## The operation bar
 
-  The project page mounts `Components.Autopilot` (enable/disable with the two caps, what has
-  been consumed, the stop reason) next to `Components.Queues` (pause/resume the Oban queues).
-  Neither adds a mechanism: each only calls the module that already decides
-  (`Factory.Autopilot.Server`, `Oban`).
-
-  ## Horizontal scroll, not vertical
-
-  The columns are a fixed-width row inside an `overflow-x-auto` container, so the page height
-  does not grow with the number of columns; only the board scrolls.
+  At the right of the title: `Components.Queues` (pause/resume the Oban queues) and, folded in a
+  native `<details>`, `Components.Autopilot` (enable/disable with the two caps, what has been
+  consumed, the stop reason). Neither adds a mechanism: each only calls the module that already
+  decides (`Factory.Autopilot.Server`, `Oban`).
 
   ## Pending lessons (FAB-707.8)
 
-  Inside the Team section, below the performance table: the proposals of
+  In the Team view, beside the performance table: the proposals of
   `Factory.Team.Lessons.pending/1`, each with "Promote" (calls `Lessons.promote/1`, without
   waiting for a second task to repeat the finding) and "Reject" (`Lessons.reject/1`, never
   creates a version). The screen decides nothing - it only calls.
@@ -55,6 +57,7 @@ defmodule FactoryWeb.BoardLive do
   alias Factory.Events
   alias Factory.Projects.Project
   alias Factory.Repo
+  alias Factory.Tasks.History
   alias Factory.Tasks.Reopen
   alias Factory.Tasks.Task
   alias Factory.Team.Lessons
@@ -64,6 +67,11 @@ defmodule FactoryWeb.BoardLive do
   alias Phoenix.LiveView.AsyncResult
 
   @columns Task.states() ++ [:blocked]
+  @views ~w(run flow board team)
+
+  # The cards a column of tasks nobody works on shows before "Show all".
+  @shown 12
+  @long [:backlog, :ready, :done]
 
   # Window that coalesces a burst of events into one reload.
   @debounce_ms 250
@@ -97,7 +105,10 @@ defmodule FactoryWeb.BoardLive do
        projects: [],
        events: [],
        pilot: nil,
+       view: "run",
+       unfolded: [],
        board: AsyncResult.loading(),
+       run: AsyncResult.loading(),
        team: AsyncResult.loading(),
        lessons: AsyncResult.loading(),
        reload_timer: nil,
@@ -108,7 +119,7 @@ defmodule FactoryWeb.BoardLive do
   # `project_id` comes raw from the URL. A non-numeric id would make `Repo.get/2` raise
   # `Ecto.Query.CastError`, so it is parsed first and a parse failure is treated as not found.
   @impl true
-  def handle_params(%{"project_id" => project_id}, _uri, socket) do
+  def handle_params(%{"project_id" => project_id} = params, _uri, socket) do
     case Integer.parse(project_id) do
       {id, ""} ->
         case Repo.get(Project, id) do
@@ -116,10 +127,13 @@ defmodule FactoryWeb.BoardLive do
             {:noreply, assign(socket, page: :not_found, project: nil)}
 
           project ->
-            {:noreply,
-             socket
-             |> assign(page: :project, project: project, pilot: autopilot_state(project.id))
-             |> load_board()}
+            same? = match?(%{id: ^id}, socket.assigns.project) and socket.assigns.board.ok?
+            view = if params["view"] in @views, do: params["view"], else: "run"
+            pilot = autopilot_state(project.id)
+            socket = assign(socket, page: :project, project: project, view: view, pilot: pilot)
+
+            # Only the view changed: the tape of a Run view that opens now needs a whole history.
+            {:noreply, if(same?, do: socket |> reload() |> seed_run(), else: load_board(socket))}
         end
 
       _ ->
@@ -144,6 +158,13 @@ defmodule FactoryWeb.BoardLive do
     else
       {:noreply, socket}
     end
+  end
+
+  # A dispatch in flight is on the screen of its project, with its clock.
+  def handle_info({:factory, [:factory, :dispatch, :start], _measurements, metadata}, socket) do
+    if socket.assigns.page == :project and known_task?(socket, Map.get(metadata, :task_id)),
+      do: {:noreply, mark_stale(socket, :full)},
+      else: {:noreply, socket}
   end
 
   def handle_info({:factory, [:factory, :dispatch, :stop], _measurements, metadata}, socket) do
@@ -194,6 +215,9 @@ defmodule FactoryWeb.BoardLive do
     _ = Lessons.promote(String.to_integer(id))
     {:noreply, reload(socket)}
   end
+
+  def handle_event("show_all", %{"state" => state}, socket),
+    do: {:noreply, update(socket, :unfolded, &[state | &1])}
 
   def handle_event("reject_lesson", %{"id" => id}, socket) do
     _ = Lessons.reject(String.to_integer(id))
@@ -323,16 +347,42 @@ defmodule FactoryWeb.BoardLive do
     |> assign(:board, AsyncResult.ok(board, build_board(project.id)))
     |> assign(:team, AsyncResult.ok(team, build_team(project.id)))
     |> assign(:lessons, AsyncResult.ok(lessons, Lessons.pending(project.id)))
+    |> reload_run()
   end
 
   defp reload(socket), do: socket
 
+  # The tape on screen already holds the history it was seeded with: only what is new goes to it.
+  defp reload_run(%{assigns: %{run: run, project: project}} = socket) do
+    new = build_run(project.id)
+    old = run.result || new
+
+    socket
+    |> assign(:run, AsyncResult.ok(run, %{new | seed: old.seed}))
+    |> push_event("run", Components.Run.payload(new, Components.Run.last_id(old)))
+  end
+
+  defp seed_run(%{assigns: %{run: run}} = socket),
+    do: assign(socket, :run, AsyncResult.ok(run, seeded(run.result)))
+
+  defp seeded(run), do: %{run | seed: Jason.encode!(Components.Run.payload(run))}
+
+  defp build_run(project_id) do
+    %{
+      recent: History.recent(project_id),
+      live: History.in_flight(project_id),
+      attempts: History.attempts(project_id),
+      seed: nil
+    }
+  end
+
   # The initial load is async so the page has a real "loading" state on first paint.
   defp load_board(%{assigns: %{project: project}} = socket) do
-    assign_async(socket, [:board, :team, :lessons], fn ->
+    assign_async(socket, [:board, :run, :team, :lessons], fn ->
       {:ok,
        %{
          board: build_board(project.id),
+         run: project.id |> build_run() |> seeded(),
          team: build_team(project.id),
          lessons: Lessons.pending(project.id)
        }}
@@ -425,6 +475,7 @@ defmodule FactoryWeb.BoardLive do
       attempts: task.attempts,
       specialist: task.specialist && task.specialist.name,
       cost_usd: Map.get(costs, task.id, Decimal.new(0)),
+      updated_at: task.updated_at,
       controls?: task.status in @states_with_controls,
       motive: blocked.motive,
       human: blocked.human
@@ -497,6 +548,10 @@ defmodule FactoryWeb.BoardLive do
     end
   end
 
+  # On the project page an agent at work is running, whoever started it.
+  defp run_state(_state, [_ | _]), do: {"tone-ok", "hero-play-circle", "Running"}
+  defp run_state(state, []), do: run_state(state)
+
   # The same `run_state/1` as the list, fed from the board's own columns.
   defp board_state(project, pilot, columns),
     do: %{
@@ -504,6 +559,75 @@ defmodule FactoryWeb.BoardLive do
       autopilot: pilot,
       counts: Map.new(columns, fn {state, tasks} -> {state, length(tasks)} end)
     }
+
+  # The title of a project page: what is going on, in words.
+  defp situation(%{conception_state: "awaiting_approval"}, _pilot, _columns, _live),
+    do: "Choose a direction"
+
+  defp situation(_project, _pilot, _columns, [_one]), do: "One agent working"
+
+  defp situation(_project, _pilot, _columns, [_ | _] = live),
+    do: "#{number_word(length(live))} agents working"
+
+  defp situation(
+         _project,
+         %{enabled?: true, sleeping_until: %DateTime{} = time},
+         _columns,
+         _live
+       ),
+       do: "Waiting until #{Calendar.strftime(ConsoleLog.local(time), "%H:%M")}"
+
+  defp situation(_project, _pilot, columns, _live) do
+    %{done: done, total: total, blocked: blocked} = tally(columns)
+
+    cond do
+      blocked == 1 -> "Blocked: 1 task needs you"
+      blocked > 1 -> "Blocked: #{blocked} tasks need you"
+      total == 0 -> "No tasks yet"
+      done == total -> "Finished"
+      true -> "Between tasks"
+    end
+  end
+
+  defp number_word(n),
+    do: Enum.at(~w(No One Two Three Four Five Six Seven Eight Nine Ten), n) || to_string(n)
+
+  # Cancelled tasks were replaced by others: they are no part of the count.
+  defp tally(columns) do
+    counts = Map.new(columns, fn {state, tasks} -> {state, length(tasks)} end)
+
+    %{
+      done: Map.get(counts, :done, 0),
+      blocked: Map.get(counts, :blocked, 0),
+      total: counts |> Map.delete(:cancelled) |> Map.values() |> Enum.sum()
+    }
+  end
+
+  # An empty column keeps only the room of its name; a long Done takes the room of two.
+  defp column_widths(columns) do
+    "--columns:" <>
+      Enum.map_join(columns, " ", fn
+        {_state, []} -> "96px"
+        {_state, tasks} when length(tasks) > 8 -> "minmax(0,2fr)"
+        _some -> "minmax(0,1fr)"
+      end)
+  end
+
+  # Done starts by its newest task; a column someone works on is never cut.
+  defp shown(state, tasks, unfolded) do
+    tasks =
+      if state == :done, do: Enum.sort_by(tasks, & &1.updated_at, {:desc, DateTime}), else: tasks
+
+    if folded?(state, tasks, unfolded), do: Enum.take(tasks, @shown), else: tasks
+  end
+
+  defp folded?(state, tasks, unfolded),
+    do: state in @long and length(tasks) > @shown and to_string(state) not in unfolded
+
+  # Sent back by a gate, or stopped: what coral marks.
+  defp back?(%{status: :blocked}), do: true
+  defp back?(%{status: :in_progress, attempts: attempts}), do: attempts > 0
+  defp back?(_task), do: false
 
   defp running?(project), do: match?({"tone-ok", _, _}, run_state(project))
 
@@ -592,26 +716,17 @@ defmodule FactoryWeb.BoardLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash}>
+    <Layouts.app flash={@flash} project={@page == :project && @project.name}>
       <div>
-        <.header>
+        <.header :if={@page != :project}>
           {if @page == :select,
             do: headline(length(needs(@projects))),
-            else: @project && @project.name}
-          <:subtitle>
-            <%= if @page == :select do %>
-              <b class="tabular">{Enum.count(@projects, &running?/1)}</b>
-              running of <b class="tabular">{length(@projects)}</b>
-              projects. Spent so far <b class="tabular">US$ {total_spent(@projects)}</b>.
-            <% else %>
-              {if @project, do: @project.domain, else: "Select a project"}
-            <% end %>
+            else: "No such project"}
+          <:subtitle :if={@page == :select}>
+            <b>{Enum.count(@projects, &running?/1)}</b>
+            running of <b>{length(@projects)}</b>
+            projects. Spent so far <b>US$ {total_spent(@projects)}</b>.
           </:subtitle>
-          <:actions :if={@page == :select}>
-            <.button navigate={~p"/projects/new"} variant="primary" id="new-project-link">
-              <span class="hero-plus size-4" aria-hidden="true"></span> New project
-            </.button>
-          </:actions>
         </.header>
 
         <div :if={@page == :select} id="board-empty">
@@ -697,7 +812,7 @@ defmodule FactoryWeb.BoardLive do
         </div>
 
         <div :if={@page == :not_found} id="board-error" class="empty tone-bad">
-          Project not found.
+          Project not found. <.link navigate={~p"/board"}>See the projects</.link>
         </div>
 
         <div :if={@page == :project and @project.conception_state == "awaiting_approval"}>
@@ -720,70 +835,157 @@ defmodule FactoryWeb.BoardLive do
             </div>
           </:failed>
 
-          <% {tone, icon, words} = run_state(board_state(@project, @pilot, columns)) %>
-          <div class="run-line">
+          <% state = board_state(@project, @pilot, columns) %>
+          <% {tone, icon, words} = run_state(state, @run.result.live) %>
+          <% count = tally(columns) %>
+          <section class="hero">
+            <div>
+              <h1 id="situation">{situation(@project, @pilot, columns, @run.result.live)}</h1>
+              <p class="hero-sub">
+                <b>{count.done} of {count.total}</b>
+                tasks done, <span id="board-total-cost"><b class="whitespace-nowrap">US$ {format_usd(
+                  total_cost(columns)
+                )}</b>{if cap(state),
+                  do: " of US$ #{format_usd(Decimal.from_float(cap(state) / 1))}"} spent</span>.
+                <.link
+                  :if={count.blocked > 0}
+                  patch={~p"/board?project_id=#{@project.id}&view=board"}
+                  class="tone-bad underline"
+                >
+                  {if count.blocked == 1,
+                    do: "1 blocked task needs you.",
+                    else: "#{count.blocked} blocked tasks need you."}
+                </.link>
+                <span :if={count.blocked == 0 and @project.conception_state != "awaiting_approval"}>
+                  Nothing needs you.
+                </span>
+              </p>
+            </div>
+            <div class="act">
+              <.live_component module={Components.Queues} id="queues" />
+              <details
+                id="operation-bar"
+                class="ops"
+                phx-mounted={JS.ignore_attributes(["open"])}
+                phx-click-away={JS.remove_attribute("open", to: "#operation-bar")}
+              >
+                <summary class="btn btn-primary">
+                  <span
+                    class={if @pilot && @pilot.enabled?, do: "lamp", else: "hero-play-solid size-4"}
+                    aria-hidden="true"
+                  ></span>
+                  {if @pilot && @pilot.enabled?, do: "Autopilot is on", else: "Start autopilot"}
+                </summary>
+                <div class="ops-panel">
+                  <.live_component
+                    module={Components.Autopilot}
+                    id={"autopilot-#{@project.id}"}
+                    project_id={@project.id}
+                  />
+                </div>
+              </details>
+            </div>
+          </section>
+
+          <div class="views">
+            <nav class="pills" aria-label="Views of the project">
+              <.link
+                :for={view <- ~w(run flow board team)}
+                patch={~p"/board?project_id=#{@project.id}&view=#{view}"}
+                aria-current={view == @view && "page"}
+              >
+                {String.capitalize(view)}
+              </.link>
+            </nav>
             <p id="board-run-state" class={["state", tone]}>
               <span class={[icon, "size-4"]} aria-hidden="true"></span>{words}
             </p>
-            <p id="board-total-cost" class="cost">
-              <span class="whitespace-nowrap tabular">US$ {format_usd(total_cost(columns))}</span>
-              <small>total project cost</small>
-            </p>
           </div>
 
-          <div id="operation-bar" class="strip">
-            <.live_component
-              module={Components.Autopilot}
-              id={"autopilot-#{@project.id}"}
-              project_id={@project.id}
-            />
-            <.live_component module={Components.Queues} id="queues" />
-          </div>
+          <Components.Run.view
+            :if={@view == "run"}
+            project={@project}
+            run={@run.result}
+            columns={columns}
+            cost={total_cost(columns)}
+            cap={cap(state)}
+          />
+          <Components.Flow.view
+            :if={@view == "flow"}
+            run={@run.result}
+            columns={columns}
+            cost={total_cost(columns)}
+            cap={cap(state)}
+          />
 
-          <h2 class="sr-only">Tasks</h2>
-          <div id="board-columns" class="board columns">
+          <% lanes = List.keydelete(columns, :cancelled, 0) %>
+          <section
+            :if={@view == "board"}
+            id="board-columns"
+            class="columns"
+            style={column_widths(lanes)}
+            aria-label="Tasks"
+          >
             <div
-              :for={{state, tasks} <- List.keydelete(columns, :cancelled, 0)}
+              :for={{state, tasks} <- lanes}
               id={"column-#{state}"}
-              class="column"
+              class={["column", "column-#{state}", tasks == [] && "z"]}
             >
-              <div class={[
-                "column-head",
-                track_class(length(tasks), state, board_state(@project, @pilot, columns))
-              ]}>
+              <div class="column-head">
                 <h3>{label(state)}</h3>
-                <span class="col-count tabular">{length(tasks)}</span>
+                <span class="col-count">{length(tasks)}</span>
               </div>
-              <p :if={tasks == []} class="column-none">No tasks</p>
-              <div :for={task <- tasks} id={"task-#{task.id}"} class="task">
-                <div class="tabular">{task.code}</div>
-                <div>{task.title}</div>
-                <div class="note">
-                  attempts: {task.attempts} · {task.specialist || "no specialist"} ·
-                  <span class="whitespace-nowrap tabular">US$ {format_usd(task.cost_usd)}</span>
-                </div>
-                <div :if={task.controls?} class="mt-2">
-                  <.live_component
-                    module={Components.Controls}
-                    id={"controls-#{task.id}"}
-                    task_id={task.id}
-                  />
-                </div>
-                <div :if={task.status == :blocked} class="mt-2">
-                  <.live_component
-                    module={Components.Blocked}
-                    id={"blocked-card-#{task.id}"}
-                    task_id={task.id}
-                    motive={task.motive}
-                    human={task.human}
-                  />
-                </div>
+              <div :if={tasks != []} class="column-cards">
+                <article
+                  :for={task <- shown(state, tasks, @unfolded)}
+                  id={"task-#{task.id}"}
+                  class={["task", back?(task) && "is-back"]}
+                >
+                  <div class="task-id">
+                    <b>{task.code}</b>
+                    <span class="whitespace-nowrap">US$ {format_usd(task.cost_usd)}</span>
+                  </div>
+                  <div>{task.title}</div>
+                  <p class="note">
+                    {task.specialist || "No specialist"}{case task.attempts do
+                      0 -> ""
+                      1 -> ", 1 attempt"
+                      n -> ", #{n} attempts"
+                    end}
+                  </p>
+                  <div :if={task.controls?} class="mt-2">
+                    <.live_component
+                      module={Components.Controls}
+                      id={"controls-#{task.id}"}
+                      task_id={task.id}
+                    />
+                  </div>
+                  <div :if={task.status == :blocked} class="mt-2">
+                    <.live_component
+                      module={Components.Blocked}
+                      id={"blocked-card-#{task.id}"}
+                      task_id={task.id}
+                      motive={task.motive}
+                      human={task.human}
+                    />
+                  </div>
+                </article>
               </div>
+              <button
+                :if={folded?(state, tasks, @unfolded)}
+                type="button"
+                id={"show-all-#{state}"}
+                class="btn btn-sm more"
+                phx-click="show_all"
+                phx-value-state={state}
+              >
+                Show all {length(tasks)}
+              </button>
             </div>
-          </div>
+          </section>
 
-          <div id="team" class="lower">
-            <section>
+          <div :if={@view == "team"} id="team" class="team-grid rise">
+            <section class="panel">
               <h2>Team</h2>
 
               <.async_result :let={team_rows} assign={@team}>
@@ -800,7 +1002,7 @@ defmodule FactoryWeb.BoardLive do
                   No specialists in this project yet.
                 </p>
 
-                <div :if={team_rows != []} id="team-table" class="table-wrap team">
+                <div :if={team_rows != []} id="team-table" class="team overflow-x-auto">
                   <table class="table table-sm">
                     <thead>
                       <tr>
@@ -823,7 +1025,13 @@ defmodule FactoryWeb.BoardLive do
                         <td data-l="Origin">{row.origin || "-"}</td>
                         <td class="num text-right" data-l="Done">{row.tasks_done}</td>
                         <td class="num text-right" data-l="% first attempt">
-                          {format_decimal(row.first_attempt_percent)}%
+                          <span class="whitespace-nowrap">
+                            <span class="share" aria-hidden="true">
+                              <i style={"width:#{row.first_attempt_percent || 0}%"}></i>
+                            </span>{format_decimal(
+                              row.first_attempt_percent
+                            )}%
+                          </span>
                         </td>
                         <td class="num text-right" data-l="Δ pp">
                           {format_delta(row.delta_points)}
@@ -839,7 +1047,7 @@ defmodule FactoryWeb.BoardLive do
               </.async_result>
             </section>
 
-            <section>
+            <section class="panel">
               <h2>Pending lessons</h2>
 
               <.async_result :let={lessons} assign={@lessons}>
@@ -864,7 +1072,7 @@ defmodule FactoryWeb.BoardLive do
                       id={"lesson-text-#{lesson.id}"}
                       class={long_lesson?(lesson.text) && "line-clamp-4"}
                     >
-                      <span class="mono soft">{lesson.identifier}</span> — {lesson.text}
+                      <b class="soft">{lesson.identifier}</b> {lesson.text}
                     </p>
                     <button
                       :if={long_lesson?(lesson.text)}

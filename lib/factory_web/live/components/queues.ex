@@ -58,38 +58,33 @@ defmodule FactoryWeb.Components.Queues do
   @impl true
   def render(assigns) do
     ~H"""
-    <div id={@id} class="strip-cell">
-      <div class="flex items-start justify-between gap-3">
-        <span class="font-semibold">Queues</span>
-        <span
-          id={"#{@id}-status"}
-          class={["run-state", (@paused? && "tone-warn") || "tone-ok"]}
-        >
+    <div id={@id} class="queues">
+      <span class="note">
+        Queues
+        <b id={"#{@id}-status"} class={(@paused? && "tone-warn") || "tone-ok"}>
           {if @paused?, do: "Paused", else: "Active"}
-        </span>
-      </div>
-      <div class="mt-3">
-        <button
-          :if={not @paused?}
-          type="button"
-          id={"#{@id}-pause"}
-          phx-click="pause"
-          phx-target={@myself}
-          class="btn btn-sm"
-        >
-          Pause queues
-        </button>
-        <button
-          :if={@paused?}
-          type="button"
-          id={"#{@id}-resume"}
-          phx-click="resume"
-          phx-target={@myself}
-          class="btn btn-sm btn-primary"
-        >
-          Resume queues
-        </button>
-      </div>
+        </b>
+      </span>
+      <button
+        :if={not @paused?}
+        type="button"
+        id={"#{@id}-pause"}
+        phx-click="pause"
+        phx-target={@myself}
+        class="btn"
+      >
+        Pause queues
+      </button>
+      <button
+        :if={@paused?}
+        type="button"
+        id={"#{@id}-resume"}
+        phx-click="resume"
+        phx-target={@myself}
+        class="btn"
+      >
+        Resume queues
+      </button>
     </div>
     """
   end

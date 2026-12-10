@@ -201,7 +201,7 @@ defmodule FactoryWeb.Components.Autopilot do
   @impl true
   def render(assigns) do
     ~H"""
-    <div id={"autopilot-#{@project_id}"} class="strip-cell">
+    <div id={"autopilot-#{@project_id}"}>
       <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
         <span class="font-semibold">Autopilot</span>
         <span id={"autopilot-status-#{@project_id}"} class={["run-state", status_class(@autopilot)]}>
@@ -209,7 +209,7 @@ defmodule FactoryWeb.Components.Autopilot do
         </span>
         <div
           id={"autopilot-capacity-#{@project_id}"}
-          class="ml-auto flex flex-wrap items-center gap-3 note"
+          class="flex w-full flex-wrap items-center gap-3 note"
         >
           <span :if={@autopilot.capacity.text} id={"autopilot-capacity-text-#{@project_id}"}>
             {@autopilot.capacity.text}
@@ -274,7 +274,7 @@ defmodule FactoryWeb.Components.Autopilot do
           <fieldset
             :if={then_open?(@form)}
             id={"autopilot-then-#{@project_id}"}
-            class="mt-2 rounded border border-base-300 p-2"
+            class="mt-2 rounded-xl border border-base-300 px-4 py-3"
           >
             <legend class="text-sm">Then continue with (empty: stop after the foundation)</legend>
             <.input
