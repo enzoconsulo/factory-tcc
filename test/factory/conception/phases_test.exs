@@ -1872,7 +1872,7 @@ exit 1
     # The milestone reviewer (R-E3c) runs after the gates: a capture seam and an approval.
     test "every gate passing leaves the phase done; the scripts' contract is committed", ctx do
       approved = "```json
-{\"verdict\": \"approved\", \"scores\": {\"1\": 4, \"2\": 4, \"3\": 4, \"4\": 4, \"5\": 4, \"6\": 4, \"7\": 4, \"10\": 4}, \"findings\": []}
+{\"verdict\": \"approved\", \"scores\": {\"1\": 4, \"2\": 4, \"3\": 4, \"4\": 4, \"5\": 4, \"6\": 4, \"7\": 4, \"10\": 4, \"11\": 4}, \"findings\": []}
 ```"
 
       needle =
