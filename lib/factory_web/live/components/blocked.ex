@@ -75,9 +75,8 @@ defmodule FactoryWeb.Components.Blocked do
         id={"blocked-motive-#{@task_id}"}
         class="whitespace-pre-wrap break-words text-error"
         title={@motive}
-      >
-        {head(@motive)}
-      </p>
+        phx-no-format
+      >{head(@motive)}</p>
 
       <p :if={@human} id={"blocked-human-#{@task_id}"} class="break-words text-base-content/70">
         Last human action: {@human.outcome} — {head(@human.report)}

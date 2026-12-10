@@ -5,8 +5,7 @@
 # Tests tagged `:needs_pg_dump` (test/mix/backup_test.exs) are always excluded from the default
 # `mix test`: they run `pg_restore --clean` against the shared test database, which breaks the
 # type-oid cache of connections used by concurrent tests. `mix test.backup` runs them alone.
-# R-PN7 removes this line: the panel is judged by the factory's own gate
-ExUnit.start(exclude: [:needs_pg_dump, :bench, :real_cli, :window_pilot, :panel_gate])
+ExUnit.start(exclude: [:needs_pg_dump, :bench, :real_cli, :window_pilot])
 
 unless Factory.Backup.available?() do
   IO.puts("""

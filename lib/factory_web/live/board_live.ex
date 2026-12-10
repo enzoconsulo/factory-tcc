@@ -429,9 +429,9 @@ defmodule FactoryWeb.BoardLive do
 
   # One helper for every place that shows cost: two decimals, never a raw `Decimal`.
   defp format_usd(value) do
-    value
-    |> Decimal.round(2)
-    |> Decimal.to_string(:normal)
+    [whole, cents] = value |> Decimal.round(2) |> Decimal.to_string(:normal) |> String.split(".")
+    thousands = Regex.replace(~r/(?<=\d)(?=(\d{3})+$)/, whole, ",")
+    thousands <> "." <> cents
   end
 
   # ----- project list (page `:select`) -----

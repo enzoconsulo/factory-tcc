@@ -35,13 +35,16 @@ defmodule FactoryWeb.PanelGateTest do
          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
        )
 
-  setup do
-    # Without the built CSS and JS the page is unstyled and never connects: it measures nothing.
-    for asset <- ["css/app.css", "js/app.js"] do
-      File.regular?(Path.join("priv/static/assets", asset)) ||
-        flunk("priv/static/assets/#{asset} is missing: run `mix assets.build` first")
-    end
+  # The page measured must carry the CSS and JS of THIS source tree: they are built here (and the
+  # binaries installed if missing), so a clean clone or the CI measures the same page as a dev box.
+  setup_all do
+    Mix.Task.run("assets.setup")
+    Mix.Task.run("tailwind", ["factory"])
+    Mix.Task.run("esbuild", ["factory"])
+    :ok
+  end
 
+  setup do
     {:ok, server} =
       start_supervised(
         {Bandit,
@@ -109,7 +112,8 @@ defmodule FactoryWeb.PanelGateTest do
         })
       end
 
-    for task <- tasks, do: spend!(task, 0.37 * task.id)
+    # Costs a run really shows: cents to a few tens of dollars, by position and not by database id.
+    for {task, n} <- Enum.with_index(tasks, 1), do: spend!(task, 0.37 + 1.83 * n)
 
     blocked = List.last(tasks)
 

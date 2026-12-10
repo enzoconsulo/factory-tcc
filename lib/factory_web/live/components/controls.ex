@@ -168,7 +168,7 @@ defmodule FactoryWeb.Components.Controls do
           phx-click="resume"
           phx-target={@myself}
           id={"controls-resume-#{@task.id}"}
-          class="btn btn-sm btn-primary"
+          class="btn btn-sm"
         >
           Resume
         </button>

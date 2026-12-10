@@ -191,16 +191,14 @@ defmodule FactoryWeb.Components.Conception do
   @impl true
   def render(assigns) do
     ~H"""
-    <div id={@id} class="rounded border border-warning/60 p-4">
-      <div class="flex items-center justify-between">
-        <span class="font-semibold">Conception awaiting your approval</span>
-        <span class="badge badge-warning">awaiting approval</span>
-      </div>
+    <section id={@id} class="conception">
+      <h2>Choose the visual direction</h2>
+      <p class="conception-lead">
+        Planning starts when you approve. Pick a direction: it is refined into the final screen and its design contract, then you approve it.
+      </p>
 
-      <div :if={@summary} id={"#{@id}-summary"} class="mt-3 whitespace-pre-wrap text-sm">
-        {@summary}
-      </div>
-      <p :if={is_nil(@summary)} id={"#{@id}-no-summary"} class="mt-3 text-sm text-base-content/70">
+      <div :if={@summary} id={"#{@id}-summary"} class="conception-summary" phx-no-format>{@summary}</div>
+      <p :if={is_nil(@summary)} id={"#{@id}-no-summary"} class="conception-lead">
         No summary was written for this conception.
       </p>
 
@@ -272,29 +270,34 @@ defmodule FactoryWeb.Components.Conception do
           {@choose_error}
         </p>
 
-        <div id={"#{@id}-tiles"} class="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
-          <div :for={tile <- @tiles} id={"#{@id}-tile-#{tile.number}"} class="flex flex-col gap-2">
-            <img
-              :if={tile.image}
-              src={tile.image}
-              alt={"Style tile #{tile.number}"}
-              class="rounded border border-base-300"
-            />
-            <div :if={is_nil(tile.image)} class={placeholder()}>Preview not captured</div>
-            <span id={"#{@id}-badge-#{tile.number}"} class="badge badge-ghost badge-sm">
-              {tile.badge}
-            </span>
-            <button
-              type="button"
-              id={"#{@id}-choose-#{tile.number}"}
-              class="btn btn-primary btn-sm"
-              phx-click="choose"
-              phx-value-tile={tile.number}
-              phx-target={@myself}
-              disabled={@refining != nil}
-            >
-              {if @refining == tile.number, do: "Refining…", else: "Choose tile #{tile.number}"}
-            </button>
+        <div id={"#{@id}-tiles"} class="tile-grid">
+          <div
+            :for={tile <- @tiles}
+            id={"#{@id}-tile-#{tile.number}"}
+            class={["tile-card", @choice && @choice.tile == tile.number && "is-chosen"]}
+          >
+            <div class="tile-frame">
+              <img :if={tile.image} src={tile.image} alt={"Style tile #{tile.number}"} />
+              <span :if={is_nil(tile.image)}>Preview not captured</span>
+            </div>
+            <div class="tile-body">
+              <div>
+                <h3>Direction {tile.number}</h3>
+                <span id={"#{@id}-badge-#{tile.number}"} class="tile-kind">{tile.badge}</span>
+              </div>
+              <button
+                type="button"
+                id={"#{@id}-choose-#{tile.number}"}
+                aria-label={"Choose direction #{tile.number}"}
+                class="btn btn-sm"
+                phx-click="choose"
+                phx-value-tile={tile.number}
+                phx-target={@myself}
+                disabled={@refining != nil}
+              >
+                {if @refining == tile.number, do: "Refining…", else: "Choose"}
+              </button>
+            </div>
           </div>
         </div>
 
@@ -341,7 +344,7 @@ defmodule FactoryWeb.Components.Conception do
       </div>
 
       <p :if={@error} id={"#{@id}-error"} class="mt-3 text-sm text-error">{@error}</p>
-    </div>
+    </section>
     """
   end
 
