@@ -1,6 +1,6 @@
 ---
 id: interface
-version: 5
+version: 6
 origin: "distilled on 2026-11-16 from pbakaus/impeccable craft-floor.md @ d41d986, vercel-labs/web-interface-guidelines command.md @ 434b7f9, Leonxlnx/taste-skill SKILL.md @ f6b7657, addyosmani/agent-skills frontend-ui-engineering @ 39b723c and blader/humanizer @ b48c832; keeps the v4 rules from anthropics/skills frontend-design (2026-10-26) and Nutlope/hallmark gates.md (2026-10-27)"
 license: "impeccable: Apache-2.0; web-interface-guidelines: MIT; taste-skill: MIT; agent-skills: MIT; humanizer: MIT; hallmark: MIT; frontend-design: see the skill's LICENSE.txt"
 reviewed: 2026-11-16
@@ -51,7 +51,7 @@ labels: interface
 - Touch targets of 44px or more on phones; inputs at 16px or more.
 - Every field has a `<label>` and an `autocomplete` value; its error sits next to it.
 - Paste is never blocked.
-- Motion answers a user action. Every `transition` or `animation` is switched off in a
+- Motion answers an action or shows something live. It is switched off in a
   `@media (prefers-reduced-motion: reduce)` rule.
 
 ## Refuse, unless `DESIGN.md` asks

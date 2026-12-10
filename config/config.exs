@@ -183,7 +183,10 @@ config :factory, :conception, %{
   },
   # The chosen direction refined ONCE into the final screen and `_management/DESIGN.md`
   # (FAB-407.21): the strong model only on what becomes the contract of every screen task.
-  direction_refine: %{model: "opus-5", effort: "high", max_turns: 6}
+  direction_refine: %{model: "opus-5", effort: "high", max_turns: 6},
+  # One look at the final screen AS RENDERED, raised once (FAB-407.31). `polish: false` skips it.
+  polish: true,
+  direction_polish: %{model: "opus-5", effort: "high", max_turns: 6}
 }
 
 # Research fronts of the conception (step B) in flight at once; 1 = one at a time (FAB-407.14).

@@ -1389,7 +1389,7 @@ alert(1)
           colors ++ typography ++ ["rounded:", "  md: 6px", "spacing:", "  base: 8px", "---"]
 
       sections =
-        for name <- ~w(Overview Colors Typography Layout Components) ++ ["Do's and Don'ts"] do
+        for name <- ~w(Overview Colors Typography Layout Components Motion) ++ ["Do's and Don'ts"] do
           "## #{name}\n\nOne paragraph about #{name}."
         end
 
@@ -1470,7 +1470,7 @@ alert(1)
 
     for {label, bad, why} <- [
           {"a DESIGN.md without typography", [typography: false], "typography"},
-          {"a DESIGN.md of 2 000 words", [filler: 2_000], "1500"},
+          {"a DESIGN.md of 2 000 words", [filler: 2_000], "1800"},
           {"a colour of the header absent from the HTML", [extra_colors: ["  rust: \"#ABCDEF\""]],
            "#ABCDEF"}
         ] do
@@ -1488,6 +1488,95 @@ alert(1)
         assert hd(second.messages).content =~ @why
         assert String.trim(File.read!(design_path(root))) == String.trim(design_md())
       end
+    end
+
+    # FAB-407.31: the capture says which HTML it drew, so a stale preview is seen.
+    defp polish(project, needle, extra \\ []) do
+      capture = fn html, png, _opts ->
+        File.write!(png, "png of " <> File.read!(html))
+        {:ok, png}
+      end
+
+      opts = [tile: 2, needle: needle, capture: capture, gate: gate_with([]), polish: true]
+      Conception.choose_direction(project, Keyword.merge(opts, extra))
+    end
+
+    test "the polish opens the rendered screen once and replaces HTML, preview and contract", %{
+      root: root,
+      name: name
+    } do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      better = String.replace(final_html(), "the final screen", "the polished screen")
+      contract = design_md() <> "\nPolished.\n"
+
+      before = steps(project)["G"].cost_usd
+      refine_only = script([refine_answer()])
+      {:ok, _choice} = polish(project, refine_only, polish: false)
+      spent = steps(project)["G"].cost_usd
+      assert [_refine] = Fake.seen(refine_only)
+
+      needle = script([refine_answer(), refine_answer(contract, better)])
+      assert {:ok, %{refined: true, error: nil}} = polish(project, needle)
+
+      assert [_refine, request] = Fake.seen(needle)
+      assert [_, options] = Fake.seen_options(needle)
+      assert {request.model, options[:effort]} == {"opus-5", "high"}
+      assert options[:timeout] == Conception.step_config(:direction_refine).timeout
+      assert "Read" in ClaudeCLI.cli_tools_for_vocabulary(request.vocabulary)
+      assert hd(request.messages).content =~ tiles_path(project, "final.png")
+      refute hd(request.messages).content =~ "{{"
+      assert prompt_of(request) =~ "<final_html>\n" <> String.trim(final_html())
+      assert prompt_of(request) =~ "<design_contract>\n---\nname: Ledger"
+
+      assert File.read!(tiles_path(project, "final.html")) =~ "the polished screen"
+      assert File.read!(tiles_path(project, "final.png")) =~ "the polished screen"
+      assert File.read!(design_path(root)) =~ "Polished."
+
+      one_call = Decimal.sub(spent, before)
+      both = Decimal.add(spent, Decimal.mult(one_call, 2))
+      assert Decimal.equal?(steps(project)["G"].cost_usd, both)
+      assert project!(name).conception_state == "awaiting_approval"
+    end
+
+    for {label, answer, why} <- [
+          {"refused", :refused, "no fenced design block"},
+          {"the provider down", {:error, :timeout}, "the provider failed"}
+        ] do
+      @answer answer
+      @why why
+      test "a polish that came back #{label} keeps the refine, asked once, with the reason", %{
+        root: root,
+        name: name
+      } do
+        {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+        answer = if @answer == :refused, do: text("```html\n<p>x</p>\n```"), else: @answer
+        needle = script([refine_answer(), answer])
+
+        assert {:ok, %{refined: true, error: note}} = polish(project, needle)
+        assert note =~ "the polish was not applied"
+        assert note =~ @why
+        assert length(Fake.seen(needle)) == 2
+        assert File.read!(tiles_path(project, "final.html")) =~ "the final screen"
+        assert File.read!(tiles_path(project, "final.png")) =~ "the final screen"
+        assert String.trim(File.read!(design_path(root))) == String.trim(design_md())
+      end
+    end
+
+    test "no preview of the final screen, or a refused refine: no polish call", %{
+      root: root,
+      name: name
+    } do
+      {:ok, %{project: project}} = conceive(name, root, script(full_script()))
+      needle = script([refine_answer()])
+      blind = fn _html, _png, _opts -> {:error, :browser_unavailable} end
+
+      assert {:ok, %{refined: true, png: nil}} = polish(project, needle, capture: blind)
+      assert length(Fake.seen(needle)) == 1
+
+      bad = refine_answer(design_md(typography: false))
+      needle = script([bad, bad])
+      assert {:ok, %{refined: false}} = polish(project, needle)
+      assert length(Fake.seen(needle)) == 2
     end
 
     test "refused twice: the choice stands on the original tile and approval says so", %{
@@ -1630,8 +1719,11 @@ alert(1)
 
       assert text =~ ~r/same direction/i
       assert text =~ "```design"
-      assert text =~ "1500"
-      for section <- ~w(Overview Colors Typography Layout Components), do: assert(text =~ section)
+      assert text =~ "1800"
+
+      for section <- ~w(Overview Colors Typography Layout Components Motion),
+          do: assert(text =~ section)
+
       assert text =~ "Do's and Don'ts"
       refute text =~ "Step G - VISUAL DIRECTION"
     end

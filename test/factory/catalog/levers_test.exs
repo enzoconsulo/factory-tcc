@@ -52,8 +52,19 @@ defmodule Factory.Catalog.LeversTest do
 
   describe "Selection.for_path/3" do
     test "an area glob matches the path, active entries only" do
-      assert Selection.for_path("src/App.tsx", []) == ["interface", "a11y-wcag", "motion-ui"]
-      assert Selection.for_path("./src/App.tsx", []) == ["interface", "a11y-wcag", "motion-ui"]
+      assert Selection.for_path("src/App.tsx", []) == [
+               "interface",
+               "visual-craft",
+               "a11y-wcag",
+               "motion-ui"
+             ]
+
+      assert Selection.for_path("./src/App.tsx", []) == [
+               "interface",
+               "visual-craft",
+               "a11y-wcag",
+               "motion-ui"
+             ]
 
       assert Selection.for_path("priv/repo/migrations/1_x.exs", []) == [
                "sql-ecto",
@@ -68,6 +79,7 @@ defmodule Factory.Catalog.LeversTest do
 
       assert Selection.for_path("src/App.tsx", ["node"]) == [
                "interface",
+               "visual-craft",
                "a11y-wcag",
                "motion-ui",
                "node-core"

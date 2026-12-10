@@ -21,14 +21,14 @@ defmodule Factory.Dispatch do
   `Factory.Catalog.Selection` decides WHICH entries go in: `for_project/2` (up to 2, by label
   of the project's `stack`) at the END of the `:doctrine` band, in a `<knowledge>` block -
   stable text per project, which is what the cache reads; `for_task/3` (up to 2 by area
-  rules, 4 when the task has a screen area) at the START of the `:task` band, so the cached block is not invalidated. An empty
+  rules, 5 when the task has a screen area) at the START of the `:task` band, so the cached block is not invalidated. An empty
   stack and no matching area: no block, and the text is byte-for-byte what it was before.
   `opts[:entries]` overrides: `:none` injects nothing, a list of ids injects exactly those.
   Without the option, `config :factory, :dispatch_entries` decides (`:default`, or `:none`
   to run a whole project without the catalog: the OFF arm of the FAB-707.17 experiment).
   For the builder, with the default selection, the `role-builder` entries share the task-level
   ceiling of 2: area entries first, role entries fill what is left (so a task that already
-  matches 2 area rules gets none). A screen task's 3 or 4 area entries are never cut by it.
+  matches 2 area rules gets none). A screen task's 3 to 5 area entries are never cut by it.
   `entries/2` returns only the ids, for the dispatch record.
 
   ## The catalog index (FAB-707.18)
@@ -58,7 +58,7 @@ defmodule Factory.Dispatch do
   extensions) get it in a `<design>` block at the END of the `:doctrine` band, after the
   `<knowledge>` block of the project entries and before anything that changes per task: the
   same bytes in every screen task of the project, so the cache reads it, and inside the prefix
-  estimate like every other band. One sentence of use rides with it; the file is cut at 12 000
+  estimate like every other band. One sentence of use rides with it; the file is cut at 14 400
   bytes with the line `[DESIGN.md truncated]`. The verifier never gets it, and no file means the
   text is byte-for-byte what it was before. `plan_entries/2` records it as the id `"DESIGN.md"`
   under `:design`, so the dispatch row lists it next to the catalog entries (`recorded/1`).
@@ -89,7 +89,7 @@ defmodule Factory.Dispatch do
   @task_limit 2
 
   @design_id "DESIGN.md"
-  @design_limit 12_000
+  @design_limit 14_400
   @design_roles [:builder, :reviewer]
 
   @doc """
@@ -259,7 +259,7 @@ defmodule Factory.Dispatch do
 
   @doc """
   The `<design>` block of the project at `root`, or `nil` when `_management/DESIGN.md` does not
-  exist or is blank: one sentence of use, then the file read raw and cut at 12 000 bytes (on a
+  exist or is blank: one sentence of use, then the file read raw and cut at 14 400 bytes (on a
   character boundary) with the line `[DESIGN.md truncated]`. Same file, same bytes.
   """
   @spec design_block(Path.t()) :: String.t() | nil
@@ -341,7 +341,7 @@ defmodule Factory.Dispatch do
   end
 
   # Task level, ceiling of 2: the area entries come first and the `role-builder` entries only
-  # fill the vacancies, never duplicating an id already chosen. A screen task may bring up to 4
+  # fill the vacancies, never duplicating an id already chosen. A screen task may bring up to 5
   # area entries (`for_task/3`'s own ceiling): those are kept whole, and roles get no vacancy.
   # Only the builder gets role entries; verifier, reviewer and the rest do not.
   defp task_level_ids(task, project_ids, opts) do

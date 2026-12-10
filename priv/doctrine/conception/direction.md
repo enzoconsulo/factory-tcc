@@ -20,8 +20,28 @@ sample board.
 - Commit to one that fits the variety constraint. Put the name of the direction and two lines
   on why in an HTML comment at the top of the file. Do not hedge between two.
 - The kind of business decides the means: a shop of physical goods is carried by the
-  product itself, flat colour and type. Effects, glows, glass and dark tech looks belong to
-  software products only.
+  product itself; a tool is carried by its own live data; a service by its people and proof.
+- The world lends type, palette, density and ONE signature move. It never replaces the layout a
+  person expects from this kind of product, nor its controls: a tool dressed as an old machine is
+  a costume.
+
+**The bar.** Put the tile beside the best-designed product of its category today: it has to hold.
+Tidy, flat and correct is the failure this step exists to avoid. What reaches the bar:
+
+- **One signature**: the biggest thing on the screen, drawn from the product's real content (a
+  live timeline, a flow, a map, a chart, a product shot), a third of the canvas or more.
+- **Depth**: a ground that carries light (one to three large, soft radial tints), raised surfaces
+  with a light top edge and a soft offset shadow, one thing that glows or floats above them.
+- **Data drawn**: quantities as bars, rings, cells, areas; a process as a flow. Text rows are for
+  detail.
+- **Colour that means something**: a committed ground and three or four hues for the stages or
+  categories of the product.
+- **Motion in CSS**: what is live moves (a sweep, a pulse, a travelling point), controls answer
+  hover and press, and one short entrance. The screen is complete at every instant, with the
+  animation off too, since the client also sees a still image: nothing starts hidden. A
+  `prefers-reduced-motion` rule turns it all off.
+- In a terminal the same bar is met by the grid, the colour roles and drawn data (bars, trees,
+  sparklines in characters); light, shadow and CSS motion do not apply.
 
 ## 2. What the tile shows
 
@@ -46,8 +66,9 @@ sample board.
 - A small uppercase label (kicker) above a heading.
 - Hard offset shadows with no blur, unless the direction you committed to is truly that.
 - Violet or lavender anywhere in the page's own design.
-- Gradient text; glass or blur as decoration; a coloured side border on cards.
+- Gradient text; blur that covers nothing; a coloured side border on cards.
 - A row of same-size cards of icon plus heading plus text as the page structure.
+- Flat bordered boxes on a flat ground with one accent: it is the draft, not the product.
 
 ## 5. Verify before answering
 
@@ -57,7 +78,9 @@ sample board.
 - Prices in tabular figures; headings balanced; more space above a heading than below it.
 - Shadows, if any, carry an offset and a soft blur.
 - Style the parts browsers leave default: text selection, focus ring, link underline offset.
-- Hover and focus-visible states are written in the CSS.
+- Hover, press and focus-visible states are written in the CSS, and the live part animates.
+- Squint at it: one thing leads, three planes are visible, no region looks unfinished. If it could
+  be any dashboard or any template, redraw it before answering.
 
 ## Answer
 

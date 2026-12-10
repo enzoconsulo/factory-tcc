@@ -12,8 +12,12 @@ builders who see only your `DESIGN.md`, so it must say exactly what the final sc
 - Fix every finding of the interface gate listed in `<gate_findings>` (a blocking one first).
 - Then the finish: walk the checklist in `<checklist>` item by item and correct what the tile
   misses (contrast, states, spacing rhythm, tabular figures, focus ring, selection colour).
-- Nothing new: no added section, no added effect, no new colour beyond a tint or shade the
-  palette needs for a state.
+- Then raise it to the bar: beside the best-designed product of its category it has to hold. Where
+  the tile is flat, give it depth (a ground that carries light, raised surfaces, one thing that
+  glows or floats); where a quantity is bare text, draw it; make the signature element lead; make
+  what is live move, in CSS, with a `prefers-reduced-motion` rule. The screen is complete at every
+  instant, with the animation off too: nothing starts hidden.
+- No added section and no new colour beyond a tint or shade the palette needs for a state.
 
 ## 2. The final screen
 
@@ -26,14 +30,14 @@ SVG. The caption strip of the tile (swatches, type scale, buttons) may stay or g
 
 ## 3. The design contract
 
-A `DESIGN.md` in the format of Google Stitch, at most 1500 words in total (it goes into the
+A `DESIGN.md` in the format of Google Stitch, at most 1800 words in total (it goes into the
 prompt of every screen task, so every word costs):
 
 - a YAML header between two `---` lines with five keys: `surface` (exactly `{{surface}}`, the surface this screen is drawn for), `colors` (name: hex value), `typography`
   (one entry per level: `fontFamily`, `fontSize`, `fontWeight`, `lineHeight`), `rounded`
   (name: radius) and `spacing` (name: length);
-- then these six sections, as `##` headings in this order: Overview, Colors, Typography,
-  Layout, Components, Do's and Don'ts.
+- then these seven sections, as `##` headings in this order: Overview, Colors, Typography,
+  Layout, Components, Motion, Do's and Don'ts.
 
 The values of the header are the ones the final HTML uses: every colour of `colors` is written,
 with that same hex value, in the CSS of the final screen. A colour the HTML does not use does not
@@ -45,5 +49,5 @@ screen draws them; Do's and Don'ts keeps the refusals of the direction.
 Exactly two fenced blocks and nothing else: one ```html block with the whole final file, then one
 ```design block with the whole `DESIGN.md`. Never put a ``` fence inside either block: the code
 that reads your answer refuses it and asks again. It also refuses a header without one of the
-five keys, a `surface` other than `{{surface}}`, a missing section, more than 1500 words, or a colour of the header absent from the
+five keys, a `surface` other than `{{surface}}`, a missing section, more than 1800 words, or a colour of the header absent from the
 HTML.

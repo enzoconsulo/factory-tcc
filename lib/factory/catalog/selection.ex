@@ -7,15 +7,16 @@ defmodule Factory.Catalog.Selection do
       project, so the block built from it is cache-friendly.
     * `for_task/3` - up to 2 more, by glob rules over the task's areas, from a small table in
       code (every rule that matches, in table order). No rule matching means `[]`. A task with
-      a screen area takes up to 4: it already spends two on `interface` and `a11y-wcag`, and
-      `design-system` or any other screen entry would never reach the builder. What a screen
+      a screen area takes up to 5: it already spends three on `interface`, `visual-craft` and
+      `a11y-wcag`, and `design-system` or any other screen entry would never reach the builder. What a screen
       file is has ONE definition in the system, per the project's surface
       (`screen_path?/2`): it lifts the ceiling, selects the screen entries of the surface
       (FAB-707.38: `interface` and `a11y-wcag` on the web; `interface-mobile`,
       `interface-desktop` or `interface-terminal` off it, with `interface` and `a11y-wcag`
-      on mobile and desktop only beside a style sheet or markup file), decides who gets the
+      on mobile and desktop only beside a style sheet or markup file; `visual-craft` on all
+      three), decides who gets the
       project's `DESIGN.md` (`Factory.Dispatch`) and which paths meet the interface gate (`Factory.InterfaceGate.screen_paths/1`), so a screen
-      task never gets the four slots without the entries, the contract and the gate that go
+      task never gets the five slots without the entries, the contract and the gate that go
       with them.
     * `for_role/2` - up to 2 entries labelled `role-<role>` (`role-planner`,
       `role-documenter`), for roles that work on no task of their own. A `role-*` label is
@@ -33,7 +34,7 @@ defmodule Factory.Catalog.Selection do
 
   @project_limit 2
   @area_limit 2
-  @screen_area_limit 4
+  @screen_area_limit 5
   # The extensions of a screen file, in any directory, in any case and on every surface but
   # `none`. The only list of the system: everyone asks `screen_path?/2`.
   @screen_extensions ~w(.tsx .jsx .css .html .vue .svelte .heex .erb .ejs .hbs .astro .razor
@@ -75,6 +76,7 @@ defmodule Factory.Catalog.Selection do
     {:screen, "interface-desktop", on: [:desktop]},
     {:screen, "interface-terminal", on: [:terminal]},
     {:screen, "interface", on: [:web], with_markup: [:mobile, :desktop]},
+    {:screen, "visual-craft", on: [:web, :mobile, :desktop]},
     {:screen, "a11y-wcag", on: [:web], with_markup: [:mobile, :desktop]},
     {["priv/repo/migrations/**", "**/schema*.ex"], "sql-ecto"},
     {["**/migrations/**", "migrations/**", "**/*.sql", "priv/repo/**"], "postgres-performance"},
@@ -136,7 +138,7 @@ defmodule Factory.Catalog.Selection do
     # Build/bundler configs, HTML documents and public assets: where the LCP image, fonts, script
     # loading and cache headers are decided. NOT `*.tsx` or `*.css`: a component or a stylesheet
     # is not where those are decided, and matching them would push `web-performance` into
-    # every UI task, ahead of a screen entry that is (the screen ceiling is 4).
+    # every UI task, ahead of a screen entry that is (the screen ceiling is 5).
     {[
        "**/vite.config.*",
        "vite.config.*",
@@ -159,7 +161,7 @@ defmodule Factory.Catalog.Selection do
        "**/sw.js",
        "sw.js"
      ], "web-performance", on: [:web]},
-    # Interface motion: the LAST screen rule, so it is the first entry the ceiling of 4 cuts.
+    # Interface motion: the LAST screen rule, so it is the first entry the ceiling of 5 cuts.
     # Components and stylesheets only: an HTML document is not where transitions are written.
     # Off the web, only beside a style sheet or markup file: a `.tsx` of an Expo app is no CSS.
     {["**/*.tsx", "**/*.jsx", "**/*.css"], "motion-ui",
@@ -233,7 +235,7 @@ defmodule Factory.Catalog.Selection do
   end
 
   @doc """
-  The ceiling of area entries for a task with these `areas` on `surface`: 4 when any area is a
+  The ceiling of area entries for a task with these `areas` on `surface`: 5 when any area is a
   screen file (`screen_path?/2`), 2 otherwise.
   """
   @spec area_limit([map() | String.t()], atom()) :: pos_integer()

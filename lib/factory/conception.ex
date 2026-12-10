@@ -89,6 +89,13 @@ defmodule Factory.Conception do
   choice lives in `style-tiles/choice.json` (`chosen/1`) and `approve/2` approves it. The strong
   model is paid only on what becomes the contract.
 
+  ## The polish (FAB-407.31)
+
+  When the refine delivered and `final.png` exists, ONE more call (`:direction_polish`, Opus)
+  opens that image, names what is weak in it and answers the two blocks again, checked by the
+  same `refined_answer/2`. Accepted, it replaces the final screen, its preview and `DESIGN.md`;
+  refused, or with the provider down, the refine stays and `error` says why.
+
   ## The gate
 
   When F passes, `projects.conception_state` becomes `"awaiting_approval"`. Nothing plans a
@@ -100,7 +107,8 @@ defmodule Factory.Conception do
   `config :factory, :conception` maps `:briefing | :research | :concept | :critic` to
   `%{model:, effort:, max_turns:}`; `step_config/1` reads it (`:summary` and `:direction` too;
   `:direction` also carries `max_tokens`, `timeout` and `font_wait_ms`). Opus only in
-  `:concept`, `:critic` and `:direction_refine` (the one call of `choose_direction/2`). `effort` is recorded on the step and passed to the provider, which
+  `:concept`, `:critic`, `:direction_refine` and `:direction_polish` (the calls of
+  `choose_direction/2`); `polish: false` skips the last. `effort` is recorded on the step and passed to the provider, which
   the CLI adapter turns into `--effort <level>`.
 
   Running against the real `claude` CLI consumes subscription quota. Tests use
@@ -172,6 +180,14 @@ defmodule Factory.Conception do
     # FAB-407.21: one call refines the chosen tile into the final screen plus `DESIGN.md`; the
     # answer is a whole HTML file and a contract, as long as a tile measured in Opus.
     direction_refine: %{
+      model: "opus-5",
+      effort: "high",
+      max_turns: 6,
+      max_tokens: 64_000,
+      timeout: :timer.minutes(20)
+    },
+    # FAB-407.31: one look at the final screen as rendered; the answer is as long as the refine's.
+    direction_polish: %{
       model: "opus-5",
       effort: "high",
       max_turns: 6,
@@ -1347,8 +1363,16 @@ defmodule Factory.Conception do
 
   @choice "choice.json"
   @design_keys ~w(surface colors typography rounded spacing)
-  @design_sections ["Overview", "Colors", "Typography", "Layout", "Components", "Do's and Don'ts"]
-  @design_words 1_500
+  @design_sections [
+    "Overview",
+    "Colors",
+    "Typography",
+    "Layout",
+    "Components",
+    "Motion",
+    "Do's and Don'ts"
+  ]
+  @design_words 1_800
 
   @doc """
   The human chooses a style tile (`tile: n`) and it is refined ONCE in the strong model
@@ -1423,8 +1447,8 @@ defmodule Factory.Conception do
 
     {outcome, spend} = ask_refine(ctx, config, refine_prefix(ctx, tile), text, 1)
     charge_direction(project, spend)
+    record = ctx |> settle_choice(tiles_dir, tile, outcome) |> polish(ctx, tiles_dir, tile)
     _ = write_tiles_footer(ctx, footer_lines(ctx))
-    record = settle_choice(ctx, tiles_dir, tile, outcome)
 
     File.write!(Path.join(tiles_dir, @choice), Jason.encode_to_iodata!(record, pretty: true))
     _ = commit_with_design(project, "direction #{tile.number} chosen")
@@ -1467,6 +1491,57 @@ defmodule Factory.Conception do
         "the refine of tile #{tile.number} failed (#{refine_problem(why)}); the choice " <>
           "stands on the original tile"
     }
+  end
+
+  # FAB-407.31: the art director opens the final screen AS RENDERED and raises it once. The
+  # second chance is spent by construction (attempt 2): a refusal keeps the refine.
+  defp polish(%{"refined" => true} = record, ctx, tiles_dir, tile) do
+    png = Path.join(tiles_dir, "final.png")
+
+    if on?(ctx.opts, :polish) and File.exists?(png) do
+      config = step_config(:direction_polish)
+      values = [{"png", png} | Surface.values(surface(ctx.project))]
+      prefix = polish_prefix(ctx, tiles_dir)
+
+      {outcome, spend} =
+        ask_refine(ctx, config, prefix, template("direction-polish", values), 2)
+
+      charge_direction(ctx.project, spend)
+      polished(outcome, record, ctx, tiles_dir, tile)
+    else
+      record
+    end
+  end
+
+  defp polish(record, _ctx, _tiles_dir, _tile), do: record
+
+  # `render_tile/4` keeps a PNG that is there: the refine's goes first.
+  defp polished({:ok, _html, _design} = outcome, _record, ctx, tiles_dir, tile) do
+    _ = File.rm(Path.join(tiles_dir, "final.png"))
+    settle_choice(ctx, tiles_dir, tile, outcome)
+  end
+
+  defp polished({:error, why}, record, _ctx, _tiles_dir, _tile) do
+    note = "the polish was not applied (#{refine_problem(why)}); this is the refined screen"
+    Map.update!(record, "error", &if(&1, do: &1 <> "; " <> note, else: note))
+  end
+
+  defp polish_prefix(ctx, tiles_dir) do
+    html = File.read!(Path.join(tiles_dir, "final.html"))
+    design = File.read!(design_file(ctx.project))
+
+    context =
+      "<request>\n#{String.trim(ctx.request)}\n</request>\n\n" <>
+        "<final_html>\n#{String.trim(html)}\n</final_html>\n\n" <>
+        "<design_contract>\n#{String.trim(design)}\n</design_contract>"
+
+    doctrine_prefix() ++ [%Block{text: context, cache_breakpoint: true}]
+  end
+
+  # The paid extras of a choice: the option of the call wins over the config (on when absent).
+  defp on?(opts, key) do
+    configured = Application.get_env(:factory, :conception, %{})
+    Keyword.get(opts, key, Map.get(configured, key, true))
   end
 
   # The request, the chosen HTML, what the gate found on it and the checklist the tile was drawn
@@ -1569,7 +1644,7 @@ defmodule Factory.Conception do
   Reads a refine answer (FAB-407.21): exactly one fenced `design` block (the `DESIGN.md`) and,
   outside it, exactly one fenced `html` block with no fence inside (as `tile_html/1`). The
   `DESIGN.md` must have a YAML header with `surface` (the product's, `surface`; FAB-407.24),
-  `colors`, `typography`, `rounded` and `spacing`, the six sections
+  `colors`, `typography`, `rounded` and `spacing`, the seven sections
   (#{Enum.join(@design_sections, ", ")}), at most #{@design_words} words, and every colour of its
   header written in the HTML. `{:ok, html, design}` or `{:error, reason}`.
   """

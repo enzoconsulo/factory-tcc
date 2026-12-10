@@ -379,6 +379,7 @@ defmodule Factory.DispatchTest do
       assert Dispatch.entries(task) == [
                "elixir-phoenix",
                "interface",
+               "visual-craft",
                "a11y-wcag",
                "motion-ui"
              ]
@@ -608,7 +609,7 @@ stack: elixir"
           task = screen_task!(project, path, "task for #{path} on #{surface}")
 
           answers = %{
-            ceiling: Selection.area_limit([path], surface) == 4,
+            ceiling: Selection.area_limit([path], surface) == 5,
             interface:
               Enum.any?(
                 Selection.for_task([path], [], surface: surface),
@@ -668,7 +669,7 @@ stack: elixir"
                without
     end
 
-    test "a 40 KB file is cut at 12 000 bytes with the cut line", %{project: project} do
+    test "a 40 KB file is cut at 14 400 bytes with the cut line", %{project: project} do
       design!(project, String.duplicate("a design line of the project ✓\n", 1_300))
       task = screen_task!(project, "src/pages/Cart.tsx", "cart page")
 
@@ -678,7 +679,7 @@ stack: elixir"
 
       assert block =~ "[DESIGN.md truncated]"
       assert String.valid?(block)
-      assert byte_size(block) < 12_000 + 400
+      assert byte_size(block) < 14_400 + 400
     end
 
     test "the planned record is what the build injects", %{project: project} do

@@ -26,6 +26,11 @@ and weights, spacing, radius, elevation, component shapes and its do's and don't
 - A narrow caption strip (side or bottom, at most a fifth of the canvas) with {{legend}}. The strip never covers the
   screen. The screen is the subject; the strip is the legend.
 
+- The bar is the best product of the category, not a tidy draft: one signature element drawn from
+  the product's real content (a third of the canvas or more), quantities drawn as shapes, depth
+  as far as the language allows, and CSS motion on what is live, with a `prefers-reduced-motion`
+  rule. The screen is complete at every instant, with the animation off too: nothing starts hidden.
+
 ## 3. Imagery
 
 - No empty rectangle, gradient or stripe standing in for a photograph. Draw each product as

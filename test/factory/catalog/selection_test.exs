@@ -127,7 +127,7 @@ defmodule Factory.Catalog.SelectionTest do
 
       assert Selection.for_task(["src/tokens/colors.json"], [], opts) == ["design-system"]
       assert Selection.for_task(["tailwind.config.js"], [], opts) == ["design-system"]
-      # a stylesheet is a screen area: the ceiling is 4, so `design-system` is no longer cut
+      # a stylesheet is a screen area: the ceiling is 5, so `design-system` is no longer cut
       assert Selection.for_task(["styles/theme.css"], [], opts) == [
                "interface",
                "a11y-wcag",
@@ -312,11 +312,16 @@ defmodule Factory.Catalog.SelectionTest do
              ]
     end
 
-    test "a screen task is cut at 4, in table order", %{opts: opts} do
-      areas = ["src/pages/Cart.tsx", "src/styles/tokens.css", "routes/cart.js"]
+    test "a screen task is cut at 5, in table order", %{opts: opts} do
+      areas = [
+        "src/pages/Cart.tsx",
+        "src/styles/tokens.css",
+        "routes/cart.js",
+        "priv/repo/migrations/1_x.exs"
+      ]
 
       assert Selection.for_task(areas, [], opts) ==
-               ["interface", "a11y-wcag", "api-design", "web-security-owasp"]
+               ["interface", "a11y-wcag", "sql-ecto", "postgres-performance", "api-design"]
     end
 
     test "every screen glob lifts the ceiling, even one no rule of its own matches", %{opts: opts} do
@@ -328,7 +333,7 @@ defmodule Factory.Catalog.SelectionTest do
             "cart.html"
           ] do
         areas = [screen, "priv/repo/migrations/1_x.exs", "routes/cart.js"]
-        assert length(Selection.for_task(areas, [], opts)) == 4, screen
+        assert length(Selection.for_task(areas, [], opts)) == 5, screen
       end
     end
 
@@ -357,7 +362,7 @@ defmodule Factory.Catalog.SelectionTest do
     test "a Vue, Svelte or JSX file alone gets interface and a11y-wcag, in order", %{opts: opts} do
       for screen <- ["src/App.vue", "src/routes/+page.svelte", "src/pages/Cart.jsx"] do
         assert Selection.for_task([screen], [], opts) == ["interface", "a11y-wcag"], screen
-        assert Selection.area_limit([screen], :web) == 4, screen
+        assert Selection.area_limit([screen], :web) == 5, screen
       end
     end
 
@@ -383,11 +388,11 @@ defmodule Factory.Catalog.SelectionTest do
       assert Selection.for_task(["styles.css"], [], opts) ==
                ["interface", "a11y-wcag", "design-system"]
 
-      assert Selection.area_limit(["styles.css"], :web) == 4
+      assert Selection.area_limit(["styles.css"], :web) == 5
     end
   end
 
-  # `motion-ui` is the LAST screen rule: the first one the ceiling of 4 cuts.
+  # `motion-ui` is the LAST screen rule: the first one the ceiling of 5 cuts.
   describe "motion-ui, the last screen rule (FAB-707.30)" do
     setup %{directory: directory} do
       for {id, label} <- [
@@ -414,11 +419,11 @@ defmodule Factory.Catalog.SelectionTest do
                ["interface", "a11y-wcag", "design-system", "motion-ui"]
     end
 
-    test "it is the first entry the ceiling of 4 cuts", %{opts: opts} do
-      areas = ["src/components/Menu.tsx", "src/styles/tokens.css", "index.html"]
+    test "it is the first entry the ceiling of 5 cuts", %{opts: opts} do
+      areas = ["src/components/Menu.tsx", "src/styles/tokens.css", "index.html", "routes/x.js"]
 
       assert Selection.for_task(areas, [], opts) ==
-               ["interface", "a11y-wcag", "design-system", "web-performance"]
+               ["interface", "a11y-wcag", "api-design", "web-security-owasp", "design-system"]
     end
 
     test "jsx and css match too; html alone does not", %{opts: opts} do
@@ -429,22 +434,22 @@ defmodule Factory.Catalog.SelectionTest do
 
     test "the shipped catalog selects it the same way" do
       assert Selection.for_task(["src/components/Menu.tsx"], []) ==
-               ["interface", "a11y-wcag", "motion-ui"]
+               ["interface", "visual-craft", "a11y-wcag", "motion-ui"]
 
       assert Selection.for_task(["src/components/Menu.tsx", "src/styles/tokens.css"], []) ==
-               ["interface", "a11y-wcag", "design-system", "motion-ui"]
+               ["interface", "visual-craft", "a11y-wcag", "design-system", "motion-ui"]
     end
   end
 
   # `seo-conversion` is a NARROW rule, after `design-system` and before `motion-ui`: public pages
   # that have to be found and to sell, never every component.
   describe "seo-conversion, the narrow public-page rule (FAB-707.32)" do
-    test "a product page gets interface, a11y-wcag, seo-conversion and motion-ui" do
+    test "a product page gets the screen entries, seo-conversion and motion-ui" do
       assert Selection.for_task(["src/app/product/[id]/page.tsx"], []) ==
-               ["interface", "a11y-wcag", "seo-conversion", "motion-ui"]
+               ["interface", "visual-craft", "a11y-wcag", "seo-conversion", "motion-ui"]
 
       assert Selection.for_path("src/app/product/[id]/page.tsx", []) ==
-               ["interface", "a11y-wcag", "seo-conversion", "motion-ui"]
+               ["interface", "visual-craft", "a11y-wcag", "seo-conversion", "motion-ui"]
     end
 
     test "a component that is not a public page does not get it" do
@@ -472,9 +477,9 @@ defmodule Factory.Catalog.SelectionTest do
       end
     end
 
-    test "after design-system: with tokens on a product page, the ceiling of 4 cuts motion-ui" do
+    test "after design-system: with tokens on a product page, the ceiling of 5 cuts motion-ui" do
       assert Selection.for_task(["src/app/product/[id]/page.tsx", "src/styles/tokens.css"], []) ==
-               ["interface", "a11y-wcag", "design-system", "seo-conversion"]
+               ["interface", "visual-craft", "a11y-wcag", "design-system", "seo-conversion"]
     end
   end
 
@@ -654,11 +659,11 @@ defmodule Factory.Catalog.SelectionTest do
       assert Selection.area_limit(tests, :web) == 2
       refute "interface" in Selection.for_task(tests, [])
 
-      assert Selection.area_limit(["src/Button.tsx", "src/Button.test.tsx"], :web) == 4
+      assert Selection.area_limit(["src/Button.tsx", "src/Button.test.tsx"], :web) == 5
     end
 
     test "the screen rules follow the surface given to for_task/3" do
-      assert Selection.area_limit(["internal/ui/list.go"], :terminal) == 4
+      assert Selection.area_limit(["internal/ui/list.go"], :terminal) == 5
       assert Selection.area_limit(["internal/ui/list.go"], :web) == 2
 
       assert "interface-terminal" in Selection.for_task(["internal/ui/list.go"], [],
@@ -680,15 +685,16 @@ defmodule Factory.Catalog.SelectionTest do
   end
 
   # FAB-707.38 (R-U5): the screen entries follow the surface. Shipped catalog.
-  @screen_entries ~w(interface a11y-wcag motion-ui interface-mobile interface-desktop interface-terminal)
+  @screen_entries ~w(interface visual-craft a11y-wcag motion-ui interface-mobile interface-desktop interface-terminal)
   @surface_cases [
-    {:web, "src/components/Menu.tsx", ["interface", "a11y-wcag", "motion-ui"]},
-    {:mobile, "src/screens/home.tsx", ["interface-mobile"]},
-    {:mobile, "web/styles/app.css", ["interface-mobile", "interface", "a11y-wcag"]},
-    {:desktop, "Views/Main.xaml", ["interface-desktop"]},
+    {:web, "src/components/Menu.tsx", ["interface", "visual-craft", "a11y-wcag", "motion-ui"]},
+    {:mobile, "src/screens/home.tsx", ["interface-mobile", "visual-craft"]},
+    {:mobile, "web/styles/app.css",
+     ["interface-mobile", "interface", "visual-craft", "a11y-wcag"]},
+    {:desktop, "Views/Main.xaml", ["interface-desktop", "visual-craft"]},
     {:terminal, "internal/ui/list.go", ["interface-terminal"]},
     {:terminal, "cmd/tool/main.go", ["interface-terminal"]},
-    {:mobile, "src/screens/product/detail.tsx", ["interface-mobile"]},
+    {:mobile, "src/screens/product/detail.tsx", ["interface-mobile", "visual-craft"]},
     {:none, "src/components/Menu.tsx", []},
     {:none, "web/styles/app.css", []}
   ]
@@ -709,12 +715,12 @@ defmodule Factory.Catalog.SelectionTest do
     test "one line per case of the card" do
       task = &Selection.for_task([&1], [], surface: &2)
 
-      assert task.("src/screens/home.tsx", :mobile) == ["interface-mobile"]
+      assert task.("src/screens/home.tsx", :mobile) == ["interface-mobile", "visual-craft"]
 
-      assert Enum.take(task.("web/styles/app.css", :mobile), 3) ==
-               ["interface-mobile", "interface", "a11y-wcag"]
+      assert Enum.take(task.("web/styles/app.css", :mobile), 4) ==
+               ["interface-mobile", "interface", "visual-craft", "a11y-wcag"]
 
-      assert task.("Views/Main.xaml", :desktop) == ["interface-desktop"]
+      assert task.("Views/Main.xaml", :desktop) == ["interface-desktop", "visual-craft"]
       assert task.("internal/ui/list.go", :terminal) == ["interface-terminal"]
       assert task.("cmd/tool/main.go", :terminal) == ["interface-terminal", "cli-design"]
       refute "seo-conversion" in task.("src/screens/product/detail.tsx", :mobile)
@@ -744,7 +750,7 @@ defmodule Factory.Catalog.SelectionTest do
       end
     end
 
-    # for_path/3 has no ceiling: the cut of 4 in for_task/3 only drops the tail.
+    # for_path/3 has no ceiling: the cut of 5 in for_task/3 only drops the tail.
     test "for_path/3 gives the same screen entries as for_task/3, on every surface" do
       for {surface, path, _expected} <- @surface_cases do
         by_task = screen_entries(Selection.for_task([path], [], surface: surface))

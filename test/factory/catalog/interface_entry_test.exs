@@ -1,6 +1,6 @@
 defmodule Factory.Catalog.InterfaceEntryTest do
   @moduledoc """
-  Guard of the shipped `interface` entry (FAB-707.29): version 5 is a checkable craft floor
+  Guard of the shipped `interface` entry (FAB-707.29): version 6 is a checkable craft floor
   under the project's `DESIGN.md`. The words it must keep are the ones a builder can be held to.
   """
 
@@ -12,8 +12,8 @@ defmodule Factory.Catalog.InterfaceEntryTest do
     {:ok, entry: Catalog.get("interface")}
   end
 
-  test "version 5, reviewed on 2026-11-16, valid against the catalog format", %{entry: entry} do
-    assert entry.fields["version"] == "5"
+  test "version 6, reviewed on 2026-11-16, valid against the catalog format", %{entry: entry} do
+    assert entry.fields["version"] == "6"
     assert entry.fields["reviewed"] == "2026-11-16"
     assert Catalog.validate(entry) == []
   end

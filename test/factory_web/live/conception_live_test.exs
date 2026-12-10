@@ -206,7 +206,7 @@ defmodule FactoryWeb.ConceptionLiveTest do
         ~s(---\nname: Ledger\nsurface: web\ncolors:\n  paper: "#fafaf7"\n  ink: "#1a2b3c"\ntypography:\n) <>
           "  display:\n    fontFamily: Fraunces\nrounded:\n  md: 6px\nspacing:\n  base: 8px\n---\n\n" <>
           Enum.map_join(
-            ~w(Overview Colors Typography Layout Components) ++ ["Do's and Don'ts"],
+            ~w(Overview Colors Typography Layout Components Motion) ++ ["Do's and Don'ts"],
             "\n\n",
             &"## #{&1}\n\nAbout #{&1}."
           )

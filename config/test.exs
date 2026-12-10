@@ -95,3 +95,7 @@ config :factory, :research_concurrency, 1
 
 # The second judge of the milestone review (FAB-705.14) is off in tests; its own tests turn it on.
 config :factory, :milestone_review, %{model: "opus-5", enabled: true, second_model: nil}
+
+# The polish of the final screen (FAB-407.31) is a paid call after the refine, so the scripted
+# answers of the older tests would run out; its own tests turn it on with `polish: true`.
+config :factory, :conception, %{polish: false}
