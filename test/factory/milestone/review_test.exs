@@ -28,6 +28,8 @@ defmodule Factory.Milestone.ReviewTest do
   alias Factory.Tools.Command
   alias Factory.Tools.ProcessTree
 
+  @scores Map.new([1, 2, 3, 4, 5, 6, 7, 10], &{"#{&1}", 4})
+
   @gates ~w(contrast axe perf overflow e2e visual)
 
   @quality %{
@@ -715,6 +717,91 @@ typography:
     end
   end
 
+  describe "the scores of the rubric lines decide, the code rejects (FAB-705.13)" do
+    setup do
+      root = Path.join(System.tmp_dir!(), "scores-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(root)
+      on_exit(fn -> File.rm_rf(root) end)
+      git!(root, ["init"])
+
+      project =
+        %Project{}
+        |> Project.changeset(%{name: "scores-#{System.unique_integer([:positive])}", path: root})
+        |> Repo.insert!()
+
+      %{project: project}
+    end
+
+    defp scored(project, answer) do
+      shot = %{page: "/", width: 375, path: Path.join(project.path, "shot.png")}
+      Review.run(project, entry("P1", []), [shot], needle: script([answer]))
+    end
+
+    defp with_scores(overrides),
+      do: Map.merge(@scores, Map.new(overrides, fn {k, v} -> {"#{k}", v} end))
+
+    test "all 4 and nothing blocking: approved, review.md has ## Scores", ctx do
+      assert scored(ctx.project, answer("approved", [])) == :approved
+      text = File.read!(review(ctx.project))
+      assert text =~ "## Scores"
+      assert text =~ "- rubric 10 finish: 4"
+      assert text =~ "Result: passed"
+    end
+
+    test "a line under 3 blocks its anchored finding even with blocks false", ctx do
+      f = flag(finding("/", 375, "tile font", "rubric 4: typography of the tile"), false)
+      answer = answer("approved", [f], nil, with_scores(%{4 => 2}))
+
+      assert {:rejected, [%{anchor: "rubric 4: typography of the tile"}]} =
+               scored(ctx.project, answer)
+
+      assert File.read!(review(ctx.project)) =~ "Result: failed by scores"
+    end
+
+    test "a line under 3 with no anchored finding gets a synthetic one", ctx do
+      answer = answer("approved", [], nil, with_scores(%{10 => 2}))
+
+      assert {:rejected, [%{kind: "visual", anchor: "rubric 10: finish", what: what}]} =
+               scored(ctx.project, answer)
+
+      assert what == "rubric 10 (finish) scored 2, below the minimum 3"
+    end
+
+    test "all 3 or more but the mean under 3.5 blocks the lowest lines", ctx do
+      scores = with_scores(%{1 => 3, 2 => 3, 3 => 3, 5 => 3, 6 => 3})
+      assert {:rejected, found} = scored(ctx.project, answer("approved", [], nil, scores))
+
+      assert Enum.sort(Enum.map(found, & &1.anchor)) ==
+               Enum.sort(
+                 for {n, name} <- [
+                       {1, "hierarchy"},
+                       {2, "spacing rhythm"},
+                       {3, "palette fidelity"},
+                       {5, "components of the tile"},
+                       {6, "states"}
+                     ],
+                     do: "rubric #{n}: #{name}"
+               )
+    end
+
+    test "no scores: inconclusive, never approved", ctx do
+      assert {:inconclusive, :no_scores} = scored(ctx.project, answer("approved", [], nil, nil))
+
+      assert {:inconclusive, :no_scores} =
+               scored(ctx.project, answer("approved", [], nil, with_scores(%{4 => 9})))
+    end
+
+    test "a note of the previous review does not demote a finding of a line under 3", ctx do
+      note = flag(finding("/", 375, "tile font", "rubric 4: typography of the tile"), false)
+      assert scored(ctx.project, answer("approved", [note])) == :approved
+
+      again = flag(note, true)
+
+      assert {:rejected, [_]} =
+               scored(ctx.project, answer("approved", [again], nil, with_scores(%{4 => 2})))
+    end
+  end
+
   test "Review.run with the review disabled approves without calling" do
     previous = Application.get_env(:factory, :milestone_review)
     on_exit(fn -> Application.put_env(:factory, :milestone_review, previous) end)
@@ -835,10 +922,11 @@ typography:
 
   defp review(project), do: Path.join(Review.directory(project, "P1"), "review.md")
 
-  defp answer(verdict, findings, conformity \\ nil) do
+  defp answer(verdict, findings, conformity \\ nil, scores \\ @scores) do
     body =
-      %{"verdict" => verdict, "findings" => findings}
+      %{"verdict" => verdict, "findings" => findings, "scores" => scores}
       |> then(&if conformity, do: Map.put(&1, "design_conformity", conformity), else: &1)
+      |> then(&if scores, do: &1, else: Map.delete(&1, "scores"))
       |> Jason.encode!()
 
     Fake.response(blocks: [%{type: :text, text: "Reviewed.\n```json\n#{body}\n```"}])

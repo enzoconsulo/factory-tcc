@@ -28,6 +28,11 @@ defmodule Factory.Milestone.Review do
   | no anchored finding that blocks | `:approved` |
   | an anchored finding that blocks | `{:rejected, blocking_findings}` |
   | unreadable answer, unknown verdict or provider error | `{:inconclusive, reason}` |
+  | screens reviewed and no valid `scores` (FAB-705.13) | `{:inconclusive, :no_scores}` |
+
+  With screens, the answer also carries `"scores"` (1-5 per visual rubric line, 10 included): a
+  line under 3 blocks (its anchored findings, or a synthetic one), and so does the lowest line
+  when all are 3 or more but the mean is under 3.5, whatever `blocks` and the previous review say.
 
   ## The verdict is the code's (FAB-404.10)
 
@@ -75,6 +80,19 @@ defmodule Factory.Milestone.Review do
   @role "reviewer"
   @max_turns 25
   @kinds ~w(visual architecture)
+  # The scored rubric lines (the architecture's 8 and 9 are not scored) and their floors (FAB-705.13).
+  @items %{
+    1 => "hierarchy",
+    2 => "spacing rhythm",
+    3 => "palette fidelity",
+    4 => "typography of the tile",
+    5 => "components of the tile",
+    6 => "states",
+    7 => "coherence between widths",
+    10 => "finish"
+  }
+  @min_item 3
+  @min_mean 3.5
   # Already a gate of the project (`Factory.Milestone.Gates`, `gate:overflow`): not repeated.
   @page_gate_skipped ~w(overflow-x)
 
@@ -209,20 +227,7 @@ defmodule Factory.Milestone.Review do
 
       case JsonAnswer.decode(raw, "verdict") do
         {:ok, %{"verdict" => verdict} = answer} when verdict in ["approved", "rejected"] ->
-          extra =
-            conformity_text(project, answer["design_conformity"]) <>
-              gate_section(opts[:page_gate])
-
-          judge(
-            project,
-            entry,
-            screens,
-            request.model,
-            verdict,
-            answer["findings"],
-            extra,
-            previous
-          )
+          answered(project, entry, screens, request.model, answer, raw, {opts, previous})
 
         _unreadable ->
           write(project, entry, unreadable_text(entry, request.model, raw))
@@ -231,7 +236,33 @@ defmodule Factory.Milestone.Review do
     end
   end
 
-  defp judge(project, entry, screens, model, verdict, raw_findings, extra, previous) do
+  defp answered(project, entry, screens, model, answer, raw, {opts, previous}) do
+    scores = valid_scores(answer["scores"])
+
+    if screens != [] and scores == nil do
+      write(project, entry, unreadable_text(entry, model, raw))
+      {:inconclusive, :no_scores}
+    else
+      extra =
+        conformity_text(project, answer["design_conformity"]) <>
+          gate_section(opts[:page_gate]) <> scores_text(scores)
+
+      findings = answer["findings"]
+
+      judge(
+        project,
+        entry,
+        screens,
+        model,
+        answer["verdict"],
+        findings,
+        extra,
+        {previous, scores}
+      )
+    end
+  end
+
+  defp judge(project, entry, screens, model, verdict, raw_findings, extra, {previous, scores}) do
     {kept, discarded} =
       raw_findings
       |> List.wrap()
@@ -239,7 +270,9 @@ defmodule Factory.Milestone.Review do
       |> Enum.map(&normalize/1)
       |> Enum.split_with(&anchored?/1)
 
+    {forced, kept} = force_by_scores(kept, scores)
     {blocking, notes} = split_blocking(kept, verdict, previous)
+    blocking = forced ++ blocking
 
     text =
       review_text(entry, model, verdict, screens, blocking, notes, discarded, blocking != []) <>
@@ -248,6 +281,69 @@ defmodule Factory.Milestone.Review do
     write(project, entry, text)
 
     if blocking != [], do: {:rejected, blocking}, else: :approved
+  end
+
+  # All the lines of `@items`, integers 1..5; anything else is no scores at all.
+  defp valid_scores(%{} = scores) do
+    values = for {n, _name} <- @items, do: scores["#{n}"]
+    if Enum.all?(values, &(is_integer(&1) and &1 in 1..5)), do: scores
+  end
+
+  defp valid_scores(_missing), do: nil
+
+  # The lines under the floor (or, when all pass it but the mean does not, the lowest) block: their
+  # anchored findings, or a synthetic one. The score is the model's, the rejection the code's.
+  defp force_by_scores(kept, nil), do: {[], kept}
+
+  defp force_by_scores(kept, scores) do
+    marks = for {n, name} <- @items, do: {n, name, scores["#{n}"]}
+    low = for {_n, _name, s} = m <- marks, s < @min_item, do: m
+    mean = Enum.sum(for {_n, _name, s} <- marks, do: s) / length(marks)
+    floor = marks |> Enum.map(&elem(&1, 2)) |> Enum.min()
+
+    failing =
+      cond do
+        low != [] -> low
+        mean < @min_mean -> Enum.filter(marks, &(elem(&1, 2) == floor))
+        true -> []
+      end
+
+    Enum.reduce(failing, {[], kept}, fn {n, name, score}, {forced, rest} ->
+      {mine, rest} = Enum.split_with(rest, &Regex.match?(~r/^rubric #{n}\b/i, &1.anchor))
+      mine = if mine == [], do: [synthetic(n, name, score)], else: mine
+      {forced ++ Enum.map(mine, &%{&1 | blocks: true}), rest}
+    end)
+  end
+
+  defp synthetic(n, name, score) do
+    %{
+      kind: "visual",
+      page: nil,
+      width: nil,
+      what: "rubric #{n} (#{name}) scored #{score}, below the minimum #{@min_item}",
+      anchor: "rubric #{n}: #{name}",
+      fix: "bring #{name} to the level of the reference screen",
+      blocks: true,
+      reason: nil
+    }
+  end
+
+  defp scores_text(nil), do: ""
+
+  defp scores_text(scores) do
+    marks = for {n, name} <- @items, do: {n, name, scores["#{n}"]}
+    mean = Enum.sum(for {_n, _name, s} <- marks, do: s) / length(marks)
+    failed? = Enum.any?(marks, &(elem(&1, 2) < @min_item)) or mean < @min_mean
+    lines = Enum.map_join(marks, "\n", fn {n, name, s} -> "- rubric #{n} #{name}: #{s}" end)
+
+    """
+
+    ## Scores
+
+    #{lines}
+    Minimum: #{@min_item} per item, mean #{@min_mean}
+    Result: #{if failed?, do: "failed by scores", else: "passed"}
+    """
   end
 
   # No finding says `blocks`: the model's verdict decides, as before. Otherwise only `blocks:
@@ -355,7 +451,7 @@ defmodule Factory.Milestone.Review do
       design_section(project),
       previous_section(previous),
       "Open every screen and the tile's PNG with your read tool, then answer with ONE json " <>
-        ~s<block: {"verdict": "approved" | "rejected", "findings": [...] (each with "blocks": true | false)> <>
+        ~s<block: {"verdict": "approved" | "rejected", "findings": [...] (each with "blocks": true | false), "scores": {"1": n, ..., "7": n, "10": n}> <>
         conformity_key(project) <> "}."
     ]
     |> Enum.reject(&is_nil/1)

@@ -1872,7 +1872,7 @@ exit 1
     # The milestone reviewer (R-E3c) runs after the gates: a capture seam and an approval.
     test "every gate passing leaves the phase done; the scripts' contract is committed", ctx do
       approved = "```json
-{\"verdict\": \"approved\", \"findings\": []}
+{\"verdict\": \"approved\", \"scores\": {\"1\": 4, \"2\": 4, \"3\": 4, \"4\": 4, \"5\": 4, \"6\": 4, \"7\": 4, \"10\": 4}, \"findings\": []}
 ```"
 
       needle =
@@ -2271,7 +2271,13 @@ exit 1
         "fix" => "let it wrap"
       }
 
-      body = Jason.encode!(%{"verdict" => "rejected", "findings" => [finding]})
+      body =
+        Jason.encode!(%{
+          "verdict" => "rejected",
+          "findings" => [finding],
+          "scores" => Map.new([1, 2, 3, 4, 5, 6, 7, 10], &{"#{&1}", 4})
+        })
+
       needle = script([Fake.response(blocks: [%{type: :text, text: "```json\n#{body}\n```"}])])
 
       capture = fn _url, png, _opts ->
@@ -2598,7 +2604,13 @@ exit 1
       shots = Path.join(ctx.milestone, "window")
       for id <- ~w(P1-U1 P1-U2), do: put_file(shots, id <> ".png", "PNG")
 
-      body = Jason.encode!(%{"verdict" => "approved", "findings" => []})
+      body =
+        Jason.encode!(%{
+          "verdict" => "approved",
+          "findings" => [],
+          "scores" => Map.new([1, 2, 3, 4, 5, 6, 7, 10], &{"#{&1}", 4})
+        })
+
       review = Fake.response(blocks: [%{type: :text, text: "```json\n#{body}\n```"}])
       needle = script([review, plan_answer("P2")])
 
