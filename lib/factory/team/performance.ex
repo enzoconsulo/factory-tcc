@@ -18,7 +18,8 @@ defmodule Factory.Team.Performance do
 
   A task can be rejected more than once before it is done; each rejection is a row in
   `cycles`. The mode (`mode() WITHIN GROUP`, aggregated by Postgres) is taken over those rows,
-  excluding the `"approved"` outcome, which is not a rejection.
+  excluding the outcomes that are not a rejection: `"approved"`, and `"end_turn"`, which is the
+  builder ending its turn normally.
   """
 
   import Ecto.Query, only: [from: 2]
@@ -114,7 +115,7 @@ defmodule Factory.Team.Performance do
         join: t in assoc(c, :task),
         where:
           t.project_id == ^project_id and not is_nil(t.specialist_id) and
-            not is_nil(c.outcome) and c.outcome != "approved",
+            c.outcome not in ["approved", "end_turn"],
         group_by: t.specialist_id,
         select: {t.specialist_id, fragment("mode() within group (order by ?)", c.outcome)}
       )

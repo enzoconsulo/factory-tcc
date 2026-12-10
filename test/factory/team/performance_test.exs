@@ -101,6 +101,18 @@ defmodule Factory.Team.PerformanceTest do
       assert row_v2.top_rejection == nil
     end
 
+    test "end_turn is the builder ending normally, not a rejection", %{project: project} do
+      version = specialist!(project, %{})
+      task = task!(project, %{status: :done, attempts: 1, specialist_id: version.id})
+      cycle!(task, 1, "end_turn")
+      cycle!(task, 2, "approved")
+
+      assert [%{top_rejection: nil}] = Performance.by_version(project.id)
+
+      cycle!(task, 3, "criteria_failed")
+      assert [%{top_rejection: "criteria_failed"}] = Performance.by_version(project.id)
+    end
+
     test "carries the origin and base of the specialist row", %{project: project} do
       specialist!(project, %{origin: :catalog, base: "elixir-phoenix@1"})
 
