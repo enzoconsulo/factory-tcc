@@ -776,7 +776,7 @@ typography:
         craft_answer(2, ["the reference draws the balance as a big numeral; here it is a row"])
 
       needle = script([answer("approved", [], nil, @scores), craft])
-      shot = %{page: "/", width: 375, path: Path.join(ctx.project.path, "shot.png")}
+      shot = shot(ctx)
 
       assert {:rejected, [%{anchor: "rubric 11: craft", what: what}]} =
                Review.run(ctx.project, entry("P1", []), [shot], needle: needle)
@@ -789,7 +789,9 @@ typography:
       [reviewer, judge] = Fake.seen(needle)
       refute reviewer.prefix |> hd() |> Map.fetch!(:text) =~ "rubric 11"
       [%{content: asked}] = judge.messages
-      assert asked =~ "shot.png"
+      # Copies beside the CLI: a read outside its root is refused, and the path tells no name.
+      assert asked =~ "- screen-1.png"
+      refute asked =~ ctx.project.path
       assert asked =~ "Surface: web"
       refute asked =~ "DESIGN" or asked =~ "sketch" or asked =~ "tile"
 
@@ -808,13 +810,19 @@ typography:
              ]
     end
 
+    defp shot(ctx) do
+      path = Path.join(ctx.project.path, "shot.png")
+      File.write!(path, "x")
+      %{page: "/", width: 375, path: path}
+    end
+
     test "a craft score of 4 passes and an answer without line 11 is fine", ctx do
       with_craft()
 
       needle =
         script([answer("approved", [], nil, Map.delete(@scores, "11")), craft_answer(4, [])])
 
-      shot = %{page: "/", width: 375, path: Path.join(ctx.project.path, "shot.png")}
+      shot = shot(ctx)
       assert Review.run(ctx.project, entry("P1", []), [shot], needle: needle) == :approved
       assert File.read!(review(ctx.project)) =~ "- rubric 11 craft: 4"
     end
@@ -825,7 +833,7 @@ typography:
       needle =
         script([answer("approved", []), Fake.response(blocks: [%{type: :text, text: "no json"}])])
 
-      shot = %{page: "/", width: 375, path: Path.join(ctx.project.path, "shot.png")}
+      shot = shot(ctx)
       assert Review.run(ctx.project, entry("P1", []), [shot], needle: needle) == :approved
       text = File.read!(review(ctx.project))
       assert text =~ "line 11 is out of the account"

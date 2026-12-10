@@ -502,7 +502,7 @@ defmodule Factory.Milestone.Review do
 
   defp craft(project, entry, screens, scores, opts) do
     judge_opts =
-      [surface: opts[:surface] || :web, product: entry["goal"] || "", root: project.path] ++
+      [surface: opts[:surface] || :web, product: entry["goal"] || ""] ++
         Keyword.take(opts, [:needle])
 
     case Craft.judge(Enum.map(screens, & &1.path), judge_opts) do

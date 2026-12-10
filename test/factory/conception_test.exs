@@ -1641,7 +1641,7 @@ alert(1)
       assert {:ok, %{refined: true}} = polish(project, needle)
       assert [_refine, judge] = Fake.seen(needle)
       assert judge.role == "reviewer"
-      assert hd(judge.messages).content =~ tiles_path(project, "final.png")
+      assert hd(judge.messages).content =~ "- screen-1.png"
       refute hd(judge.messages).content =~ "DESIGN"
       assert File.read!(tiles_path(project, "choice.json")) =~ ~s("craft_score": 4)
     end

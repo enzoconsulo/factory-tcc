@@ -1638,8 +1638,7 @@ defmodule Factory.Conception do
   defp craft_judge(ctx, png) do
     opts = [
       surface: surface(ctx.project),
-      product: String.slice(String.trim(ctx.request), 0, 600),
-      root: ctx.project.path
+      product: String.slice(String.trim(ctx.request), 0, 600)
     ]
 
     case Craft.judge([png], opts ++ Keyword.take(ctx.opts, [:needle])) do

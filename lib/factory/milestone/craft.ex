@@ -10,6 +10,10 @@ defmodule Factory.Milestone.Craft do
   keeps its native `Read`, which opens a PNG). The answer is `{"score": 1..5, "better_in_references":
   [...], "strengths": [...], "confidence": ...}`; the score is the WEAKEST screen's.
 
+  The images are COPIED to a folder of the call, where the CLI starts: the references live outside
+  the project, and a read outside the root is refused (`:outside_confinement`). It also keeps the
+  name of the project out of the paths.
+
   `judge/2` records nothing: it returns the usage, and the caller charges it where its spend lives.
   """
 
@@ -39,17 +43,32 @@ defmodule Factory.Milestone.Craft do
 
   @doc """
   Judges `screens` (a list of PNG paths). Options: `:surface` (`:web` by default), `:product` (one
-  sentence), `:root` (the project's path, for the provider), `:needle` (tests). Returns
+  sentence), `:needle` (tests). Returns
   `{:ok, result, usage}`, or `{:error, reason, usage_or_nil}`; with the judge off,
   `{:error, :disabled, nil}`.
   """
   @spec judge([Path.t()], keyword()) ::
           {:ok, result(), map()} | {:error, term(), map() | nil}
   def judge(screens, opts \\ []) do
-    if enabled?() and screens != [], do: ask(screens, opts), else: {:error, :disabled, nil}
+    cond do
+      not enabled?() or screens == [] -> {:error, :disabled, nil}
+      not Enum.all?(screens, &File.regular?/1) -> {:error, :missing_screen, nil}
+      true -> ask(screens, opts)
+    end
   end
 
   defp ask(screens, opts) do
+    folder = Path.join(System.tmp_dir!(), "craft-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(folder)
+
+    try do
+      ask(screens, opts, folder)
+    after
+      File.rm_rf(folder)
+    end
+  end
+
+  defp ask(screens, opts, folder) do
     surface = Keyword.get(opts, :surface, :web)
     product = Keyword.get(opts, :product, "")
     model = config().model
@@ -58,12 +77,12 @@ defmodule Factory.Milestone.Craft do
       model: model,
       role: "reviewer",
       prefix: [%Block{text: doctrine(), cache_breakpoint: true}],
-      messages: [%{role: :user, content: message(screens, surface, product)}],
+      messages: [%{role: :user, content: message(screens, surface, product, folder)}],
       tools: [],
       max_turns: @max_turns
     }
 
-    provider_opts = opts |> Keyword.take([:needle]) |> Keyword.put(:root, opts[:root])
+    provider_opts = opts |> Keyword.take([:needle]) |> Keyword.put(:root, folder)
 
     case Provider.chat_paid(request, provider_opts) do
       {:ok, response} -> {:ok, answer(response), response.usage} |> check()
@@ -99,8 +118,9 @@ defmodule Factory.Milestone.Craft do
   defp strings(list, max),
     do: list |> List.wrap() |> Enum.filter(&is_binary/1) |> Enum.take(max)
 
-  defp message(screens, surface, product) do
-    refs = References.pick(surface, product)
+  defp message(screens, surface, product, folder) do
+    refs = surface |> References.pick(product) |> Enum.with_index(1)
+    screens = for {path, n} <- Enum.with_index(screens, 1), do: copy(path, folder, "screen-#{n}")
 
     """
     <product>
@@ -112,15 +132,26 @@ defmodule Factory.Milestone.Craft do
     </screens>
 
     <references>
-    #{Enum.map_join(refs, "\n", &reference_text/1)}
+    #{Enum.map_join(refs, "\n", &reference_text(&1, folder))}
     </references>
 
     Open every screen and every reference image with your read tool, then answer with the ONE json block.
     """
   end
 
-  defp reference_text(ref) do
-    image = if ref.path, do: "\n  image: #{ref.path}", else: "\n  (no image: judge by the text)"
+  # The name inside the folder: the CLI starts there.
+  defp copy(path, folder, name) do
+    name = name <> Path.extname(path)
+    File.cp!(path, Path.join(folder, name))
+    name
+  end
+
+  defp reference_text({ref, n}, folder) do
+    image =
+      if ref.path,
+        do: "\n  image: #{copy(ref.path, folder, "reference-#{n}")}",
+        else: "\n  (no image: judge by the text)"
+
     "- #{ref.company}: #{ref.why}#{image}"
   end
 
