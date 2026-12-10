@@ -684,6 +684,7 @@
 
 .run-line .cost small {
   display: inline;
+  font-family: var(--sans);
 }
 
 .name a {
@@ -715,7 +716,7 @@
 .strip {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 1fr);
-  margin-top: 12px;
+  margin-top: 24px;
   background: var(--deep);
   border: 1px solid var(--line);
   border-radius: 6px;
@@ -758,8 +759,32 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px;
-  border-bottom: 1px solid var(--line);
+  position: relative;
+  padding: 12px 12px 14px;
+}
+
+/* The same track bar as the project list: lit only when the column holds tasks. */
+.column-head::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 6px;
+  background: var(--ink);
+}
+
+.column-head.z::after {
+  height: 2px;
+  background: var(--line);
+}
+
+.column-head.run::after {
+  background: var(--ok);
+}
+
+.column-head.stop::after {
+  background: var(--bad);
 }
 
 .column-head h3 {
@@ -971,8 +996,8 @@
 
 .new-project {
   display: grid;
-  grid-template-columns: minmax(0, 600px) minmax(0, 440px);
-  gap: 28px 72px;
+  grid-template-columns: minmax(0, 640px);
+  gap: 28px;
   margin-top: 8px;
 }
 
@@ -1013,10 +1038,6 @@
 @media (max-width: 900px) {
   .console-grid,
   .below,
-  .new-project {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   /* Cost per task: id and cost on the first line, the title under it, tokens as label/value pairs */
   .costs thead {
     display: none;

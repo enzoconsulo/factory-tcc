@@ -220,6 +220,13 @@ defmodule FactoryWeb.ConsoleLive do
 
   # "US$ 0.60": two fixed decimals and a thousands separator, so the cost does not run into
   # its neighbours.
+  # The headline states the situation in words.
+  defp headline([]), do: "No agents in flight"
+  defp headline([_one]), do: "1 agent in flight"
+  defp headline(in_flight), do: "#{length(in_flight)} agents in flight"
+
+  defp total(costs), do: Enum.reduce(costs, Decimal.new(0), &Decimal.add(&2, &1.cost_usd || 0))
+
   defp format_cost(nil), do: "US$ 0.00"
 
   defp format_cost(value) do
@@ -272,8 +279,12 @@ defmodule FactoryWeb.ConsoleLive do
     ~H"""
     <Layouts.app flash={@flash}>
       <.header>
-        Console
-        <:subtitle>Agents in flight, cost per task and the quota wall, live</:subtitle>
+        {headline(@in_flight)}
+        <:subtitle>
+          <b class="tabular">{format_cost(total(@costs))}</b>
+          spent on
+          <b class="tabular">{length(@costs)}</b> {if length(@costs) == 1, do: "task", else: "tasks"} so far.
+        </:subtitle>
       </.header>
 
       <div :if={@quota.hit?} id="quota-hit" class="callout-warn">

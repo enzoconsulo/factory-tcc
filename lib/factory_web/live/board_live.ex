@@ -747,7 +747,10 @@ defmodule FactoryWeb.BoardLive do
               id={"column-#{state}"}
               class="column"
             >
-              <div class="column-head">
+              <div class={[
+                "column-head",
+                track_class(length(tasks), state, board_state(@project, @pilot, columns))
+              ]}>
                 <h3>{label(state)}</h3>
                 <span class="col-count tabular">{length(tasks)}</span>
               </div>

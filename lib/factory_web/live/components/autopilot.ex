@@ -294,7 +294,7 @@ defmodule FactoryWeb.Components.Autopilot do
             id={"autopilot-enable-#{@project_id}"}
             class="btn btn-primary btn-sm mt-2"
           >
-            Enable
+            Enable autopilot
           </button>
         </.form>
         <p :if={@error} id={"autopilot-error-#{@project_id}"} class="mt-1 text-xs text-error">
