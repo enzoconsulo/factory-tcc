@@ -700,6 +700,12 @@
   border-radius: 3px;
 }
 
+@media (max-width: 600px) {
+  .top .source {
+    margin: 8px 0;
+  }
+}
+
 .toggle-word {
   min-width: 3ch;
   font-size: 13px;
@@ -837,7 +843,7 @@
   white-space: normal;
 }
 
-/* The enable form: the two caps side by side, the foundation box under them. */
+/* The enable form: the two caps, the foundation box and the button on one line. */
 @media (min-width: 1101px) {
   .strip-cell form {
     display: flex;
@@ -846,12 +852,8 @@
     align-items: flex-end;
   }
 
-  .strip-cell form > div:not(:nth-child(2)) {
+  .strip-cell form > div:not(:nth-child(3)) {
     flex: 0 1 170px;
-  }
-
-  .strip-cell form > :nth-child(2) {
-    order: 3;
   }
 
   .strip-cell form > fieldset {
@@ -861,6 +863,7 @@
 
   .strip-cell form > button {
     order: 4;
+    margin-bottom: 12px;
   }
 }
 

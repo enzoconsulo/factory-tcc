@@ -96,6 +96,7 @@ defmodule FactoryWeb.BoardLive do
        project: nil,
        projects: [],
        events: [],
+       pilot: nil,
        board: AsyncResult.loading(),
        team: AsyncResult.loading(),
        lessons: AsyncResult.loading(),
@@ -117,7 +118,7 @@ defmodule FactoryWeb.BoardLive do
           project ->
             {:noreply,
              socket
-             |> assign(page: :project, project: project)
+             |> assign(page: :project, project: project, pilot: autopilot_state(project.id))
              |> load_board()}
         end
 
@@ -175,7 +176,7 @@ defmodule FactoryWeb.BoardLive do
 
   def handle_info({:factory, _name, _measurements, _metadata}, socket), do: {:noreply, socket}
 
-  # A card component acted on its task (`Components.Blocked`): the board reloads at once.
+  # A component acted (a blocked task, the autopilot switch): the board reloads at once.
   def handle_info(:board_changed, socket), do: {:noreply, reload(socket)}
 
   def handle_info({:conception_approved, project}, socket) do
@@ -318,6 +319,7 @@ defmodule FactoryWeb.BoardLive do
          } = socket
        ) do
     socket
+    |> assign(:pilot, autopilot_state(project.id))
     |> assign(:board, AsyncResult.ok(board, build_board(project.id)))
     |> assign(:team, AsyncResult.ok(team, build_team(project.id)))
     |> assign(:lessons, AsyncResult.ok(lessons, Lessons.pending(project.id)))
@@ -479,7 +481,9 @@ defmodule FactoryWeb.BoardLive do
     do: {"tone-warn", "hero-exclamation-triangle", "Awaiting approval"}
 
   defp run_state(%{autopilot: %{enabled?: true, sleeping_until: %DateTime{} = time}}),
-    do: {"tone-warn", "hero-clock", "Quota pause, #{Calendar.strftime(time, "%H:%M")}"}
+    do:
+      {"tone-warn", "hero-clock",
+       "Quota pause, #{Calendar.strftime(ConsoleLog.local(time), "%H:%M")}"}
 
   defp run_state(%{autopilot: %{enabled?: true}}), do: {"tone-ok", "hero-play-circle", "Running"}
 
@@ -494,10 +498,10 @@ defmodule FactoryWeb.BoardLive do
   end
 
   # The same `run_state/1` as the list, fed from the board's own columns.
-  defp board_state(project, columns),
+  defp board_state(project, pilot, columns),
     do: %{
       conception_state: project.conception_state,
-      autopilot: autopilot_state(project.id),
+      autopilot: pilot,
       counts: Map.new(columns, fn {state, tasks} -> {state, length(tasks)} end)
     }
 
@@ -671,7 +675,7 @@ defmodule FactoryWeb.BoardLive do
               <p :if={needs(@projects) == []} id="needs-you-empty" class="note">
                 Nothing needs you right now. A conception to approve or a blocked task shows up here.
               </p>
-              <ul>
+              <ul :if={needs(@projects) != []}>
                 <li :for={item <- needs(@projects)}>
                   <span class={[item.icon, item.tone, "size-4"]} aria-hidden="true"></span>
                   <p>{item.title}<em>{item.project.name}</em></p>
@@ -716,7 +720,7 @@ defmodule FactoryWeb.BoardLive do
             </div>
           </:failed>
 
-          <% {tone, icon, words} = run_state(board_state(@project, columns)) %>
+          <% {tone, icon, words} = run_state(board_state(@project, @pilot, columns)) %>
           <div class="run-line">
             <p id="board-run-state" class={["state", tone]}>
               <span class={[icon, "size-4"]} aria-hidden="true"></span>{words}

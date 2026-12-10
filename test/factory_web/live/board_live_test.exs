@@ -198,6 +198,22 @@ defmodule FactoryWeb.BoardLiveTest do
       end)
     end
 
+    test "the run state under the title follows the autopilot switch", %{conn: conn} do
+      project = project_fixture()
+      _task = task_fixture(project, %{status: :backlog})
+      view = mount_board(conn, project)
+      assert has_element?(view, "#board-run-state", "Idle")
+
+      view
+      |> form("#autopilot-form-#{project.id}", autopilot: %{spend_cap: "1.0", max_rounds: "1"})
+      |> render_submit()
+
+      eventually(fn -> assert has_element?(view, "#board-run-state", "Running") end)
+
+      view |> element("#autopilot-disable-#{project.id}") |> render_click()
+      eventually(fn -> refute has_element?(view, "#board-run-state", "Running") end)
+    end
+
     test "the autopilot badge follows a stop event", %{conn: conn} do
       project = project_fixture()
       task = task_fixture(project, %{status: :backlog})

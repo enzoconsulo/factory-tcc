@@ -66,6 +66,7 @@ defmodule FactoryWeb.Components.Autopilot do
 
     case Server.enable(socket.assigns.pid, cap, max, opts) do
       {:ok, _public} ->
+        send(self(), :board_changed)
         {:noreply, socket |> assign(error: nil, form: empty_form()) |> refresh_state()}
 
       {:error, reasons} ->
@@ -79,6 +80,7 @@ defmodule FactoryWeb.Components.Autopilot do
 
   def handle_event("disable", _params, socket) do
     :ok = Server.disable(socket.assigns.pid)
+    send(self(), :board_changed)
     {:noreply, socket |> assign(error: nil) |> refresh_state()}
   end
 
@@ -263,12 +265,12 @@ defmodule FactoryWeb.Components.Autopilot do
             step="0.01"
             label="Spend cap (US$)"
           />
+          <.input field={@form[:max_rounds]} type="number" label="Maximum rounds" />
           <.input
             field={@form[:foundation_only]}
             type="checkbox"
             label="Foundation only (stop after the foundation layer)"
           />
-          <.input field={@form[:max_rounds]} type="number" label="Maximum rounds" />
           <fieldset
             :if={then_open?(@form)}
             id={"autopilot-then-#{@project_id}"}

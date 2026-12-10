@@ -38,8 +38,8 @@ defmodule FactoryWeb.ConsoleLogTest do
 
   test "newest first, bounded, with outcome, model and cost" do
     task = task()
-    first = cycle(task, 1, "builder", "pass")
-    cycle(task, 2, "verifier", "fail")
+    first = cycle(task, 1, "builder", "end_turn")
+    cycle(task, 2, "verifier", "criterion_failed")
     cycle(task, 3, "reviewer", nil)
 
     dispatch =
@@ -50,11 +50,13 @@ defmodule FactoryWeb.ConsoleLogTest do
     Repo.insert!(Usage.changeset(%Usage{}, %{dispatch_id: dispatch.id, turn: 1, cost_usd: 0.5}))
 
     # ids break the tie of equal timestamps: the latest inserted comes first
-    assert [%{text: reviewer} = latest, %{tone: "tone-bad"}] = ConsoleLog.recent(2)
+    assert [%{text: reviewer} = latest, %{result: "criterion failed", tone: "tone-bad"}] =
+             ConsoleLog.recent(2)
+
     assert reviewer =~ "reviewer"
     assert %{result: "running", tone: "tone-ok"} = latest
 
-    assert [_, _, %{result: "pass", tone: "tone-ok", text: text}] = ConsoleLog.recent(20)
+    assert [_, _, %{result: "finished", tone: nil, text: text}] = ConsoleLog.recent(20)
     assert text =~ "builder sonnet, US$ 0.50"
   end
 end

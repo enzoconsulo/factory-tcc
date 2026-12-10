@@ -15,8 +15,9 @@ defmodule FactoryWeb.ConsoleLog do
   alias Factory.Repo
   alias Factory.Tasks.Cycle
 
-  @failing ~w(fail failed rejected blocked)
-  @passing ~w(pass passed approved planned replanned)
+  # The outcomes the pipeline really records (`Factory.Queue.Worker`); any other stays uncoloured.
+  @failing ~w(blocked failed error criterion_failed defects nonconforming uncommitted_work)
+  @passing ~w(approved planned)
 
   @doc "The `limit` newest cycles, newest first: `%{at, text, result, tone}` per line."
   @spec recent(pos_integer()) :: [map()]
@@ -48,17 +49,31 @@ defmodule FactoryWeb.ConsoleLog do
     %{
       at: row.at,
       text: Enum.join([row.code, row.role] ++ if(detail == "", do: [], else: [detail]), " "),
-      result: row.outcome || "running",
+      result: result(row.outcome),
       tone: tone(row.outcome)
     }
   end
 
   defp cost(value), do: value |> Decimal.round(2) |> Decimal.to_string(:normal)
 
+  defp result(nil), do: "running"
+  defp result("end_turn"), do: "finished"
+  defp result(outcome), do: String.replace(outcome, "_", " ")
+
   defp tone(nil), do: "tone-ok"
   defp tone(outcome) when outcome in @failing, do: "tone-bad"
   defp tone(outcome) when outcome in @passing, do: "tone-ok"
   defp tone(_outcome), do: nil
+
+  @doc "The clock the operator reads: the database keeps UTC, the screen shows the machine's time."
+  @spec local(DateTime.t()) :: NaiveDateTime.t()
+  def local(at) do
+    at
+    |> DateTime.to_naive()
+    |> NaiveDateTime.to_erl()
+    |> :calendar.universal_time_to_local_time()
+    |> NaiveDateTime.from_erl!()
+  end
 
   attr :id, :string, required: true
   attr :lines, :list, required: true
@@ -70,7 +85,7 @@ defmodule FactoryWeb.ConsoleLog do
     <p :if={@lines == []} id={"#{@id}-empty"} class="empty">{@empty}</p>
     <ul :if={@lines != []} id={@id} class="log events" aria-live="polite">
       <li :for={line <- @lines}>
-        <time>{Calendar.strftime(line.at, "%H:%M:%S")}</time>
+        <time>{Calendar.strftime(local(line.at), "%H:%M:%S")}</time>
         <span>{line.text}</span>
         <span class={line.tone}>{line.result}</span>
       </li>
