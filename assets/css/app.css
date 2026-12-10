@@ -872,7 +872,7 @@
   }
 
   .strip-cell form > div:not(:nth-child(3)) {
-    flex: 0 1 170px;
+    flex: 0 1 150px;
   }
 
   .strip-cell form > fieldset {
