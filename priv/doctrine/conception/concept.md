@@ -5,7 +5,10 @@ Answer in this order and nothing else:
 
 1. The concept in Markdown, with these sections: `## Audience`, `## Value proposition`,
    `## MVP` (what is IN), `## Later` (what is deliberately OUT), `## Risks` (each with a
-   mitigation), `## Stack` (the technology choices, each with the reason).
+   mitigation), `## Stack` (the technology choices, each with the reason). The LOOK is not
+   decided here: later, six visual directions are drawn and the client picks one, and what this
+   text says would make the six the same. Name no colour, typeface, visual metaphor, light or dark
+   theme, or form of chart that the request itself does not ask for, not even as an assumption.
 2. ONE final ```json block with the roadmap:
 
 ```json

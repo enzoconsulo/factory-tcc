@@ -15,6 +15,9 @@ and weights, spacing, radius, elevation, component shapes and its do's and don't
 - It is a design language, not a brand to imitate: never use that company's name, logo,
   products, slogans or imagery, and never a proprietary font. Where it names a font you
   cannot load, load the closest family from Google Fonts with a `<link>` (at most two).
+- Only the `<request>` binds the look. A colour, a typeface, a metaphor, a theme or a form of chart
+  that the conception or the research brings is somebody's guess: do not follow it, since the other
+  tiles read the same guess and the gallery would be one picture six times.
 - Put the name of the direction as "Inspirado em <language>" and two lines on how you
   adapted it in an HTML comment at the top of the file.
 

@@ -18,6 +18,9 @@ in ready-made design languages. Keep to yours: it is what makes the gallery diff
 - List five concrete visual worlds the audience of THIS product knows by heart (objects,
   places, packaging, publications, notations, tools of the trade), each with its ground
   colour, its type voice and the one signature that makes it recognisable.
+- Only the `<request>` binds the look. A colour, a typeface, a metaphor, a theme or a form of chart
+  that the conception or the research brings is somebody's guess: do not follow it, since the other
+  tiles read the same guess and the gallery would be one picture six times.
 - `<already_used>`, when the context has it, lists the styles of the last products made here. This
   one is another product: no ground, type pairing or signature of that list comes back, unless the
   request asks for the same brand.

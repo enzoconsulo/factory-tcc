@@ -9,7 +9,9 @@ Answer in this order and nothing else:
 A short list of the weaknesses found, most serious first.
 
 ## Revised conception
-The full corrected concept, in the same sections as step C.
+The full corrected concept, in the same sections as step C. Remove from it any look the request
+did not ask for (colours, typeface, visual metaphor, theme, form of chart): the visual directions
+come later, and the client picks.
 
 Then ONE final ```json block with the full corrected roadmap, in the same format as step C.
 The code that reads it REFUSES the whole conception on any of these, so check each one:
