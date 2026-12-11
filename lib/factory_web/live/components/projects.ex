@@ -53,7 +53,12 @@ defmodule FactoryWeb.Components.Projects do
     ~H"""
     <article
       id={"project-#{@project.id}"}
-      class={["project", "panel", Enum.any?(@parts, &elem(&1, 3)) && "alive"]}
+      class={[
+        "project",
+        "panel",
+        Enum.any?(@parts, &elem(&1, 3)) && "alive",
+        @parts == [] && "unplanned"
+      ]}
     >
       <div class="who">
         <h2>
@@ -80,7 +85,7 @@ defmodule FactoryWeb.Components.Projects do
           <li :for={{key, label, n, _alive} <- @parts} class={key}>
             <b>{n}</b> {label}
           </li>
-          <li :if={@parts == []}>No tasks yet</li>
+          <li :if={@parts == []}>No tasks yet: they appear here when the plan is ready</li>
         </ul>
       </div>
       <div class="cost">
@@ -92,11 +97,13 @@ defmodule FactoryWeb.Components.Projects do
           </svg>
           <span class="head" style={"left:#{@spark.x}%;top:#{@spark.y}%"}></span>
         </div>
-        <div :if={!@spark} class="curve spark flat" aria-hidden="true"></div>
+        <div :if={!@spark and @parts != []} class="curve spark flat" aria-hidden="true"></div>
         <span :if={@percent} class="meter">
           <i class={@percent == 100 && "full"} style={"width:#{@percent}%"}></i>
         </span>
-        <small>{if @cap, do: "cap US$ #{@cap}", else: "no cap set"}</small>
+        <small :if={@cap || @parts != []}>
+          {if @cap, do: "cap US$ #{@cap}", else: "no cap set"}
+        </small>
       </div>
     </article>
     """

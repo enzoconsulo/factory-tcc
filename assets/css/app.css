@@ -1733,6 +1733,34 @@
   font-weight: 600;
 }
 
+/* A project with no plan yet takes one line: the ones that run lead. */
+.project.unplanned {
+  padding-block: 16px;
+}
+
+.project.unplanned .who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 14px;
+}
+
+.project.unplanned .who h2 {
+  font-size: 20px;
+  width: 100%;
+}
+
+.project.unplanned .who small,
+.project.unplanned .who .state,
+.project.unplanned .split ul {
+  margin-top: 0;
+}
+
+.project.unplanned .cost {
+  font-size: 17px;
+  color: var(--soft);
+}
+
 .project .cost {
   text-align: right;
   font-size: 22px;
