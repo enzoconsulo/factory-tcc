@@ -47,6 +47,7 @@ defmodule FactoryWeb.Components.Conception do
      |> assign_new(:error, fn -> nil end)
      |> assign_new(:adding, fn -> nil end)
      |> assign_new(:add_error, fn -> nil end)
+     |> assign_new(:sketching, fn -> false end)
      |> assign_new(:refining, fn -> nil end)
      |> assign_new(:choose_error, fn -> nil end)
      |> assign_new(:stage, fn -> nil end)
@@ -147,6 +148,21 @@ defmodule FactoryWeb.Components.Conception do
   def handle_event("choose_another", _params, socket),
     do: {:noreply, assign(socket, browsing: true, error: nil)}
 
+  # The screens that did not come are drawn again; a sketch already on disk is kept.
+  def handle_event("sketch_screens", _params, %{assigns: %{sketching: true}} = socket),
+    do: {:noreply, socket}
+
+  def handle_event("sketch_screens", _params, socket) do
+    %{project: project, id: id} = socket.assigns
+    page = self()
+    tell = &send_update(page, __MODULE__, id: id, stage: &1)
+
+    {:noreply,
+     socket
+     |> assign(sketching: true, stage: nil)
+     |> start_async(:sketch_screens, fn -> Screens.sketch(project, on_progress: tell) end)}
+  end
+
   def handle_event("add_direction", %{"preset" => preset}, socket) do
     if socket.assigns.adding do
       {:noreply, socket}
@@ -180,6 +196,12 @@ defmodule FactoryWeb.Components.Conception do
        refining: nil,
        choose_error: "the refine stopped before it finished; choose the tile again"
      )}
+  end
+
+  # Success or not, the outcome is on disk (`screens_error` of the choice).
+  def handle_async(:sketch_screens, _result, socket) do
+    {:noreply,
+     assign(socket, sketching: false, stage: nil, choice: load_choice(socket.assigns.project))}
   end
 
   def handle_async(:add_direction, {:ok, {:ok, _tile}}, socket) do
@@ -279,6 +301,17 @@ defmodule FactoryWeb.Components.Conception do
         >
           {@choice.screens_error}
         </p>
+        <button
+          :if={@choice.screens_error}
+          type="button"
+          id={"#{@id}-sketch-screens"}
+          class="btn btn-sm"
+          phx-click="sketch_screens"
+          phx-target={@myself}
+          disabled={@sketching}
+        >
+          {if @sketching, do: @stage || "Drawing the screens...", else: "Draw the missing screens"}
+        </button>
         <div :if={@choice.screens != []} id={"#{@id}-screens"}>
           <span class="text-sm font-semibold">All screens</span>
           <div class="tile-grid">

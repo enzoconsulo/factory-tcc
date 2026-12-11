@@ -324,6 +324,58 @@ defmodule FactoryWeb.ConceptionLiveTest do
       refute has_element?(view, "#{id}-screens-error")
     end
 
+    test "a screen that did not come is drawn again from the button, keeping the ones on disk",
+         %{conn: conn, root: root} do
+      before = Application.get_env(:factory, :conception)
+      Application.put_env(:factory, :conception, Map.put(before, :screens, true))
+      on_exit(fn -> Application.put_env(:factory, :conception, before) end)
+
+      screen = &%{"id" => &1, "title" => &1, "phase" => "P1", "final" => &2, "purpose" => "why"}
+      map = Jason.encode!(%{"screens" => [screen.("month", true), screen.("edit", false)]})
+      {:ok, calls} = Agent.start_link(fn -> [] end)
+      answer = &{:ok, Fake.response(blocks: [%{type: :text, text: &1}])}
+
+      responder = fn request ->
+        case hd(request.messages).content do
+          "Refine" <> _ ->
+            {:ok, refine_answer()}
+
+          "Step S - SCREENS" <> _ ->
+            answer.("```json\n#{map}\n```")
+
+          _sketch ->
+            # The sketch of `edit` fails on the call and on its one retry, then comes.
+            Agent.update(calls, &[:edit | &1])
+
+            if Agent.get(calls, &length/1) <= 2,
+              do: answer.("no html here"),
+              else: answer.("```html\n<html>a sketch</html>\n```")
+        end
+      end
+
+      {:ok, needle} = Fake.start(script: [], responder: responder)
+      forward_to(needle)
+      project = awaiting_project!(root)
+      id = "#conception-#{project.id}"
+
+      File.write!(
+        Path.join(Conception.directory(project), "roadmap.json"),
+        Jason.encode!(%{"surface" => "web", "phases" => [%{"id" => "P1", "interface" => true}]})
+      )
+
+      {:ok, view, _html} = live(conn, ~p"/board?project_id=#{project.id}")
+      view |> element("#{id}-choose-3") |> render_click()
+      render_async(view, 30_000)
+
+      assert has_element?(view, "#{id}-screens-error")
+      view |> element("#{id}-sketch-screens") |> render_click()
+      render_async(view, 30_000)
+
+      refute has_element?(view, "#{id}-screens-error")
+      refute has_element?(view, "#{id}-sketch-screens")
+      assert Agent.get(calls, &length/1) == 3
+    end
+
     test "a refine that fails says so in a sentence and still approves the original", %{
       conn: conn,
       root: root
