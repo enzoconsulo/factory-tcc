@@ -30,7 +30,7 @@ defmodule FactoryWeb.Components.Flow do
   def view(assigns) do
     assigns =
       assign(assigns,
-        shape: shape(assigns.run.attempts, waiting(assigns.columns)),
+        shape: shape(assigns.run.tries, waiting(assigns.columns)),
         live?: assigns.run.live != []
       )
 

@@ -378,7 +378,7 @@ defmodule FactoryWeb.BoardLive do
     %{
       recent: History.recent(project_id),
       live: History.in_flight(project_id),
-      attempts: History.attempts(project_id),
+      tries: History.attempts(project_id),
       seed: nil
     }
   end
@@ -630,7 +630,7 @@ defmodule FactoryWeb.BoardLive do
 
   # Sent back by a gate, or stopped: what coral marks.
   defp back?(%{status: :blocked}), do: true
-  defp back?(%{status: :in_progress, attempts: attempts}), do: attempts > 0
+  defp back?(%{status: :in_progress} = task), do: task.attempts > 0
   defp back?(_task), do: false
 
   defp running?(project), do: match?({"tone-ok", _, _}, run_state(project))

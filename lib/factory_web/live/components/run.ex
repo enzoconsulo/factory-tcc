@@ -262,8 +262,8 @@ defmodule FactoryWeb.Components.Run do
   defp word(%{role: "reviewer", passed?: false}), do: "Sent back"
   defp word(entry), do: entry |> result() |> String.capitalize()
 
-  defp detail(%{finished_at: nil, attempts: 0}), do: "first attempt"
-  defp detail(%{finished_at: nil, attempts: n}), do: "attempt #{n + 1}"
+  defp detail(%{finished_at: nil} = entry) when entry.attempts == 0, do: "first attempt"
+  defp detail(%{finished_at: nil} = entry), do: "attempt #{entry.attempts + 1}"
   defp detail(entry), do: model(entry.model) || "checked by code"
 
   defp result(%{role: "builder", passed?: true}), do: "built"
