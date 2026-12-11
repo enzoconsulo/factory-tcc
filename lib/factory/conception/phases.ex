@@ -1755,10 +1755,13 @@ defmodule Factory.Conception.Phases do
     """
   end
 
-  defp review_finding(f) do
-    where = if f.width, do: "`#{f.page}` at #{f.width} px", else: "`#{f.page}`"
-    "- #{where}: #{f.what} Fix: #{f.fix} (anchor: #{f.anchor})"
-  end
+  defp review_finding(f),
+    do: "- #{finding_where(f)}: #{f.what} Fix: #{f.fix} (anchor: #{f.anchor})"
+
+  # A rubric score or the craft judge speaks of the whole phase, not of one page.
+  defp finding_where(%{page: page}) when page in [nil, ""], do: "every screen"
+  defp finding_where(%{page: page, width: nil}), do: "`#{page}`"
+  defp finding_where(%{page: page, width: width}), do: "`#{page}` at #{width} px"
 
   defp gate_context(entry, criterion, record) do
     """

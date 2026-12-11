@@ -2259,7 +2259,7 @@ exit 1
     end
 
     # The review rejects the interface phase with one anchored visual finding.
-    defp visual_review_fix!(ctx) do
+    defp visual_review_fix!(ctx, scores \\ %{}) do
       interface_p1!(ctx)
 
       finding = %{
@@ -2275,7 +2275,7 @@ exit 1
         Jason.encode!(%{
           "verdict" => "rejected",
           "findings" => [finding],
-          "scores" => Map.new([1, 2, 3, 4, 5, 6, 7, 10, 11], &{"#{&1}", 4})
+          "scores" => Map.merge(Map.new([1, 2, 3, 4, 5, 6, 7, 10, 11], &{"#{&1}", 4}), scores)
         })
 
       needle = script([Fake.response(blocks: [%{type: :text, text: "```json\n#{body}\n```"}])])
@@ -2296,6 +2296,13 @@ exit 1
     defp in_order(fix), do: Enum.sort_by(fix.criteria, & &1.id)
 
     @tasks_json "_management/simulated_users/tasks.json"
+
+    test "a finding of no page is anchored to every screen, never to an empty page", ctx do
+      fix = visual_review_fix!(ctx, %{"5" => 2})
+      assert fix.context =~ "- every screen: rubric 5"
+      assert fix.context =~ "- `/` at 375 px: the title overflows"
+      refute fix.context =~ "- ``"
+    end
 
     test "R-U27 a. a rejected review's corrective replays every entry after its findings", ctx do
       usage!(ctx.project.path, [usage_entry("P1-U1", "Done"), usage_entry("P1-U2", "Done")])
