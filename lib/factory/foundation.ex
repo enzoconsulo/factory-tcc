@@ -205,7 +205,7 @@ defmodule Factory.Foundation do
     sqlite postgres postgres-performance docker markdown
     a11y api-design ci-github-actions cli design-system interface interface-desktop interface-mobile
     interface-terminal motion-ui observability-logs owasp
-    role-builder role-planner security seo-conversion web-performance
+    role-builder role-planner security seo-conversion visual-craft web-performance
   )
 
   @doc "The scenarios of the battery, in table order, with their title, file and scope."

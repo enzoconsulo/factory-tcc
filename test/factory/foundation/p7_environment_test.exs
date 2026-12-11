@@ -110,7 +110,7 @@ defmodule Factory.Foundation.P7EnvironmentTest do
     [ladder] = Repo.all(from(c in Cycle, where: c.task_id == ^blocked.id and c.role == "ladder"))
     assert String.starts_with?(ladder.report, "environment: the disk is full")
 
-    {:ok, view, _html} = live(build_conn(), "/board?project_id=#{project.id}")
+    {:ok, view, _html} = live(build_conn(), "/board?project_id=#{project.id}&view=board")
     _ = render_async(view, 5_000)
     view |> element("#blocked-reopen-#{blocked.id}") |> render_click()
 
