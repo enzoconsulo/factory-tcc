@@ -302,7 +302,10 @@ defmodule Factory.Dispatch do
       do:
         " Every screen of the product is already drawn (`#{Paths.screens()}` lists them): open " <>
           "the sketch of YOUR task's screen, `_management/conception/screens/<id>.html`, before " <>
-          "writing it, and port its layout, components, depth, states and motion.",
+          "writing it, and port its layout, components, depth, states and motion. A screen that " <>
+          "drops a region or a control of its sketch (a column, the summary beside the list, a " <>
+          "stepper turned into a number box, one drawing for every product) does not conform: " <>
+          "the reviewer refuses it unless the report gives the reason.",
       else: ""
   end
 

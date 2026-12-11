@@ -670,9 +670,10 @@ stack: elixir"
     end
 
     # FAB-707.39: the sketches of the screens have a reader.
-    test "the block sends the builder to the sketch only when SCREENS.md exists", %{
-      project: project
-    } do
+    test "the block sends the builder and the reviewer to the sketch only when SCREENS.md exists",
+         %{
+           project: project
+         } do
       design!(project, @design)
       without = Dispatch.design_block(project.path)
       refute without =~ "conception/screens"
@@ -683,8 +684,12 @@ stack: elixir"
       assert with_file =~ "`_management/conception/screens/<id>.html`"
       assert with_file =~ "port its layout"
 
+      assert with_file =~ "the reviewer refuses it"
+
       task = screen_task!(project, "src/pages/Cart.tsx", "cart page")
       {:ok, prefix} = build!(task, :builder, "role")
+      assert prefix.text =~ with_file
+      {:ok, prefix} = build!(task, :reviewer, "role")
       assert prefix.text =~ with_file
     end
 
