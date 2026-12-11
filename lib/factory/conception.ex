@@ -2316,7 +2316,7 @@ defmodule Factory.Conception do
   end
 
   @doc false
-  @spec template(String.t(), [{String.t(), String.t()}]) :: String.t()
+  @spec template(String.t(), Enumerable.t({String.t(), String.t()})) :: String.t()
   def template(name, values) do
     Enum.reduce(values, read_priv(name <> ".md"), fn {key, value}, text ->
       String.replace(text, "{{#{key}}}", value)

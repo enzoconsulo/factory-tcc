@@ -252,7 +252,7 @@ defmodule Factory.Conception.Screens do
     copy_final(ctx.project, Enum.find(screens, & &1.final), choice)
     todo = ctx.project |> list() |> Enum.reject(& &1.html)
     absent = draw_missing(ctx, todo, length(screens), choice)
-    render(ctx)
+    _ = render(ctx)
     File.write!(Path.join(ctx.project.path, Paths.screens()), document(ctx.project))
 
     if absent != [],
