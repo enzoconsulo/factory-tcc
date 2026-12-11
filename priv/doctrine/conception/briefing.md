@@ -20,6 +20,13 @@ One bullet per assumption you had to make because the request is silent. Every g
 bullet starting with `- Assumption:`. If the request is complete, write `- Assumption: none
 needed`.
 
+## Keywords
+One line: 8 to 15 ENGLISH words, comma separated, naming the product's field, its audience and
+the mood it should carry, whatever the language of the request (a neighbourhood bakery:
+`bakery, food, restaurant, artisan, local, neighbourhood, warm, handmade`). Never a platform or
+technology word (web, app, site, interface, platform, dashboard): the style library matches on
+this line alone.
+
 Request:
 
 {{request}}

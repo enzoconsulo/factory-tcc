@@ -1105,13 +1105,29 @@ defmodule Factory.Conception do
       end
 
     presets =
-      (ctx.request <> "\n\n" <> optional(ctx, "A-briefing.md"))
+      ctx
+      |> library_words()
       |> DesignLibrary.presets_for(Surface.presets(surface))
       |> Enum.with_index(length(authored) + 1)
       |> Enum.map(fn {preset, number} -> preset_tile(preset, number) end)
 
     authored ++ presets
   end
+
+  # The library's keywords are English: a brief with its `## Keywords` line is matched on that
+  # line alone, so a Portuguese request is not matched on the stray tech words it shares.
+  defp library_words(ctx) do
+    briefing = optional(ctx, "A-briefing.md")
+    fallback = ctx.request <> "\n\n" <> briefing
+
+    case Regex.run(~r/^## Keywords[ \t]*\R(.*?)(?=^## |\z)/msu, briefing, capture: :all_but_first) do
+      [words] -> nonblank(String.trim(words), fallback)
+      nil -> fallback
+    end
+  end
+
+  defp nonblank("", fallback), do: fallback
+  defp nonblank(words, _fallback), do: words
 
   defp preset_tile(preset, number),
     do: %{number: number, kind: :preset, preset: preset.id, name: preset.name, text: preset.text}

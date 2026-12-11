@@ -1155,6 +1155,31 @@ alert(1)
       assert File.read!(Path.join(dir, "SUMMARY.md")) =~ "Tile 2: not delivered"
     end
 
+    test "G matches the library on the brief's English keywords alone when the brief has them", %{
+      root: root,
+      name: name
+    } do
+      words = "bakery, food, restaurant, artisan, local, neighbourhood, warm, handmade"
+      briefing = "## Objective\nx\n\n## Platform\nweb\n\n## Keywords\n#{words}\n"
+      [_ | rest] = full_script()
+      needle = script([text(briefing) | rest])
+      request = "uma padaria de bairro, site com interface web para a plataforma"
+      {:ok, %{project: project}} = conceive(request, name, root, needle)
+
+      fichas =
+        project
+        |> Conception.directory()
+        |> Path.join("style-tiles/tiles.json")
+        |> File.read!()
+        |> Jason.decode!()
+
+      expected = Enum.map(DesignLibrary.presets_for(words, 3), & &1.id)
+      assert Enum.map(Enum.drop(fichas, 3), & &1["preset"]) == expected
+
+      refute expected ==
+               Enum.map(DesignLibrary.presets_for(request <> "\n\n" <> briefing, 3), & &1.id)
+    end
+
     test "G makes six calls: three authored constraints, three presets of distinct categories", %{
       root: root,
       name: name
