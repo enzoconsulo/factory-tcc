@@ -32,6 +32,7 @@ One ENGLISH photo search query per line, one for each real thing the product sho
 can take (a dish, a loaf, a room, a garment, a place), at most 6, the most visible first
 (`sourdough bread loaf`, `bakery counter`). Write `none` when what the product shows is abstract
 (money, data, code, text). Never a person's face as the subject.
+{{pictures}}
 
 Request:
 

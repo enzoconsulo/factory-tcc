@@ -13,6 +13,7 @@ defmodule Factory.ConceptionTest do
   alias Factory.Conception.Roadmap
   alias Factory.Conception.Surface
   alias Factory.DesignLibrary
+  alias Factory.Photos
   alias Factory.Planner
   alias Factory.Projects.Project
   alias Factory.Provider.ClaudeCLI
@@ -1087,6 +1088,7 @@ alert(1)
       not this
       """)
 
+      on_exit(fn -> File.rm_rf(root <> "-auto") end)
       again = script(full_script())
       {:ok, _} = conceive(name <> "-again", Path.join(root, "again"), again)
       text = context.(again)
@@ -1192,6 +1194,45 @@ alert(1)
         assert prefix =~ "<photos>"
         assert prefix =~ "`../photos/sourdough-bread-1.jpg` (1200x600): sourdough bread"
       end
+    end
+
+    test "Drawings only reaches step A and leaves no photo to search, whatever A listed", %{
+      root: root,
+      name: name
+    } do
+      briefing =
+        "## Objective\nx\n\n## Photo subjects\n- sourdough bread\n\n## Keywords\nbakery\n"
+
+      [_ | rest] = full_script()
+      needle = script([text(briefing) | rest])
+      test = self()
+      plug = fn conn -> send(test, :searched) && Req.Test.json(conn, %{"results" => []}) end
+
+      {:ok, %{project: project}} =
+        conceive("uma padaria", name, root, needle,
+          photos: true,
+          photos_plug: plug,
+          pictures: "drawings"
+        )
+
+      assert hd(hd(seen(needle)).messages).content =~ "The client chose drawings"
+      stored = project |> Conception.directory() |> Path.join("A-briefing.md") |> File.read!()
+      assert stored =~ "## Photo subjects\nnone\n\n## Keywords"
+      refute_received :searched
+      assert Photos.list(Conception.photos_dir(project)) == []
+    end
+
+    test "Real photos asks step A for a subject; the planner's choice adds no rule", %{
+      root: root,
+      name: name
+    } do
+      needle = script(full_script())
+      {:ok, _} = conceive("a habit tracker", name, root, needle, pictures: "photos")
+      assert hd(hd(seen(needle)).messages).content =~ "The client chose real photographs"
+
+      again = script(full_script())
+      {:ok, _} = conceive("another", name <> "-auto", root <> "-auto", again)
+      refute hd(hd(seen(again)).messages).content =~ "The client chose"
     end
 
     test "G matches the library on the brief's English keywords alone when the brief has them", %{

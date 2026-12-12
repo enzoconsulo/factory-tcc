@@ -24,7 +24,9 @@ defmodule FactoryWeb.NewProjectLive do
   end
 
   defp empty_form do
-    to_form(%{"name" => "", "domain" => "software", "request" => ""}, as: :new_project)
+    to_form(%{"name" => "", "domain" => "software", "request" => "", "pictures" => "auto"},
+      as: :new_project
+    )
   end
 
   # "Conceive first" (FAB-407.4): the same `Factory.Conception.run/3` as the command line, in a
@@ -36,12 +38,13 @@ defmodule FactoryWeb.NewProjectLive do
       :ok ->
         %{"name" => name, "domain" => domain, "request" => request} = params
         domain = normalize_domain(domain)
+        pictures = params["pictures"]
 
         {:noreply,
          socket
          |> assign(error: nil, planning?: true, conceiving?: true)
          |> assign(form: to_form(params, as: :new_project))
-         |> start_async(:conceive, fn -> conceive(request, name, domain) end)}
+         |> start_async(:conceive, fn -> conceive(request, name, domain, pictures) end)}
 
       {:error, reason} ->
         {:noreply, assign(socket, error: reason, form: to_form(params, as: :new_project))}
@@ -64,9 +67,11 @@ defmodule FactoryWeb.NewProjectLive do
     end
   end
 
-  defp conceive(request, name, domain) do
+  defp conceive(request, name, domain, pictures) do
     Factory.TaskSupervisor
-    |> Task.Supervisor.async_nolink(fn -> Conception.run(request, name, domain: domain) end)
+    |> Task.Supervisor.async_nolink(fn ->
+      Conception.run(request, name, domain: domain, pictures: pictures)
+    end)
     |> Task.await(:infinity)
   end
 
@@ -197,6 +202,17 @@ defmodule FactoryWeb.NewProjectLive do
               disabled={@planning?}
             />
           </div>
+          <.input
+            field={@form[:pictures]}
+            type="select"
+            label="Pictures"
+            options={[
+              {"The planner decides", "auto"},
+              {"Real photos from the web", "photos"},
+              {"Drawings only", "drawings"}
+            ]}
+            disabled={@planning?}
+          />
           <datalist id="domain-suggestions">
             <option value="presentation" />
             <option value="document" />

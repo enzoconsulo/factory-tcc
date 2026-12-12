@@ -620,7 +620,8 @@ defmodule Factory.Conception do
   @doc """
   Runs (or resumes) the conception of `name` for `request`.
 
-  Options: `:path`, `:domain` (only for a project that does not exist yet), `:needle` (the
+  Options: `:path`, `:domain` (only for a project that does not exist yet), `:pictures`
+  (`"photos"`, `"drawings"`, or absent for "the planner decides"; read by step A), `:needle` (the
   `Factory.Provider.Fake` needle, required in tests), `:capture` (a function
   `(html_path, png_path, opts)` replacing `Factory.Conception.Capture.png_with_notes/3`, for
   tests; `opts` carries the surface's `:viewport`),
@@ -843,6 +844,30 @@ defmodule Factory.Conception do
   defp result_spend({:error, _reason, %{spend: spend}}), do: spend
   defp result_spend({:error, _reason}), do: zero()
 
+  # The client's choice of pictures (FAB-407.35): "photos", "drawings", or anything else for
+  # "the planner decides". It lives in the brief's `## Photo subjects`, which every later step
+  # and every rerun reads, so it needs no column of its own.
+  defp pictures_rule("photos"),
+    do:
+      "The client chose real photographs for this product: name at least one subject, even " <>
+        "when most of what it shows is abstract (the place it serves, the thing it is about)."
+
+  defp pictures_rule("drawings"),
+    do: "The client chose drawings, not photographs, for this product: write `none`."
+
+  defp pictures_rule(_auto), do: ""
+
+  # "Drawings" is a promise, not a hint: whatever the model listed, no photo is searched.
+  defp honour_pictures(answer, "drawings"),
+    do:
+      Regex.replace(
+        ~r/^## Photo subjects[ \t]*\R.*?(?=^## |\z)/msu,
+        answer,
+        "## Photo subjects\nnone\n\n"
+      )
+
+  defp honour_pictures(answer, _pictures), do: answer
+
   defp research_concurrency(ctx) do
     max(
       1,
@@ -852,9 +877,13 @@ defmodule Factory.Conception do
 
   defp perform(:briefing, ctx) do
     config = step_config(:briefing)
-    text = template("briefing", %{"request" => ctx.request})
+    pictures = ctx.opts[:pictures]
+
+    text =
+      template("briefing", %{"request" => ctx.request, "pictures" => pictures_rule(pictures)})
 
     with {:ok, answer, spend} <- chat(ctx, config, "planner", doctrine_prefix(), text) do
+      answer = honour_pictures(answer, pictures)
       {:ok, output(config, write!(ctx, "A-briefing.md", answer), spend)}
     end
   end

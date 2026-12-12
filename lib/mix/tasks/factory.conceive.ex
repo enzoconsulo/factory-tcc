@@ -6,6 +6,7 @@ defmodule Mix.Tasks.Factory.Conceive do
 
       mix factory.conceive "<request>" --project <name>
       mix factory.conceive "<request>" --project <name> --domain <domain>
+      mix factory.conceive "<request>" --project <name> --pictures photos|drawings
       mix factory.conceive --approve --project <name> [--tile N]
 
   The first form runs briefing, research, concept, critic and roadmap validation, writing each
@@ -28,7 +29,13 @@ defmodule Mix.Tasks.Factory.Conceive do
 
     {opts, rest} =
       OptionParser.parse!(args,
-        strict: [project: :string, domain: :string, approve: :boolean, tile: :integer]
+        strict: [
+          project: :string,
+          domain: :string,
+          pictures: :string,
+          approve: :boolean,
+          tile: :integer
+        ]
       )
 
     name = Keyword.get(opts, :project) || usage!()
@@ -68,7 +75,7 @@ defmodule Mix.Tasks.Factory.Conceive do
   end
 
   defp conceive(request, name, opts) do
-    case Conception.run(request, name, domain: opts[:domain]) do
+    case Conception.run(request, name, domain: opts[:domain], pictures: opts[:pictures]) do
       {:ok, %{project: project, steps: steps}} ->
         Enum.each(steps, fn step ->
           Mix.shell().info("  #{step.key} #{step.name}: #{step.status} (#{step.cost_usd} USD)")

@@ -219,12 +219,18 @@ defmodule FactoryWeb.NewProjectLiveTest do
 
       view
       |> form("#new-project-form",
-        new_project: %{"name" => name, "domain" => "software", "request" => "a shop"}
+        new_project: %{
+          "name" => name,
+          "domain" => "software",
+          "request" => "a shop",
+          "pictures" => "drawings"
+        }
       )
       |> render_submit(%{"mode" => "conceive"})
 
       render_async(view, 30_000)
       error = view |> element("#new-project-error") |> render()
+      assert hd(hd(Fake.seen(needle)).messages).content =~ "The client chose drawings"
 
       assert error =~ "the roadmap&#39;s milestone for P5 chains commands"
       assert error =~ "run again to let the critic fix it"
