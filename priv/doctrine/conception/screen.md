@@ -16,6 +16,9 @@ The screen:
 - Real content in the language of the request, plausible to the last figure, consistent with the
   other screens (the same names and amounts). The frame is {{frame}} and no region is over a third
   empty.
+- A screen with little to say (an error, a not-found, a confirmation, an empty list) leads with a
+  drawing in the product's own illustration style, or with the object it speaks of, drawn whole;
+  never an empty card, sheet or frame blown up to fill the view.
 - {{fit}}
 - What is live moves, controls answer hover, press and focus, in CSS, with a
   `prefers-reduced-motion` rule; the screen is complete at every instant, with the animation off
