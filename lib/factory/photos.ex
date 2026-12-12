@@ -112,7 +112,7 @@ defmodule Factory.Photos do
   end
 
   defp subject_photos(dir, subject, key, opts) do
-    case search(subject, key, opts) do
+    case find(subject, key, opts) do
       {:ok, found} ->
         found
         |> Enum.take(@per_subject)
@@ -122,6 +122,15 @@ defmodule Factory.Photos do
       {:error, reason} ->
         Logger.warning("photos: #{subject}: #{inspect(reason)}")
         []
+    end
+  end
+
+  # Openverse wants every word, so a long query finds nothing: drop the first word until something
+  # comes back or one word is left ("small bakery storefront" -> "bakery storefront").
+  defp find(query, key, opts) do
+    case {search(query, key, opts), String.split(query, ~r/\s+/, parts: 2, trim: true)} do
+      {{:ok, []}, [_first, rest]} -> find(rest, key, opts)
+      {result, _words} -> result
     end
   end
 
@@ -144,7 +153,6 @@ defmodule Factory.Photos do
         q: subject,
         license_type: "commercial,modification",
         category: "photograph",
-        size: "large",
         page_size: @candidates
       ]
     )

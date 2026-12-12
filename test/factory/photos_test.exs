@@ -70,6 +70,38 @@ defmodule Factory.PhotosTest do
     assert Photos.fetch(dir, ["other"], plug: asked_again) == [first, photo]
   end
 
+  test "a long query that finds nothing is asked again without its first word", %{tmp_dir: dir} do
+    test = self()
+
+    plug =
+      stub(fn conn ->
+        case conn.host do
+          "api.openverse.org" ->
+            q = Plug.Conn.fetch_query_params(conn).query_params["q"]
+            send(test, {:asked, q})
+
+            results =
+              if q == "bakery storefront",
+                do: [%{"url" => "https://i.x/s.jpg", "width" => 1200, "title" => "Shop"}],
+                else: []
+
+            Req.Test.json(conn, %{"results" => results})
+
+          "i.x" ->
+            Plug.Conn.send_resp(conn, 200, "JPEG")
+        end
+      end)
+
+    assert [%{"file" => "small-neighbourhood-bakery-storefront-1.jpg"}] =
+             Photos.fetch(dir, ["small neighbourhood bakery storefront", "nothing"], plug: plug)
+
+    assert_received {:asked, "small neighbourhood bakery storefront"}
+    assert_received {:asked, "neighbourhood bakery storefront"}
+    assert_received {:asked, "bakery storefront"}
+    assert_received {:asked, "nothing"}
+    refute_received {:asked, "storefront"}
+  end
+
   test "with a key: Pexels, the key in the header", %{tmp_dir: dir} do
     plug =
       stub(fn conn ->

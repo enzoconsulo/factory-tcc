@@ -28,8 +28,8 @@ technology word (web, app, site, interface, platform, dashboard): the style libr
 this line alone.
 
 ## Photo subjects
-One ENGLISH photo search query per line, one for each real thing the product shows that a camera
-can take (a dish, a loaf, a room, a garment, a place), at most 6, the most visible first
+One ENGLISH photo search query per line, two or three plain words (a photo library finds
+nothing for a long phrase), one for each real thing the product shows that a camera can take (a dish, a loaf, a room, a garment, a place), at most 6, the most visible first
 (`sourdough bread loaf`, `bakery counter`). Write `none` when what the product shows is abstract
 (money, data, code, text). Never a person's face as the subject.
 {{pictures}}
