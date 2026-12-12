@@ -17,17 +17,20 @@ The screen:
   other screens (the same names and amounts). The frame is {{frame}} and no region is over a third
   empty.
 - A screen with little to say (an error, a not-found, a confirmation, an empty list) leads with a
-  drawing in the product's own illustration style, or with the object it speaks of, drawn whole;
+  photo of `<photos>`, a drawing in the product's own illustration style, or the object it speaks
+  of, whole;
   never an empty card, sheet or frame blown up to fill the view.
 - {{fit}}
 - What is live moves, controls answer hover, press and focus, in CSS, with a
   `prefers-reduced-motion` rule; the screen is complete at every instant, with the animation off
   too: nothing starts hidden.
 - Body and secondary text at 4.5:1; icons are inline SVG in one stroke weight; no emoji, no grey
-  box standing in for a picture.
+  box standing in for a picture. A real thing with a photo in `<photos>` is shown with it, the
+  same way the final screen shows it, never drawn.
 
 ## Answer
 
 Exactly ONE fenced ```html block holding ONE self-contained HTML file, and nothing else: inline
-`<style>`, no script, no external file other than the Google Fonts `<link>`s of the final screen.
+`<style>`, no script, no external file other than the Google Fonts `<link>`s of the final screen and
+the files of `<photos>`.
 Never put a ``` fence inside the file.

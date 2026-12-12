@@ -143,6 +143,7 @@ defmodule Factory.Conception do
   alias Factory.Management.Json
   alias Factory.Management.Paths
   alias Factory.Milestone.Craft
+  alias Factory.Photos
   alias Factory.Projects.Project
   alias Factory.Provider
   alias Factory.Provider.Block
@@ -971,6 +972,7 @@ defmodule Factory.Conception do
     config = step_config(:direction)
     tiles_dir = Path.join(ctx.dir, "style-tiles")
     File.mkdir_p!(tiles_dir)
+    _ = fetch_photos(ctx)
     prefix = direction_prefix(ctx)
     plan = direction_plan(ctx)
 
@@ -1027,7 +1029,7 @@ defmodule Factory.Conception do
           "<request>\n#{String.trim(ctx.request)}\n</request>",
           "<conception>\n#{String.trim(read!(ctx, "CONCEPCAO.md"))}\n</conception>",
           "<visual_research>\n#{visual_research(ctx)}\n</visual_research>"
-          | already_used(ctx.project)
+          | photos_block(ctx.project) ++ already_used(ctx.project)
         ],
         "\n\n"
       )
@@ -1700,7 +1702,7 @@ defmodule Factory.Conception do
 
   @doc false
   # The paid extras of a choice: the option of the call wins over the config (on when absent).
-  @spec on?(keyword(), :polish | :screens) :: boolean()
+  @spec on?(keyword(), :polish | :screens | :photos) :: boolean()
   def on?(opts, key) do
     configured = Application.get_env(:factory, :conception, %{})
     Keyword.get(opts, key, Map.get(configured, key, true))
@@ -1717,11 +1719,36 @@ defmodule Factory.Conception do
             "#{String.trim(File.read!(tile.html))}\n</chosen_tile>",
           "<gate_findings>\n#{gate_findings(ctx, tile.html)}\n</gate_findings>",
           "<checklist>\n#{direction_checklist()}\n</checklist>"
+          | photos_block(ctx.project)
         ],
         "\n\n"
       )
 
     doctrine_prefix() ++ [%Block{text: context, cache_breakpoint: true}]
+  end
+
+  # FAB-407.34: the real things the brief names, photographed, before the first tile. Off with
+  # `photos: false`; a rerun keeps the photos on disk.
+  defp fetch_photos(ctx) do
+    if on?(ctx.opts, :photos) do
+      subjects = ctx |> optional("A-briefing.md") |> Photos.subjects()
+      Photos.fetch(photos_dir(ctx.project), subjects, plug: Keyword.get(ctx.opts, :photos_plug))
+    end
+  end
+
+  @doc "The folder of the conception's photos (`photos.json` and the files)."
+  @spec photos_dir(Project.t()) :: Path.t()
+  def photos_dir(project), do: Path.join(directory(project), "photos")
+
+  @doc false
+  # The `<photos>` block as seen from a tile, the final screen or a sketch (all one folder
+  # below the conception's); `[]` without photos.
+  @spec photos_block(Project.t()) :: [String.t()]
+  def photos_block(project) do
+    case project |> photos_dir() |> Photos.list() |> Photos.block("../photos") do
+      nil -> []
+      block -> [block]
+    end
   end
 
   defp gate_findings(ctx, html_path) do

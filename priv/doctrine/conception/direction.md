@@ -64,8 +64,12 @@ product; the MEANS come from the world you chose, so two products never look ali
 - You may load at most two families from Google Fonts with a `<link>`. Pick a pairing whose
   character matches the direction. A system font, Inter, Roboto, Poppins or Open Sans as
   the display voice is a failure: it is the generic look.
-- No empty rectangle, gradient or stripe standing in for a photograph. Draw each product as
-  an authored inline SVG in one consistent style (same stroke, same light, same palette),
+- No empty rectangle, gradient or stripe standing in for a photograph.
+- When `<photos>` lists photographs, every real thing of the product it covers (a loaf, a
+  dish, a room, a garment) is shown with them: `<img>` of those files, `object-fit: cover`, a
+  written `alt`, treated by the means of the direction (crop, frame, light, overlap). A drawn
+  stand-in for a thing that has a photo is a failure: it reads as made by a machine. Without a
+  photo, draw the thing as an authored inline SVG in one consistent style (same stroke, same light, same palette),
   recognisable as the object it is.
 - No emoji or Unicode glyph as an icon: icons are inline SVG in one stroke weight.
 
@@ -94,5 +98,6 @@ product; the MEANS come from the world you chose, so two products never look ali
 ## Answer
 
 Exactly ONE fenced ```html block holding ONE self-contained HTML file, and nothing else:
-inline `<style>`, no script, no external file other than the Google Fonts `<link>`. Never put
+inline `<style>`, no script, no external file other than the Google Fonts `<link>` and the files
+of `<photos>`. Never put
 a ``` fence inside the file: the code that reads your answer refuses it and asks again.

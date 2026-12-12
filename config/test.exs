@@ -99,7 +99,7 @@ config :factory, :milestone_review, %{model: "opus-5", enabled: true, second_mod
 # The polish of the final screen (FAB-407.31) and the sketches of the screens (FAB-407.32) are paid
 # calls after the refine, so the scripted answers of the older tests would run out; their own
 # tests turn them on with the options `polish: true` and `screens: true`.
-config :factory, :conception, %{polish: false, screens: false}
+config :factory, :conception, %{polish: false, screens: false, photos: false}
 
 # The craft judge (FAB-705.16) is a paid call after the scripted ones: off here, its tests turn it on.
 config :factory, :craft_judge, %{model: "opus-5", enabled: false}

@@ -94,7 +94,7 @@ defmodule FactoryWeb.Components.Conception do
         title: screen.title,
         purpose: screen.purpose,
         image: data_uri(screen.png),
-        sketch: screen.html && File.read!(screen.html),
+        sketch: screen.html && screen.html |> File.read!() |> inline_photos(project),
         size: "width: #{width}px; height: #{height}px"
       }
     end
@@ -115,6 +115,18 @@ defmodule FactoryWeb.Components.Conception do
 
   defp data_uri(nil), do: nil
   defp data_uri(path), do: "data:image/png;base64," <> Base.encode64(File.read!(path))
+
+  # A `srcdoc` has no folder: the sketch's `../photos/<file>` go in as data URIs (FAB-407.34).
+  defp inline_photos(html, project) do
+    dir = Conception.photos_dir(project)
+
+    Regex.replace(~r{\.\./photos/([A-Za-z0-9._-]+)}, html, fn whole, file ->
+      case File.read(Path.join(dir, file)) do
+        {:ok, bytes} -> "data:#{MIME.from_path(file)};base64," <> Base.encode64(bytes)
+        {:error, _} -> whole
+      end
+    end)
+  end
 
   @impl true
   def handle_event("approve", %{"tile" => tile}, socket) do

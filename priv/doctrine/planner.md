@@ -125,6 +125,14 @@ ports the sketch: layout, components, depth, states and motion. No screen of the
 and no task invents a screen that is not there. The visual foundation brings what the sketches
 share, the icon, chart and motion libraries included.
 
+When the conception has photographs (`_management/conception/photos/photos.json`), the visual
+foundation copies the ones the sketches use into the stack's static folder, resized for the web
+(at most 2000 px wide, compressed, the format the stack serves best), and writes
+`CREDITS.md` at the root (file, author, source page, licence of each, from `photos.json`); a
+screen task shows them as its sketch does and never redraws a photographed thing. Where the
+client keeps such things up to date (a catalogue, a menu), the data holds a photo per item with
+the conception's photo as the default.
+
 In a project with `_management/DESIGN.md`, the first screen task is the visual foundation (the `DESIGN.md` tokens in code, the page shell, the base components) and every other screen task depends on it. Off the web (mobile, desktop, terminal), the screen code lives in a folder named `screens`, `views`, `ui`, `tui`, `widgets`, `components` or `pages`, at any level: only a task with a screen file gets the `DESIGN.md`, and an interface phase whose plan has none comes back to you.
 
 ```json

@@ -16,6 +16,6 @@ layout holds: {{fit}}
 ## Answer
 
 The same two fenced blocks as before and nothing else: one ```html block with the whole file
-(inline `<style>`, no script, at most two Google Fonts `<link>`s), then one ```design block with the
+(inline `<style>`, no script, at most two Google Fonts `<link>`s, the `<img>`s of the photos kept), then one ```design block with the
 whole `DESIGN.md` (header with `surface: {{surface}}`, the seven sections, at most 1800 words,
 every header colour present in the HTML). No ``` fence inside either block.

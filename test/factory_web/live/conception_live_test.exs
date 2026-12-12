@@ -349,7 +349,7 @@ defmodule FactoryWeb.ConceptionLiveTest do
 
             if Agent.get(calls, &length/1) <= 2,
               do: answer.("no html here"),
-              else: answer.("```html\n<html>a sketch</html>\n```")
+              else: answer.(~s(```html\n<html><img src="../photos/loaf.jpg"></html>\n```))
         end
       end
 
@@ -368,12 +368,19 @@ defmodule FactoryWeb.ConceptionLiveTest do
       render_async(view, 30_000)
 
       assert has_element?(view, "#{id}-screens-error")
+      photos = Conception.photos_dir(project)
+      File.mkdir_p!(photos)
+      File.write!(Path.join(photos, "loaf.jpg"), "JPEG")
       view |> element("#{id}-sketch-screens") |> render_click()
       render_async(view, 30_000)
 
       refute has_element?(view, "#{id}-screens-error")
       refute has_element?(view, "#{id}-sketch-screens")
       assert Agent.get(calls, &length/1) == 3
+
+      # The popover's `srcdoc` has no folder: the photo goes in as a data URI.
+      frame = view |> element("dialog#{id}-sketch-edit[popover] iframe[sandbox]") |> render()
+      assert frame =~ "data:image/jpeg;base64,#{Base.encode64("JPEG")}"
     end
 
     test "a refine that fails says so in a sentence and still approves the original", %{

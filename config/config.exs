@@ -191,6 +191,9 @@ config :factory, :conception, %{
   # `Factory.Conception.Screens`): one map in the strong model, one sketch per screen in Sonnet.
   # `screens: false` draws none.
   screens: true,
+  # The real things the brief names, photographed (FAB-407.34, `Factory.Photos`): Pexels with
+  # `PEXELS_API_KEY`, Openverse without it. `photos: false` asks for none.
+  photos: true,
   screen_map: %{model: "opus-5", effort: "medium", max_turns: 6},
   screen: %{model: "sonnet-5", effort: "medium", max_turns: 6}
 }

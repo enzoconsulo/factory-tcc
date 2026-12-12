@@ -342,19 +342,23 @@ defmodule Factory.Conception.Screens do
   # The same bytes for every sketch of the project: what changes goes in the message.
   defp sketch_prefix(ctx, choice) do
     prefix(
-      request: ctx.request,
-      screens: read(Path.join(directory(ctx.project), @map)),
-      design: read(choice.design),
-      final_screen: read(choice.html)
+      [
+        request: ctx.request,
+        screens: read(Path.join(directory(ctx.project), @map)),
+        design: read(choice.design),
+        final_screen: read(choice.html)
+      ],
+      Conception.photos_block(ctx.project)
     )
   end
 
-  defp prefix(sections) do
+  defp prefix(sections, blocks \\ []) do
     text =
       Enum.map_join(sections, "\n\n", fn {tag, text} ->
         "<#{tag}>\n#{String.trim(text)}\n</#{tag}>"
       end)
 
+    text = Enum.join([text | blocks], "\n\n")
     Conception.doctrine_prefix() ++ [%Block{text: text, cache_breakpoint: true}]
   end
 

@@ -22,8 +22,9 @@ builders who see only your `DESIGN.md`, so it must say exactly what the final sc
 ## 2. The final screen
 
 The same contract as the tile: ONE self-contained HTML file at 1280x800, inline `<style>`, no
-script, no external file other than at most two Google Fonts `<link>`s, products drawn as inline
-SVG. The caption strip of the tile (swatches, type scale, buttons) may stay or go: the
+script, no external file other than at most two Google Fonts `<link>`s and the files of
+`<photos>`; the real things shown with the photos of `<photos>` (kept as the tile has them, or put
+in where the tile drew a stand-in), and drawn as inline SVG only where no photo covers them. The caption strip of the tile (swatches, type scale, buttons) may stay or go: the
 `DESIGN.md` is the legend now.
 
 ## 3. The design contract

@@ -1155,6 +1155,45 @@ alert(1)
       assert File.read!(Path.join(dir, "SUMMARY.md")) =~ "Tile 2: not delivered"
     end
 
+    test "G photographs the brief's subjects once and every tile is told to show them", %{
+      root: root,
+      name: name
+    } do
+      briefing =
+        "## Objective\nx\n\n## Photo subjects\n- sourdough bread\n\n## Keywords\nbakery\n"
+
+      [_ | rest] = full_script()
+      needle = script([text(briefing) | rest])
+      test = self()
+
+      plug = fn conn ->
+        case conn.host do
+          "api.openverse.org" ->
+            send(test, :searched)
+
+            Req.Test.json(conn, %{
+              "results" => [%{"url" => "https://i.x/loaf.jpg", "width" => 1200, "height" => 600}]
+            })
+
+          "i.x" ->
+            Plug.Conn.send_resp(conn, 200, "JPEG")
+        end
+      end
+
+      {:ok, %{project: project}} =
+        conceive("uma padaria", name, root, needle, photos: true, photos_plug: plug)
+
+      assert_received :searched
+      dir = Conception.photos_dir(project)
+      assert File.read!(Path.join(dir, "sourdough-bread-1.jpg")) == "JPEG"
+
+      for request <- directions(needle) do
+        prefix = Enum.map_join(request.prefix, "\n", & &1.text)
+        assert prefix =~ "<photos>"
+        assert prefix =~ "`../photos/sourdough-bread-1.jpg` (1200x600): sourdough bread"
+      end
+    end
+
     test "G matches the library on the brief's English keywords alone when the brief has them", %{
       root: root,
       name: name
