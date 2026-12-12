@@ -40,8 +40,7 @@ and weights, spacing, radius, elevation, component shapes and its do's and don't
 - No empty rectangle, gradient or stripe standing in for a photograph.
 - When `<photos>` lists photographs, every real thing of the product it covers (a loaf, a
   dish, a room, a garment) is shown with them: `<img>` of those files, `object-fit: cover`, a
-  written `alt`, treated by the means of the direction (crop, frame, light, overlap). A drawn
-  stand-in for a thing that has a photo is a failure: it reads as made by a machine. Without a
+  written `alt`, treated by the means of the direction (crop, frame, light, overlap). Drawings and icons keep their place wherever the direction chooses them (a map, a step, a mark, an illustrated detail); what fails is a drawing standing in for the photo of a real thing: it reads as made by a machine. Without a
   photo, draw the thing as an authored inline SVG in one consistent style (same stroke, same light, same palette),
   recognisable as the object it is.
 - No emoji or Unicode glyph as an icon: icons are inline SVG in one stroke weight.

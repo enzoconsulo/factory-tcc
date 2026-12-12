@@ -26,7 +26,7 @@ The screen:
   too: nothing starts hidden.
 - Body and secondary text at 4.5:1; icons are inline SVG in one stroke weight; no emoji, no grey
   box standing in for a picture. A real thing with a photo in `<photos>` is shown with it, the
-  same way the final screen shows it, never drawn.
+  same way the final screen shows it; drawings and icons go where the final screen put them.
 
 ## Answer
 

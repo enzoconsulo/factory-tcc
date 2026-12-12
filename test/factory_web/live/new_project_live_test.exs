@@ -230,7 +230,7 @@ defmodule FactoryWeb.NewProjectLiveTest do
 
       render_async(view, 30_000)
       error = view |> element("#new-project-error") |> render()
-      assert hd(hd(Fake.seen(needle)).messages).content =~ "The client chose drawings"
+      assert hd(hd(Fake.seen(needle)).messages).content =~ "The client chose no photographs"
 
       assert error =~ "the roadmap&#39;s milestone for P5 chains commands"
       assert error =~ "run again to let the critic fix it"

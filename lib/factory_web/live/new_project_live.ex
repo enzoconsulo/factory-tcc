@@ -205,11 +205,11 @@ defmodule FactoryWeb.NewProjectLive do
           <.input
             field={@form[:pictures]}
             type="select"
-            label="Pictures"
+            label="Real photos"
             options={[
               {"The planner decides", "auto"},
-              {"Real photos from the web", "photos"},
-              {"Drawings only", "drawings"}
+              {"Yes, free photos from the web", "photos"},
+              {"No photos: drawings and icons", "drawings"}
             ]}
             disabled={@planning?}
           />

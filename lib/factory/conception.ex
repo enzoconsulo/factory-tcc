@@ -621,7 +621,8 @@ defmodule Factory.Conception do
   Runs (or resumes) the conception of `name` for `request`.
 
   Options: `:path`, `:domain` (only for a project that does not exist yet), `:pictures`
-  (`"photos"`, `"drawings"`, or absent for "the planner decides"; read by step A), `:needle` (the
+  (`"photos"`, `"drawings"` for no photos, or absent for "the planner decides"; read by step A;
+  drawings and icons stay the planner's call either way), `:needle` (the
   `Factory.Provider.Fake` needle, required in tests), `:capture` (a function
   `(html_path, png_path, opts)` replacing `Factory.Conception.Capture.png_with_notes/3`, for
   tests; `opts` carries the surface's `:viewport`),
@@ -853,11 +854,13 @@ defmodule Factory.Conception do
         "when most of what it shows is abstract (the place it serves, the thing it is about)."
 
   defp pictures_rule("drawings"),
-    do: "The client chose drawings, not photographs, for this product: write `none`."
+    do:
+      "The client chose no photographs for this product: write `none`; drawings, icons and " <>
+        "type carry it."
 
   defp pictures_rule(_auto), do: ""
 
-  # "Drawings" is a promise, not a hint: whatever the model listed, no photo is searched.
+  # "No photos" is a promise, not a hint: whatever the model listed, no photo is searched.
   defp honour_pictures(answer, "drawings"),
     do:
       Regex.replace(

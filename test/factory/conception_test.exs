@@ -1196,7 +1196,7 @@ alert(1)
       end
     end
 
-    test "Drawings only reaches step A and leaves no photo to search, whatever A listed", %{
+    test "No photos reaches step A and leaves no photo to search, whatever A listed", %{
       root: root,
       name: name
     } do
@@ -1215,7 +1215,7 @@ alert(1)
           pictures: "drawings"
         )
 
-      assert hd(hd(seen(needle)).messages).content =~ "The client chose drawings"
+      assert hd(hd(seen(needle)).messages).content =~ "The client chose no photographs"
       stored = project |> Conception.directory() |> Path.join("A-briefing.md") |> File.read!()
       assert stored =~ "## Photo subjects\nnone\n\n## Keywords"
       refute_received :searched
