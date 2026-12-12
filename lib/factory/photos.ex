@@ -67,7 +67,7 @@ defmodule Factory.Photos do
   @doc """
   Downloads the photos of `subjects` into `dir` and writes `photos.json`; returns them. A `dir`
   that already has `photos.json` is kept as it is (a rerun asks nothing). Options: `:plug` (a
-  `Req.Test` stub) and `:key` (the Pexels key; default `PEXELS_API_KEY`).
+  `Req.Test` stub) and `:key` (the Pexels key; default the `:pexels_key` config, from `PEXELS_API_KEY`).
   """
   @spec fetch(Path.t(), [String.t()], keyword()) :: [photo()]
   def fetch(dir, subjects, opts \\ [])
@@ -78,7 +78,7 @@ defmodule Factory.Photos do
       list(dir)
     else
       File.mkdir_p!(dir)
-      key = Keyword.get_lazy(opts, :key, fn -> System.get_env("PEXELS_API_KEY") end)
+      key = Keyword.get_lazy(opts, :key, fn -> Application.get_env(:factory, :pexels_key) end)
       photos = Enum.flat_map(subjects, &subject_photos(dir, &1, key, opts))
       File.write!(Path.join(dir, @manifest), Jason.encode_to_iodata!(photos, pretty: true))
       photos

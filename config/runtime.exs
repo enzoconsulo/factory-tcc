@@ -54,6 +54,12 @@ with value when is_binary(value) <- System.get_env("FACTORY_MAX_BUILDERS") do
   end
 end
 
+# The free photo bank of the conception (FAB-407.34, `Factory.Photos`): Pexels with this key,
+# Openverse (no key) without it. Never read in the test suite.
+if config_env() != :test do
+  config :factory, :pexels_key, System.get_env("PEXELS_API_KEY")
+end
+
 # The isolation. `config.exs` sets `:worktree` (each task in its own tree);
 # `FACTORY_ISOLATION=shared` picks the reserve, the single shared tree, for this boot, with no
 # versioned file edited. `worktree` names the default in full. Any other value is ignored, with a
