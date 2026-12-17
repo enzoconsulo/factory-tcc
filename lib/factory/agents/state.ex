@@ -19,34 +19,44 @@ defmodule Factory.Agents.State do
           role: String.t(),
           vocabulary: [String.t()] | nil,
           provider: module() | nil,
+          prefix: [Factory.Provider.Block.t()],
           messages: [map()],
           turns: non_neg_integer(),
+          model_turns: non_neg_integer(),
           max_turns: pos_integer(),
           spent_usd: float(),
           max_spend_usd: float() | nil,
           usages: [Usage.t()],
           outcome: outcome(),
           error_reason: term(),
+          final_text: String.t() | nil,
           needle: pid() | nil,
           tools: map(),
-          tool_calls: non_neg_integer()
+          run_prefixes: [String.t()],
+          tool_calls: non_neg_integer(),
+          task_id: integer() | String.t() | nil
         }
 
-  defstruct root: ".",
+  defstruct task_id: nil,
+            root: ".",
             model: "haiku-4.5",
             role: "builder",
             vocabulary: nil,
             provider: nil,
+            prefix: [],
             messages: [],
             turns: 0,
+            model_turns: 0,
             max_turns: 30,
             spent_usd: 0.0,
             max_spend_usd: nil,
             usages: [],
             outcome: nil,
             error_reason: nil,
+            final_text: nil,
             needle: nil,
             tools: %{},
+            run_prefixes: [],
             tool_calls: 0
 
   @doc "Builds the initial state from the dispatch options."
@@ -72,17 +82,47 @@ defmodule Factory.Agents.State do
   end
 
   @doc """
+  Keeps the text of the model's LAST message, the one that ends the loop (`nil` when the loop
+  stopped without one: turn cap, error). It is NOT appended to `messages`, whose history only
+  holds turns that asked for tools; the gates read the agent's conclusion from here.
+
+  Only the text AFTER the last `:tool_use` block counts: a `:full_agent` response carries the
+  blocks of every turn of the session, and what the agent said between two tool calls is
+  narration, not conclusion. `override` is the adapter's own word for it
+  (`Response.final_text`) and wins when given.
+  """
+  @spec put_final(t(), [map()], String.t() | nil) :: t()
+  def put_final(state, model_blocks, override \\ nil)
+
+  def put_final(state, _model_blocks, override) when is_binary(override),
+    do: %{state | final_text: override}
+
+  def put_final(state, model_blocks, nil) do
+    text =
+      model_blocks
+      |> Enum.reverse()
+      |> Enum.take_while(&(&1[:type] != :tool_use))
+      |> Enum.reverse()
+      |> Enum.filter(&(&1[:type] == :text))
+      |> Enum.map_join("\n", &(&1[:text] || ""))
+
+    %{state | final_text: text}
+  end
+
+  @doc """
   Records one turn: stores the usage, adds the spend and the tool calls.
 
   This happens BEFORE deciding whether to continue, so a loop cut short still leaves a record
   of what it spent. `tool_calls` counts `:tool_use` blocks, not executed tools: under the
-  `:full_agent` family the loop never executes anything itself.
+  `:full_agent` family the loop never executes anything itself. `turns` counts responses (the
+  cap reads it); `model_turns` adds the turns the provider says the response covered.
   """
-  @spec record_usage(t(), Usage.t(), float(), non_neg_integer()) :: t()
-  def record_usage(state, %Usage{} = usage, cost_usd, tool_calls \\ 0) do
+  @spec record_usage(t(), Usage.t(), float(), non_neg_integer(), pos_integer()) :: t()
+  def record_usage(state, %Usage{} = usage, cost_usd, tool_calls \\ 0, model_turns \\ 1) do
     %{
       state
       | turns: state.turns + 1,
+        model_turns: state.model_turns + model_turns,
         usages: state.usages ++ [usage],
         spent_usd: state.spent_usd + cost_usd,
         tool_calls: state.tool_calls + tool_calls
@@ -114,7 +154,9 @@ defmodule Factory.Agents.State do
     %{
       outcome: state.outcome,
       error_reason: state.error_reason,
+      final_text: state.final_text,
       turns: state.turns,
+      model_turns: state.model_turns,
       spent_usd: Float.round(state.spent_usd, 6),
       usages: state.usages,
       messages: state.messages,

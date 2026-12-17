@@ -169,7 +169,9 @@ defmodule Factory.RecoveryTest do
       refute Enum.any?(report.orphans, &(&1.task_id == task.id))
       assert Repo.get!(Task, task.id).status == :in_testing
 
+      ref = Process.monitor(pid)
       send(pid, :finish)
+      assert_receive {:DOWN, ^ref, _, _, _}, 5_000
     end
   end
 
@@ -190,6 +192,28 @@ defmodule Factory.RecoveryTest do
       assert log(root) =~ task.code
 
       assert {:ok, %{code: 0, stdout: status}} = git(root, ["status", "--porcelain"])
+      assert String.trim(status) == ""
+    end
+
+    # R-N7 (FAB-407.7): an area never created used to make `git add` refuse the recovery commit.
+    test "an area never created does not stop the recovery commit of the other" do
+      root = git_root()
+      project = project!(%{path: root})
+      task = task!(project, %{status: :in_progress, attempts: 1})
+      task = area!(task, "lib/partial.ex")
+      task = area!(task, "e2e/never.spec.ts")
+
+      write(root, "lib/partial.ex", "defmodule Partial, do: :ok")
+
+      report = Recovery.reconcile(alive: [], tasks: [task])
+
+      assert [finding] = report.orphans
+      assert finding.commit != nil
+      assert log(root) =~ "recovery"
+
+      assert {:ok, %{code: 0, stdout: status}} =
+               git(root, ["status", "--porcelain", "--untracked-files=all"])
+
       assert String.trim(status) == ""
     end
 

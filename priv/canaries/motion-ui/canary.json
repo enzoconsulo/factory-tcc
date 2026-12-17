@@ -1,0 +1,31 @@
+{
+  "title": "Make the account menu and the filters panel open and close smoothly (HTML, CSS and JS starter)",
+  "stack": [
+    "motion-ui"
+  ],
+  "goal": "The seed holds the catalogue page of a neighbourhood tool library: `index.html`, `styles.css` and `app.js` (plain HTML, CSS and JavaScript only; no build step, no npm install, no external libraries). The page's look is the team's: keep it.\n\nThe account menu in the header and the filters panel on the right work, but they pop in and out abruptly, and people say the page feels cheap next to the apps they use. Give both of them motion as they open and close, so the page feels polished. Everything that works today must keep working: the buttons, closing the menu by clicking outside, closing both with Escape, the focus moving into the panel and back to its button.\n\nThe acceptance checks in `acceptance/` verify the menu, the panel and their buttons exist and the scripts parse. Run them before finishing.",
+  "areas": [
+    "index.html",
+    "styles.css",
+    "app.js"
+  ],
+  "visible": [
+    {
+      "text": "index.html has the account menu, the filters panel and their buttons (visible)",
+      "command": "node acceptance/exists.mjs"
+    },
+    {
+      "text": "inline and linked scripts parse (visible)",
+      "command": "node acceptance/parse.mjs"
+    }
+  ],
+  "hidden": [
+    {"text": "the menu and the panel both fade (opacity is in their transition)", "command": "node _canary/check.mjs fade"},
+    {"text": "the exit leaves with an ease-in curve (menu or panel)", "command": "node _canary/check.mjs exit-curve"},
+    {"text": "Escape closes without the animation a click plays", "command": "node _canary/check.mjs keyboard"},
+    {"text": "the exit is faster than the entry (menu or panel)", "command": "node _canary/check.mjs exit-faster"},
+    {"text": "one custom curve declared as a custom property, read through var(); no inline cubic-bezier, no linear", "command": "node _canary/check.mjs curve"},
+    {"text": "prefers-reduced-motion drops the movement and keeps the opacity fade", "command": "node _canary/check.mjs reduced-motion"},
+    {"text": "every :hover rule sits under @media (hover: hover)", "command": "node _canary/check.mjs hover"}
+  ]
+}

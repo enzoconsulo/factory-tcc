@@ -8,8 +8,8 @@ defmodule Factory.MilestoneE2Test do
   library":
 
     * every `Req` request goes to a Plug that raises (`Factory.NoNetwork`);
-    * only the network owners (`MessagesAPI`, `Embedder.Service`, `Embedder.Ollama`) may
-      reference `Req`, and no production file opens sockets by hand;
+    * only the network owners (`MessagesAPI`, `Embedder.Service`, `Embedder.Ollama`,
+      `Photos`) may reference `Req`, and no production file opens sockets by hand;
     * exactly ONE module reads credentials (`MessagesAPI`), and the credential variables are
       not even set in the suite's environment;
     * the configured adapters are the fakes, and no embedding model library is loadable.
@@ -31,12 +31,18 @@ defmodule Factory.MilestoneE2Test do
 
   # Modules allowed to speak HTTP (reference `Req`). They all run under the raising double.
   # `Embedder.Service` reads configuration, never `System.get_env`; `Embedder.Ollama` talks to
-  # a local server and has no credential.
+  # a local server and has no credential; `Photos` reads its optional key from configuration
+  # (`config/runtime.exs`, never set in the suite).
   @network_owners [
     @network_owner,
     "lib/factory/embedder/service.ex",
-    "lib/factory/embedder/ollama.ex"
+    "lib/factory/embedder/ollama.ex",
+    "lib/factory/photos.ex"
   ]
+
+  # Sockets to the loopback only: the milestone waits for the port of the app it started itself.
+  # Listed here, they may use `:gen_tcp`, and a test below holds them to `{127, 0, 0, 1}`.
+  @loopback_probes ["lib/factory/milestone/server.ex"]
 
   defp production_sources, do: Path.wildcard("lib/**/*.ex")
 
@@ -86,9 +92,23 @@ defmodule Factory.MilestoneE2Test do
     end
 
     test "no production source opens a socket by hand" do
-      for file <- production_sources(), forbidden <- ~w[gen_tcp httpc inets] do
+      for file <- production_sources(),
+          forbidden <- ~w[gen_tcp httpc inets],
+          not (forbidden == "gen_tcp" and file in @loopback_probes) do
         refute Regex.match?(~r/:#{forbidden}\b/, code_only(file)),
                "#{file} uses :#{forbidden}"
+      end
+    end
+
+    test "the loopback probes connect to 127.0.0.1 or ::1 and nowhere else" do
+      for file <- @loopback_probes do
+        connects = Regex.scan(~r/:gen_tcp\.connect\((\{[^}]*\}|[^,]+),/, code_only(file))
+        assert connects != [], "#{file} is listed as a loopback probe and opens no socket"
+
+        for [_, host] <- connects do
+          assert host in ["{127, 0, 0, 1}", "{0, 0, 0, 0, 0, 0, 0, 1}"],
+                 "#{file} connects to #{host}, not a loopback"
+        end
       end
     end
 

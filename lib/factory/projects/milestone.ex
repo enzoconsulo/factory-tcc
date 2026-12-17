@@ -18,13 +18,15 @@ defmodule Factory.Projects.Milestone do
     field :title, :string
     field :task_code, :string
     field :position, :integer
+    # true only for the row `Phases.fix/3` writes for a corrective; the plan's rows are false
+    field :corrective, :boolean, default: false
 
     belongs_to :phase, Phase
 
     timestamps(type: :utc_datetime_usec)
   end
 
-  @fields [:phase_id, :title, :task_code, :position]
+  @fields [:phase_id, :title, :task_code, :position, :corrective]
 
   @spec changeset(t() | Ecto.Changeset.t(), map()) :: Ecto.Changeset.t()
   def changeset(milestone, attrs) do

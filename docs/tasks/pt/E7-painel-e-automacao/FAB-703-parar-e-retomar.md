@@ -1,6 +1,6 @@
 # FAB-703 · Parar e retomar
 
-> ⬜ A fazer · Etapa **E7 — Painel e automação** · Pacote 7.3 · História
+> ✅ Concluída · Etapa **E7 — Painel e automação** · Pacote 7.3 · História
 
 ## A ideia
 
@@ -19,7 +19,7 @@ flowchart LR
 
 ## O que foi feito
 
-Cria o componente de tela com os botões Parar e Retomar de uma tarefa. Parar encerra só o processo supervisionado daquela tarefa; Retomar a devolve à fila, commitando antes o trabalho parcial feito nas suas áreas. O componente está testado, mas ainda não foi colocado em nenhuma página.
+Cria o componente de tela com os botões Parar e Retomar de uma tarefa. Parar encerra só o processo supervisionado daquela tarefa; Retomar a devolve à fila, commitando antes o trabalho parcial feito nas suas áreas. O componente está montado no quadro (`FactoryWeb.BoardLive`).
 
 ## Por que existe
 
@@ -31,14 +31,14 @@ Dá controle humano sem perder trabalho e sem punir a tarefa: uma parada do oper
 - Parar = `Factory.Agents.Supervisor.stop_agent/1` + evento com motivo `:stopped_by_operator`, sem passar por `Transition`
 - Retomar = `Factory.Recovery.reconcile/1` restrito a UMA tarefa
 - Parar pede confirmação (`request_stop` → `confirm_stop`)
-- Falta montá-lo no quadro ou no console: hoje só o teste o renderiza
+- Está montado no quadro do projeto (`board_live.ex`), então os botões aparecem nos cartões das tarefas em andamento
 
 **Exemplo:** parar a tarefa 7 não toca nas tarefas 5 e 6, e o contador de tentativas da 7 continua igual.
 
 ## Critérios de aceite
 
-- [ ] Parar encerra só o processo escolhido
-- [ ] A tarefa parada pode ser retomada
+- [x] Parar encerra só o processo escolhido
+- [x] A tarefa parada pode ser retomada
 
 ## Como verificar
 
@@ -49,3 +49,7 @@ mix test test/factory_web/controls_test.exs
 ## Onde está no código
 
 `FactoryWeb.Components.Controls` · `Factory.Agents.Supervisor` · `Factory.Recovery`
+
+## Commits
+
+- feat(web): add stop and resume controls for a single task (FAB-703)

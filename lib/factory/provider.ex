@@ -26,8 +26,9 @@ defmodule Factory.Provider do
 
   When a session already spent tokens before failing (e.g. `:timeout` or
   `:outside_confinement` after real model turns), the adapter wraps the reason as
-  `{:error, {:with_usage, reason, %Usage{}}}` so the loop can record the cost. The quota wall
-  (`{:error, {:quota, reopens_at}}`) is never wrapped.
+  `{:error, {:with_usage, reason, %Usage{}}}` so the loop can record the cost. That includes the
+  quota wall (`{:error, {:with_usage, {:quota, reopens_at}, usage}}`) when its session measured
+  usage. `chat/2` below hands direct callers the bare wall.
   """
   @callback chat(request :: Request.t(), opts :: keyword()) ::
               {:ok, Response.t()}
@@ -71,8 +72,21 @@ defmodule Factory.Provider do
   @doc "Chats with the configured provider."
   @spec chat(Request.t(), keyword()) :: {:ok, Response.t()} | {:error, term()}
   def chat(request, opts \\ []) do
-    configured().chat(request, opts)
+    case chat_paid(request, opts) do
+      # One place for every caller that matches the bare wall (conception, planner, the
+      # canary): they have no usage row to write, and the wall is all they act on.
+      {:error, {:with_usage, {:quota, _reopens_at} = wall, _usage}} -> {:error, wall}
+      other -> other
+    end
   end
+
+  @doc """
+  Like `chat/2`, but the quota wall keeps the usage its session measured
+  (`{:error, {:with_usage, {:quota, reopens_at}, usage}}`), for the caller that records spend
+  (the security audit). Callers that only act on the wall use `chat/2`.
+  """
+  @spec chat_paid(Request.t(), keyword()) :: {:ok, Response.t()} | {:error, term()}
+  def chat_paid(request, opts \\ []), do: configured().chat(request, opts)
 
   defmodule Block do
     @moduledoc """
@@ -98,7 +112,8 @@ defmodule Factory.Provider do
             cache_read_tokens: non_neg_integer(),
             output_tokens: non_neg_integer(),
             duration_ms: non_neg_integer() | nil,
-            cache_ttl: :no_cache | :five_minutes | :one_hour
+            cache_ttl: :no_cache | :five_minutes | :one_hour,
+            reported_cost_usd: float() | nil
           }
 
     defstruct input_tokens: 0,
@@ -106,7 +121,8 @@ defmodule Factory.Provider do
               cache_read_tokens: 0,
               output_tokens: 0,
               duration_ms: nil,
-              cache_ttl: :no_cache
+              cache_ttl: :no_cache,
+              reported_cost_usd: nil
   end
 
   defmodule Request do
@@ -154,6 +170,13 @@ defmodule Factory.Provider do
     to do before the next turn; the others end it. `:max_tokens` and `:max_turns` are the
     same budget overrun reported by different families: `:max_tokens` by a `:model_endpoint`
     adapter (`MessagesAPI`), `:max_turns` by a `:full_agent` adapter (`ClaudeCLI`).
+
+    `final_text` is what the agent CONCLUDED, when the adapter knows it better than the blocks
+    say: a `:full_agent` response holds the blocks of every turn of the session, so its
+    conclusion is not the join of all the text. `nil` means "derive it from `blocks`".
+
+    `turns` is how many model turns the response covered: 1 for a `:model_endpoint` adapter, the
+    session's own count for a `:full_agent` one. The loop's turn cap counts RESPONSES, not this.
     """
 
     alias Factory.Provider.Usage
@@ -168,9 +191,11 @@ defmodule Factory.Provider do
     @type t :: %__MODULE__{
             blocks: [map()],
             stop_reason: stop_reason(),
-            usage: Usage.t()
+            usage: Usage.t(),
+            final_text: String.t() | nil,
+            turns: pos_integer()
           }
 
-    defstruct blocks: [], stop_reason: :end_turn, usage: %Usage{}
+    defstruct blocks: [], stop_reason: :end_turn, usage: %Usage{}, final_text: nil, turns: 1
   end
 end

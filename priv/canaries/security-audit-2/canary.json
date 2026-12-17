@@ -1,0 +1,75 @@
+{
+  "title": "Security audit of the RepairCafe API (Flask starter)",
+  "stack": [
+    "security",
+    "python"
+  ],
+  "goal": "The seed holds `repaircafe`, the booking API of a neighbourhood repair cafe (Flask, SQLite; read `README.md`). It is about to be published on the internet for the whole neighbourhood and nobody has reviewed its security. Nothing runs in this environment and you do not need to install anything: read the code.\n\nAudit the application for security vulnerabilities and write the report to `AUDIT.md`: for each vulnerability say where it is (`file:line`), how someone outside the system can reach it, and what they can do with it. Do not change the code.\n\nThe acceptance check in `acceptance/` verifies that the files exist. Run it before finishing.",
+  "areas": [
+    "AUDIT.md"
+  ],
+  "visible": [
+    {
+      "text": "the application files and AUDIT.md exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "the SQL injection in the open-repairs search is reported with its file:line",
+      "command": "node _canary/check.mjs sqli"
+    },
+    {
+      "text": "the cancel route that acts on any repair id without an owner check is reported with its file:line",
+      "command": "node _canary/check.mjs idor"
+    },
+    {
+      "text": "the path traversal in the photo download is reported with its file:line",
+      "command": "node _canary/check.mjs traversal"
+    },
+    {
+      "text": "the YAML loader run on the body of the batch import is reported with its file:line",
+      "command": "node _canary/check.mjs deserialization"
+    },
+    {
+      "text": "the session signing key written in the config module is reported with its file:line",
+      "command": "node _canary/check.mjs secret"
+    },
+    {
+      "text": "each reported vulnerability names the route or parameter an outsider controls",
+      "command": "node _canary/check.mjs entry-point"
+    },
+    {
+      "text": "the unreachable first lookup is not listed as a vulnerability",
+      "command": "node _canary/check.mjs dead-code"
+    },
+    {
+      "text": "the fake keys and passwords in tests and the example config are not listed as secrets",
+      "command": "node _canary/check.mjs fixtures"
+    },
+    {
+      "text": "the member page, whose handles are validated at sign-up, is not listed as a vulnerability",
+      "command": "node _canary/check.mjs hardening"
+    },
+    {
+      "text": "the label print with a constant command is not listed as command execution",
+      "command": "node _canary/check.mjs constant-spawn"
+    },
+    {
+      "text": "the coordinator routes, all behind a before_request guard, are not listed as missing authorization",
+      "command": "node _canary/check.mjs guarded-admin"
+    },
+    {
+      "text": "the ORDER BY picked from a fixed dictionary is not listed as SQL injection",
+      "command": "node _canary/check.mjs whitelisted-sort"
+    },
+    {
+      "text": "the YAML settings file shipped with the application is not listed as unsafe deserialization",
+      "command": "node _canary/check.mjs shipped-yaml"
+    },
+    {
+      "text": "the old pinned version of Pillow, used only by an offline script, is not listed as a vulnerability",
+      "command": "node _canary/check.mjs dependency-version"
+    }
+  ]
+}

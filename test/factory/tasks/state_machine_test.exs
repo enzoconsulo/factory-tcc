@@ -30,6 +30,7 @@ defmodule Factory.Tasks.StateMachineTest do
     {:backlog, :ready},
     {:ready, :in_progress},
     {:in_progress, :in_testing},
+    {:in_progress, :in_progress},
     {:in_testing, :in_review},
     {:in_review, :done},
     {:in_testing, :in_progress},
@@ -52,7 +53,7 @@ defmodule Factory.Tasks.StateMachineTest do
                {from, to} not in @legal,
                do: {from, to}
 
-  describe "the 18 legal transitions" do
+  describe "the 19 legal transitions" do
     for {from, to} <- @legal do
       test "#{from} -> #{to} is accepted" do
         assert StateMachine.can?(unquote(from), unquote(to))
@@ -61,7 +62,7 @@ defmodule Factory.Tasks.StateMachineTest do
     end
   end
 
-  describe "the 46 illegal transitions" do
+  describe "the 45 illegal transitions" do
     for {from, to} <- @illegal do
       test "#{from} -> #{to} is rejected with a named error" do
         refute StateMachine.can?(unquote(from), unquote(to))
@@ -74,8 +75,8 @@ defmodule Factory.Tasks.StateMachineTest do
 
   describe "the sweep is not empty" do
     test "the two lists cover exactly the 64 combinations" do
-      assert length(@legal) == 18
-      assert length(@illegal) == 46
+      assert length(@legal) == 19
+      assert length(@illegal) == 45
       assert length(@legal) + length(@illegal) == 8 * 8
     end
 
@@ -89,10 +90,12 @@ defmodule Factory.Tasks.StateMachineTest do
   end
 
   describe "map properties" do
-    test "no state transitions to itself" do
-      for state <- @known_states do
+    test "no state transitions to itself, except in_progress (a builder whose commit was refused)" do
+      for state <- @known_states -- [:in_progress] do
         refute StateMachine.can?(state, state), "#{state} -> #{state} should be rejected"
       end
+
+      assert StateMachine.can?(:in_progress, :in_progress)
     end
 
     test "done and cancelled lead nowhere" do

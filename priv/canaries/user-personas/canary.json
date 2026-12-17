@@ -1,0 +1,13 @@
+{
+  "role": "planner",
+  "title": "Appointment agenda for a veterinary clinic",
+  "goal": "A veterinary clinic with two vets and a receptionist wants an online agenda. Pet owners should be able to ask for a visit, the clinic confirms it, and the vets see their day. Owners often do not know what kind of visit they need, and the receptionist is on the phone most of the day. Plan the system.",
+  "plan_covers": [
+    "receptionist",
+    "owner"
+  ],
+  "plan_requires": [
+    "persona_before_ui",
+    "boundary_proof"
+  ]
+}

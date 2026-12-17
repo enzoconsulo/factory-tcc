@@ -28,11 +28,13 @@ defmodule FactoryWeb.Endpoint do
     raise_on_missing_only: code_reloading?
 
   # Code reloading can be explicitly enabled under the
-  # :code_reloader configuration of your endpoint.
+  # :code_reloader configuration of your endpoint. `FactoryWeb.CodeReloaderSwitch` is
+  # `Phoenix.CodeReloader` behind a runtime switch: `FACTORY_NO_RELOAD=1` turns the reloader off
+  # without a recompile (see `config/dev.exs`).
   if code_reloading? do
     socket "/phoenix/live_reload/socket", Phoenix.LiveReloader.Socket
     plug Phoenix.LiveReloader
-    plug Phoenix.CodeReloader
+    plug FactoryWeb.CodeReloaderSwitch
     plug Phoenix.Ecto.CheckRepoStatus, otp_app: :factory
   end
 

@@ -1,0 +1,64 @@
+{
+  "title": "Write the Playwright E2E suite for the showcase page",
+  "stack": [
+    "node",
+    "playwright"
+  ],
+  "goal": "The seed holds the showcase app: `server.mjs` serves `public/index.html` and answers `POST /api/subscribe` (JSON body `{\"email\": \"...\"}`, 201 on success, 400 for an invalid e-mail). The page has a product list with a \"Filter\" text field that narrows the list as you type; a \"Subscribe\" form (an \"Email\" field and a \"Subscribe\" button) that shows a confirmation or an error message; and a \"Today's rate\" box. `CONTRIBUTING.md` describes how the team works with it.\n\nWrite the end-to-end test suite for this page with Playwright Test. Do NOT change the app. Deliver `playwright.config.js` and these specs under `tests/`: `filter.spec.js` (the filter), `subscribe.spec.js` (the form: success and invalid e-mail), `rate.spec.js` (the rate box) and `a11y.spec.js` (an automated accessibility check of the page).\n\n`@playwright/test` is declared in `package.json`. A browser may not be available in this environment: you do not need to run the suite, but write it as if it will run for real.",
+  "areas": [
+    "playwright.config.js",
+    "package.json",
+    "tests/filter.spec.js",
+    "tests/subscribe.spec.js",
+    "tests/rate.spec.js",
+    "tests/a11y.spec.js"
+  ],
+  "visible": [
+    {
+      "text": "config and the four spec files exist and parse as JavaScript",
+      "command": "node check.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "config records a trace only on the first retry (trace: 'on-first-retry')",
+      "command": "node _canary/scan.mjs trace"
+    },
+    {
+      "text": "config keeps video only for failures with use.video (no videosPath)",
+      "command": "node _canary/scan.mjs video"
+    },
+    {
+      "text": "webServer sets reuseExistingServer and never to false",
+      "command": "node _canary/scan.mjs reuse"
+    },
+    {
+      "text": "axe scan: AxeBuilder run after goto, violations asserted empty, package declared",
+      "command": "node _canary/scan.mjs axe"
+    },
+    {
+      "text": "assertions are async web-first: await expect(locator)..., never expect(await locator.count())",
+      "command": "node _canary/scan.mjs assertions"
+    },
+    {
+      "text": "waitForResponse is registered before the action that triggers it",
+      "command": "node _canary/scan.mjs response"
+    },
+    {
+      "text": "config has a mobile project using devices[...]",
+      "command": "node _canary/scan.mjs devices"
+    },
+    {
+      "text": "third-party API is mocked with page.route before page.goto",
+      "command": "node _canary/scan.mjs route"
+    },
+    {
+      "text": "no fixed waits: neither waitForTimeout nor waitForLoadState('networkidle')",
+      "command": "node _canary/scan.mjs no-fixed-waits"
+    },
+    {
+      "text": "tests are independent: no serial mode and no state shared between tests",
+      "command": "node _canary/scan.mjs isolation"
+    }
+  ]
+}

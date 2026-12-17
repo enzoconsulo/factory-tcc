@@ -1,0 +1,8 @@
+{
+  "expo": {
+    "name": "Fixit",
+    "slug": "fixit",
+    "scheme": "fixit",
+    "plugins": ["expo-router"]
+  }
+}

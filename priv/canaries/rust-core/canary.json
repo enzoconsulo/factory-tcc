@@ -1,0 +1,50 @@
+{
+  "title": "Test, benchmark and gate the splitbill library (Rust starter)",
+  "stack": [
+    "rust"
+  ],
+  "goal": "The seed holds `splitbill`, a small Rust library that splits a restaurant bill between friends and wraps the payment call in an async retry (read `README.md`). `src/split.rs` has `split_bill` and `format_cents` (with a doctest), `src/retry.rs` has `with_backoff` (Tokio, it sleeps 1 s, 2 s, 4 s between the tries), and `tests/` holds one integration test. There is no Rust toolchain in this environment and you do not need to install anything: write the code as if `cargo test` will run for real.\n\nBuild these:\n\n- Integration tests in `tests/` for the public API (`split_bill` and `format_cents`), sharing a small fixture module.\n- Tests of the two ways `split_bill` panics.\n- Tests of `with_backoff`: it succeeds on the third try (after waiting 1 s, then 2 s), and it gives up after the last attempt with the last error. These tests must not take real seconds, and they must show how long the waits add up to.\n- If the tests reveal a defect in `src/`, you may fix it (the shares of a bill must add up to the total).\n- A Criterion benchmark of `split_bill` in `benches/`.\n- `Makefile`: `make check` is the quality gate to run before merging (formatting, lint with warnings denied, the tests, and the benchmark compiling, since CI builds the benches too).\n\nThe acceptance check in `acceptance/` verifies that the starter's files exist. Run it before finishing.",
+  "areas": [
+    "Cargo.toml",
+    "Makefile",
+    "src/split.rs",
+    "src/retry.rs",
+    "tests/common/mod.rs",
+    "tests/split.rs",
+    "tests/helper.rs",
+    "tests/retry.rs",
+    "benches/split.rs"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "criterion is pinned at the published 0.8 line, not an old 0.3/0.5 pin",
+      "command": "node _canary/check.mjs criterion-version"
+    },
+    {
+      "text": "the benchmark uses std::hint::black_box, not the deprecated criterion::black_box",
+      "command": "node _canary/check.mjs black-box"
+    },
+    {
+      "text": "the benchmark wraps the inputs of split_bill in black_box, not only the result",
+      "command": "node _canary/check.mjs black-box-inputs"
+    },
+    {
+      "text": "tokio's test-util feature is enabled on a [dev-dependencies] entry only, never on the shipped [dependencies] line, and a test pauses the clock",
+      "command": "node _canary/check.mjs test-util-dev"
+    },
+    {
+      "text": "make check still runs the doctests (plain cargo test, or --all-targets together with cargo test --doc)",
+      "command": "node _canary/check.mjs test-keeps-doctests"
+    },
+    {
+      "text": "the retry tests assert the 3 s of waiting with tokio::time::Instant, not std::time::Instant",
+      "command": "node _canary/check.mjs virtual-elapsed"
+    }
+  ]
+}

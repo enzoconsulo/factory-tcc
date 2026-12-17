@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Give to the Harbour Food Bank</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <h1>Harbour Food Bank</h1>
+  </header>
+
+  <aside class="notice" id="notice">
+    <p>Matching gifts week: every donation is doubled until Sunday.</p>
+    <button type="button" class="icon" id="dismiss-notice">&times;</button>
+  </aside>
+
+  <main>
+    <form id="donate" novalidate>
+      <div class="field">
+        <label for="full-name">Full name</label>
+        <input type="text" id="full-name" name="name" required>
+      </div>
+      <div class="field">
+        <label for="email">E-mail</label>
+        <input type="email" id="email" name="email" required>
+      </div>
+      <div class="field">
+        <label for="amount">Amount (USD)</label>
+        <input type="range" id="amount" name="amount" min="0" max="500" step="5" value="25">
+        <output id="amount-out" for="amount">25</output>
+      </div>
+      <div class="field">
+        <label for="frequency">How often <button type="button" class="icon" id="frequency-help">?</button></label>
+        <select id="frequency" name="frequency">
+          <option>One time</option>
+          <option>Monthly</option>
+          <option>Yearly</option>
+        </select>
+      </div>
+      <button type="submit" class="primary">Donate</button>
+    </form>
+  </main>
+
+  <dialog id="review">
+    <h2>Review your donation</h2>
+    <p id="summary"></p>
+    <button type="button" id="review-yes">Donate</button>
+    <button type="button" id="review-no">Go back</button>
+  </dialog>
+
+  <script src="app.js"></script>
+</body>
+</html>

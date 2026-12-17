@@ -1,6 +1,6 @@
 # FAB-707 · The real agent end to end
 
-> ⬜ To do · Stage **E7 — Dashboard and automation** · Package Integration · Story
+> ✅ Done · Stage **E7 — Dashboard and automation** · Package Integration · Story
 
 ## The idea
 
@@ -31,16 +31,16 @@ Closes the loop end to end: without this integration each mechanism worked in is
 - Role doctrines in `priv/doctrine/builder.md`, `verifier.md` and `reviewer.md`
 - `Factory.Agents.Tools.build/4` binds each catalog name to the real function, bound to the task root and areas
 - `Factory.Queue.Worker.perform/1` starts `Agents.Loop` under the supervisor and judges by role; a quota hit puts the same job back in the queue without spending an attempt
-- Known limit: the dispatch appends the memory block to the text, but the queue builds the message from the bands only — the block does not reach the agent (this is what holds the E6 milestone)
-- Known, declared risk: the `run` tool can call `git` directly, bypassing the area-scoped commit
+- The queue sends `prefix.text` (bands plus the retrieved memory block) as the first message; `Factory.Queue.WorkerTest` asserts the block's source and body reach the provider
+- Former risk, now closed (FAB-707.20): the `run` tool refuses `git` writes; commits go only through the area-scoped commit
 
 **Example:** `mix factory.syntax priv/probes/confinement_cli.exs` confirms that a probe which would spend quota at least parses, without running it.
 
 ## Acceptance criteria
 
-- [ ] Builder, verifier and reviewer each have a doctrine
-- [ ] The queue dispatches the real agent and stores the result
-- [ ] Syntax check without executing the file
+- [x] Builder, verifier and reviewer each have a doctrine
+- [x] The queue dispatches the real agent and stores the result
+- [x] Syntax check without executing the file
 
 ## How to verify
 
@@ -54,3 +54,10 @@ mix test test/factory/queue/worker_test.exs
 ## Where it lives in the code
 
 `Factory.Dispatch` · `Factory.Agents.Tools` · `Factory.Queue.Worker` · `Mix.Tasks.Factory.Syntax`
+
+## Commits
+
+- feat(agents): bind each role's catalog to the real tools, confined to the task areas (FAB-707)
+- feat(dispatch): assemble the agent's initial message from the four prompt bands and memory (FAB-707)
+- feat(queue): run the real agent with its role doctrine, dispatch prefix and tools (FAB-707)
+- feat(mix): add mix factory.syntax and list the E7 checks in the README (FAB-707)

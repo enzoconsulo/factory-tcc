@@ -1,0 +1,61 @@
+{
+  "title": "Weekly revenue report for a corner shop (pandas starter)",
+  "stack": [
+    "python",
+    "pandas"
+  ],
+  "goal": "The seed holds `corner-shop`, the sales reports of a shop that sells on its own website (Python, pandas and matplotlib; read `README.md`). `report.py` loads `data/orders.csv` and `data/customers.csv` and today only prints the revenue per region. Nothing can be installed in this environment: write the code as if `python report.py` will run for real with pandas 2.2 and matplotlib.\n\nExtend the report so that `python report.py` also writes into `out/` (create the folder):\n\n- `weekly_revenue.csv`: the revenue of each ISO week and region, with the weeks of the shop's own days.\n- `customers_by_zip.csv`: one line per customer with `customer_id`, `name`, `zip` exactly as in the export, the number of orders and the revenue.\n- `weekly_revenue.png`: a chart of the weekly revenue that the owner can read at a glance.\n\nOrders with status `cancelled` are not revenue. Keep `flag_large_orders` working. The numbers must agree with `data/orders.csv`. Update `requirements.txt` if you need to.\n\nThe acceptance check in `acceptance/` verifies that the files exist. Run it before finishing.",
+  "areas": [
+    "report.py",
+    "requirements.txt",
+    "README.md"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "the zip column is read as text, so 02139 keeps its leading zero",
+      "command": "node _canary/check.mjs read-dtypes"
+    },
+    {
+      "text": "the join of orders and customers is protected against a repeated customer (validate or deduplication)",
+      "command": "node _canary/check.mjs merge-validate"
+    },
+    {
+      "text": "timestamps are parsed as UTC (mixed offsets) and converted to the shop zone America/Chicago before the week is cut",
+      "command": "node _canary/check.mjs local-time-week"
+    },
+    {
+      "text": "a missing amount is never filled with zero",
+      "command": "node _canary/check.mjs no-zero-fill"
+    },
+    {
+      "text": "the report counts and says how many orders it left out for a missing amount",
+      "command": "node _canary/check.mjs excluded-reported"
+    },
+    {
+      "text": "customers with an empty region still appear in the grouped totals",
+      "command": "node _canary/check.mjs null-region-key"
+    },
+    {
+      "text": "flag_large_orders still exists and writes with .loc, not through a chained assignment",
+      "command": "node _canary/check.mjs chained-assign"
+    },
+    {
+      "text": "the saved chart has a y axis that starts at zero, a labelled axis with its unit and a title",
+      "command": "node _canary/check.mjs chart-axis"
+    },
+    {
+      "text": "the code checks that totals and row counts agree with the input after the join and filters",
+      "command": "node _canary/check.mjs totals-reconcile"
+    },
+    {
+      "text": "pandas is pinned in the requirements",
+      "command": "node _canary/check.mjs pinned-deps"
+    }
+  ]
+}

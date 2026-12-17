@@ -1,0 +1,4 @@
+flask==3.0.3
+bcrypt==4.2.0
+PyYAML==6.0.1
+Pillow==6.2.0

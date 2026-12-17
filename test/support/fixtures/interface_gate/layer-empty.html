@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A full-screen layer that paints nothing, over a page that is full</title>
+<style>
+  body { margin: 0; font-family: sans-serif; }
+  #root { position: relative; }
+  .screen { min-height: 100vh; background: #2b4a6f; color: #fff; }
+  .portal { position: absolute; inset: 0; }
+</style>
+</head>
+<body>
+  <div id="root">
+    <div class="app"><div class="screen"><p>No books yet</p><button>Add a book</button></div></div>
+    <div class="portal"></div>
+  </div>
+</body>
+</html>

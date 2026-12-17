@@ -1,0 +1,8 @@
+{
+  "expo": {
+    "name": "Harvest",
+    "slug": "harvest",
+    "scheme": "harvest",
+    "plugins": ["expo-router"]
+  }
+}

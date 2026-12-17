@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory panel: demo project board</title>
+<!--
+Direction: "The Run Report"
+The panel reads like a well-typeset journal page: cool white paper, ruled tables, serif headings, monospaced figures.
+The student and the examiner both know this world by heart, it stays calm for hours, and dark ink on white holds up when projected.
+-->
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --paper:#f7f9fa; --sheet:#ffffff; --ink:#101a23; --soft:#465663; --rule:#cbd5dc;
+  --ok:#08694a; --warn:#855000; --err:#a8231c; --err-bg:#fbefee;
+  --serif:"Newsreader",Georgia,serif; --mono:"IBM Plex Mono",Consolas,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--paper);color:var(--ink);font:15px/1.35 var(--serif);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+::selection{background:#bfe0d3;color:var(--ink)}
+a{color:inherit;text-underline-offset:4px;text-decoration-thickness:1px}
+a:hover{text-decoration-thickness:2px}
+:focus-visible{outline:2px solid #0a5c91;outline-offset:2px}
+h1,h2,h3{text-wrap:balance;font-weight:500}
+.m{font-family:var(--mono);font-size:11px;letter-spacing:-.01em}
+.soft{color:var(--soft)}
+.ok{color:var(--ok)} .warn{color:var(--warn)} .err{color:var(--err)}
+svg.i{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;flex:none;vertical-align:-2px}
+
+.screen{min-height:800px;display:flex;flex-direction:column}
+header.top{display:flex;flex-wrap:wrap;align-items:center;gap:6px 28px;padding:11px 24px;border-bottom:1px solid var(--ink);background:var(--sheet)}
+.mark{font:italic 500 21px var(--serif)}
+nav{display:flex;gap:20px;font-size:16px}
+nav a{text-decoration:none}
+nav a:hover,nav a[aria-current]{text-decoration:underline}
+.source{margin-left:auto;display:flex;gap:16px;flex-wrap:wrap;color:var(--soft)}
+
+.state{display:grid;grid-template-columns:1.15fr 1fr 1.1fr;background:var(--sheet);border-bottom:3px double var(--ink);padding:14px 24px 13px}
+.state>div{padding:0 24px;border-left:1px solid var(--rule);min-width:0}
+.state>div:first-child{padding-left:0;border:0}
+.state>div:last-child{padding-right:0}
+h1{display:flex;align-items:center;gap:14px;font-size:62px;line-height:1;font-style:italic;color:var(--ok);letter-spacing:-.02em}
+h1 svg{width:42px;height:42px;fill:none;stroke:currentColor;stroke-width:2;stroke-linejoin:round}
+.lede{font-size:17px;margin-top:8px}
+.state p.proj{margin-top:5px}
+.money{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.money b{font:500 34px/1.1 var(--serif)}
+.gauge{display:block;width:100%;height:30px;margin:7px 0 3px}
+.split{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap}
+
+.fields{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:flex-end}
+label{display:block;font-size:13px;color:var(--soft)}
+input[type=text]{display:block;width:92px;margin-top:2px;padding:4px 8px;border:1px solid #758591;border-radius:2px;background:var(--sheet);color:var(--ink);font:13px var(--mono)}
+input:hover{border-color:var(--ink)}
+label.check{display:flex;align-items:center;gap:6px;padding-bottom:5px;color:var(--ink);font-size:15px}
+input[type=checkbox]{accent-color:var(--ink);width:14px;height:14px}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:11px}
+button{display:inline-flex;align-items:center;gap:7px;font:500 15px var(--serif);padding:6px 14px;border-radius:2px;border:1px solid var(--ink);background:var(--sheet);color:var(--ink);cursor:pointer}
+button:hover{background:#e6ecf0}
+button.primary{background:var(--ink);color:#fff}
+button.primary:hover{background:#2a3d4e}
+button.small{font-size:13px;padding:2px 10px}
+
+.board{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));padding:0 24px;border-bottom:1px solid var(--ink);flex:none}
+.col{padding:10px 10px 10px;border-left:1px solid var(--rule);min-width:0}
+.col:first-child{border-left:0;padding-left:0}
+.col:last-child{padding-right:0}
+h2{display:flex;justify-content:space-between;align-items:baseline;gap:6px;font-size:18px;padding-bottom:5px;border-bottom:1px solid var(--ink)}
+h2 span{font:500 13px var(--mono)}
+.task{padding:7px 0;border-bottom:1px solid var(--rule)}
+.task .id{display:flex;justify-content:space-between;gap:4px;font-weight:600}
+.task .id em{font-style:normal;font-weight:400;color:var(--soft)}
+.task p{font-size:14px;line-height:1.22;margin:2px 0}
+.task .m:last-child{display:block}
+.task.blocked{background:var(--err-bg);padding:7px 6px}
+.task.blocked .why{color:var(--err);font-size:13.5px}
+.more{display:inline-block;margin-top:7px;font-size:14px}
+
+.lower{display:grid;grid-template-columns:288px minmax(0,1fr) 316px;flex:1;padding:0 24px;background:var(--sheet)}
+.lower section{padding:12px 20px;border-left:1px solid var(--rule);min-width:0}
+.lower section:first-child{padding-left:0;border:0}
+.lower section:last-child{padding-right:0}
+.need{list-style:none}
+.need li{display:flex;gap:9px;padding:9px 0;border-bottom:1px solid var(--rule);font-size:14.5px;line-height:1.25}
+.need li svg{margin-top:2px}
+.scroll{overflow-x:auto}
+table{width:100%;border-collapse:collapse;border-bottom:2px solid var(--ink);font:11px var(--mono);white-space:nowrap}
+th{font:500 13.5px var(--serif);text-align:left;padding:5px 5px;border-bottom:1px solid var(--ink)}
+td{padding:7px 5px;border-bottom:1px solid var(--rule)}
+tbody tr:hover{background:var(--paper)}
+tbody tr:last-child td{border:0}
+th:first-child,td:first-child{padding-left:0}
+.n{text-align:right}
+.note{font-size:13.5px;font-style:italic;margin-top:7px;color:var(--soft)}
+.lesson{padding:8px 0;border-bottom:1px solid var(--rule)}
+.lesson p{font-size:14.5px;line-height:1.3;margin:2px 0 6px}
+.lesson .actions{margin:0;align-items:center}
+.lesson a{font-size:13.5px;margin-left:auto}
+
+.legend{border-top:6px solid var(--ink);background:#e9eef2;display:flex;flex-wrap:wrap;gap:20px 48px;padding:18px 24px;min-height:170px}
+.legend h3{font-size:17px;margin-bottom:10px}
+.sw{display:flex;flex-wrap:wrap;gap:10px}
+.sw div{width:72px}
+.sw i{display:block;height:44px;border:1px solid #93a2ad;margin-bottom:5px}
+.sw .m{display:block;font-size:10px}
+.type p{display:flex;gap:14px;align-items:baseline;margin-bottom:3px}
+
+@media (max-width:1100px){
+  .state{grid-template-columns:1fr 1fr;gap:16px 0}
+  .state>div:last-child{grid-column:1/-1;padding:12px 0 0;border:0;border-top:1px solid var(--rule)}
+  .board{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .lower{grid-template-columns:1fr}
+  .lower section{padding:14px 0;border:0;border-bottom:1px solid var(--ink)}
+}
+@media (max-width:620px){
+  header.top,.state,.board,.lower,.legend{padding-left:16px;padding-right:16px}
+  .source{margin-left:0;width:100%}
+  .state{grid-template-columns:1fr}
+  .state>div{padding:0;border:0}
+  h1{font-size:50px}
+  .board{display:flex;flex-direction:column}
+  .col{padding:12px 0;border:0}
+  .need-box{order:0}
+  .lower{order:-1}
+  .board{order:0}
+  .state,header.top{order:-2}
+}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="block" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M3.8 3.8l8.4 8.4"/></symbol>
+  <symbol id="book" viewBox="0 0 16 16"><path d="M8 4C6.500 2.800 4.500 2.600 2 3v9.500c2.500-.4 4.500-.2 6 1 1.500-1.200 3.500-1.400 6-1V3c-2.500-.4-4.500-.2-6 1zv9.500"/></symbol>
+  <symbol id="pause" viewBox="0 0 16 16"><path d="M5.500 3v10M10.500 3v10"/></symbol>
+  <symbol id="check" viewBox="0 0 16 16"><path d="M3 8.500l3.200 3L13 4.500"/></symbol>
+</svg>
+
+<main class="screen">
+  <header class="top">
+    <span class="mark">Factory panel</span>
+    <nav aria-label="Main">
+      <a href="#" aria-current="page">Projects</a>
+      <a href="#">Console</a>
+      <a href="#">New project</a>
+    </nav>
+    <div class="source m"><span>Data source: local simulation</span><span>08 Dec 2026, 14:32</span></div>
+  </header>
+
+  <div class="state">
+    <div>
+      <h1><svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="17"/><path d="M16 12.500L28 20l-12 7.500z"/></svg>Running</h1>
+      <p class="lede">Round 7 of 20. Three tasks in progress, and four items need you.</p>
+      <p class="proj m soft">demo · web application · last verdict 14:31:08</p>
+    </div>
+    <div>
+      <p class="money"><b>US$ 18.42</b><span class="soft">of the US$ 30.00 spend cap</span></p>
+      <svg class="gauge" viewBox="0 0 300 30" preserveAspectRatio="none" role="img" aria-label="61 percent of the spend cap used">
+        <rect x="0" y="4" width="300" height="14" fill="#e3eaee"/>
+        <rect x="0" y="4" width="184.200" height="14" fill="#08694a"/>
+        <path d="M.5 0v29M75 18v6M150 18v10M225 18v6M299.500 0v29M0 23.500h300" stroke="#101a23" stroke-width="1" fill="none" vector-effect="non-scaling-stroke"/>
+      </svg>
+      <p class="split m"><span>61% used</span><span>US$ 11.58 left</span></p>
+      <p class="split soft" style="margin-top:6px"><span>Total project cost, all runs</span><span class="m" style="color:var(--ink)">US$ 27.96</span></p>
+    </div>
+    <div>
+      <div class="fields">
+        <label>Spend cap (US$)<input type="text" value="30.00" inputmode="decimal"></label>
+        <label>Maximum rounds<input type="text" value="20" inputmode="numeric"></label>
+        <label class="check"><input type="checkbox">Foundation only</label>
+      </div>
+      <div class="actions">
+        <button class="primary"><svg class="i" aria-hidden="true"><use href="#pause"/></svg>Pause queue</button>
+        <button>Disable autopilot</button>
+      </div>
+      <p class="m ok" style="margin-top:8px"><svg class="i" aria-hidden="true"><use href="#check"/></svg> Autopilot enabled · queue active</p>
+    </div>
+  </div>
+
+  <div class="board">
+    <div class="col">
+      <h2>Backlog <span>14</span></h2>
+      <div class="task"><div class="id m">T-044</div><p>Export run history as CSV</p><span class="m soft">unassigned</span></div>
+      <div class="task"><div class="id m">T-043</div><p>Empty state for the console</p><span class="m soft">unassigned</span></div>
+      <div class="task"><div class="id m">T-042</div><p>Filter events by project</p><span class="m soft">unassigned</span></div>
+      <a class="more" href="#">Show all 14</a>
+    </div>
+    <div class="col">
+      <h2>Ready <span>2</span></h2>
+      <div class="task"><div class="id m">T-040</div><p>Validate the new project form</p><span class="m soft">liveview-ui</span></div>
+      <div class="task"><div class="id m">T-041</div><p>Seed two demo projects</p><span class="m soft">db-schema</span></div>
+    </div>
+    <div class="col">
+      <h2>In progress <span>3</span></h2>
+      <div class="task"><div class="id m">T-037 <em>14:26</em></div><p>Group event bursts every 200 ms</p><span class="m soft">opus-5-5</span></div>
+      <div class="task"><div class="id m">T-038 <em>14:29</em></div><p>Collapse long lessons</p><span class="m soft">sonnet-5-5</span></div>
+      <div class="task"><div class="id m">T-039 <em>14:30</em></div><p>Local time in the console</p><span class="m soft">haiku-5-5</span></div>
+    </div>
+    <div class="col">
+      <h2>In testing <span>1</span></h2>
+      <div class="task"><div class="id m">T-035 <em>try 2</em></div><p>Derive the run state from queue and tasks</p><span class="m soft">test-writer</span><span class="m warn">1 test failed at 14:18</span></div>
+    </div>
+    <div class="col">
+      <h2>In review <span>2</span></h2>
+      <div class="task"><div class="id m">T-034 <em>try 1</em></div><p>Spend cap confirmation dialog</p><span class="m soft">reviewer</span></div>
+      <div class="task"><div class="id m">T-036 <em>try 1</em></div><p>Reconnect banner when data is stale</p><span class="m soft">reviewer</span></div>
+    </div>
+    <div class="col">
+      <h2>Done <span class="ok">23</span></h2>
+      <div class="task"><div class="id m">T-032 <em>US$ 0.64</em></div><p>Project list with task counts</p><span class="m ok"><svg class="i" aria-hidden="true"><use href="#check"/></svg> approved 14:11</span></div>
+      <div class="task"><div class="id m">T-031 <em>US$ 0.38</em></div><p>Serve fonts from the app</p><span class="m ok"><svg class="i" aria-hidden="true"><use href="#check"/></svg> approved 13:52</span></div>
+      <a class="more" href="#">Show all 23</a>
+    </div>
+    <div class="col">
+      <h2 class="err">Blocked <span>2</span></h2>
+      <div class="task blocked"><div class="id m">T-029</div><p>Password for local network access</p><p class="why">PANEL_PASSWORD is not set in the test environment.</p></div>
+      <div class="task blocked"><div class="id m">T-033</div><p>Visual direction gallery</p><p class="why">Rejected 3 times: image path not found.</p></div>
+    </div>
+  </div>
+
+  <div class="lower">
+    <section>
+      <h2>Needs you <span>4</span></h2>
+      <ul class="need">
+        <li class="err"><svg class="i" aria-hidden="true"><use href="#block"/></svg><span><a href="#">T-029 is blocked</a><br><span class="soft">Set the panel password.</span></span></li>
+        <li class="err"><svg class="i" aria-hidden="true"><use href="#block"/></svg><span><a href="#">T-033 is blocked</a><br><span class="soft">Check where the gallery images are saved.</span></span></li>
+        <li class="warn"><svg class="i" aria-hidden="true"><use href="#book"/></svg><span><a href="#">2 lessons await a decision</a><br><span class="soft">Oldest proposed at 13:40.</span></span></li>
+      </ul>
+    </section>
+    <section>
+      <h2>Team <span>4 specialists</span></h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Specialist</th><th>Ver.</th><th>Origin</th><th class="n">Done</th><th class="n">First try</th><th class="n">Cycles</th><th>Top rejection</th></tr></thead>
+          <tbody>
+            <tr><td>liveview-ui</td><td>v4</td><td>library</td><td class="n">8</td><td class="n">75%</td><td class="n">1.4</td><td>missing empty state</td></tr>
+            <tr><td>db-schema</td><td>v2</td><td>library</td><td class="n">7</td><td class="n">86%</td><td class="n">1.1</td><td>seed not idempotent</td></tr>
+            <tr><td>test-writer</td><td>v3</td><td>created</td><td class="n">5</td><td class="n">60%</td><td class="n">1.8</td><td>weak assertion</td></tr>
+            <tr><td>reviewer</td><td>v1</td><td>created</td><td class="n">3</td><td class="n warn">33%</td><td class="n warn">2.3</td><td>scope exceeded</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note">First try is the share of tasks approved without being sent back.</p>
+    </section>
+    <section>
+      <h2>Pending lessons <span>2</span></h2>
+      <div class="lesson">
+        <span class="m soft">test-writer · from T-035</span>
+        <p>Assert the visible state label, not only the assign. A test passed while the header still said Idle.</p>
+        <div class="actions"><button class="small">Promote</button><button class="small">Reject</button><a href="#">Read in full</a></div>
+      </div>
+      <div class="lesson">
+        <span class="m soft">db-schema · from T-029</span>
+        <p>Seeds must reset demo projects before inserting, or a second run duplicates tasks.</p>
+        <div class="actions"><button class="small">Promote</button><button class="small">Reject</button><a href="#">Read in full</a></div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<footer class="legend" aria-label="Style legend">
+  <div>
+    <h3>Palette</h3>
+    <div class="sw">
+      <div><i style="background:#f7f9fa"></i>Paper<span class="m">#F7F9FA</span></div>
+      <div><i style="background:#ffffff"></i>Sheet<span class="m">#FFFFFF</span></div>
+      <div><i style="background:#101a23"></i>Ink<span class="m">#101A23</span></div>
+      <div><i style="background:#465663"></i>Neutral<span class="m">#465663</span></div>
+      <div><i style="background:#cbd5dc"></i>Rule<span class="m">#CBD5DC</span></div>
+      <div><i style="background:#08694a"></i>OK<span class="m">#08694A</span></div>
+      <div><i style="background:#855000"></i>Attention<span class="m">#855000</span></div>
+      <div><i style="background:#a8231c"></i>Error<span class="m">#A8231C</span></div>
+    </div>
+  </div>
+  <div class="type">
+    <h3>Type</h3>
+    <p><span style="font:italic 500 36px/1 var(--serif)">Running</span><span class="m soft">Newsreader 62 state</span></p>
+    <p><span style="font-size:18px;font-weight:500">Section heading</span><span class="m soft">Newsreader 18</span></p>
+    <p><span>Body text and lessons</span><span class="m soft">Newsreader 15</span></p>
+    <p><span class="m">T-037 · US$ 18.42 · 61%</span><span class="m soft">Plex Mono 11</span></p>
+  </div>
+  <div>
+    <h3>Buttons</h3>
+    <div class="actions" style="margin:0"><button class="primary">Pause queue</button><button>Disable autopilot</button></div>
+    <p class="note">Square 2px corners, ruled lines instead of cards.<br>Colour is reserved for state, always with a word.</p>
+  </div>
+</footer>
+</body>
+</html>

@@ -31,43 +31,45 @@ defmodule FactoryWeb.Layouts do
     default: nil,
     doc: "the current [scope](https://phoenix.hexdocs.pm/scopes.html)"
 
+  attr :project, :string, default: nil, doc: "the name of the project the page is about"
+
   slot :inner_block, required: true
 
   def app(assigns) do
     ~H"""
-    <header class="navbar px-4 sm:px-6 lg:px-8">
-      <div class="flex-1">
-        <a href="/" class="flex-1 flex w-fit items-center gap-2">
-          <img src={~p"/images/logo.svg"} width="36" />
-          <span class="text-sm font-semibold">v{Application.spec(:phoenix, :vsn)}</span>
-        </a>
-      </div>
-      <div class="flex-none">
-        <ul class="flex flex-column px-1 space-x-4 items-center">
-          <li>
-            <a href="https://phoenixframework.org/" class="btn btn-ghost">Website</a>
-          </li>
-          <li>
-            <a href="https://github.com/phoenixframework/phoenix" class="btn btn-ghost">GitHub</a>
-          </li>
-          <li>
-            <.theme_toggle />
-          </li>
-          <li>
-            <a href="https://phoenix.hexdocs.pm/overview.html" class="btn btn-primary">
-              Get Started <span aria-hidden="true">&rarr;</span>
-            </a>
-          </li>
-        </ul>
-      </div>
-    </header>
+    <div class="wrap">
+      <header class="top">
+        <.link navigate={~p"/board"} class="brand">
+          <svg viewBox="0 0 30 30" aria-hidden="true">
+            <defs>
+              <linearGradient id="brand-line" x1="0" x2="1">
+                <stop class="stop-build" /><stop offset=".55" class="stop-review" />
+                <stop offset="1" class="stop-test" />
+              </linearGradient>
+            </defs>
+            <path d="M4 22c8 0 6-14 13-14h9M4 22h22" stroke="url(#brand-line)" />
+          </svg>
+          <span>Factory</span>
+        </.link>
 
-    <main class="px-4 py-20 sm:px-6 lg:px-8">
-      <div class="mx-auto max-w-2xl space-y-4">
+        <nav aria-label="Main" class="pills">
+          <.link navigate={~p"/board"} data-nav-href={if !@project, do: "/board"}>Projects</.link>
+          <span :if={@project} class="here" aria-current="page">{@project}</span>
+          <.link navigate={~p"/console"} data-nav-href="/console">Console</.link>
+        </nav>
+
+        <span id="data-source" class="source">
+          {if Factory.Provider.configured() == Factory.Provider.Fake,
+            do: "Local simulation",
+            else: "Live run"}
+        </span>
+        <.link navigate={~p"/projects/new"} id="new-project-link" class="btn">New project</.link>
+      </header>
+
+      <main>
         {render_slot(@inner_block)}
-      </div>
-    </main>
-
+      </main>
+    </div>
     <.flash_group flash={@flash} />
     """
   end
@@ -87,7 +89,6 @@ defmodule FactoryWeb.Layouts do
     <div id={@id} aria-live="polite">
       <.flash kind={:info} flash={@flash} />
       <.flash kind={:error} flash={@flash} />
-
       <.flash
         id="client-error"
         kind={:error}
@@ -117,43 +118,6 @@ defmodule FactoryWeb.Layouts do
         Attempting to reconnect
         <.icon name="hero-arrow-path" class="ml-1 size-3 motion-safe:animate-spin" />
       </.flash>
-    </div>
-    """
-  end
-
-  @doc """
-  Provides dark vs light theme toggle based on themes defined in app.css.
-
-  See <head> in root.html.heex which applies the theme before page load.
-  """
-  def theme_toggle(assigns) do
-    ~H"""
-    <div class="card relative flex flex-row items-center border-2 border-base-300 bg-base-300 rounded-full">
-      <div class="absolute w-1/3 h-full rounded-full border-1 border-base-200 bg-base-100 brightness-200 left-0 [[data-theme=light]_&]:left-1/3 [[data-theme=dark]_&]:left-2/3 [[data-theme-source=system]_&]:!left-0 transition-[left]" />
-
-      <button
-        class="flex p-2 cursor-pointer w-1/3"
-        phx-click={JS.dispatch("phx:set-theme")}
-        data-phx-theme="system"
-      >
-        <.icon name="hero-computer-desktop-micro" class="size-4 opacity-75 hover:opacity-100" />
-      </button>
-
-      <button
-        class="flex p-2 cursor-pointer w-1/3"
-        phx-click={JS.dispatch("phx:set-theme")}
-        data-phx-theme="light"
-      >
-        <.icon name="hero-sun-micro" class="size-4 opacity-75 hover:opacity-100" />
-      </button>
-
-      <button
-        class="flex p-2 cursor-pointer w-1/3"
-        phx-click={JS.dispatch("phx:set-theme")}
-        data-phx-theme="dark"
-      >
-        <.icon name="hero-moon-micro" class="size-4 opacity-75 hover:opacity-100" />
-      </button>
     </div>
     """
   end

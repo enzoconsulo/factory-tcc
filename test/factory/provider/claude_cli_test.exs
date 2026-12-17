@@ -4,17 +4,21 @@ defmodule Factory.Provider.ClaudeCLITest do
   from configuration and points at fake scripts that print known JSON events.
   """
 
-  use ExUnit.Case, async: true
+  # `async: false`: many tests swap the GLOBAL `:claude_cli` executable (and the sandbox keys)
+  # for a fake script; an async module that reached the real `ClaudeCLI` meanwhile would run it.
+  use ExUnit.Case, async: false
 
   # `parse/1` warns when the `result` has no TTL breakdown, which most fixtures here lack.
   @moduletag :capture_log
 
   alias Factory.Agents.Loop
   alias Factory.Cost.Pricing
+  alias Factory.Provider.Block
   alias Factory.Provider.ClaudeCLI
   alias Factory.Provider.Request
   alias Factory.Provider.Response
   alias Factory.Provider.Usage
+  alias Factory.Quota
   alias Factory.Tools.Catalog
 
   # Events in the CLI format: one JSON line per event.
@@ -35,7 +39,7 @@ defmodule Factory.Provider.ClaudeCLITest do
   end
 
   defp result_event(opts \\ []) do
-    Jason.encode!(%{
+    base = %{
       "type" => "result",
       "subtype" => Keyword.get(opts, :subtype, "success"),
       "is_error" => Keyword.get(opts, :error, false),
@@ -46,15 +50,26 @@ defmodule Factory.Provider.ClaudeCLITest do
         "cache_read_input_tokens" => Keyword.get(opts, :read, 90_000),
         "output_tokens" => Keyword.get(opts, :output, 300)
       }
-    })
+    }
+
+    base
+    |> then(&if(opts[:text], do: Map.put(&1, "result", opts[:text]), else: &1))
+    |> Jason.encode!()
   end
 
   defp output(lines, stderr \\ "") do
     %{stdout: Enum.join(lines, "\n"), stderr: stderr}
   end
 
+  defp output_with_code(lines, stderr, code) do
+    lines |> output(stderr) |> Map.put(:code, code)
+  end
+
+  # Most tests want the line in the UNIX/WSL2 form (sandbox + the whole `Bash` approved). The
+  # platform is pinned so the suite does not depend on running on native Windows, whose line
+  # carries a prefix list instead; that branch has its own describe with an explicit platform.
   defp line!(request) do
-    {:ok, line} = ClaudeCLI.command_line(request)
+    {:ok, line} = ClaudeCLI.command_line(request, platform: {:unix, :linux})
     line
   end
 
@@ -87,6 +102,37 @@ defmodule Factory.Provider.ClaudeCLITest do
       refute inspect(response) =~ ~s("input")
       refute inspect(response) =~ ~s("input_tokens")
       refute inspect(response) =~ "cache_creation_input_tokens"
+    end
+
+    test "final_text is the result event's text, never the narration of earlier turns (FAB-404.6)" do
+      lines = [
+        text_event("- [high] lib/a.ex:3 — draft"),
+        tool_event("read", %{}),
+        text_event("[conformance] conforming
+No findings."),
+        result_event(text: "[conformance] conforming
+No findings.")
+      ]
+
+      assert {:ok, %Response{final_text: final}} = ClaudeCLI.parse(output(lines))
+      assert final == "[conformance] conforming
+No findings."
+    end
+
+    test "without a result text, final_text is the text after the last tool_use (FAB-404.6)" do
+      lines = [
+        text_event("draft before the tool"),
+        tool_event("read", %{}),
+        text_event("the real ending"),
+        result_event()
+      ]
+
+      assert {:ok, %Response{final_text: "the real ending"}} = ClaudeCLI.parse(output(lines))
+
+      assert {:ok, %Response{final_text: ""}} =
+               ClaudeCLI.parse(
+                 output([text_event("draft"), tool_event("read", %{}), result_event()])
+               )
     end
 
     test "several events become several blocks, in order" do
@@ -125,6 +171,21 @@ defmodule Factory.Provider.ClaudeCLITest do
     end
   end
 
+  describe "unreadable output" do
+    test "records the exit code and the tail of stdout/stderr" do
+      stdout = "stdout-#{String.duplicate("x", 2_000)}-end-of-stdout"
+      stderr = "stderr-#{String.duplicate("y", 2_000)}-end-of-stderr"
+      output = output_with_code([stdout], stderr, 137)
+
+      {result, log} = ExUnit.CaptureLog.with_log(fn -> ClaudeCLI.parse(output) end)
+
+      assert {:error, :unreadable_output} = result
+      assert log =~ "137"
+      assert log =~ "end-of-stdout"
+      assert log =~ "end-of-stderr"
+    end
+  end
+
   describe "the thinking block has its own type" do
     test "thinking becomes :thinking, not :unknown" do
       line =
@@ -137,7 +198,7 @@ defmodule Factory.Provider.ClaudeCLITest do
           }
         })
 
-      assert {:ok, %Response{blocks: [block]}} = ClaudeCLI.parse(output([line]))
+      assert {:ok, %Response{blocks: [block]}} = ClaudeCLI.parse(output([line, result_event()]))
       assert block.type == :thinking
       assert block.text == "the request is simple"
     end
@@ -152,7 +213,7 @@ defmodule Factory.Provider.ClaudeCLITest do
         })
 
       assert {:ok, %Response{blocks: [%{signature: "sig-123"}]}} =
-               ClaudeCLI.parse(output([line]))
+               ClaudeCLI.parse(output([line, result_event()]))
     end
 
     test "a REALLY unknown type still becomes :unknown" do
@@ -163,7 +224,7 @@ defmodule Factory.Provider.ClaudeCLITest do
         })
 
       assert {:ok, %Response{blocks: [%{type: :unknown}]}} =
-               ClaudeCLI.parse(output([line]))
+               ClaudeCLI.parse(output([line, result_event()]))
     end
   end
 
@@ -203,8 +264,6 @@ defmodule Factory.Provider.ClaudeCLITest do
           tool_event("search", %{}, "b"),
           result_event()
         ],
-        [text_event("hi")],
-        [tool_event("read", %{})],
         [text_event("..."), result_event(subtype: "error_max_turns")],
         [text_event("I cannot"), result_event(error: true)]
       ]
@@ -256,11 +315,10 @@ defmodule Factory.Provider.ClaudeCLITest do
       assert usage.cache_read_tokens > 0
     end
 
-    test "without a result event, usage is zero, not invented" do
-      {:ok, %Response{usage: usage}} = ClaudeCLI.parse(output([text_event("x")]))
-
-      assert usage.input_tokens == 0
-      assert usage.output_tokens == 0
+    test "without a result event the session is not a finished turn, and no usage is invented" do
+      for lines <- [[text_event("x")], [tool_event("read", %{})]] do
+        assert {:error, :incomplete_stream} = ClaudeCLI.parse(output(lines))
+      end
     end
   end
 
@@ -419,6 +477,13 @@ defmodule Factory.Provider.ClaudeCLITest do
       assert reopens_at.minute == 30
     end
 
+    test "the CLI phrase \"resets 3:30am (America/Sao_Paulo)\" gives the time in UTC, not nil" do
+      text = "You've hit your limit · resets 3:30am (America/Sao_Paulo)"
+
+      assert {:error, {:quota, %DateTime{hour: 6, minute: 30}}} =
+               ClaudeCLI.parse(output([], text))
+    end
+
     test "a limit without a time is still a limit" do
       assert {:error, {:quota, nil}} = ClaudeCLI.parse(output([], "usage limit reached"))
     end
@@ -535,6 +600,49 @@ defmodule Factory.Provider.ClaudeCLITest do
     %{"type" => "result", "subtype" => "success", "is_error" => true}
     |> Map.merge(fields)
     |> Jason.encode!()
+  end
+
+  describe "the quota text fallback reads only where the CLI writes its own notice" do
+    test "a SERVED session whose agent WRITES the limit phrase is not a wall" do
+      lines = [
+        text_event("The user reported earlier: You've hit your weekly limit, resets 3am (UTC)."),
+        result_event()
+      ]
+
+      assert {:ok, %Response{}} = ClaudeCLI.parse(output(lines))
+    end
+
+    test "a SERVED session whose tool_result carries the limit phrase (a file read) is not a wall" do
+      tool_result =
+        Jason.encode!(%{
+          "type" => "user",
+          "message" => %{
+            "content" => [
+              %{
+                "type" => "tool_result",
+                "tool_use_id" => "use-1",
+                "content" => "old log: You've hit your weekly limit, resets 3am (UTC)"
+              }
+            ]
+          }
+        })
+
+      lines = [
+        tool_event("read", %{"path" => "log.txt"}),
+        tool_result,
+        text_event("all good"),
+        result_event()
+      ]
+
+      assert {:ok, %Response{}} = ClaudeCLI.parse(output(lines))
+    end
+
+    test "a real wall is still recognised through STDERR alone, with no result" do
+      assert {:error, {:quota, reopens_at}} =
+               ClaudeCLI.parse(output([text_event("hello")], "rate limit exceeded"))
+
+      assert reopens_at == nil
+    end
   end
 
   describe "a rejected warning on a SERVED call is not a hit" do
@@ -963,6 +1071,41 @@ defmodule Factory.Provider.ClaudeCLITest do
       assert {:ok, %Response{}} = ClaudeCLI.parse(output(lines), root)
     end
 
+    test "what the CLI saved for the session (tool-results) may be read, nothing else there", %{
+      root: root
+    } do
+      config = Path.join(Path.dirname(root), "cfg-#{System.unique_integer([:positive])}")
+      previous = Application.fetch_env!(:factory, :claude_config_dir)
+      Application.put_env(:factory, :claude_config_dir, config)
+      on_exit(fn -> Application.put_env(:factory, :claude_config_dir, previous) end)
+
+      saved = Path.join([config, "projects", "p", "s", "tool-results", "webfetch-1.pdf"])
+      other = Path.join([config, "projects", "p", "s", "outra.jsonl"])
+
+      escape =
+        Path.join([
+          config,
+          "projects",
+          "p",
+          "s",
+          "tool-results",
+          "..",
+          "..",
+          "..",
+          "..",
+          "segredo.txt"
+        ])
+
+      run = fn name, path ->
+        ClaudeCLI.parse(output([tool_event(name, %{"file_path" => path}), result_event()]), root)
+      end
+
+      assert {:ok, %Response{}} = run.("Read", saved)
+      assert {:error, {:outside_confinement, [^saved]}} = run.("Write", saved)
+      assert {:error, {:outside_confinement, [^other]}} = run.("Read", other)
+      assert {:error, {:outside_confinement, [^escape]}} = run.("Read", escape)
+    end
+
     test "the audit uses Factory.Tools.Confinement.resolve/2, not a path rule of its own" do
       source = File.read!("lib/factory/provider/claude_cli.ex")
 
@@ -1009,6 +1152,23 @@ defmodule Factory.Provider.ClaudeCLITest do
         assert line =~ ~r/--model #{Regex.escape(@id)}$/
         refute line =~ "--model #{@internal}"
       end
+    end
+
+    test "a known effort level becomes --effort; an unknown or absent one leaves it out" do
+      request = %Request{role: "planner", model: "opus-5", messages: [], max_turns: 4}
+
+      for level <- ~w[low medium high xhigh max] do
+        assert {:ok, line} = ClaudeCLI.command_line(request, effort: level)
+        assert line =~ " --effort #{level} "
+      end
+
+      for other <- [nil, "turbo", ""] do
+        assert {:ok, line} = ClaudeCLI.command_line(request, effort: other)
+        refute line =~ "--effort"
+      end
+
+      assert {:ok, line} = ClaudeCLI.command_line(request)
+      refute line =~ "--effort"
     end
 
     test "cli_model/1 is the translation, and is idempotent on the real ID" do
@@ -1096,6 +1256,37 @@ defmodule Factory.Provider.ClaudeCLITest do
             do: role
 
       assert approving == ["builder", "verifier"]
+    end
+
+    test "WebSearch/WebFetch in --tools are approved by name, right after --tools (FAB-407.4)" do
+      line =
+        line!(%Request{
+          role: "researcher",
+          vocabulary: ["web_search", "web_fetch", "read"],
+          model: "haiku",
+          messages: []
+        })
+
+      assert line =~ ~s(--tools "Read,WebFetch,WebSearch" --allowedTools "WebSearch" "WebFetch" )
+      refute line =~ ~s("Bash")
+    end
+
+    test "only the web tool present is approved; none present approves nothing web" do
+      one =
+        line!(%Request{
+          role: "researcher",
+          vocabulary: ["web_search"],
+          model: "haiku",
+          messages: []
+        })
+
+      assert one =~ ~s(--tools "WebSearch" --allowedTools "WebSearch" )
+      refute one =~ "WebFetch"
+
+      none =
+        line!(%Request{role: "researcher", vocabulary: ["read"], model: "haiku", messages: []})
+
+      refute none =~ "--allowedTools"
     end
 
     test "an unknown role (empty --tools) gets no approval" do
@@ -1345,6 +1536,254 @@ defmodule Factory.Provider.ClaudeCLITest do
     end
   end
 
+  describe "on native Windows the Bash is approved by PREFIX LIST, not as a whole" do
+    # Where the claude sandbox is unavailable (native Windows) the shell is no longer approved
+    # WHOLE: it is approved by one `Bash(<prefix>:*)` rule per command of a list built from
+    # data, and the `--settings` block leaves the line. The platform is injected (`platform:`)
+    # to prove both branches on any machine.
+
+    # A real `_management/ci.json` in a temp directory, so the assertions compare the list
+    # against DATA, not against a hand-written list.
+    setup do
+      root = tmp_root("cli-prefixes")
+      File.mkdir_p!(Path.join(root, "_management"))
+
+      ci = %{
+        "ecosystem" => "elixir",
+        "stages" => [
+          %{"name" => "format", "command" => "mix format --check-formatted"},
+          %{"name" => "tests", "command" => "mix test"}
+        ]
+      }
+
+      File.write!(Path.join(root, "_management/ci.json"), Jason.encode!(ci))
+      on_exit(fn -> File.rm_rf(root) end)
+      {:ok, root: root}
+    end
+
+    defp tmp_root(prefix) do
+      Path.join([
+        File.cwd!(),
+        "_build",
+        "test",
+        "tmp",
+        "#{prefix}-#{System.unique_integer([:positive])}"
+      ])
+    end
+
+    defp builder, do: %Request{role: "builder", model: "haiku", messages: []}
+
+    defp windows_line!(request, root) do
+      {:ok, line} = ClaudeCLI.command_line(request, root: root, platform: {:win32, :nt})
+      line
+    end
+
+    test "one Bash(<prefix>:*) rule per command: ci.json stages + installer + scaffolds + git", %{
+      root: root
+    } do
+      line = windows_line!(builder(), root)
+      prefixes = ClaudeCLI.windows_bash_prefixes(root)
+
+      assert prefixes == [
+               "mix format --check-formatted",
+               "mix test",
+               "mix deps.get",
+               "mix new",
+               "mix phx.new",
+               "git status",
+               "git diff",
+               "git log",
+               "git show"
+             ]
+
+      for prefix <- prefixes do
+        assert line =~ ~s|"Bash(#{prefix}:*)"|,
+               "missing the prefix rule for #{inspect(prefix)} in the line: #{line}"
+      end
+    end
+
+    test "the line has NO sandbox --settings and NOT the whole Bash approved", %{root: root} do
+      line = windows_line!(builder(), root)
+
+      refute line =~ "--settings"
+      refute line =~ "sandbox"
+      refute line =~ ~s(--allowedTools "Bash" )
+    end
+
+    test "no generic rule gets in (bare Bash, Bash(*), powershell, cmd)", %{root: root} do
+      line = windows_line!(builder(), root)
+
+      refute line =~ ~s(--allowedTools "Bash" )
+      refute line =~ "Bash(*)"
+      refute line =~ "powershell"
+      refute line =~ "cmd"
+    end
+
+    test "on the Unix branch the line is the usual one — and the root changes nothing", %{
+      root: root
+    } do
+      {:ok, with_root} = ClaudeCLI.command_line(builder(), root: root, platform: {:unix, :linux})
+      {:ok, without_root} = ClaudeCLI.command_line(builder(), platform: {:unix, :linux})
+
+      assert with_root == without_root
+      assert with_root =~ ~s(--allowedTools "Bash" )
+      assert with_root =~ "--settings"
+      refute with_root =~ "Bash("
+    end
+
+    test "a role WITHOUT Bash in --tools gets neither --allowedTools nor --settings on Windows",
+         %{root: root} do
+      request = %Request{
+        role: "builder",
+        vocabulary: ["read", "write"],
+        model: "haiku",
+        messages: []
+      }
+
+      line = windows_line!(request, root)
+
+      refute line =~ "--allowedTools"
+      refute line =~ "--settings"
+    end
+
+    test "run_prefixes/2: a foundation task (no ci.json yet) may rehearse its own criteria (FAB-305.4)" do
+      empty = tmp_root("cli-prefixes-foundation")
+      File.mkdir_p!(empty)
+      on_exit(fn -> File.rm_rf(empty) end)
+
+      prefixes =
+        ClaudeCLI.run_prefixes(empty, run_prefixes: ["uv run pytest tests/test_smoke.py"])
+
+      assert "uv run pytest tests/test_smoke.py" in prefixes
+      assert "git status" in prefixes
+      refute "git commit" in prefixes
+      assert ClaudeCLI.run_prefixes(empty, []) == ClaudeCLI.windows_bash_prefixes(empty)
+    end
+
+    test "run_prefixes/2: a vouched toolchain command brings its installer before ci.json exists (FAB-305.4)" do
+      empty = tmp_root("cli-prefixes-installer")
+      File.mkdir_p!(empty)
+      on_exit(fn -> File.rm_rf(empty) end)
+
+      node = ClaudeCLI.run_prefixes(empty, run_prefixes: ["npm test", "npm run typecheck"])
+
+      assert "npm install" in node
+      assert "npm ci" in node
+      refute "mix deps.get" in node
+
+      for vouched <- ["npx vitest run", "node --test", "pnpm test"] do
+        assert "npm install" in ClaudeCLI.run_prefixes(empty, run_prefixes: [vouched])
+      end
+
+      elixir = ClaudeCLI.run_prefixes(empty, run_prefixes: ["mix test"])
+
+      assert "mix deps.get" in elixir
+      refute "npm install" in elixir
+
+      installers = ["npm install", "npm ci", "mix deps.get"]
+
+      for vouched <- [[], ["git status"], ["uv run pytest"], ["npmx test"]] do
+        prefixes = ClaudeCLI.run_prefixes(empty, run_prefixes: vouched)
+        assert Enum.filter(prefixes, &(&1 in installers)) == []
+      end
+
+      assert {:ok, ["npm", "install"]} =
+               ClaudeCLI.ToolServer.approved_command(node, %{
+                 "program" => "npm",
+                 "args" => ["install"]
+               })
+
+      assert :error =
+               ClaudeCLI.ToolServer.approved_command(
+                 ClaudeCLI.run_prefixes(empty, run_prefixes: ["git status"]),
+                 %{"program" => "npm", "args" => ["install"]}
+               )
+    end
+
+    test "g. run_prefixes/2: a vouched toolchain command brings the scaffolds of its stack (R-U15)" do
+      empty = tmp_root("cli-prefixes-scaffold")
+      File.mkdir_p!(empty)
+      on_exit(fn -> File.rm_rf(empty) end)
+
+      assert "npx create-expo-app" in ClaudeCLI.run_prefixes(empty, run_prefixes: ["npm test"])
+      refute "npx create-expo-app" in ClaudeCLI.run_prefixes(empty, run_prefixes: ["mix test"])
+    end
+
+    test "run_prefixes/2: the installer comes from the ecosystems table, in any ecosystem (FAB-305.4)" do
+      empty = tmp_root("cli-prefixes-ecosystems")
+      File.mkdir_p!(empty)
+      on_exit(fn -> File.rm_rf(empty) end)
+
+      git = ClaudeCLI.windows_bash_prefixes(empty)
+
+      for vouched <- ["uv run pytest", "pytest -q", "python -m pytest"] do
+        prefixes = ClaudeCLI.run_prefixes(empty, run_prefixes: [vouched])
+        for installer <- ["uv sync", "uv lock", "uv add"], do: assert(installer in prefixes)
+      end
+
+      assert ClaudeCLI.run_prefixes(empty, run_prefixes: ["cargo test"]) --
+               (git ++ ["cargo test"]) ==
+               Factory.Ecosystems.installers(:rust) ++ Factory.Ecosystems.scaffolds(:rust)
+
+      assert ClaudeCLI.run_prefixes(empty, run_prefixes: ["make test"]) == git ++ ["make test"]
+    end
+
+    test "run_prefixes/2: a Node toolchain also brings the installer of the browser its test runner asks for (FAB-305.4)" do
+      empty = tmp_root("cli-prefixes-browser")
+      File.mkdir_p!(empty)
+      on_exit(fn -> File.rm_rf(empty) end)
+
+      assert "npx playwright install" in ClaudeCLI.run_prefixes(empty,
+               run_prefixes: ["npm run e2e"]
+             )
+
+      refute "npx playwright install" in ClaudeCLI.run_prefixes(empty, run_prefixes: ["mix test"])
+      refute "npx playwright install" in ClaudeCLI.run_prefixes(empty, [])
+
+      root = tmp_root("cli-prefixes-browser-node")
+      File.mkdir_p!(Path.join(root, "_management"))
+      on_exit(fn -> File.rm_rf(root) end)
+
+      ci = %{
+        "ecosystem" => "node",
+        "stages" => [%{"name" => "tests", "command" => "npm test"}]
+      }
+
+      File.write!(Path.join(root, "_management/ci.json"), Jason.encode!(ci))
+
+      assert "npx playwright install" in ClaudeCLI.windows_bash_prefixes(root)
+    end
+
+    test "windows_bash_prefixes/1: a MISSING ci.json is not an error, only the fixed git set" do
+      empty = tmp_root("cli-prefixes-empty")
+      File.mkdir_p!(empty)
+      on_exit(fn -> File.rm_rf(empty) end)
+
+      assert ClaudeCLI.windows_bash_prefixes(empty) ==
+               ["git status", "git diff", "git log", "git show"]
+    end
+
+    test "windows_bash_prefixes/1: the node ecosystem brings the npm installer, not the elixir one" do
+      root = tmp_root("cli-prefixes-node")
+      File.mkdir_p!(Path.join(root, "_management"))
+      on_exit(fn -> File.rm_rf(root) end)
+
+      ci = %{
+        "ecosystem" => "node",
+        "stages" => [%{"name" => "tests", "command" => "npm test"}]
+      }
+
+      File.write!(Path.join(root, "_management/ci.json"), Jason.encode!(ci))
+
+      prefixes = ClaudeCLI.windows_bash_prefixes(root)
+
+      assert "npm test" in prefixes
+      assert "npm install" in prefixes
+      assert "npm ci" in prefixes
+      refute "mix deps.get" in prefixes
+    end
+  end
+
   describe "the agent does not inherit CLAUDE.md from parent directories" do
     test "every line carries --setting-sources user" do
       request = %Request{role: "builder", model: "haiku", messages: []}
@@ -1365,6 +1804,384 @@ defmodule Factory.Provider.ClaudeCLITest do
       request = %Request{role: "builder", model: "haiku", messages: []}
 
       refute line!(request) =~ "--bare"
+    end
+  end
+
+  describe "isolation from MCP servers and account connectors" do
+    # `--strict-mcp-config` keeps the session from seeing the claude.ai account's connectors;
+    # with no `--mcp-config` beside it, no server of its own is declared: the session sees
+    # only what `--tools` announces.
+
+    test "every line carries --strict-mcp-config" do
+      for role <- Catalog.roles() ++ ["unknown-role"] do
+        line = line!(%Request{role: role, model: "haiku", messages: []})
+
+        assert line =~ ~r/--strict-mcp-config(\s|$)/, "#{role} without --strict-mcp-config"
+      end
+    end
+
+    test "never --mcp-config: no server of its own is declared" do
+      request = %Request{role: "builder", model: "haiku", messages: []}
+
+      refute line!(request) =~ "--mcp-config"
+    end
+
+    test "--strict-mcp-config comes right after --setting-sources user" do
+      request = %Request{role: "builder", model: "haiku", messages: []}
+
+      assert line!(request) =~ "--setting-sources user --strict-mcp-config"
+    end
+  end
+
+  describe "the role's doctrine reaches the CLI through the system prompt file" do
+    test "without a prefix, the text is just the conversation and there is no system prompt" do
+      request = %Request{
+        role: "builder",
+        model: "haiku",
+        messages: [%{role: :user, content: "answer ok"}]
+      }
+
+      assert ClaudeCLI.prompt_text(request) == "answer ok"
+      assert ClaudeCLI.system_prompt(request) == ""
+    end
+
+    test "with a prefix, the doctrine leaves the prompt and the conversation stays" do
+      request = %Request{
+        role: "planner",
+        model: "haiku",
+        prefix: [%Block{text: "ROLE-DOCTRINE", cache_breakpoint: true}],
+        messages: [%{role: :user, content: "USER-REQUEST"}]
+      }
+
+      assert ClaudeCLI.prompt_text(request) == "USER-REQUEST"
+      assert ClaudeCLI.system_prompt(request) =~ "ROLE-DOCTRINE"
+      refute ClaudeCLI.system_prompt(request) =~ "USER-REQUEST"
+    end
+
+    test "several prefix blocks all enter the system prompt, in the order Prefix built them" do
+      request = %Request{
+        role: "planner",
+        model: "haiku",
+        prefix: [
+          %Block{text: "BLOCK-TOOLS"},
+          %Block{text: "BLOCK-DOCTRINE"},
+          %Block{text: "BLOCK-INDEX"}
+        ],
+        messages: [%{role: :user, content: "REQUEST"}]
+      }
+
+      text = ClaudeCLI.system_prompt(request)
+
+      positions =
+        Enum.map(["BLOCK-TOOLS", "BLOCK-DOCTRINE", "BLOCK-INDEX"], fn mark ->
+          elem(:binary.match(text, mark), 0)
+        end)
+
+      assert positions == Enum.sort(positions)
+    end
+
+    test "the prefix content never enters the command line, only the file path does" do
+      without_prefix = %Request{role: "builder", model: "haiku", messages: []}
+
+      with_prefix = %{
+        without_prefix
+        | prefix: [%Block{text: "DOCTRINE-THAT-MUST-NOT-LEAK-INTO-THE-LINE"}]
+      }
+
+      refute line!(with_prefix) =~ "DOCTRINE-THAT-MUST-NOT-LEAK-INTO-THE-LINE"
+      assert line!(without_prefix) == line!(with_prefix)
+    end
+
+    test "with a prefix, the system prompt carries the `report_result` block instruction" do
+      request = %Request{
+        role: "builder",
+        model: "haiku",
+        prefix: [%Block{text: "ROLE-DOCTRINE"}],
+        messages: [%{role: :user, content: "USER-REQUEST"}]
+      }
+
+      text = ClaudeCLI.system_prompt(request)
+
+      assert text =~ "```report_result"
+      doctrine_at = elem(:binary.match(text, "ROLE-DOCTRINE"), 0)
+      assert doctrine_at < elem(:binary.match(text, "```report_result"), 0)
+      refute ClaudeCLI.prompt_text(request) =~ "report_result"
+    end
+
+    test "without a prefix, the `report_result` instruction does not enter" do
+      request = %Request{
+        role: "builder",
+        model: "haiku",
+        messages: [%{role: :user, content: "answer ok"}]
+      }
+
+      refute ClaudeCLI.prompt_text(request) =~ "report_result"
+      refute ClaudeCLI.system_prompt(request) =~ "report_result"
+    end
+
+    test "an explicit vocabulary WITHOUT `report_result` gets no block instruction" do
+      request = %Request{
+        role: "builder",
+        vocabulary: ["write"],
+        model: "haiku",
+        prefix: [%Block{text: "DOCTRINE"}],
+        messages: [%{role: :user, content: "REQUEST"}]
+      }
+
+      refute ClaudeCLI.system_prompt(request) =~ "report_result"
+    end
+
+    test "an explicit vocabulary WITH `report_result` gets the block instruction" do
+      request = %Request{
+        role: "reviewer",
+        vocabulary: ["report_result"],
+        model: "haiku",
+        prefix: [%Block{text: "DOCTRINE"}],
+        messages: [%{role: :user, content: "REQUEST"}]
+      }
+
+      assert ClaudeCLI.system_prompt(request) =~ "```report_result"
+    end
+  end
+
+  describe "the doctrine band travels as a system prompt file (R-T1)" do
+    setup do
+      root =
+        Path.join([
+          File.cwd!(),
+          "_build",
+          "test",
+          "tmp",
+          "cli-sysfile-#{System.unique_integer([:positive])}"
+        ])
+
+      File.mkdir_p!(root)
+      original = Application.get_env(:factory, :claude_cli)
+
+      on_exit(fn ->
+        File.rm_rf(root)
+
+        if original,
+          do: Application.put_env(:factory, :claude_cli, original),
+          else: Application.delete_env(:factory, :claude_cli)
+      end)
+
+      {:ok, root: root}
+    end
+
+    # A fake CLI that records, per run, its arguments, the content of the file named by
+    # `--append-system-prompt-file` (read WHILE the session runs) and stdin.
+    defp recording_cli(root, tag) do
+      dest = Path.join(root, tag)
+
+      if match?({:win32, _}, :os.type()) do
+        script = Path.join(root, "rec-#{tag}.ps1")
+        d = String.replace(dest, "/", "\\")
+
+        File.write!(script, """
+        $all = $args
+        $i = [Array]::IndexOf($all, '--append-system-prompt-file')
+        if ($i -ge 0) { Copy-Item $all[$i + 1] '#{d}.file' }
+        [IO.File]::WriteAllText('#{d}.args', ($all -join "`n"))
+        $in = [Console]::OpenStandardInput()
+        $out = [IO.File]::Create('#{d}.stdin')
+        $in.CopyTo($out)
+        $out.Close()
+        """)
+
+        ~s(powershell -NoProfile -ExecutionPolicy Bypass -File "#{String.replace(script, "/", "\\")}")
+      else
+        script = Path.join(root, "rec-#{tag}.sh")
+
+        File.write!(script, """
+        #!/bin/sh
+        prev=""
+        for a in "$@"; do
+          if [ "$prev" = "--append-system-prompt-file" ]; then cp "$a" "#{dest}.file"; fi
+          prev="$a"
+        done
+        printf '%s\\n' "$@" > "#{dest}.args"
+        cat > "#{dest}.stdin"
+        """)
+
+        File.chmod!(script, 0o755)
+        script
+      end
+    end
+
+    defp run_recorded(root, tag, request) do
+      Application.put_env(:factory, :claude_cli, recording_cli(root, tag))
+      ClaudeCLI.chat(request, root: root, timeout: 30_000)
+      dest = Path.join(root, tag)
+
+      %{
+        args: File.read!(dest <> ".args"),
+        file: File.read(dest <> ".file"),
+        stdin: File.read!(dest <> ".stdin")
+      }
+    end
+
+    defp request_for(doctrine, task) do
+      %Request{
+        role: "planner",
+        model: "haiku",
+        prefix: [%Block{text: doctrine, cache_breakpoint: true}],
+        messages: [%{role: :user, content: task}]
+      }
+    end
+
+    defp flag_path(args) do
+      [_, rest] = String.split(args, "--append-system-prompt-file\n", parts: 2)
+      rest |> String.split("\n", parts: 2) |> hd() |> String.trim()
+    end
+
+    test "two tasks of the same role: same path, same bytes in the file, different prompts",
+         %{root: root} do
+      one = run_recorded(root, "one", request_for("STABLE-DOCTRINE", "task ONE"))
+      two = run_recorded(root, "two", request_for("STABLE-DOCTRINE", "task TWO"))
+
+      assert flag_path(one.args) == flag_path(two.args)
+      assert {:ok, file_one} = one.file
+      assert {:ok, ^file_one} = two.file
+      assert file_one =~ "STABLE-DOCTRINE"
+      assert one.stdin == "task ONE"
+      assert two.stdin == "task TWO"
+    end
+
+    test "a different specialist block gives a different file", %{root: root} do
+      base = run_recorded(root, "base", request_for("DOCTRINE", "t"))
+
+      other =
+        run_recorded(root, "other", request_for("DOCTRINE\n\n<specialist>x</specialist>", "t"))
+
+      refute flag_path(base.args) == flag_path(other.args)
+    end
+
+    test "the prompt no longer holds the doctrine band but keeps the task and the rework",
+         %{root: root} do
+      run = run_recorded(root, "split", request_for("DOCTRINE-BAND", "REWORK-NOTE and the TASK"))
+
+      refute run.stdin =~ "DOCTRINE-BAND"
+      assert run.stdin =~ "REWORK-NOTE"
+      assert run.stdin =~ "TASK"
+    end
+
+    test "the flags appear exactly once and the file exists while the session runs",
+         %{root: root} do
+      run = run_recorded(root, "once", request_for("DOCTRINE", "t"))
+
+      assert length(String.split(run.args, "--append-system-prompt-file")) == 2
+      assert length(String.split(run.args, "--exclude-dynamic-system-prompt-sections")) == 2
+      assert {:ok, _content} = run.file
+    end
+
+    test "without a prefix there is no system prompt file and no extra flag" do
+      request = %Request{
+        role: "planner",
+        model: "haiku",
+        messages: [%{role: :user, content: "t"}]
+      }
+
+      {:ok, line} = ClaudeCLI.command_line(request, platform: {:unix, :linux})
+
+      refute line =~ "--append-system-prompt-file"
+      refute line =~ "--exclude-dynamic-system-prompt-sections"
+    end
+
+    test "the sweep removes only the file older than the age" do
+      {:ok, fresh} = ClaudeCLI.system_file("SWEEP-FRESH-#{System.unique_integer()}")
+      {:ok, old} = ClaudeCLI.system_file("SWEEP-OLD-#{System.unique_integer()}")
+      File.touch!(old, System.os_time(:second) - 3 * 86_400)
+
+      assert ClaudeCLI.sweep_system_files(86_400) >= 1
+      assert File.exists?(fresh)
+      refute File.exists?(old)
+    end
+
+    test "the file is never rewritten: same content, same path, name is the sha256" do
+      {:ok, path} = ClaudeCLI.system_file("IMMUTABLE-DOCTRINE")
+      assert {:ok, ^path} = ClaudeCLI.system_file("IMMUTABLE-DOCTRINE")
+      assert File.read!(path) == "IMMUTABLE-DOCTRINE"
+      assert Path.basename(path) =~ ~r/^[0-9a-f]{64}\.md$/
+    end
+  end
+
+  describe "dispatched sessions write the five-minute cache (R-T2)" do
+    setup do
+      root =
+        Path.join([
+          File.cwd!(),
+          "_build",
+          "test",
+          "tmp",
+          "cli-ttl-#{System.unique_integer([:positive])}"
+        ])
+
+      File.mkdir_p!(root)
+      original = Application.get_env(:factory, :claude_cli)
+      ttl = Application.get_env(:factory, :cli_cache_ttl)
+
+      on_exit(fn ->
+        File.rm_rf(root)
+        restore(:claude_cli, original)
+        restore(:cli_cache_ttl, ttl)
+      end)
+
+      {:ok, root: root}
+    end
+
+    defp restore(key, nil), do: Application.delete_env(:factory, key)
+    defp restore(key, value), do: Application.put_env(:factory, key, value)
+
+    # A fake CLI that prints, into `dest`, the value its environment has for the variable.
+    defp env_cli(root, dest) do
+      if match?({:win32, _}, :os.type()) do
+        script = Path.join(root, "env.ps1")
+        d = String.replace(dest, "/", "\\")
+
+        File.write!(
+          script,
+          "[IO.File]::WriteAllText('#{d}', \"[$env:FORCE_PROMPT_CACHING_5M]\")\n"
+        )
+
+        ~s(powershell -NoProfile -ExecutionPolicy Bypass -File "#{String.replace(script, "/", "\\")}")
+      else
+        script = Path.join(root, "env.sh")
+
+        File.write!(
+          script,
+          "#!/bin/sh\nprintf '[%s]' \"$FORCE_PROMPT_CACHING_5M\" > \"#{dest}\"\n"
+        )
+
+        File.chmod!(script, 0o755)
+        script
+      end
+    end
+
+    defp env_seen(root) do
+      dest = Path.join(root, "env-seen.txt")
+      Application.put_env(:factory, :claude_cli, env_cli(root, dest))
+
+      request = %Request{
+        role: "builder",
+        model: "haiku",
+        messages: [%{role: :user, content: "t"}]
+      }
+
+      ClaudeCLI.chat(request, root: root, timeout: 30_000)
+      File.read!(dest)
+    end
+
+    test "by default the session runs with FORCE_PROMPT_CACHING_5M=1", %{root: root} do
+      Application.delete_env(:factory, :cli_cache_ttl)
+
+      assert env_seen(root) == "[1]"
+    end
+
+    test ":one_hour gives the CLI's own behaviour back: the variable is absent", %{root: root} do
+      Application.put_env(:factory, :cli_cache_ttl, :one_hour)
+
+      assert env_seen(root) == "[]"
     end
   end
 
@@ -1859,18 +2676,20 @@ defmodule Factory.Provider.ClaudeCLITest do
       end
     end
 
-    test "timeout with the result already written: the result's usage counts, not the estimate",
+    test "timeout with the result already written: the response is kept, with the result's usage",
          %{
            root: root
          } do
       stdout = File.read!(@sample)
       {:ok, %Response{usage: from_result}} = ClaudeCLI.parse(%{stdout: stdout, stderr: ""})
 
-      assert {:error, {:with_usage, :timeout, ^from_result}} =
+      # The result is the finished answer: the timeout no longer discards it (FAB-305.5), and
+      # the rest of the verdict (here, the confinement check) applies as for any exit.
+      assert {:error, {:with_usage, {:outside_confinement, _}, ^from_result}} =
                ClaudeCLI.build_response(%{stdout: stdout, stderr: "", reason: :timeout}, root)
     end
 
-    test "a quota hit is NOT wrapped: Quota.hit/2 matches {:error, {:quota, _}}", %{
+    test "a quota hit with nothing measured is NOT wrapped: Quota.hit/2 matches it bare", %{
       root: root
     } do
       assert {:error, {:quota, _reopens_at}} =
@@ -1926,6 +2745,104 @@ defmodule Factory.Provider.ClaudeCLITest do
         File.write!(script, "#!/bin/sh\ncat \"#{source}\"\nsleep 30\n")
         File.chmod!(script, 0o755)
         script
+      end
+    end
+  end
+
+  describe "the session's quota utilisation reaches Factory.Quota (FAB-503.4)" do
+    setup do
+      root =
+        Path.join([
+          File.cwd!(),
+          "_build",
+          "test",
+          "tmp",
+          "cli-quota-#{System.unique_integer([:positive])}"
+        ])
+
+      File.mkdir_p!(root)
+      original = Application.get_env(:factory, :claude_cli)
+
+      on_exit(fn ->
+        File.rm_rf(root)
+
+        if original,
+          do: Application.put_env(:factory, :claude_cli, original),
+          else: Application.delete_env(:factory, :claude_cli)
+      end)
+
+      {:ok, root: root}
+    end
+
+    # A fake CLI that prints a recorded stream, whatever it is asked.
+    defp printing_cli(root, stream) do
+      if match?({:win32, _}, :os.type()) do
+        script = Path.join(root, "print.ps1")
+        file = String.replace(stream, "/", "\\")
+        File.write!(script, "[Console]::Out.Write([IO.File]::ReadAllText('#{file}'))\n")
+
+        ~s(powershell -NoProfile -ExecutionPolicy Bypass -File "#{String.replace(script, "/", "\\")}")
+      else
+        script = Path.join(root, "print.sh")
+        File.write!(script, "#!/bin/sh\ncat > /dev/null\ncat \"#{stream}\"\n")
+        File.chmod!(script, 0o755)
+        script
+      end
+    end
+
+    test "a fake stream with utilisation 0.95 is recorded with its time", %{root: root} do
+      quota = :"cli_quota_#{System.unique_integer([:positive])}"
+      start_supervised!({Quota, name: quota, pause: fn -> :ok end, resume: fn -> :ok end})
+      resets = DateTime.utc_now() |> DateTime.add(3600) |> DateTime.to_unix()
+
+      limit =
+        Jason.encode!(%{
+          "type" => "rate_limit_event",
+          "rate_limit_info" => %{
+            "status" => "allowed",
+            "unifiedWindows" => %{"five_hour" => %{"utilization" => 0.95, "resetsAt" => resets}}
+          }
+        })
+
+      stream = Path.join(root, "stream.jsonl")
+      File.write!(stream, Enum.join([limit, text_event("pong"), result_event()], "\n") <> "\n")
+      Application.put_env(:factory, :claude_cli, printing_cli(root, stream))
+
+      request = %Request{
+        role: "planner",
+        model: "haiku",
+        prefix: [%Block{text: "doctrine", cache_breakpoint: true}],
+        messages: [%{role: :user, content: "ping"}]
+      }
+
+      assert {:ok, %Response{}} =
+               ClaudeCLI.chat(request, root: root, timeout: 30_000, quota: quota)
+
+      assert %{windows: %{"five_hour" => %{"utilization" => 0.95}}, at: %DateTime{}} =
+               Quota.state(quota).utilization
+    end
+  end
+
+  describe "the response carries the model turns the CLI reports (FAB-305.9)" do
+    defp session_with(result_fields) do
+      result =
+        Map.merge(
+          %{"type" => "result", "subtype" => "success", "is_error" => false, "result" => "ok"},
+          result_fields
+        )
+
+      Enum.join([text_event("ok"), Jason.encode!(result)], "\n")
+    end
+
+    test "num_turns 7 in the result -> turns 7" do
+      assert {:ok, %Response{turns: 7}} =
+               ClaudeCLI.parse(%{stdout: session_with(%{"num_turns" => 7}), stderr: ""})
+    end
+
+    test "no num_turns, zero or not an integer -> turns 1" do
+      for fields <- [%{}, %{"num_turns" => 0}, %{"num_turns" => "7"}] do
+        assert {:ok, %Response{turns: 1}} =
+                 ClaudeCLI.parse(%{stdout: session_with(fields), stderr: ""})
       end
     end
   end

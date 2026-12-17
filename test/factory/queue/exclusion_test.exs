@@ -53,13 +53,26 @@ defmodule Factory.Queue.ExclusionTest do
       assert [%{role: :verifier, task: %{code: "T-002"}}] = steps
     end
 
-    test "by default, at most 2 builders run together when areas are disjoint" do
+    test "isolation: a pending verifier goes with the builders in :worktree, alone in :shared" do
+      tasks = [
+        task("T-001", :ready, ["lib/a.ex"]),
+        task("T-002", :ready, ["lib/b.ex"]),
+        task("T-003", :in_testing, ["lib/c.ex"])
+      ]
+
+      assert [:verifier] = tasks |> Exclusion.batch(isolation: :shared) |> Enum.map(& &1.role)
+
+      assert [:verifier, :builder, :builder] =
+               tasks |> Exclusion.batch(isolation: :worktree) |> Enum.map(& &1.role)
+    end
+
+    test "by default, at most 3 builders run together when areas are disjoint" do
       tasks =
         for n <- 1..5, do: task("T-00#{n}", :ready, ["lib/#{n}.ex"])
 
       steps = Exclusion.batch(tasks)
 
-      assert length(steps) == 2
+      assert length(steps) == 3
       assert Enum.all?(steps, &(&1.role == :builder))
     end
 
@@ -71,25 +84,49 @@ defmodule Factory.Queue.ExclusionTest do
     end
   end
 
-  describe "the builder cap has a single source" do
-    test "by default, Scheduler and Exclusion use the same value as the Oban queue" do
-      queues = Application.fetch_env!(:factory, Oban)[:queues]
+  describe "batch/2 — the areas guard checks what the batch launches (FAB-503.1)" do
+    import ExUnit.CaptureLog
 
-      assert Scheduler.default_max_builders() == 2
-      assert Scheduler.default_max_builders() == Application.fetch_env!(:factory, :max_builders)
-      assert queues[:builder] == Application.fetch_env!(:factory, :max_builders)
+    test "two running tasks that overlap are logged, not raised" do
+      tasks = [
+        task("T-001", :in_progress, ["lib/a.ex"]),
+        task("T-002", :in_progress, ["lib/a.ex"]),
+        task("T-003", :ready, ["lib/c.ex"])
+      ]
+
+      log = capture_log(fn -> assert length(Exclusion.batch(tasks)) == 3 end)
+      assert log =~ "T-001/T-002"
     end
 
-    test "configuring :max_builders to 3 makes Scheduler and Exclusion run 3 together" do
+    test "a ready step overlapping a running one still raises" do
+      steps = [
+        %Scheduler.Step{task: task("T-001", :in_progress, ["lib/a.ex"]), role: :builder},
+        %Scheduler.Step{task: task("T-002", :ready, ["lib/a.ex"]), role: :builder}
+      ]
+
+      assert_raise RuntimeError, ~r/mutex invariant broken/, fn ->
+        Exclusion.check_disjoint_areas(steps)
+      end
+    end
+  end
+
+  describe "the builder cap has a single source" do
+    test "by default, Scheduler and Exclusion use the configured cap (the suite pins 3)" do
+      # The queue widths follow `Factory.Capacity.apply/1` (see `capacity_test.exs`).
+      assert Scheduler.default_max_builders() == 3
+      assert Scheduler.default_max_builders() == Application.fetch_env!(:factory, :max_builders)
+    end
+
+    test "configuring :max_builders to 2 makes Scheduler and Exclusion run 2 together (the 8 GB profile)" do
       previous = Application.get_env(:factory, :max_builders)
       on_exit(fn -> Application.put_env(:factory, :max_builders, previous) end)
 
-      Application.put_env(:factory, :max_builders, 3)
+      Application.put_env(:factory, :max_builders, 2)
 
-      assert Scheduler.default_max_builders() == 3
+      assert Scheduler.default_max_builders() == 2
 
       tasks = for n <- 1..5, do: task("T-00#{n}", :ready, ["lib/#{n}.ex"])
-      assert length(Exclusion.batch(tasks)) == 3
+      assert length(Exclusion.batch(tasks)) == 2
     end
   end
 
@@ -106,6 +143,11 @@ defmodule Factory.Queue.ExclusionTest do
                MapSet.new(["lib/a.ex", "lib/b.ex"]),
                MapSet.new(["lib/b.ex"])
              ])
+    end
+
+    test "a directory and a file below it are not disjoint (FAB-407.5)" do
+      refute Exclusion.all_disjoint?([MapSet.new(["lib/"]), MapSet.new(["lib/a.ex"])])
+      assert Exclusion.all_disjoint?([MapSet.new(["lib/"]), MapSet.new(["libx/a.ex"])])
     end
 
     test "truly disjoint sets pass" do
@@ -130,6 +172,16 @@ defmodule Factory.Queue.ExclusionTest do
 
       assert Exclusion.allow?(areas, "lib/factory/tasks/scheduler.ex") ==
                {:error, :outside_areas}
+    end
+
+    test "a directory area allows what is below it and refuses siblings (FAB-407.5)" do
+      for dir <- ["lib/factory/", "lib/factory", "lib\\factory"] do
+        areas = [%Area{path: dir}]
+
+        assert Exclusion.allow?(areas, "lib/factory/queue/exclusion.ex") == :ok
+        assert Exclusion.allow?(areas, "lib/factory_x/a.ex") == {:error, :outside_areas}
+        assert Exclusion.allow?(areas, "lib/other.ex") == {:error, :outside_areas}
+      end
     end
 
     test "a task without declared areas allows any path" do

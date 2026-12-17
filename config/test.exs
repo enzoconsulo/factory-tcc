@@ -48,3 +48,58 @@ config :phoenix,
 # `Req.Test.stub/2` because stubs are per process and the suite runs `async: true`.
 # The E2 milestone test relies on this guarantee.
 config :req, default_options: [plug: Factory.NoNetwork]
+
+# The usage script (FAB-705.8) is off in the suite: the older phase-plan fixtures have no usage
+# task; the tests that cover it turn it on (or read the defaults).
+config :factory, :simulated_users, %{script: false, enabled: false, window_hours: []}
+
+# The catalog levers (FAB-707.23) are off in the suite: the tests that cover them pass
+# `levers:` explicitly, and the rest keeps asserting the index as it was.
+config :factory, :catalog_levers, []
+
+# The suite pins the builder cap, so no test depends on the RAM of the machine running it; the
+# `:auto` path is covered by `test/factory/capacity_test.exs`.
+config :factory, :max_builders, 3
+
+# Nor on its free memory: the autopilot's memory reducer (FAB-503.4) is covered by passing
+# `free_memory:` to `Factory.Autopilot.Server`.
+config :factory, :autopilot_free_memory, :unknown
+
+# Nor on the machine's: the gate of heavy commands and the walls of a session cut with the
+# memory below the floor (`Factory.Capacity.machine_free_mb/1`, FAB-503.7) are covered with
+# `free_memory:` or by setting this key inside the test.
+config :factory, :machine_free_memory, :unknown
+
+# Nor on its PATH: no criterion program counts as missing (`Factory.Criteria.Allowlist.absent/0`,
+# FAB-407.10); the tests that cover a missing one set this key.
+config :factory, :absent_programs, []
+
+# The boot recovery (`Factory.Boot`) touches the queue and the autopilot files of the whole
+# database; the suite turns it off and the tests call `Factory.Boot.run/1` on purpose.
+config :factory, :boot_recovery, false
+
+# The suite runs in the reserve, the single shared tree: most of its projects are a bare directory
+# with no repository, and a task's own worktree needs one. The tests of the default name it, with
+# `isolation: :worktree` or `Application.put_env/3`; `test/factory/isolation_default_test.exs`
+# covers the dispatch that names nothing.
+config :factory, :isolation, :shared
+
+# The verification lot (`Factory.Queue.Integration`) is off in the suite: the tests of the plain
+# worktree verifier keep asserting it as it was, and the ones that cover the lot (and the
+# milestone) turn it on with `verify_batch:` or `Application.put_env/3`.
+config :factory, :verify_batch, 1
+
+# The scripted fake answers in arrival order, so the suite researches one front at a time;
+# the tests of the parallel step B ask for more through the `:research_concurrency` option.
+config :factory, :research_concurrency, 1
+
+# The second judge of the milestone review (FAB-705.14) is off in tests; its own tests turn it on.
+config :factory, :milestone_review, %{model: "opus-5", enabled: true, second_model: nil}
+
+# The polish of the final screen (FAB-407.31) and the sketches of the screens (FAB-407.32) are paid
+# calls after the refine, so the scripted answers of the older tests would run out; their own
+# tests turn them on with the options `polish: true` and `screens: true`.
+config :factory, :conception, %{polish: false, screens: false, photos: false}
+
+# The craft judge (FAB-705.16) is a paid call after the scripted ones: off here, its tests turn it on.
+config :factory, :craft_judge, %{model: "opus-5", enabled: false}

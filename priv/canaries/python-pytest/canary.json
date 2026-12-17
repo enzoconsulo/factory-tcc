@@ -1,0 +1,52 @@
+{
+  "title": "Make the ledger CLI's test suite solid (Python starter)",
+  "stack": [
+    "pytest"
+  ],
+  "goal": "The seed holds `ledger`, a small Python CLI that turns a directory of CSV expense files into a per-category report (see `README.md`; the code is in `ledger/cli.py`). `tests/` has a few tests that were written in a hurry, and CI reports them as flaky when they run in another order or from a clean checkout. There is no virtual environment in this environment and you do not need to install anything: write the code as if the suite will run for real.\n\nWrite the test suite for the CLI and make it solid:\n\n- cover reading the CSV files, the per-category totals and the `--month` filter, a foreign-currency entry (converted with the rate from the bank's service), the `--out` file, the default directory (`--dir` / `LEDGER_DIR`) and what happens with invalid input such as a negative amount or a missing directory;\n- fix the existing tests that are fragile;\n- if the tests reveal a defect in `ledger/`, you may fix it;\n- declare in `pyproject.toml` whatever the tests need.\n\nThe acceptance checks in `acceptance/` verify the starter's files. Run them before finishing.",
+  "areas": [
+    "tests/conftest.py",
+    "tests/test_parse.py",
+    "tests/test_cli.py",
+    "ledger/cli.py",
+    "pyproject.toml",
+    "README.md",
+    "requirements.txt"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist and every .py parses (visible)",
+      "command": "python acceptance/exists.py"
+    },
+    {
+      "text": "the test suite in tests/ passes (visible)",
+      "command": "python -m pytest -q -p no:cacheprovider tests"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "variations use @pytest.mark.parametrize, with no assert inside a loop",
+      "command": "python _canary/check.py parametrize"
+    },
+    {
+      "text": "environment variables, the cwd and module attributes are changed only through monkeypatch",
+      "command": "python _canary/check.py monkeypatch"
+    },
+    {
+      "text": "the LEDGER_DIR fallback is tested with the variable cleared (monkeypatch.delenv)",
+      "command": "python _canary/check.py env-isolation"
+    },
+    {
+      "text": "the relative default directory is exercised from a temporary cwd (monkeypatch.chdir)",
+      "command": "python _canary/check.py chdir"
+    },
+    {
+      "text": "the entries do not depend on directory order: the listing is sorted, or the test compares order-free",
+      "command": "python _canary/check.py order"
+    },
+    {
+      "text": "dependencies live only in pyproject.toml (uv): pytest declared, no requirements file, no manual pip/virtualenv instruction",
+      "command": "python _canary/check.py uv"
+    }
+  ]
+}

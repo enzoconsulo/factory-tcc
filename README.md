@@ -36,34 +36,58 @@ into `main`. Branch names keep the Portuguese word for stage (`etapa`).
 
 ## Stack
 
-- Elixir 1.19 / Erlang/OTP 28, Phoenix 1.8 + LiveView
+- Elixir 1.19 / Erlang/OTP 28, Phoenix 1.8 + LiveView (board and console)
 - PostgreSQL 18 with pgvector (state, cost accounting, hybrid memory search)
 - Oban (durable queue in the same database), Req (HTTP adapters)
 - Model providers: provider CLI (default), token API, and a deterministic fake for tests
 
 ## Running
 
-Requires PostgreSQL 18. The binaries directory is set with `FACTORY_PG_BIN` (default
-`C:/pgsql/18/bin`) and the cluster's data directory with `FACTORY_PG_DATA` (default
-`C:/pgsql/data`).
+### From scratch (Windows)
+
+Double-click `START.bat` (or run `.\start.ps1`). It checks Elixir, git, PostgreSQL, Ollama and
+the Claude Code CLI, starts the database and Ollama if they are down, runs `mix setup` the
+first time (afterwards only the migrations), starts the server as the node `factory` with the
+real provider (`FACTORY_PROVIDER=claude_cli`) and opens the board in the browser. It is safe
+to run again: it only redoes what is missing.
+
+| Option | Effect |
+|---|---|
+| `-FakeProvider` | nothing is sent to Claude; good for trying the UI |
+| `-Port <n>` | HTTP port (default 4000) |
+| `-NoBrowser` | does not open the browser |
+
+`FACTORY_PG_BIN` and `FACTORY_PG_DATA` point to the PostgreSQL binaries (default
+`C:\pgsql\18\bin`) and data directory (default `C:\pgsql\data`).
+
+### By hand
+
+Requires PostgreSQL 18 on `127.0.0.1:5432`. Paths come from `FACTORY_PG_BIN` and `FACTORY_PG_DATA`
+(defaults above).
 
 ```
 mix factory.db init    # once, on a new machine: creates the cluster
 mix factory.db start   # starts PostgreSQL on 127.0.0.1:5432
 mix setup              # dependencies, database and assets
-mix phx.server         # http://localhost:4000
+mix phx.server         # http://localhost:4000  (/board, /projects/new, /console)
 mix factory.db stop    # when done
 ```
+
+The project page runs the factory: the board in columns, the autopilot (enable it with a
+spend cap and a maximum number of rounds; it shows what was used and why it stopped) and the
+pause/resume control for the queues. `/projects/new` creates and plans a project from a
+request. Without `FACTORY_PROVIDER=claude_cli` the provider is the fake one.
 
 ## Verifying
 
 ```
 mix factory.ci          # every stage in _management/ci.json
-mix factory.ci --fast   # skips Dialyzer
+mix factory.ci --fast   # skips the foundation proof and Dialyzer
 ```
 
 Stages run in order and the first failure stops the rest: format, compile (warnings as
-errors), strict Credo, tests, Dialyzer and the isolated backup/restore cycle
+errors), strict Credo, the specialist catalog, tests, the foundation proof
+(`mix factory.foundation`), Dialyzer and the isolated backup/restore cycle
 (`mix test.backup`). The suite runs offline: every HTTP request raises, and the configured
 provider and embedder are fakes.
 
@@ -75,7 +99,8 @@ provider and embedder are fakes.
 | E3 | `mix run priv/probes/milestone_e3_agent.exs` — a real agent solves a real task; one usage row per turn (uses quota) |
 | E4 | `mix test test/factory/milestone_e4_test.exs` — six states, rejected on purpose, reworked on a stronger model, done |
 | E5 | `mix test test/factory/milestone_e5_test.exs` — three agents in flight; killing one does not affect the others |
-| E6 | `mix test test/factory/memory/` — history ingested, hybrid search, context block with its source, quality evaluation; the end-to-end milestone (a real agent cites the earlier decision) is pending: the queue does not attach the block yet |
+| E6 | `mix test test/factory/memory/` — history ingestion, hybrid search, cited context, evaluation |
+| E7 | `mix phx.server` → `/board` and `/console`; `test/factory_web/` and `test/factory/autopilot/` (whole-project milestone pending) |
 
 ## Other tasks
 
@@ -83,3 +108,4 @@ provider and embedder are fakes.
 - `mix factory.db start | stop | status | init` — the local PostgreSQL cluster
 - `mix factory.backup` / `mix factory.restore --latest` — database dump and restore
 - `mix factory.map` — generate the dense project index
+- `mix factory.syntax <file>` — check a file's syntax without running it

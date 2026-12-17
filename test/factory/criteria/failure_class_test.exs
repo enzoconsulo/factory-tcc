@@ -243,6 +243,54 @@ defmodule Factory.Criteria.FailureClassTest do
     end
   end
 
+  describe "a tool the project's manifest declares (FAB-405.5)" do
+    @declares_vitest ~s({"name": "shop", "devDependencies": {"vitest": "^2.0.0"}})
+    @declares_nothing ~s({"name": "shop", "dependencies": {"express": "^4.0.0"}})
+
+    defp missing_vitest(manifest) do
+      context(
+        argv: ["npm", "test"],
+        output:
+          "'vitest' não é reconhecido como um comando interno\nou externo, um programa operável ou um arquivo em lotes.",
+        declares_tool: &FailureClass.manifest_declares?(manifest, &1)
+      )
+    end
+
+    test "a binary the package.json declares, missing from the tree, is the environment" do
+      assert FailureClass.classify(missing_vitest(@declares_vitest)) == :environment
+    end
+
+    test "a binary the package.json does not declare is still a broken tool" do
+      assert FailureClass.classify(missing_vitest(@declares_nothing)) == :broken_tool
+      assert FailureClass.classify(missing_vitest(nil)) == :broken_tool
+    end
+
+    test "the program is read from the shell's message, in every shell" do
+      for output <- [
+            "sh: 1: vitest: not found",
+            "bash: vitest: command not found",
+            "'vitest' is not recognized as an internal or external command",
+            "Error: spawn vitest ENOENT"
+          ] do
+        context =
+          context(
+            argv: ["npm", "test"],
+            output: output,
+            declares_tool: &FailureClass.manifest_declares?(@declares_vitest, &1)
+          )
+
+        assert FailureClass.classify(context) == :environment, output
+      end
+    end
+
+    test "a scoped package answers for its own name and for its scope" do
+      manifest = ~s({"devDependencies": {"@playwright/test": "1.0.0"}})
+      assert FailureClass.manifest_declares?(manifest, "playwright")
+      refute FailureClass.manifest_declares?(manifest, "jest")
+      refute FailureClass.manifest_declares?("not json", "jest")
+    end
+  end
+
   describe "the consequences are opposite" do
     test "only :delivery spends a cycle" do
       assert FailureClass.counts_cycle?(:delivery)
@@ -278,34 +326,35 @@ defmodule Factory.Criteria.FailureClassTest do
       assert result.state == :inconclusive
       assert result.class == :broken_tool
       refute Criteria.failed?(results)
-      assert Criteria.cycles_spent(results) == 0
+      refute FailureClass.counts_cycle?(result.class)
       assert [_] = Criteria.broken_criteria(results)
     end
 
     test "a timeout reruns ONCE and the rerun is counted" do
       # Never finishes by itself (schedules a ~28h timer), so it exceeds any short timeout
-      # structurally rather than by machine speed. `=>` is avoided: a bare `>` is already
-      # rejected by the allowlist as chaining.
-      endless_command = "node -e setTimeout(function(){},99999999)"
+      # structurally rather than by machine speed. It is a script file, not `node -e`: an
+      # inline script is refused by the allowlist (FAB-404.8).
+      root = Path.join(System.tmp_dir!(), "endless-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(root)
+      on_exit(fn -> File.rm_rf(root) end)
+      File.write!(Path.join(root, "endless.js"), "setTimeout(function () {}, 99999999)\n")
 
       results =
-        Criteria.run([criterion("the suite", endless_command)], @root, timeout: 1)
+        Criteria.run([criterion("the suite", "node endless.js")], root, timeout: 1)
 
       assert [result] = results
       assert result.state == :inconclusive
       assert result.class == :environment
       assert result.rerun
-      assert Criteria.reruns(results) == 1
 
       refute Criteria.failed?(results)
-      assert Criteria.cycles_spent(results) == 0
+      refute FailureClass.counts_cycle?(result.class)
     end
 
     test "a passing command neither reruns nor becomes inconclusive" do
       results = Criteria.run([criterion("repo", "git rev-parse --git-dir")], @root)
 
       assert [%{state: :passed, rerun: false, class: nil}] = results
-      assert Criteria.reruns(results) == 0
       assert Criteria.inconclusive(results) == []
     end
 
@@ -314,10 +363,10 @@ defmodule Factory.Criteria.FailureClassTest do
 
       assert [%{state: :failed, class: :delivery}] = results
       assert Criteria.failed?(results)
-      assert Criteria.cycles_spent(results) == 1
+      assert FailureClass.counts_cycle?(:delivery)
     end
 
-    test "the whole pass spends at most ONE cycle, even with several failures" do
+    test "several failures in one pass are all failures by delivery" do
       results =
         Criteria.run(
           [
@@ -328,7 +377,7 @@ defmodule Factory.Criteria.FailureClassTest do
         )
 
       assert Enum.all?(results, &(&1.state == :failed))
-      assert Criteria.cycles_spent(results) == 1
+      assert Criteria.failed?(results)
     end
   end
 
@@ -373,6 +422,53 @@ defmodule Factory.Criteria.FailureClassTest do
 
       refute text =~ "[inconclusive]"
       assert text =~ "Proof levels: 2 judged (of 2)."
+    end
+  end
+
+  describe "a terminal replay (FAB-705.9)" do
+    @replay ~w(uv run --script _management/simulated_users/terminal.py replay P1-U1)
+
+    test "without the driver's start line the machine never ran it: environment" do
+      for output <- ["", "error: Failed to fetch: `https://pypi.org/simple/pyte/`", "boom"] do
+        assert FailureClass.classify(context(argv: @replay, output: output, code: 1)) ==
+                 :environment,
+               "should be the machine's: #{output}"
+      end
+    end
+
+    test "with the start line the rule of the others holds: exit 1 is the delivery's" do
+      output = ~s(terminal-driver: started\nP1-U1: the reference path ends without "Done")
+      assert FailureClass.classify(context(argv: @replay, output: output, code: 1)) == :delivery
+    end
+
+    test "with the start line and exit 2 the driver could not run: environment" do
+      output = "terminal-driver: started
+terminal.py: winpty or pyte does not load"
+
+      assert FailureClass.classify(context(argv: @replay, output: output, code: 2)) ==
+               :environment
+    end
+
+    # FAB-705.10: the real window's driver, with its own line.
+    test "the real window: exit 2, or no start line, is the machine's; exit 1 the delivery's" do
+      argv = ~w(uv run --script _management/simulated_users/window.py replay P1-U1 P1-U2)
+      refused = "window-driver: started\nwindow-driver: refused: the computer is in use"
+      started = "window-driver: started\nP1-U1: not reached"
+
+      assert FailureClass.classify(context(argv: argv, output: refused, code: 2)) == :environment
+      assert FailureClass.classify(context(argv: argv, output: "boom", code: 1)) == :environment
+      assert FailureClass.classify(context(argv: argv, output: started, code: 1)) == :delivery
+
+      # Each driver reads its own line: the terminal's does not start the window.
+      assert FailureClass.classify(
+               context(argv: argv, output: "terminal-driver: started", code: 1)
+             ) ==
+               :environment
+    end
+
+    test "another script without the line is judged as before" do
+      argv = ~w(uv run pytest tests)
+      assert FailureClass.classify(context(argv: argv, output: "boom", code: 1)) == :delivery
     end
   end
 end

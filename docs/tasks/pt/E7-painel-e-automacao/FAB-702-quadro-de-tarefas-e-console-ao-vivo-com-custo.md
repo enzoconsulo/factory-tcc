@@ -1,6 +1,6 @@
 # FAB-702 · Quadro de tarefas e console ao vivo, com custo
 
-> ⬜ A fazer · Etapa **E7 — Painel e automação** · Pacote 7.2 · História · R8
+> ✅ Concluída · Etapa **E7 — Painel e automação** · Pacote 7.2 · História · R8
 
 ## A ideia
 
@@ -36,8 +36,8 @@ Garante R8 (acompanhar o trabalho em tempo real com custo): o operador vê o que
 
 ## Critérios de aceite
 
-- [ ] O quadro muda sozinho quando a tarefa muda de estado
-- [ ] O console mostra os agentes em execução, o custo por tarefa e a cota
+- [x] O quadro muda sozinho quando a tarefa muda de estado
+- [x] O console mostra os agentes em execução, o custo por tarefa e a cota
 
 ## Como verificar
 
@@ -49,3 +49,8 @@ mix test test/factory_web/live/console_live_test.exs
 ## Onde está no código
 
 `FactoryWeb.BoardLive` · `FactoryWeb.ConsoleLive`
+
+## Commits
+
+- feat(web): add the live task board with cost per task (FAB-702)
+- feat(web): add the live console with agents in flight, quota and cost (FAB-702)

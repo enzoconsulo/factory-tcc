@@ -23,6 +23,27 @@ defmodule Factory.Memory.ContextTest do
     ]
   end
 
+  describe "memoized/4" do
+    test "runs the builder once per task, attempt and term; forget/1 and a new attempt rebuild" do
+      id = System.unique_integer([:positive])
+      calls = :counters.new(1, [])
+
+      build = fn ->
+        :counters.add(calls, 1, 1)
+        "block #{:counters.get(calls, 1)}"
+      end
+
+      assert Context.memoized(id, 0, "term", build) == "block 1"
+      assert Context.memoized(id, 0, "term", build) == "block 1"
+      assert Context.memoized(id, 1, "term", build) == "block 2"
+      assert Context.memoized(id, 1, "other", build) == "block 3"
+
+      Context.forget(id)
+      assert Context.memoized(id, 1, "other", build) == "block 4"
+      Context.forget(id)
+    end
+  end
+
   describe "append/2 — the block goes AFTER the prefix, without changing its bytes" do
     test "the final text starts with the exact prefix bytes, followed by the block" do
       prefix = Prefix.build("opus-5", prefix_parts())

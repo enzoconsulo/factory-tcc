@@ -47,19 +47,103 @@ defmodule Factory.Tools.Confinement do
   def resolve(_root, _path), do: {:error, :invalid_path}
 
   @doc """
+  `resolve/2` with the root's real path already computed by `real_root/1`: a caller resolving
+  many paths under the same root (a listing) follows the root's links once, not once per path.
+  """
+  @spec resolve(Path.t(), Path.t(), String.t()) :: {:ok, Path.t()} | {:error, reason()}
+  def resolve(root, path, real_root)
+      when is_binary(root) and is_binary(path) and is_binary(real_root) do
+    with :ok <- refuse_unc(path),
+         :ok <- refuse_device(path),
+         {:ok, absolute} <- join(root, path),
+         :ok <- real_inside?(real_root, absolute) do
+      {:ok, absolute}
+    end
+  end
+
+  def resolve(_root, _path, _real_root), do: {:error, :invalid_path}
+
+  @doc """
+  `resolve/3` for READING, which also accepts a path whose real place is under one of the read
+  roots, as long as the path, written and expanded without following links, is under the root.
+
+  `real_roots` comes from `read_roots/2`: the root's real path first, then the read roots'. A
+  link inside the tree into a read root is read (`node_modules/<pkg>` linked into the dependency
+  store); a path that leaves the tree by writing (`../_deps/<other>/x`) is not, even when it lands
+  in a read root. Writing never uses this: it stays on `resolve/2`.
+  """
+  @spec resolve_read(Path.t(), Path.t(), [String.t()]) :: {:ok, Path.t()} | {:error, reason()}
+  def resolve_read(root, path, [real_root | real_read_roots])
+      when is_binary(root) and is_binary(path) do
+    with :ok <- refuse_unc(path),
+         :ok <- refuse_device(path),
+         {:ok, absolute} <- join(root, path),
+         :ok <- readable?(root, real_root, real_read_roots, absolute) do
+      {:ok, absolute}
+    end
+  end
+
+  def resolve_read(_root, _path, _real_roots), do: {:error, :invalid_path}
+
+  @doc """
+  The real roots for `resolve_read/3`: the root's (`real_root/1`), then each read root that
+  exists. A read root that does not exist is ignored.
+  """
+  @spec read_roots(Path.t(), [Path.t()]) :: {:ok, [String.t()]} | {:error, reason()}
+  def read_roots(root, read_roots) do
+    with {:ok, real_root} <- real_root(root) do
+      reals = for dir <- read_roots, File.dir?(dir), {:ok, real} <- [real_root(dir)], do: real
+      {:ok, [real_root | reals]}
+    end
+  end
+
+  @doc """
+  The real path of the root, links followed and normalized, for `resolve/3`. A root that is a
+  link cycle is refused as outside the confinement, like every path under it.
+  """
+  @spec real_root(Path.t()) :: {:ok, String.t()} | {:error, reason()}
+  def real_root(root) do
+    {:ok, real(normalize(Path.expand(root)))}
+  catch
+    :link_cycle -> {:error, :outside_confinement}
+  end
+
+  @doc """
   Tells whether an already resolved path is under the root, following links.
 
   A link cycle (`a -> b -> a`) has no real path and is refused as outside the confinement.
   """
   @spec inside?(Path.t(), Path.t()) :: :ok | {:error, reason()}
   def inside?(root, absolute) do
-    real_root = real(normalize(Path.expand(root)))
-    real_target = real(absolute)
+    with {:ok, real_root} <- real_root(root), do: real_inside?(real_root, absolute)
+  end
 
-    if under?(real_root, real_target) do
+  defp real_inside?(real_root, absolute) do
+    if under?(real_root, real(absolute)) do
       :ok
     else
       {:error, :outside_confinement}
+    end
+  catch
+    :link_cycle -> {:error, :outside_confinement}
+  end
+
+  # The rule of `resolve/3` first; past it, a read root counts only for a path written inside.
+  defp readable?(root, real_root, real_read_roots, absolute) do
+    real = real(absolute)
+
+    cond do
+      under?(real_root, real) ->
+        :ok
+
+      not under?(normalize(Path.expand(root)), normalize(absolute)) ->
+        {:error, :outside_confinement}
+
+      Enum.any?(real_read_roots, &under?(&1, real)) ->
+        :ok
+
+      true ->
+        {:error, :outside_confinement}
     end
   catch
     :link_cycle -> {:error, :outside_confinement}
@@ -167,7 +251,8 @@ defmodule Factory.Tools.Confinement do
   defp walk(prefix, [component | rest], hops) do
     candidate = Path.join(prefix, component)
 
-    case :file.read_link_all(String.to_charlist(candidate)) do
+    # `read_link_all` has no `raw` option, and through `:file` it queues on `file_server_2`.
+    case :prim_file.read_link_all(String.to_charlist(candidate)) do
       {:ok, _target} when hops >= @max_hops ->
         throw(:link_cycle)
 

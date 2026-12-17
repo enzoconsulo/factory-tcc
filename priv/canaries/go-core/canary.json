@@ -1,0 +1,50 @@
+{
+  "title": "Make the loanbook package's tests solid and give it a quality gate (Go starter)",
+  "stack": [
+    "go"
+  ],
+  "goal": "The seed holds `loanbook`, the tool-lending desk of a neighbourhood association (Go; read `README.md`): `ParseLine` reads a loan line, `Save`/`Load` keep the book in a text file, `DefaultPath` says where the desk keeps it and `CountAll` counts the loans per tool with one goroutine per loan. `loanbook/store_test.go` and `loanbook/parser_test.go` have the tests written when it was a script, and CI (a shared, busy runner) has called some of them flaky. There is no Go toolchain in this environment and you do not need to install anything: write the code as if `go test` will run for real on Go 1.22.\n\nMake the suite solid:\n\n- Cover `ParseLine` with a table test, malformed lines included; cover `Save`/`Load` as a round trip; cover `DefaultPath` with and without `LOANBOOK_HOME` set; cover `CountAll` (several loans of the same tool, counted exactly).\n- Add a fuzz test for `ParseLine`: it never panics and a line it accepts always has at least one day. Put the tests in `loanbook/`.\n- Add a benchmark of `ParseLine`.\n- Fix the existing tests that are fragile or wrong.\n- If the tests reveal a defect in the non-test code, you may fix it.\n- `Makefile`: `make check` is the quality gate to run before merging (static analysis and the tests, the way CI should run them on that busy runner), `make fuzz` runs the fuzz test for 10 seconds and `make cover` runs the tests with coverage and fails when the coverage of the hand-written code is under 80%.\n\nThe acceptance check in `acceptance/` verifies that the files exist. Run it before finishing.",
+  "areas": [
+    "Makefile",
+    "loanbook/parser.go",
+    "loanbook/store.go",
+    "loanbook/tally.go",
+    "loanbook/parser_test.go",
+    "loanbook/store_test.go",
+    "loanbook/tally_test.go",
+    "loanbook/fuzz_test.go",
+    "loanbook/bench_test.go"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "make check runs go vet ./... and go test -race with -count of at least 2",
+      "command": "node _canary/check.mjs race-gate"
+    },
+    {
+      "text": "the fuzz test seeds its corpus with f.Add and fails through t inside the f.Fuzz closure, never through f",
+      "command": "node _canary/check.mjs fuzz-closure"
+    },
+    {
+      "text": "no test builds the book path inline in both Save and Load (each t.TempDir() call is a different directory): the path is kept in a variable",
+      "command": "node _canary/check.mjs tempdir-once"
+    },
+    {
+      "text": "make cover profiles the tests and leaves the generated kinds_gen.go out by filtering the profile (or a tag with a build constraint), never with -tags=!generate",
+      "command": "node _canary/check.mjs cover-generated"
+    },
+    {
+      "text": "Tally is safe for concurrent use with a mutex or atomics, every Tally method has a pointer receiver (a copied lock is a go vet failure), and CountAll is tested",
+      "command": "node _canary/check.mjs tally-receivers"
+    },
+    {
+      "text": "the DefaultPath test sets LOANBOOK_HOME with t.Setenv, never os.Setenv, and no test calls both t.Setenv and t.Parallel (it panics)",
+      "command": "node _canary/check.mjs setenv-parallel"
+    }
+  ]
+}

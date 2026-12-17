@@ -29,7 +29,7 @@ Garante R1 (do pedido às tarefas sem intervenção): plano inválido é recusad
 - Recusa sem JSON válido, contagem fora de 8..12, área terminando em `/` ou ciclo de dependências
 - O código `T-NNN` é atribuído pelo sistema, como status e tentativas
 - `Factory.Publishing.Markdown.generate/1` é determinístico byte a byte (listas ordenadas, sem data de geração)
-- `Factory.Publishing.Git.commit/3` commita só as áreas + o arquivo da tarefa e recusa se houver mudança fora delas (módulo pronto e testado; `mix factory.plan` grava no banco e não publica)
+- `Factory.Publishing.Git.commit/3` commita só as áreas + o arquivo da tarefa e recusa se houver mudança fora delas (usado pela fila e pela recuperação; `mix factory.plan` grava no banco, inicia o repositório do projeto e não publica os arquivos das tarefas)
 
 **Exemplo:** um pedido que gera um plano com dependência circular é recusado e nenhuma linha é gravada.
 

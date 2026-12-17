@@ -4,7 +4,8 @@ defmodule Factory.Provider.Fake do
   suite runs without network, quota or API key. It has no path to the network or to
   credentials, and a test fails if this file references any HTTP module.
 
-  The script is a list of `Response`s delivered in order. When exhausted it returns
+  The script is a list of `Response`s (or `{:error, reason}` entries, e.g.
+  `{:error, {:quota, reopens_at}}`) delivered in order. When exhausted it returns
   `{:error, :script_exhausted}`; it never hangs and never invents an answer.
 
       {:ok, needle} = Fake.start(script: [response_a, response_b])
@@ -26,7 +27,11 @@ defmodule Factory.Provider.Fake do
   @spec start(keyword()) :: {:ok, pid()}
   def start(opts \\ []) do
     script = Keyword.get(opts, :script, [])
-    Agent.start_link(fn -> %{script: script, seen: [], seen_options: []} end)
+    responder = Keyword.get(opts, :responder)
+
+    Agent.start_link(fn ->
+      %{script: script, seen: [], seen_options: [], responder: responder}
+    end)
   end
 
   @doc "The requests the double received, in order."
@@ -72,15 +77,27 @@ defmodule Factory.Provider.Fake do
   end
 
   defp next(needle, request, opts) do
-    Agent.get_and_update(needle, fn state ->
-      state = %{
-        state
-        | seen: [request | state.seen],
-          seen_options: [opts | state.seen_options]
-      }
+    case record(needle, request, opts) do
+      nil -> scripted(needle)
+      responder -> with :script <- responder.(request), do: scripted(needle)
+    end
+  end
 
+  # With a `:responder` (a one-argument function, called in the caller's process, outside the
+  # agent) the request is answered by it instead of by the script (it may return `:script` to
+  # defer to it): tests that need calls in flight at the same time.
+  defp record(needle, request, opts) do
+    Agent.get_and_update(needle, fn state ->
+      {state.responder,
+       %{state | seen: [request | state.seen], seen_options: [opts | state.seen_options]}}
+    end)
+  end
+
+  defp scripted(needle) do
+    Agent.get_and_update(needle, fn state ->
       case state.script do
         [%Response{} = next | rest] -> {{:ok, next}, %{state | script: rest}}
+        [{:error, _reason} = error | rest] -> {error, %{state | script: rest}}
         [] -> {{:error, :script_exhausted}, state}
       end
     end)

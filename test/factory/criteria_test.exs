@@ -14,6 +14,33 @@ defmodule Factory.CriteriaTest do
 
   @root File.cwd!()
 
+  describe "rehearsable_commands/1 (FAB-305.4)" do
+    test "keeps the plain commands the verifier runs, once each" do
+      criteria = [
+        %{command: "uv run pytest tests/test_smoke.py"},
+        %{command: "  uv run pytest tests/test_smoke.py "},
+        %{command: "mix test"},
+        %{command: nil},
+        %{command: ""}
+      ]
+
+      assert Criteria.rehearsable_commands(criteria) ==
+               ["uv run pytest tests/test_smoke.py", "mix test"]
+    end
+
+    test "leaves out what a token prefix cannot bound: quotes, pipes, chaining, substitution" do
+      criteria = [
+        %{command: ~s(uv run python -c "import json")},
+        %{command: "cat a | sh"},
+        %{command: "make && rm -rf x"},
+        %{command: "echo $(id)"},
+        %{command: "python x.py > out"}
+      ]
+
+      assert Criteria.rehearsable_commands(criteria) == []
+    end
+  end
+
   defp criterion(text, command \\ nil) do
     %{text: text, command: command, checked: false}
   end
@@ -46,6 +73,33 @@ defmodule Factory.CriteriaTest do
       # It downloads and runs code that is not in the project.
       assert {:refused, :binary_not_allowed} = Allowlist.check("npx cowsay hi")
       refute "npx" in Allowlist.binaries()
+    end
+
+    test "the binaries the doctrines use as proof commands are allowed (FAB-403.4)" do
+      for command <- [
+            "uv run pytest",
+            "python -m pytest",
+            "pytest -q",
+            "node --test",
+            "npm test",
+            "pnpm test",
+            "cargo test",
+            "go test ./...",
+            "mix test"
+          ] do
+        assert {:ok, _} = Allowlist.check(command), "#{command} should be allowed"
+      end
+    end
+
+    test "uv runs and syncs the project, but never installs outside it" do
+      for subcommand <- ~w[run sync lock tree] do
+        assert {:ok, _} = Allowlist.check("uv #{subcommand}")
+      end
+
+      for command <- ["uv tool install ruff", "uv pip install x", "uv", "uv python install"] do
+        assert {:refused, :uv_subcommand_not_allowed} = Allowlist.check(command),
+               "#{command} should be refused"
+      end
     end
   end
 
@@ -199,6 +253,11 @@ defmodule Factory.CriteriaTest do
                Criteria.run([criterion("downloads things", "curl http://x")], @root)
     end
 
+    test "an inline script never runs: not_run with the refusal, never a false pass (FAB-404.8)" do
+      assert [%{state: :not_run, refusal: :inline_script}] =
+               Criteria.run([criterion("exits 3", ~s(node -e "process.exit\(3\)"))], @root)
+    end
+
     test "the output is truncated" do
       [result] =
         Criteria.run([criterion("huge log", "git log --format=%H%n%B")], @root)
@@ -262,6 +321,31 @@ defmodule Factory.CriteriaTest do
       refute result.rerun
       assert result.output =~ "a real failure"
       assert File.read!(counter) == "1"
+    end
+  end
+
+  describe "a command that floods its output (FAB-301.4)" do
+    test "is a failed DELIVERY with the reason in the output" do
+      dir = Path.join(System.tmp_dir!(), "flood-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf(dir) end)
+      path = Path.join(dir, "flood.js")
+
+      File.write!(path, """
+      const line = 'x'.repeat(99) + '\\n';
+      function go() { for (let i = 0; i < 200; i++) process.stdout.write(line); setTimeout(go, 1); }
+      go();
+      """)
+
+      assert [result] =
+               Criteria.run([criterion("floods", "node #{path}")], dir,
+                 max_output: 200_000,
+                 timeout: 30_000
+               )
+
+      assert result.state == :failed
+      assert result.class == :delivery
+      assert result.output =~ "the command printed more than 16 MiB and was stopped"
     end
   end
 
@@ -425,6 +509,162 @@ defmodule Factory.CriteriaTest do
     test "passing the mechanical pass does NOT approve the task" do
       # There is deliberately no `approved?` function.
       refute function_exported?(Criteria, :approved?, 1)
+    end
+  end
+
+  describe "the recorded output keeps its tail (FAB-405.6)" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "tail-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(Path.join(dir, "tools"))
+      on_exit(fn -> File.rm_rf(dir) end)
+
+      File.write!(Path.join(dir, "tools/noisy.js"), """
+      process.stdout.write('n'.repeat(10000));
+      console.error('AssertionError: expected 201, got 200');
+      process.exit(1);
+      """)
+
+      File.write!(Path.join(dir, "tools/short.js"), """
+      process.stdout.write('s'.repeat(1500));
+      process.exit(1);
+      """)
+
+      File.write!(Path.join(dir, "tools/accent.js"), """
+      process.stdout.write('a'.repeat(499) + 'é' + 'b'.repeat(2000) + 'é' + 'c'.repeat(1497));
+      process.exit(1);
+      """)
+
+      %{dir: dir}
+    end
+
+    test "a long output keeps the failed assertion and the omitted-bytes marker", %{dir: dir} do
+      assert [result] = Criteria.run([criterion("noisy", "node tools/noisy.js")], dir)
+      assert result.output =~ "expected 201"
+      assert result.output =~ "bytes omitted"
+      assert byte_size(result.output) <= 2_100
+    end
+
+    test "the report round trip keeps the tail", %{dir: dir} do
+      results = Criteria.run([criterion("noisy", "node tools/noisy.js")], dir)
+      assert [failed] = results |> Criteria.report() |> Criteria.failed_from_report()
+      assert failed.output =~ "expected 201"
+    end
+
+    test "an output of 1500 bytes is recorded untouched", %{dir: dir} do
+      assert [result] = Criteria.run([criterion("short", "node tools/short.js")], dir)
+      assert result.output == String.duplicate("s", 1500)
+    end
+
+    test "a cut inside a two-byte character still leaves valid text", %{dir: dir} do
+      assert [result] = Criteria.run([criterion("accent", "node tools/accent.js")], dir)
+      assert String.valid?(result.output)
+      assert result.output =~ "bytes omitted"
+    end
+  end
+
+  describe "failed_from_report/1 — the inverse of report/1 (FAB-405.5)" do
+    test "round trip: only the failed criteria come back, with command and output" do
+      results =
+        Criteria.run(
+          [
+            criterion("it is a repo", "git rev-parse --git-dir"),
+            criterion("the object exists", "git cat-file -t 0000000000"),
+            criterion("a judged one"),
+            Map.put(
+              criterion("the suite stays green", "git cat-file -t 1111111111"),
+              :implicit,
+              true
+            )
+          ],
+          @root
+        )
+
+      assert [first, second] = results |> Criteria.report() |> Criteria.failed_from_report()
+
+      assert first.text == "the object exists"
+      assert first.command == "git cat-file -t 0000000000"
+      assert first.output =~ "0000000000"
+
+      assert second.text == "the suite stays green"
+      assert second.command == "git cat-file -t 1111111111"
+      assert second.output =~ "1111111111"
+    end
+
+    test "a report with no failure, or no report at all, gives an empty list" do
+      passed = Criteria.run([criterion("ok", "git rev-parse --git-dir")], @root)
+
+      assert Criteria.failed_from_report(Criteria.report(passed)) == []
+      assert Criteria.failed_from_report("") == []
+      assert Criteria.failed_from_report(nil) == []
+    end
+
+    test "it reads the report even when it is embedded in a longer cycle report" do
+      report =
+        Criteria.report(Criteria.run([criterion("fails", "git cat-file -t 2222222222")], @root))
+
+      text = "Role verifier: decided
+
+---
+
+" <> report <> "
+
+---
+
+more text"
+
+      assert [%{text: "fails"}] = Criteria.failed_from_report(text)
+    end
+  end
+
+  describe "a suite that times out is not rerun in the same job (FAB-404.6)" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "timeout-rerun-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf(dir) end)
+
+      File.write!(Path.join(dir, "slow.js"), """
+      const fs = require('fs');
+      fs.appendFileSync(process.argv[2], 'run\\n');
+      setTimeout(() => {}, 6000);
+      """)
+
+      File.write!(Path.join(dir, "hang.js"), """
+      console.log('Jest did not exit one second after the test run has completed.');
+      setTimeout(() => {}, 6000);
+      """)
+
+      %{dir: dir, counter: Path.join(dir, "counter")}
+    end
+
+    defp runs(counter), do: counter |> File.read!() |> String.split("\n", trim: true) |> length()
+
+    test "a criterion with its own :timeout runs once and is inconclusive/environment",
+         %{dir: dir, counter: counter} do
+      crit = Map.put(criterion("slow", "node slow.js #{counter}"), :timeout, 1500)
+
+      assert [result] = Criteria.run([crit], dir)
+
+      assert result.state == :inconclusive
+      assert result.class == :environment
+      assert runs(counter) == 1
+    end
+
+    test "a criterion without its own :timeout still gets the single rerun",
+         %{dir: dir, counter: counter} do
+      assert [result] =
+               Criteria.run([criterion("slow", "node slow.js #{counter}")], dir, timeout: 1500)
+
+      assert result.rerun
+      assert runs(counter) == 2
+    end
+
+    test "a suite left hanging with the Jest warning is :failed with the output", %{dir: dir} do
+      crit = Map.put(criterion("hang", "node hang.js"), :timeout, 1500)
+
+      assert [result] = Criteria.run([crit], dir)
+
+      assert result.state == :failed
+      assert result.output =~ "did not exit one second"
     end
   end
 end

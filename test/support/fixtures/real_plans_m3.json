@@ -1,0 +1,319 @@
+{
+    "m3-p2-src": [
+        {
+            "id": "T-001",
+            "areas": [
+                ".gitignore",
+                "_management/ci.json",
+                "app/__init__.py",
+                "pyproject.toml",
+                "tests/__init__.py",
+                "tests/test_smoke.py"
+            ],
+            "reads": [
+            ],
+            "dependencies": [
+            ]
+        },
+        {
+            "id": "T-002",
+            "areas": [
+                "app/db.py",
+                "app/models.py",
+                "tests/conftest.py",
+                "tests/test_models.py"
+            ],
+            "reads": [
+                "pyproject.toml"
+            ],
+            "dependencies": [
+                "T-001"
+            ]
+        },
+        {
+            "id": "T-003",
+            "areas": [
+                "app/errors.py",
+                "app/schemas.py",
+                "tests/test_errors.py"
+            ],
+            "reads": [
+                "pyproject.toml"
+            ],
+            "dependencies": [
+                "T-001"
+            ]
+        },
+        {
+            "id": "T-004",
+            "areas": [
+                "app/routers/__init__.py",
+                "app/routers/books.py",
+                "tests/test_books.py"
+            ],
+            "reads": [
+                "app/db.py",
+                "app/models.py",
+                "app/schemas.py",
+                "app/errors.py",
+                "tests/conftest.py"
+            ],
+            "dependencies": [
+                "T-002",
+                "T-003"
+            ]
+        },
+        {
+            "id": "T-005",
+            "areas": [
+                "app/routers/readers.py",
+                "tests/test_readers.py"
+            ],
+            "reads": [
+                "app/db.py",
+                "app/models.py",
+                "app/schemas.py",
+                "app/errors.py",
+                "tests/conftest.py"
+            ],
+            "dependencies": [
+                "T-002",
+                "T-003"
+            ]
+        },
+        {
+            "id": "T-006",
+            "areas": [
+                "app/routers/loans.py",
+                "app/services/__init__.py",
+                "app/services/loans.py",
+                "tests/test_loan_service.py",
+                "tests/test_loans_api.py"
+            ],
+            "reads": [
+                "app/db.py",
+                "app/models.py",
+                "app/schemas.py",
+                "app/errors.py",
+                "tests/conftest.py"
+            ],
+            "dependencies": [
+                "T-002",
+                "T-003"
+            ]
+        },
+        {
+            "id": "T-007",
+            "areas": [
+                "app/main.py",
+                "tests/test_app.py"
+            ],
+            "reads": [
+                "app/routers/books.py",
+                "app/routers/readers.py",
+                "app/routers/loans.py",
+                "app/errors.py",
+                "app/db.py",
+                "app/models.py"
+            ],
+            "dependencies": [
+                "T-004",
+                "T-005",
+                "T-006"
+            ]
+        },
+        {
+            "id": "T-008",
+            "areas": [
+                "tests/test_e2e.py"
+            ],
+            "reads": [
+                "app/main.py",
+                "tests/conftest.py"
+            ],
+            "dependencies": [
+                "T-007"
+            ]
+        },
+        {
+            "id": "T-009",
+            "areas": [
+                "README.md"
+            ],
+            "reads": [
+                "pyproject.toml"
+            ],
+            "dependencies": [
+                "T-001"
+            ]
+        }
+    ],
+    "m3-p4-src": [
+        {
+            "id": "T-001",
+            "areas": [
+                ".gitignore",
+                "_management/ci.json",
+                "package-lock.json",
+                "package.json",
+                "test/foundation.test.js"
+            ],
+            "reads": [
+            ],
+            "dependencies": [
+            ]
+        },
+        {
+            "id": "T-002",
+            "areas": [
+                "css/styles.css",
+                "test/helpers/html.js",
+                "test/helpers/html.test.js"
+            ],
+            "reads": [
+            ],
+            "dependencies": [
+            ]
+        },
+        {
+            "id": "T-003",
+            "areas": [
+                "scripts/serve.js",
+                "test/serve.test.js"
+            ],
+            "reads": [
+            ],
+            "dependencies": [
+            ]
+        },
+        {
+            "id": "T-004",
+            "areas": [
+                "index.html",
+                "test/home.test.js"
+            ],
+            "reads": [
+                "css/styles.css",
+                "test/helpers/html.js"
+            ],
+            "dependencies": [
+                "T-002"
+            ]
+        },
+        {
+            "id": "T-005",
+            "areas": [
+                "projects.html",
+                "test/projects.test.js"
+            ],
+            "reads": [
+                "css/styles.css",
+                "test/helpers/html.js"
+            ],
+            "dependencies": [
+                "T-002"
+            ]
+        },
+        {
+            "id": "T-006",
+            "areas": [
+                "contact.html",
+                "test/contact.test.js"
+            ],
+            "reads": [
+                "css/styles.css",
+                "test/helpers/html.js"
+            ],
+            "dependencies": [
+                "T-002"
+            ]
+        },
+        {
+            "id": "T-007",
+            "areas": [
+                "scripts/a11y-check.js",
+                "test/a11y-check.test.js"
+            ],
+            "reads": [
+                "package.json",
+                "scripts/serve.js",
+                "index.html",
+                "projects.html",
+                "contact.html"
+            ],
+            "dependencies": [
+                "T-001",
+                "T-003",
+                "T-004",
+                "T-005",
+                "T-006"
+            ]
+        },
+        {
+            "id": "T-008",
+            "areas": [
+                "screenshots/contact.png",
+                "screenshots/home.png",
+                "screenshots/projects.png",
+                "scripts/screenshots.js",
+                "test/screenshots.test.js"
+            ],
+            "reads": [
+                "package.json",
+                "scripts/serve.js",
+                "index.html",
+                "projects.html",
+                "contact.html"
+            ],
+            "dependencies": [
+                "T-001",
+                "T-003",
+                "T-004",
+                "T-005",
+                "T-006"
+            ]
+        },
+        {
+            "id": "T-009",
+            "areas": [
+                "scripts/responsive-check.js",
+                "test/responsive-check.test.js"
+            ],
+            "reads": [
+                "package.json",
+                "scripts/serve.js",
+                "css/styles.css",
+                "index.html",
+                "projects.html",
+                "contact.html"
+            ],
+            "dependencies": [
+                "T-001",
+                "T-002",
+                "T-003",
+                "T-004",
+                "T-005",
+                "T-006"
+            ]
+        },
+        {
+            "id": "T-010",
+            "areas": [
+                "README.md",
+                "test/site.test.js"
+            ],
+            "reads": [
+                "index.html",
+                "projects.html",
+                "contact.html",
+                "test/helpers/html.js"
+            ],
+            "dependencies": [
+                "T-002",
+                "T-004",
+                "T-005",
+                "T-006"
+            ]
+        }
+    ]
+}

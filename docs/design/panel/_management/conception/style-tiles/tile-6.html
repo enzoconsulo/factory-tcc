@@ -1,0 +1,284 @@
+<!doctype html>
+<!-- Inspirado em Apple Native Experience
+     Adaptação: listas agrupadas, barra com controle segmentado, cores semânticas claro/escuro e raios de 10 a 14px, sem blur, gradiente ou sidebar.
+     Fundo sem branco puro, mono tabular para ids, modelos, US$ e horários, e cor saturada só para estado (ok, atenção, erro, neutro) e para a ação. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Factory panel · Projects</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  color-scheme:light dark;
+  --bg:#f1f1ee;--surface:#fcfcfa;--fill:#e5e5e1;--hover:#f3f3f0;--sep:#d8d8d3;
+  --label:#1d1d1f;--label2:#55555b;
+  --accent:#0060c0;--accent-h:#004f9f;--on-accent:#fff;
+  --ok:#17662c;--ok-bg:#dff0e2;--warn:#874700;--warn-bg:#fbebcd;
+  --err:#ad2019;--err-bg:#fae0dd;--neu:#505057;--neu-bg:#e8e8e5;
+  --sans:-apple-system,BlinkMacSystemFont,"Inter",system-ui,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,monospace;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#161617;--surface:#222224;--fill:#333336;--hover:#2a2a2d;--sep:#3b3b3f;
+  --label:#f4f4f2;--label2:#adadb4;
+  --accent:#64adff;--accent-h:#8cc2ff;--on-accent:#06213f;
+  --ok:#6fd488;--ok-bg:#1c3524;--warn:#f5b955;--warn-bg:#3b2d12;
+  --err:#ff8a80;--err-bg:#401f1d;--neu:#bdbdc3;--neu-bg:#333336;
+}}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font:14px/1.4 var(--sans);background:var(--bg);color:var(--label);-webkit-font-smoothing:antialiased}
+::selection{background:var(--accent);color:var(--on-accent)}
+a{color:var(--accent);text-underline-offset:3px;text-decoration-thickness:1px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:8px}
+h1,h2{text-wrap:balance}
+.mono,.num{font-family:var(--mono);font-variant-numeric:tabular-nums}
+svg{flex:none;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+
+.canvas{display:grid;grid-template-columns:minmax(0,1fr) 232px;min-height:800px}
+.screen{min-width:0;display:flex;flex-direction:column}
+
+.bar{display:flex;align-items:center;gap:16px;padding:0 24px;min-height:60px;background:var(--surface);border-bottom:1px solid var(--sep);flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:9px;font-weight:600;font-size:15px}
+.seg{display:flex;background:var(--fill);border-radius:10px;padding:2px}
+.seg a{display:flex;align-items:center;min-height:40px;padding:0 20px;border-radius:8px;color:var(--label);text-decoration:none;font-weight:500;transition:background .15s ease-out}
+.seg a:hover{background:var(--hover)}
+.seg a[aria-current]{background:var(--surface);font-weight:600;box-shadow:0 1px 3px #0002}
+.source{margin-left:auto;display:flex;align-items:center;gap:7px;color:var(--label2);font-size:13px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:44px;padding:0 18px;border:0;border-radius:10px;font:600 14px var(--sans);text-decoration:none;cursor:pointer;transition:background .15s ease-out}
+.primary{background:var(--accent);color:var(--on-accent)}
+.primary:hover{background:var(--accent-h)}
+.secondary{background:var(--fill);color:var(--accent)}
+.secondary:hover{background:var(--sep)}
+
+main{padding:18px 24px 20px;display:flex;flex-direction:column;gap:16px;flex:1}
+.title{display:flex;align-items:baseline;justify-content:space-between;gap:8px 16px;flex-wrap:wrap}
+h1{font-size:32px;line-height:1.15;font-weight:700;letter-spacing:-.02em}
+.title p{color:var(--label2)}
+.title b{color:var(--label);font-weight:600}
+
+.group{background:var(--surface);border:1px solid var(--sep);border-radius:14px;overflow:hidden}
+.row{display:grid;grid-template-columns:36px minmax(0,1.5fr) minmax(0,1.35fr) minmax(0,2.4fr) minmax(0,1fr) 12px;gap:12px;align-items:center;padding:0 14px;min-height:66px;border-top:1px solid var(--sep);color:inherit;text-decoration:none;transition:background .15s ease-out}
+a.row:hover{background:var(--hover)}
+a.row:focus-visible{outline-offset:-3px}
+.head{min-height:34px;border-top:0;color:var(--label2);font-size:11px;font-weight:600}
+.icon{width:36px;height:36px;border-radius:9px;background:var(--fill);display:grid;place-items:center}
+.name strong{display:block;font:600 14px var(--mono);overflow-wrap:anywhere}
+.name small,.cost small{display:block;color:var(--label2);font-size:12px}
+.state{justify-self:start;display:inline-flex;align-items:center;gap:7px;padding:5px 11px 5px 8px;border-radius:8px;font-weight:600;font-size:14px;line-height:1.25}
+.state small{display:block;font:500 11px var(--mono)}
+.ok{color:var(--ok);background:var(--ok-bg)}
+.warn{color:var(--warn);background:var(--warn-bg)}
+.err{color:var(--err);background:var(--err-bg)}
+.neu{color:var(--neu);background:var(--neu-bg)}
+.counts{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));text-align:center}
+.counts span{font:500 15px var(--mono);font-variant-numeric:tabular-nums}
+.head .counts span{font:600 10.5px var(--sans)}
+.counts .z{color:var(--label2);font-weight:400}
+.counts .b{color:var(--err);background:var(--err-bg);border-radius:6px;font-weight:600;margin:0 6px}
+.cost{text-align:right}
+.cost strong{font:600 15px var(--mono);font-variant-numeric:tabular-nums}
+.meter{display:block;height:4px;border-radius:2px;background:var(--fill);margin-top:4px;overflow:hidden}
+.meter i{display:block;height:100%;background:var(--neu)}
+.chev{color:var(--label2)}
+
+.lower{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:16px;flex:1}
+.lower section{display:flex;flex-direction:column;min-width:0}
+.shead{display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:0 4px 7px}
+h2{font-size:17px;font-weight:600}
+.shead span,.shead a{font-size:13px;color:var(--label2)}
+.shead a{color:var(--accent)}
+.lower .group{flex:1;display:flex;flex-direction:column;list-style:none}
+.lower li{flex:1;display:flex;border-top:1px solid var(--sep);min-height:44px}
+.lower li:first-child{border-top:0}
+.need a{flex:1;display:flex;align-items:center;gap:11px;padding:6px 14px;color:inherit;text-decoration:none;min-width:0}
+.need a:hover{background:var(--hover)}
+.need a>svg:first-child{width:22px;height:22px}
+.need div{flex:1;min-width:0}
+.need b{display:block;font-weight:600;font-size:13px}
+.need small{display:block;color:var(--label2);font-size:12px}
+.t-warn{color:var(--warn)}.t-err{color:var(--err)}.t-ok{color:var(--ok)}
+.log li{display:grid;grid-template-columns:62px 74px minmax(0,1fr) auto;gap:10px;align-items:center;padding:4px 14px;font:12px var(--mono);font-variant-numeric:tabular-nums}
+.log time,.log em{color:var(--label2);font-style:normal}
+.log strong{font:600 12px var(--sans)}
+
+aside{background:var(--surface);border-left:1px solid var(--sep);padding:20px 18px;display:flex;flex-direction:column;gap:20px;min-width:0}
+aside h3{font-size:12px;color:var(--label2);font-weight:600;margin-bottom:9px}
+.sw{display:flex;align-items:center;gap:10px;margin-bottom:7px;font-size:12px}
+.sw i{width:30px;height:30px;border-radius:8px;border:1px solid var(--sep);flex:none}
+.sw code{display:block;font:11px var(--mono);color:var(--label2)}
+.type p{margin-bottom:6px}
+.type small{display:block;color:var(--label2);font-size:11px}
+aside .btn{width:100%;margin-bottom:8px;cursor:default}
+.note{font-size:12px;color:var(--label2)}
+
+@media (max-width:1100px){
+  .canvas{grid-template-columns:minmax(0,1fr)}
+  aside{border-left:0;border-top:1px solid var(--sep)}
+}
+@media (max-width:760px){
+  .bar{padding:10px 16px;gap:10px}
+  .source{order:3;margin-left:0;width:100%}
+  .bar>.btn{margin-left:auto;padding:0 12px}
+  .brand span{display:none}
+  main{padding:16px calc(12px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(12px + env(safe-area-inset-left))}
+  .head{display:none}
+  .row{grid-template-columns:36px minmax(0,1fr) auto;padding:12px;gap:10px}
+  .row:nth-child(2){border-top:0}
+  .state{grid-column:1/3;grid-row:2}
+  .cost{grid-column:3;grid-row:1/3}
+  .counts{grid-column:1/-1;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+  .counts span::after{content:attr(data-l);display:block;font:500 11px var(--sans);color:var(--label2)}
+  .counts .b{margin:0}
+  .chev{display:none}
+  .lower{grid-template-columns:minmax(0,1fr)}
+  .log li{grid-template-columns:62px minmax(0,1fr) auto;padding:8px 12px}
+  .log em{grid-column:1/-1;grid-row:2}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+@media (prefers-contrast:more){:root{--label2:var(--label);--sep:var(--label2)}}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="logo" viewBox="0 0 24 24"><path d="M3 20V10l6 4v-4l6 4V4h6v16z"/><path d="M7 17h2M13 17h2"/></symbol>
+  <symbol id="web" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M6.5 6.5h.01M9 6.5h.01M7 13h6M7 16h9"/></symbol>
+  <symbol id="mobile" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="3"/><path d="M10.5 5h3M10.5 18.5h3"/></symbol>
+  <symbol id="cli" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M12.5 15H17"/></symbol>
+  <symbol id="api" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="7" rx="2"/><rect x="4" y="13" width="16" height="7" rx="2"/><path d="M7.5 7.5h.01M7.5 16.5h.01M13 7.5h4M13 16.5h4"/></symbol>
+  <symbol id="run" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/><path d="m8 6.8 5 3.2-5 3.2z"/></symbol>
+  <symbol id="wait" viewBox="0 0 20 20"><path d="M10 2.5 17 5v5c0 4-3 6.5-7 7.500C6 16.500 3 14 3 10V5z"/><path d="M10 7v4M10 13.500h.01"/></symbol>
+  <symbol id="clock" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/><path d="M10 5.500V10l3 2"/></symbol>
+  <symbol id="stall" viewBox="0 0 20 20"><path d="M7 2.500h6L17.500 7v6L13 17.500H7L2.500 13V7z"/><path d="M10 6v5M10 14h.01"/></symbol>
+  <symbol id="done" viewBox="0 0 20 20"><circle cx="10" cy="10" r="8"/><path d="m6.500 10.200 2.400 2.400 4.600-5"/></symbol>
+  <symbol id="book" viewBox="0 0 20 20"><path d="M10 5c-2-1.500-4.500-1.500-7-.500v11c2.500-1 5-1 7 .500 2-1.500 4.500-1.500 7-.500v-11c-2.500-1-5-1-7 .500zM10 5v11"/></symbol>
+  <symbol id="chev" viewBox="0 0 12 20"><path d="m3 5 6 5-6 5"/></symbol>
+  <symbol id="plus" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></symbol>
+  <symbol id="sim" viewBox="0 0 20 20"><path d="M8 2.500h4M9 2.500V8l-5 8c-.500 1 0 1.500 1 1.500h10c1 0 1.500-.500 1-1.500l-5-8V2.500M6.500 12.500h7"/></symbol>
+</svg>
+
+<div class="canvas">
+<div class="screen">
+  <header class="bar">
+    <div class="brand"><svg width="24" height="24" aria-hidden="true"><use href="#logo"/></svg><span>Factory panel</span></div>
+    <nav class="seg" aria-label="Main"><a href="#" aria-current="page">Projects</a><a href="#">Console</a></nav>
+    <div class="source"><svg width="16" height="16" aria-hidden="true"><use href="#sim"/></svg>Data source: local simulation</div>
+    <a class="btn primary" href="#"><svg width="16" height="16" aria-hidden="true"><use href="#plus"/></svg>New project</a>
+  </header>
+
+  <main>
+    <div class="title">
+      <h1>Projects</h1>
+      <p>5 projects · total cost <b class="num">US$ 48.37</b> · updated <span class="num">14:32:08</span></p>
+    </div>
+
+    <div class="group">
+      <div class="row head" aria-hidden="true">
+        <span></span><span>Project</span><span>Run state</span>
+        <span class="counts"><span>Backlog</span><span>Ready</span><span>Doing</span><span>Testing</span><span>Review</span><span>Done</span><span>Blocked</span></span>
+        <span class="cost">Cost / cap</span><span></span>
+      </div>
+
+      <a class="row" href="#">
+        <span class="icon"><svg width="22" height="22" aria-hidden="true"><use href="#web"/></svg></span>
+        <span class="name"><strong>demo</strong><small>Web app · round 7 of 12</small></span>
+        <span class="state ok"><svg width="18" height="18" aria-hidden="true"><use href="#run"/></svg><span>Running<small>3 agents active</small></span></span>
+        <span class="counts"><span data-l="Backlog">4</span><span data-l="Ready">2</span><span data-l="Doing">3</span><span data-l="Testing">1</span><span data-l="Review">1</span><span data-l="Done">18</span><span data-l="Blocked" class="b">1</span></span>
+        <span class="cost"><strong>US$ 18.42</strong><small class="num">of 25.00</small><span class="meter"><i style="width:74%"></i></span></span>
+        <svg class="chev" width="12" height="20" aria-hidden="true"><use href="#chev"/></svg>
+      </a>
+
+      <a class="row" href="#">
+        <span class="icon"><svg width="22" height="22" aria-hidden="true"><use href="#mobile"/></svg></span>
+        <span class="name"><strong>demo-conception</strong><small>Mobile app · conception</small></span>
+        <span class="state warn"><svg width="18" height="18" aria-hidden="true"><use href="#wait"/></svg><span>Awaiting approval<small>3 visual directions</small></span></span>
+        <span class="counts"><span data-l="Backlog" class="z">0</span><span data-l="Ready" class="z">0</span><span data-l="Doing" class="z">0</span><span data-l="Testing" class="z">0</span><span data-l="Review" class="z">0</span><span data-l="Done" class="z">0</span><span data-l="Blocked" class="z">0</span></span>
+        <span class="cost"><strong>US$ 1.12</strong><small>no cap set</small></span>
+        <svg class="chev" width="12" height="20" aria-hidden="true"><use href="#chev"/></svg>
+      </a>
+
+      <a class="row" href="#">
+        <span class="icon"><svg width="22" height="22" aria-hidden="true"><use href="#cli"/></svg></span>
+        <span class="name"><strong>invoice-cli</strong><small>CLI tool · round 4 of 10</small></span>
+        <span class="state warn"><svg width="18" height="18" aria-hidden="true"><use href="#clock"/></svg><span>Quota pause<small>resumes 15:10</small></span></span>
+        <span class="counts"><span data-l="Backlog">6</span><span data-l="Ready">1</span><span data-l="Doing">2</span><span data-l="Testing" class="z">0</span><span data-l="Review">1</span><span data-l="Done">11</span><span data-l="Blocked" class="z">0</span></span>
+        <span class="cost"><strong>US$ 9.86</strong><small class="num">of 20.00</small><span class="meter"><i style="width:49%"></i></span></span>
+        <svg class="chev" width="12" height="20" aria-hidden="true"><use href="#chev"/></svg>
+      </a>
+
+      <a class="row" href="#">
+        <span class="icon"><svg width="22" height="22" aria-hidden="true"><use href="#api"/></svg></span>
+        <span class="name"><strong>library-api</strong><small>API service · round 9 of 12</small></span>
+        <span class="state err"><svg width="18" height="18" aria-hidden="true"><use href="#stall"/></svg><span>Stalled<small>since 13:47</small></span></span>
+        <span class="counts"><span data-l="Backlog">3</span><span data-l="Ready" class="z">0</span><span data-l="Doing" class="z">0</span><span data-l="Testing" class="z">0</span><span data-l="Review" class="z">0</span><span data-l="Done">9</span><span data-l="Blocked" class="b">2</span></span>
+        <span class="cost"><strong>US$ 12.07</strong><small class="num">of 15.00</small><span class="meter"><i style="width:80%"></i></span></span>
+        <svg class="chev" width="12" height="20" aria-hidden="true"><use href="#chev"/></svg>
+      </a>
+
+      <a class="row" href="#">
+        <span class="icon"><svg width="22" height="22" aria-hidden="true"><use href="#web"/></svg></span>
+        <span class="name"><strong>campus-map</strong><small>Web app · finished 05 Dec</small></span>
+        <span class="state neu"><svg width="18" height="18" aria-hidden="true"><use href="#done"/></svg><span>Done<small>22 of 22 tasks</small></span></span>
+        <span class="counts"><span data-l="Backlog" class="z">0</span><span data-l="Ready" class="z">0</span><span data-l="Doing" class="z">0</span><span data-l="Testing" class="z">0</span><span data-l="Review" class="z">0</span><span data-l="Done">22</span><span data-l="Blocked" class="z">0</span></span>
+        <span class="cost"><strong>US$ 6.90</strong><small class="num">of 10.00</small><span class="meter"><i style="width:69%"></i></span></span>
+        <svg class="chev" width="12" height="20" aria-hidden="true"><use href="#chev"/></svg>
+      </a>
+    </div>
+
+    <div class="lower">
+      <section>
+        <div class="shead"><h2>Needs you</h2><span>6 items</span></div>
+        <ul class="group need">
+          <li><a href="#"><svg class="t-warn" aria-hidden="true" viewBox="0 0 20 20"><use href="#wait"/></svg><div><b>Approve the concept</b><small>demo-conception · choose a direction</small></div><svg class="chev" width="12" height="20" aria-hidden="true"><use href="#chev"/></svg></a></li>
+          <li><a href="#"><svg class="t-err" aria-hidden="true" viewBox="0 0 20 20"><use href="#stall"/></svg><div><b>2 tasks blocked in library-api</b><small>T-014: test database refuses connection</small></div><svg class="chev" width="12" height="20" aria-hidden="true"><use href="#chev"/></svg></a></li>
+          <li><a href="#"><svg class="t-err" aria-hidden="true" viewBox="0 0 20 20"><use href="#stall"/></svg><div><b>T-031 blocked in demo</b><small>Rejected 3 times: missing keyboard focus</small></div><svg class="chev" width="12" height="20" aria-hidden="true"><use href="#chev"/></svg></a></li>
+          <li><a href="#"><svg aria-hidden="true" viewBox="0 0 20 20"><use href="#book"/></svg><div><b>2 lessons to review</b><small>demo · promote or reject</small></div><svg class="chev" width="12" height="20" aria-hidden="true"><use href="#chev"/></svg></a></li>
+        </ul>
+      </section>
+
+      <section>
+        <div class="shead"><h2>Latest activity</h2><a href="#">Open console</a></div>
+        <ol class="group log">
+          <li><time>14:32:08</time><strong>Dispatch</strong><em>demo T-034 · claude-sonnet-5-5</em><span></span></li>
+          <li><time>14:30:51</time><strong class="t-ok">Approved</strong><em>demo T-029 · review, 1st try</em><span>US$ 0.41</span></li>
+          <li><time>14:27:15</time><strong class="t-err">Rejected</strong><em>demo T-031 · claude-opus-5-5</em><span>US$ 1.08</span></li>
+          <li><time>14:18:40</time><strong class="t-warn">Quota</strong><em>invoice-cli paused until 15:10</em><span></span></li>
+          <li><time>14:11:02</time><strong class="t-ok">Approved</strong><em>demo T-033 · claude-haiku-5-5</em><span>US$ 0.07</span></li>
+          <li><time>13:47:26</time><strong class="t-err">Blocked</strong><em>library-api T-017 · no API key</em><span>US$ 0.36</span></li>
+        </ol>
+      </section>
+    </div>
+  </main>
+</div>
+
+<aside aria-label="Style legend">
+  <div>
+    <h3>Palette</h3>
+    <div class="sw"><i style="background:var(--bg)"></i><div>Background<code>#F1F1EE</code></div></div>
+    <div class="sw"><i style="background:var(--surface)"></i><div>Surface<code>#FCFCFA</code></div></div>
+    <div class="sw"><i style="background:var(--label)"></i><div>Label<code>#1D1D1F</code></div></div>
+    <div class="sw"><i style="background:var(--label2)"></i><div>Secondary<code>#55555B</code></div></div>
+    <div class="sw"><i style="background:var(--accent)"></i><div>Action<code>#0060C0</code></div></div>
+    <div class="sw"><i style="background:var(--ok)"></i><div>OK<code>#17662C</code></div></div>
+    <div class="sw"><i style="background:var(--warn)"></i><div>Attention<code>#874700</code></div></div>
+    <div class="sw"><i style="background:var(--err)"></i><div>Error<code>#AD2019</code></div></div>
+    <p class="note">Neutral state uses grey. Dark mode maps the same roles.</p>
+  </div>
+  <div class="type">
+    <h3>Type</h3>
+    <p style="font-size:32px;font-weight:700;line-height:1.1">Title<small>System / Inter 32 bold</small></p>
+    <p style="font-size:17px;font-weight:600">Section<small>17 semibold</small></p>
+    <p>Body text<small>14 regular</small></p>
+    <p class="mono">T-031 US$ 0.41<small>IBM Plex Mono, tabular</small></p>
+  </div>
+  <div>
+    <h3>Buttons</h3>
+    <span class="btn primary">Primary</span>
+    <span class="btn secondary">Secondary</span>
+    <p class="note">Radius 10 control, 14 group. Targets 44px.</p>
+  </div>
+</aside>
+</div>
+</body>
+</html>

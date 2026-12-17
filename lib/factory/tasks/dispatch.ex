@@ -20,6 +20,10 @@ defmodule Factory.Tasks.Dispatch do
     field :started_at, :utc_datetime_usec
     field :finished_at, :utc_datetime_usec
     field :outcome, :string
+    # Ids of the catalog entries `Factory.Dispatch.entries/2` injected, in injection order.
+    field :injected_entries, {:array, :string}, default: []
+    # Ids the agent itself asked for through the `catalog(id)` tool, in request order.
+    field :requested_entries, {:array, :string}, default: []
 
     belongs_to :cycle, Cycle
     has_many :usages, Usage
@@ -27,7 +31,17 @@ defmodule Factory.Tasks.Dispatch do
     timestamps(type: :utc_datetime_usec)
   end
 
-  @fields [:cycle_id, :provider, :model, :turns, :started_at, :finished_at, :outcome]
+  @fields [
+    :cycle_id,
+    :provider,
+    :model,
+    :turns,
+    :started_at,
+    :finished_at,
+    :outcome,
+    :injected_entries,
+    :requested_entries
+  ]
 
   @spec changeset(t() | Ecto.Changeset.t(), map()) :: Ecto.Changeset.t()
   def changeset(dispatch, attrs) do

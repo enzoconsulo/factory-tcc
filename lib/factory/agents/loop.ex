@@ -30,11 +30,13 @@ defmodule Factory.Agents.Loop do
 
   alias Factory.Agents.State
   alias Factory.Cost.Pricing
+  alias Factory.Events
   alias Factory.Provider
   alias Factory.Provider.Request
   alias Factory.Provider.Response
   alias Factory.Provider.Usage
   alias Factory.Quota
+  alias Factory.Tools.Refusal
 
   @tool_concurrency 4
   @tool_timeout :timer.minutes(2)
@@ -76,13 +78,22 @@ defmodule Factory.Agents.Loop do
     case module.chat(request(state, family),
            needle: state.needle,
            root: state.root,
-           tools: state.tools
+           tools: state.tools,
+           run_prefixes: state.run_prefixes
          ) do
       {:ok, response} ->
         handle_response(family, state, response, quota)
 
-      # A quota hit never carries the `:with_usage` envelope, so it is matched before the
-      # generic error clause.
+      # A wall with measured usage: the spend is recorded AND the wall reported.
+      {:error, {:with_usage, {:quota, _reopens_at} = reason, %Usage{} = usage}} ->
+        Logger.warning("loop stopped by quota wall: #{inspect(reason)} (measured usage recorded)")
+        :ok = report_hit(quota, {:error, reason})
+
+        state
+        |> record_usage(usage, 0)
+        |> Map.put(:outcome, :error)
+        |> Map.put(:error_reason, reason)
+
       {:error, {:quota, _reopens_at} = reason} = signal ->
         Logger.warning("loop stopped by quota wall: #{inspect(signal)}")
         :ok = report_hit(quota, signal)
@@ -109,6 +120,7 @@ defmodule Factory.Agents.Loop do
   defp handle_response(:full_agent, state, %Response{} = response, _quota) do
     state
     |> record_usage(response)
+    |> State.put_final(response.blocks, response.final_text)
     |> Map.put(:outcome, response.stop_reason)
   end
 
@@ -131,6 +143,7 @@ defmodule Factory.Agents.Loop do
        ) do
     state
     |> record_usage(response)
+    |> State.put_final(response.blocks, response.final_text)
     |> Map.put(:outcome, reason)
   end
 
@@ -164,15 +177,22 @@ defmodule Factory.Agents.Loop do
     |> State.append_turn(response.blocks, run_tools(state, response.blocks))
   end
 
-  defp record_usage(state, %Response{usage: usage, blocks: blocks}) do
+  defp record_usage(state, %Response{usage: usage, blocks: blocks, turns: turns}) do
     # Counts `:tool_use` blocks, not executed tools, so the count means the same in both
     # families.
     calls = Enum.count(blocks, &(&1[:type] == :tool_use))
 
-    record_usage(state, usage, calls)
+    record_usage(state, usage, calls, first_tool(blocks), turns)
   end
 
-  defp record_usage(state, %Usage{} = usage, calls) do
+  defp first_tool(blocks) do
+    Enum.find_value(blocks, fn block -> block[:type] == :tool_use && block[:name] end)
+  end
+
+  # shortcut: an errored session counts one turn, read num_turns here when a measurement needs it
+  defp record_usage(state, %Usage{} = usage, calls), do: record_usage(state, usage, calls, nil, 1)
+
+  defp record_usage(state, %Usage{} = usage, calls, tool, turns) do
     cost =
       case Pricing.estimate(state.model, usage) do
         {:ok, %{total_usd: total}} -> total
@@ -180,7 +200,24 @@ defmodule Factory.Agents.Loop do
         {:error, :unpriced_model} -> 0.0
       end
 
-    State.record_usage(state, usage, cost, calls)
+    recorded = State.record_usage(state, usage, cost, calls, turns)
+    announce_turn(recorded, usage, cost, tool)
+    recorded
+  end
+
+  # After the usage is in the state, so a subscriber never sees a turn the loop has not
+  # counted. One event per turn: money already spent stays visible if the dispatch is cut.
+  defp announce_turn(state, %Usage{} = usage, cost, tool) do
+    Events.dispatch_turn(
+      %{
+        input_tokens: usage.input_tokens,
+        cache_write_tokens: usage.cache_write_tokens,
+        cache_read_tokens: usage.cache_read_tokens,
+        output_tokens: usage.output_tokens,
+        cost_usd: cost
+      },
+      %{task_id: state.task_id, turn: state.turns, tool: tool || "—"}
+    )
   end
 
   # All tool requests of the turn run in parallel and their results come back together.
@@ -200,13 +237,9 @@ defmodule Factory.Agents.Loop do
   defp run_one(state, block) do
     case Map.fetch(state.tools, block[:name]) do
       {:ok, function} ->
-        %{
-          type: :tool_result,
-          id: block[:id],
-          name: block[:name],
-          content: function.(block[:arguments] || %{}, state.root),
-          error: false
-        }
+        {content, error} = tool_content(function.(block[:arguments] || %{}, state.root), state)
+
+        %{type: :tool_result, id: block[:id], name: block[:name], content: content, error: error}
 
       :error ->
         %{
@@ -228,6 +261,14 @@ defmodule Factory.Agents.Loop do
         error: true
       }
   end
+
+  # A bound tool answers `{:error, reason}` for a refusal; the model reads the same sentence
+  # the CLI tool server gives it (`Factory.Tools.Refusal`), never an `inspect`ed tuple.
+  defp tool_content({:error, reason}, state),
+    do: {"refused: " <> Refusal.message(reason, state.root), true}
+
+  defp tool_content({:ok, content}, _state) when is_binary(content), do: {content, false}
+  defp tool_content(content, _state), do: {content, false}
 
   defp result_or_error({:ok, result}), do: result
 
@@ -256,6 +297,7 @@ defmodule Factory.Agents.Loop do
       model: state.model,
       role: state.role,
       vocabulary: state.vocabulary,
+      prefix: state.prefix,
       messages: state.messages,
       tools: request_tools(family, state),
       max_turns: state.max_turns

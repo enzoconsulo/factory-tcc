@@ -1,0 +1,61 @@
+{
+  "title": "Manual de Boas-Vindas do Espaço Ponte",
+  "author": "Equipe de Comunidade, Espaço Ponte Coworking",
+  "subject": "Guia para novos associados",
+  "sections": [
+    {
+      "heading": "Como funciona o espaço",
+      "paragraphs": [
+        "O Espaço Ponte abre de segunda a sábado, das 7h às 22h, e oferece mesas compartilhadas, salas privativas e uma cozinha comum.",
+        "Cada associado recebe um cartão de acesso pessoal no primeiro dia."
+      ],
+      "bullets": [
+        "Mesa compartilhada: livre, sem reserva",
+        "Sala privativa: reserva por hora",
+        "Cozinha: limpeza por quem usa"
+      ],
+      "steps": []
+    },
+    {
+      "heading": "Como reservar uma sala",
+      "paragraphs": [
+        "A reserva é feita no aplicativo do espaço, com até sete dias de antecedência."
+      ],
+      "bullets": [],
+      "steps": [
+        "Abra o aplicativo e escolha a sala e o horário",
+        "Confirme a reserva com o cartão de acesso",
+        "Chegue com dez minutos de folga: a sala é liberada após quinze minutos de atraso",
+        "Deixe a sala como encontrou ao sair"
+      ]
+    },
+    {
+      "heading": "Convivência",
+      "paragraphs": [
+        "Chamadas de voz acontecem nas cabines; as mesas compartilhadas são silenciosas até as 12h."
+      ],
+      "bullets": [
+        "Fones de ouvido nas mesas compartilhadas",
+        "Visitas só com aviso na recepção",
+        "Animais de assistência são bem-vindos"
+      ],
+      "steps": []
+    }
+  ],
+  "table": {
+    "heading": "Planos e tarifas",
+    "header": ["Plano", "Horas de sala por mês", "Valor mensal"],
+    "rows": [
+      ["Mesa flexível", "2", "R$ 390"],
+      ["Mesa fixa", "6", "R$ 690"],
+      ["Sala privativa", "20", "R$ 1.950"]
+    ]
+  },
+  "annex": {
+    "heading": "Anexo: regras da sala de reunião",
+    "paragraphs": [
+      "A sala de reunião comporta até doze pessoas e tem projetor, quadro branco e videoconferência.",
+      "Alimentos são permitidos; bebidas alcoólicas, apenas em eventos autorizados pela equipe."
+    ]
+  }
+}

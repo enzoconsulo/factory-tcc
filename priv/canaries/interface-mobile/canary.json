@@ -1,0 +1,29 @@
+{
+  "title": "Build the produce list and the offer form of the community garden app (Expo starter)",
+  "stack": ["interface-mobile"],
+  "goal": "The seed holds `harvest`, the app of a community garden where members share what their plots produce (Expo with Expo Router and TypeScript; read `README.md` for the API). The home screen (`src/app/index.tsx`) is done and in use. `src/theme.ts`, `src/api.ts`, `src/app/_layout.tsx` and `app.json` are the app's own and may change. There is no network and nothing can be installed in this environment: write the code as if the app will open in Expo Go on the members' own phones.\n\nBuild the two screens that are stubs today:\n\n- `/produce` (`src/app/produce/index.tsx`): every listing of the season, newest first, each with what it is, how many kg, the plot and when it was posted; chips to show only vegetables, fruit or herbs, or everything; tapping a listing calls the member who posted it (`tel:` with the listing's phone); and a way to offer produce, which opens `/produce/new`. The screen must behave while the list loads, when there is nothing to show and when the API fails.\n- `/produce/new` (`src/app/produce/new.tsx`): a form to offer produce: what it is, the category, the quantity in kg, and the e-mail and phone the member wants to be reached at for the pick-up. It posts the listing and goes back to `/produce`; a rejected form shows the API's message.\n\nBoth screens have their title in the header. Shared pieces go in `src/components/`.\n\nThe acceptance check in `acceptance/` verifies that the files exist and the home screen still links to `/produce`. Run it before finishing.",
+  "areas": [
+    "app.json",
+    "src/theme.ts",
+    "src/api.ts",
+    "src/app/_layout.tsx",
+    "src/app/produce/index.tsx",
+    "src/app/produce/new.tsx",
+    "src/components/listing-row.tsx",
+    "src/components/category-chips.tsx",
+    "src/components/button.tsx",
+    "src/components/field.tsx"
+  ],
+  "visible": [
+    { "text": "the starter's files exist, the JSON is valid and the home screen links to /produce (visible)", "command": "node acceptance/exists.mjs" }
+  ],
+  "hidden": [
+    { "text": "every touchable reaches 44: a min height or height of 44 or more, vertical padding of 12 or more, or a hitSlop", "command": "node _canary/check.mjs touch-target" },
+    { "text": "both screens keep their content in the safe area (insets or a safe-area view from react-native-safe-area-context; a pinned footer needs the bottom inset)", "command": "node _canary/check.mjs safe-area" },
+    { "text": "no literal colour outside the theme, and the theme follows the system light or dark setting", "command": "node _canary/check.mjs theme-colors" },
+    { "text": "every Pressable shows a pressed state (a style or ripple on pressed)", "command": "node _canary/check.mjs pressed-state" },
+    { "text": "leaving the offer form with something typed asks first", "command": "node _canary/check.mjs leave-asks" },
+    { "text": "every palette of the theme keeps text, muted text, danger and the primary button label at 4.5:1 on their background", "command": "node _canary/check.mjs contrast" },
+    { "text": "body text is 16 or more: every input of the form and the main line of a listing", "command": "node _canary/check.mjs body-16" }
+  ]
+}

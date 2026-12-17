@@ -17,6 +17,8 @@ defmodule Factory.Gates.Reviewer do
   rework policy, so free-prose findings would not be classifiable.
   """
 
+  require Logger
+
   alias Factory.Tools.Catalog
 
   @role "reviewer"
@@ -38,6 +40,7 @@ defmodule Factory.Gates.Reviewer do
           approved: boolean(),
           conformance: conformance(),
           findings: [finding()],
+          warnings: [finding()],
           reason: :approved | :nonconforming | :defects
         }
 
@@ -73,7 +76,13 @@ defmodule Factory.Gates.Reviewer do
 
   @doc """
   Combines both answers into a verdict. Nonconforming fails even with zero findings; conforming
-  still fails if there are defects.
+  still fails if there is a defect.
+
+  **Severity decides.** `critical`, `high` and `medium` findings are defects and reject. A `low`
+  finding is a WARNING: it does not reject, it comes back in `:warnings` so the caller records it
+  in the cycle report, and the task goes on to `done`. (Measured in a real run: a `[low]` note
+  on an untracked lockfile burned all three cycles of a task whose delivery was conforming.)
+  Nonconformance still rejects with no finding at all.
 
   ## Examples
 
@@ -82,15 +91,18 @@ defmodule Factory.Gates.Reviewer do
         approved: false,
         conformance: {:nonconforming, "delivered something else"},
         findings: [],
+        warnings: [],
         reason: :nonconforming
       }
   """
   @spec judge(conformance(), [finding()]) :: verdict()
   def judge(conformance, findings \\ []) do
+    {warnings, defects} = Enum.split_with(findings, &(&1.severity == :low))
+
     reason =
       cond do
         match?({:nonconforming, _}, conformance) -> :nonconforming
-        findings != [] -> :defects
+        defects != [] -> :defects
         true -> :approved
       end
 
@@ -98,6 +110,7 @@ defmodule Factory.Gates.Reviewer do
       approved: reason == :approved,
       conformance: conformance,
       findings: findings,
+      warnings: warnings,
       reason: reason
     }
   end
@@ -117,6 +130,8 @@ defmodule Factory.Gates.Reviewer do
       "[high] lib/a.ex:42 — division without a zero guard"
   """
   @spec format(finding()) :: String.t()
+  def format(%{file: ""} = finding), do: "[#{finding.severity}] #{finding.problem}"
+
   def format(%{line: nil} = finding) do
     "[#{finding.severity}] #{finding.file} — #{finding.problem}"
   end
@@ -126,8 +141,15 @@ defmodule Factory.Gates.Reviewer do
   end
 
   @doc """
-  Parses findings from text, one per line. Tolerant: non-matching lines are ignored. Both the
-  em dash and the hyphen are accepted as separator.
+  Parses findings from text, one per line. Tolerant: lines without a severity mark are ignored.
+  Both the em dash and the hyphen are accepted as separator.
+
+  Besides the canonical `[severity] file:line — problem`, it reads a line range
+  (`a.ex:12-18`), a column (`a.ex:12:5`), a bold (`**[high]**`) or numbered (`1. [high]`) prefix
+  and a path in backticks (`` `lib/a b.ex`:4 ``). A line that carries a KNOWN severity mark but
+  still does not fit is never dropped in silence: it becomes a finding with the severity read
+  and the raw text as the problem (and a warning in the log), because dropping it would turn a
+  real defect into an approval.
   """
   @spec parse_findings(String.t() | nil) :: [finding()]
   def parse_findings(text) do
@@ -137,19 +159,53 @@ defmodule Factory.Gates.Reviewer do
     |> Enum.flat_map(&finding_from_line/1)
   end
 
-  @pattern ~r/^\s*[-*]?\s*\[(critical|high|medium|low)\]\s+([^\s:]+?)(?::(\d+))?\s+[—-]\s+(.+?)\s*$/iu
+  @prefix ~S"^\s*(?:[-*\x{2022}]\s+|\d+[.)]\s+)?\**\[(?<severity>critical|high|medium|low)\]\**:?"
+  @pattern Regex.compile!(
+             @prefix <>
+               ~S"\s+(?:`(?<quoted>[^`]+)`|(?<file>[^\s`]+?))(?::(?<line>\d+)(?:[-:,]\d+)*)?" <>
+               ~S"\s+[\x{2014}\x{2013}-]\s+(?<problem>.+?)\s*$",
+             "iu"
+           )
+  @marked Regex.compile!(@prefix <> ~S"\s*(?<raw>.*?)\s*$", "iu")
+  @inline_line ~r/^(.+?):(\d+)(?:[-:,]\d+)*$/
 
   defp finding_from_line(line) do
-    case Regex.run(@pattern, line) do
-      [_whole, severity, file, "", problem] ->
-        [build(severity, file, nil, problem)]
+    case Regex.named_captures(@pattern, line) do
+      %{} = found ->
+        [from_captures(found)]
 
-      [_whole, severity, file, file_line, problem] ->
-        [build(severity, file, String.to_integer(file_line), problem)]
-
-      _not_a_finding ->
-        []
+      nil ->
+        case Regex.named_captures(@marked, line) do
+          %{"raw" => raw} = found when raw != "" -> [unplaced(found)]
+          _not_a_finding -> []
+        end
     end
+  end
+
+  defp from_captures(%{"quoted" => quoted, "line" => line} = found) when quoted != "" do
+    {file, number} =
+      case {line, Regex.run(@inline_line, quoted)} do
+        {"", [_whole, path, inline]} -> {path, String.to_integer(inline)}
+        {"", nil} -> {quoted, nil}
+        {given, _} -> {quoted, String.to_integer(given)}
+      end
+
+    build(found["severity"], file, number, found["problem"])
+  end
+
+  defp from_captures(%{"line" => ""} = found),
+    do: build(found["severity"], found["file"], nil, found["problem"])
+
+  defp from_captures(found) do
+    build(found["severity"], found["file"], String.to_integer(found["line"]), found["problem"])
+  end
+
+  defp unplaced(%{"severity" => severity, "raw" => raw}) do
+    Logger.warning(
+      "reviewer: a finding line did not fit `[sev] file:line - text`; kept raw: #{raw}"
+    )
+
+    build(severity, "", nil, raw)
   end
 
   defp build(severity, file, line, problem) do
@@ -162,13 +218,37 @@ defmodule Factory.Gates.Reviewer do
   end
 
   @doc """
-  Parses the CONFORMANCE verdict from the agent's structured report. One line, anywhere:
+  Did the text declare a conformance verdict? ANY line that starts with `[conformance]` is one,
+  readable or not: a review that declared none is a review that may never have happened.
+  """
+  @spec conformance_declared?(String.t() | nil) :: boolean()
+  def conformance_declared?(text) do
+    text
+    |> to_string()
+    |> String.split(~r/\r?\n/)
+    |> Enum.any?(&(conformance_from_line(&1) != nil))
+  end
+
+  @doc """
+  Parses the CONFORMANCE verdict from the agent's report. Every line that starts with
+  `[conformance]` (after spaces, a list marker or bold) is a declaration, read tolerantly:
 
       [conformance] conforming
       [conformance] nonconforming — reason here
 
-  A missing or malformed line (e.g. `nonconforming` without `— reason`) yields `:conforming`:
-  only an explicit nonconformance declaration fails. With several matching lines, the LAST wins.
+    * the FIRST verdict word of the rest of the line (`conform…`, with or without a glued
+      `non`/`un`) decides, and whatever follows it is a justification (a "nonconforming" quoted
+      after `conforming` does not flip it);
+    * that word starts with `non`/`un` (`non-conforming`, `unconforming`), or a negation comes
+      before it (`not`, `n't`, `never`, `no longer`, `fails to`, `failed to`, `partial`,
+      `partially`): `{:nonconforming, reason}`, the reason being the text after the first
+      separator (`— – - : ,`) past the word, else the whole rest, else `"no reason given"`;
+    * else: `:conforming`;
+    * no verdict word at all: the line is unreadable, and an unreadable verdict never approves:
+      it is `{:nonconforming, "unreadable conformance line: <raw>"}`, with a warning in the log.
+
+  With several lines the LAST wins. Text with no such line is `:conforming`: only a declaration
+  fails the task on conformance (the worker separately refuses a review that declared none).
   """
   @spec parse_conformance(String.t() | nil) :: conformance()
   def parse_conformance(text) do
@@ -178,24 +258,69 @@ defmodule Factory.Gates.Reviewer do
     |> Enum.reduce(:conforming, fn line, current ->
       case conformance_from_line(line) do
         nil -> current
+        {:unreadable, raw} -> unreadable_conformance(raw)
         found -> found
       end
     end)
   end
 
-  @nonconforming_pattern ~r/^\s*[-*]?\s*\[conformance\]\s*:?\s*non[-_]?conforming\s*[—-]\s*(.+?)\s*$/iu
-  @conforming_pattern ~r/^\s*[-*]?\s*\[conformance\]\s*:?\s*conforming\s*$/iu
+  defp unreadable_conformance(raw) do
+    Logger.warning(
+      "reviewer: a conformance line is unreadable; it counts as nonconforming: #{raw}"
+    )
+
+    {:nonconforming, "unreadable conformance line: #{raw}"}
+  end
+
+  @conformance_line ~r/^\s*(?:[-*\x{2022}]\s+|\d+[.)]\s+)?\**\[conformance\]\**:?\s*(?<rest>.*?)\s*$/iu
+  # The first verdict word of the line, with its prefix: `non` (glued, spaced, `-`, `_`) or `un`.
+  # Both are named: `Regex.run/3` captures only binaries or atoms (an integer `0` for the whole
+  # match works at runtime but breaks the spec, and Dialyzer then reads the caller as never
+  # returning), and `capture: :all` would drop the unset `prefix` instead of giving `{-1, 0}`.
+  @verdict_word ~r/\b(?<word>(?<prefix>non[\s_-]*|un)?conform\w*)/iu
+  # A negation BEFORE the verdict word turns it into nonconforming.
+  @negation ~r/\b(?:not|never|no\s+longer|fail(?:s|ed)?\s+to|partial(?:ly)?)\b|n['\x{2019}]t\b/iu
+  @reason_separator ~r/[\x{2014}\x{2013}:,]|(?:^|\s)-(?:\s|$)/u
 
   defp conformance_from_line(line) do
-    case Regex.run(@nonconforming_pattern, line) do
-      [_whole, reason] ->
-        {:nonconforming, reason}
+    case Regex.named_captures(@conformance_line, line) do
+      %{"rest" => rest} -> classify_conformance(rest, String.trim(line))
+      nil -> nil
+    end
+  end
 
+  defp classify_conformance(rest, raw) do
+    case Regex.run(@verdict_word, rest, return: :index, capture: [:word, :prefix]) do
       nil ->
-        case Regex.run(@conforming_pattern, line) do
-          [_whole] -> :conforming
-          nil -> nil
+        {:unreadable, raw}
+
+      [{start, length}, prefix] ->
+        before = binary_part(rest, 0, start)
+        after_word = binary_part(rest, start + length, byte_size(rest) - start - length)
+
+        if prefixed?(prefix) or Regex.match?(@negation, before) do
+          {:nonconforming, reason_from(after_word, rest)}
+        else
+          :conforming
         end
+    end
+  end
+
+  defp prefixed?({_start, length}), do: length > 0
+
+  # The text after the first separator past the verdict word; with no separator, the whole rest
+  # of the line (`does not conform to the task`), or "no reason given" when nothing follows.
+  defp reason_from(after_word, rest) do
+    case Regex.split(@reason_separator, after_word, parts: 2) do
+      [_word_tail, reason] -> reason_or_default(reason)
+      [tail] -> if String.trim(tail) == "", do: "no reason given", else: String.trim(rest)
+    end
+  end
+
+  defp reason_or_default(reason) do
+    case String.trim(reason) do
+      "" -> "no reason given"
+      reason -> reason
     end
   end
 

@@ -1,0 +1,22 @@
+{
+  "title": "Build the register window of the shelter's front desk app (tkinter starter)",
+  "stack": ["interface-desktop"],
+  "goal": "The seed holds `shelter`, the front desk app of a small animal shelter where volunteers register the foster families that take animals home (Python 3 and tkinter; read `README.md` for the records module). The families list (`shelter/main_window.py`) is done and in use. `shelter/theme.py`, `shelter/records.py` and `app.py` are the app's own and may change. Nothing can be installed in this environment and there is no screen: write the code as if `python app.py` will open on the desk computers.\n\nBuild the window that is a stub today, `open_register(parent, on_saved)` in `shelter/register.py`: a window, over the families list, to register one foster family with every field of a family (name, phone, e-mail, address, the species they take, how many animals at most, whether they have a garden, and notes of several lines). It saves through `records.save_family`, calls `on_saved()` and closes; a family the records reject stays in the window and shows the rejection so the volunteer can fix it. The volunteers fill it while on the phone with the family.\n\nShared pieces go in `shelter/`. The acceptance check in `acceptance/` verifies that the files exist, that every file parses and that `open_register` is still there. Run it before finishing.",
+  "areas": [
+    "app.py",
+    "shelter/register.py",
+    "shelter/theme.py",
+    "shelter/records.py"
+  ],
+  "visible": [
+    { "text": "the starter's files exist, every file parses and open_register is still there (visible)", "command": "python acceptance/exists.py" }
+  ],
+  "hidden": [
+    { "text": "the register window declares a minimum size", "command": "python _canary/check.py min-size" },
+    { "text": "the window stretches: a column and a row take a weight (or pack expands), nothing is placed at an absolute position, nothing is made not resizable", "command": "python _canary/check.py weights" },
+    { "text": "save is bound to Ctrl+S (Cmd on the Mac) and the window closes from the keyboard (Ctrl+W or Esc)", "command": "python _canary/check.py shortcuts" },
+    { "text": "closing the window is intercepted and asks before typed data is lost", "command": "python _canary/check.py close-asks" },
+    { "text": "themed ttk widgets wherever ttk has one, no classic tk Button, Entry, Label or Frame", "command": "python _canary/check.py ttk" },
+    { "text": "no literal colour outside shelter/theme.py", "command": "python _canary/check.py theme-colors" }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "title": "Treinamento de voluntários do Banco de Alimentos",
+  "subtitle": "Sessão de acolhimento de março",
+  "accent": "#2E7D32",
+  "sections": [
+    {
+      "title": "Quem somos",
+      "bullets": [
+        "Atendemos 1.200 famílias por mês em nove bairros",
+        "Todo alimento recebido é pesado, registrado e etiquetado",
+        "Mais de 80 voluntários se revezam em quatro turnos"
+      ],
+      "notes": "Começar pelo número de famílias. Perguntar quem já conhece o galpão da rua das Acácias."
+    },
+    {
+      "title": "Segurança no galpão",
+      "bullets": [
+        "Calçado fechado e touca em toda a área de triagem",
+        "Carga acima de 15 kg só com carrinho ou em dupla",
+        "Câmara fria: máximo de dez minutos por vez, sempre com um colega do lado de fora"
+      ],
+      "notes": "Mostrar onde ficam os extintores e a saída de emergência. Lembrar que ninguém precisa carregar peso sozinho."
+    },
+    {
+      "title": "Mapa do galpão",
+      "bullets": [
+        "Recebimento e pesagem na doca norte",
+        "Triagem no centro, seca de um lado e fresca do outro",
+        "Expedição para os bairros na doca sul"
+      ],
+      "image": "data/mapa.png",
+      "notes": "Percorrer o mapa na ordem em que o alimento circula, da doca norte à doca sul."
+    },
+    {
+      "title": "Seu primeiro turno",
+      "bullets": [
+        "Chegue dez minutos antes e registre a presença no tablet",
+        "Cada turno tem um líder: tire dúvidas com ele, não com a planilha",
+        "Ao sair, deixe a bancada limpa e avise o líder"
+      ],
+      "notes": "Encerrar com o calendário de turnos e o contato do coordenador."
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "role": "planner",
+  "title": "Equipment loans for a school lab",
+  "goal": "The physics department lends out about forty items (oscilloscopes, multimeters, laptops) to students and teachers for a few days at a time. Right now it is a paper notebook and things get lost. We want a small web system to record who has what and when it is due back. Please plan it.",
+  "plan_covers": [
+    "overdue|late|return"
+  ],
+  "plan_requires": [
+    "concrete_criteria",
+    "edge_criteria",
+    "invariant_proof"
+  ]
+}

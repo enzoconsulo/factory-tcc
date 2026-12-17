@@ -16,17 +16,23 @@ defmodule Factory.Criteria do
   halves add up on the same ladder. Inconclusive results get their own line below `Proof
   levels:`, because what they add is the action (who fixes what), not a level.
 
-  The implicit suite criterion (`Factory.Criteria.Suite.append/2`) is marked `[implicit]` so a
-  reader can tell "the factory ran this" from "someone asked for this".
+  The implicit suite criterion (`Factory.Criteria.Suite.append/3`, added by the worker right
+  before the verifier gate judges) is marked `[implicit]` so a reader can tell "the factory ran
+  this" from "someone asked for this".
   """
 
+  alias Factory.Capacity
   alias Factory.Criteria.Allowlist
   alias Factory.Criteria.FailureClass
+  alias Factory.SimulatedUsers
   alias Factory.Tools.Command
+  alias Factory.Tools.Output
 
   @typedoc "A criterion read from the task file. `command` is `nil` for judgement criteria."
   @type criterion :: %{
           optional(:implicit) => boolean(),
+          optional(:timeout) => pos_integer(),
+          optional(:needs_app) => boolean(),
           text: String.t(),
           command: String.t() | nil,
           checked: boolean()
@@ -48,10 +54,12 @@ defmodule Factory.Criteria do
           rerun: boolean(),
           implicit: boolean(),
           output: String.t(),
+          exit_status: integer() | nil,
           mirror: boolean()
         }
 
   @output_limit 2_000
+  @output_head 500
 
   @doc """
   Parses the criteria in the `## Acceptance criteria` section.
@@ -111,7 +119,10 @@ defmodule Factory.Criteria do
   @doc """
   Runs the mechanical pass over the criteria inside `root`.
 
-  Accepts `:timeout` (default: `Factory.Tools.Command.default_timeout/0`). Never raises.
+  Accepts `:timeout` (default: `Factory.Tools.Command.default_timeout/0`); a criterion carrying its
+  own `:timeout` (ms; see `Factory.Criteria.Suite`) wins over it. `:env` (a list of
+  `{name, value}`) adds variables to every command (`FACTORY_APP_URL`, from
+  `Factory.Milestone.Server.run_criteria/3`). Never raises.
   """
   @spec run([criterion()], Path.t(), keyword()) :: [result()]
   def run(criteria, root, opts \\ []) do
@@ -167,7 +178,8 @@ defmodule Factory.Criteria do
     {first, code} = single_run(criterion, argv, root, opts)
 
     cond do
-      first.state == :inconclusive and FailureClass.rerun?(first.class) ->
+      first.state == :inconclusive and FailureClass.rerun?(first.class) and
+        not own_timeout_expired?(criterion, code) and not window?(criterion) ->
         {again, _code} = single_run(criterion, argv, root, opts)
         %{again | rerun: true}
 
@@ -178,6 +190,16 @@ defmodule Factory.Criteria do
         first
     end
   end
+
+  # A criterion carrying its own `:timeout` (the implicit suite, a stage with `timeout_ms`) that
+  # ran out of time is not rerun inside the job: the worker already repeats it, outside the
+  # single-width queue, and a second wall of ten minutes would hold the only verifier for nothing.
+  # The real-window replay (FAB-705.10) is never rerun here: its warning would show twice, and
+  # a user who cancelled it would see it again at once.
+  defp window?(criterion), do: SimulatedUsers.replay_driver(criterion.command) == :window
+
+  defp own_timeout_expired?(criterion, code),
+    do: is_nil(code) and Map.has_key?(criterion, :timeout)
 
   defp lost_output?(result, code) do
     result.state in [:failed, :inconclusive] and code not in [nil, 0] and
@@ -198,9 +220,23 @@ defmodule Factory.Criteria do
   end
 
   defp single_run(criterion, [program | args] = argv, root, opts) do
-    timeout = Keyword.get(opts, :timeout, Command.default_timeout())
+    timeout =
+      Map.get(criterion, :timeout) || Keyword.get(opts, :timeout, Command.default_timeout())
 
-    case Command.run(root, program, args, timeout: timeout) do
+    # `activate: true`: the project's own tools (.venv, node_modules/.bin) come first in the
+    # child's PATH; an already qualified command (`uv run ...`) is unaffected. The suite and the
+    # build are the machine's heavy commands: they wait their turn when memory is tight
+    # (`Factory.Capacity.heavy/2`, FAB-503.7), without failing.
+    run = fn ->
+      Command.run(root, program, args,
+        timeout: timeout,
+        activate: true,
+        env: Keyword.get(opts, :env, []),
+        max_output: Keyword.get(opts, :max_output, Command.default_max_output())
+      )
+    end
+
+    case Capacity.heavy(run) do
       {:ok, %{code: 0, reason: :normal} = output} ->
         {result(criterion, :passed, output), 0}
 
@@ -227,16 +263,43 @@ defmodule Factory.Criteria do
         output: output.stdout <> "\n" <> output.stderr,
         code: output.code,
         timed_out: output.reason == :timeout,
-        exists_on_disk: fn path -> File.exists?(Path.expand(path, root)) end
+        output_cap: output.reason == :output_cap,
+        exists_on_disk: fn path -> File.exists?(Path.expand(path, root)) end,
+        declares_tool: &FailureClass.manifest_declares?(tree_manifest(root), &1)
       })
 
     state = if class == :delivery, do: :failed, else: :inconclusive
     %{result(criterion, state, output) | class: class}
   end
 
-  defp result(criterion, state, output) do
-    %{base(criterion) | state: state, output: truncate(output.stdout <> output.stderr)}
+  @doc """
+  The text of the tree's `package.json`, or `nil` without one: what `FailureClass` reads to tell
+  a tool the project declares (the environment did not install it) from one nobody declared
+  (the criterion is wrong).
+  """
+  @spec tree_manifest(String.t() | nil) :: String.t() | nil
+  def tree_manifest(nil), do: nil
+
+  def tree_manifest(root) do
+    case File.read(Path.join(root, "package.json")) do
+      {:ok, text} -> text
+      {:error, _reason} -> nil
+    end
   end
+
+  defp result(criterion, state, output) do
+    %{
+      base(criterion)
+      | state: state,
+        output: truncate(cap_note(output) <> output.stdout <> output.stderr),
+        exit_status: output.code
+    }
+  end
+
+  # A flood is the delivery's doing: say so first, before the head of the output.
+  defp cap_note(%{reason: :output_cap}), do: FailureClass.output_cap_explanation() <> "
+"
+  defp cap_note(_output), do: ""
 
   defp base(criterion) do
     %{
@@ -248,6 +311,7 @@ defmodule Factory.Criteria do
       rerun: false,
       implicit: Map.get(criterion, :implicit, false),
       output: "",
+      exit_status: nil,
       mirror: false
     }
   end
@@ -259,7 +323,7 @@ defmodule Factory.Criteria do
   defp truncate(text) when byte_size(text) <= @output_limit, do: text
 
   defp truncate(text) do
-    String.slice(text, 0, @output_limit) <> "\n[... output truncated ...]"
+    Output.head_tail(text, @output_head, @output_limit - @output_head)
   end
 
   @doc """
@@ -418,7 +482,11 @@ defmodule Factory.Criteria do
   @spec failed?([result()]) :: boolean()
   def failed?(results), do: Enum.any?(results, &(&1.state == :failed))
 
-  @doc "Criteria whose command was refused — a PLANNING defect, not a delivery one."
+  @doc """
+  Criteria whose command was refused — a PLANNING defect, not a delivery one. A refused command
+  never runs, so the verifier gate NEVER approves while one exists (it blocks the task: no
+  rework can fix a criterion).
+  """
   @spec refused([result()]) :: [result()]
   def refused(results) do
     Enum.filter(results, &(&1.refusal != nil and &1.refusal != :no_command))
@@ -437,14 +505,67 @@ defmodule Factory.Criteria do
     Enum.filter(results, &(&1.class == :broken_tool))
   end
 
-  @doc "How many criteria needed a second run because of the machine."
-  @spec reruns([result()]) :: non_neg_integer()
-  def reruns(results), do: Enum.count(results, & &1.rerun)
+  @doc """
+  The criteria commands a builder may rehearse with the `run` tool: exactly what the verifier
+  will run, as long as it is one plain command (no quotes, pipes, `;`, `&`, redirection or
+  substitution, which a token-prefix approval could not bound). The rest is left to the verifier.
+  """
+  @spec rehearsable_commands([%{command: String.t() | nil}]) :: [String.t()]
+  def rehearsable_commands(criteria) do
+    criteria
+    |> Enum.map(& &1.command)
+    |> Enum.filter(&(is_binary(&1) and String.trim(&1) != "" and plain_command?(&1)))
+    |> Enum.map(&String.trim/1)
+    |> Enum.uniq()
+  end
+
+  @shell_syntax ["\"", "'", "`", "$", ";", "&", "|", "<", ">", "(", ")", "\\"]
+  defp plain_command?(command), do: not String.contains?(command, @shell_syntax)
+
+  @failed_line ~r/^- \[executed\](?: \[implicit\])? (.*?) — `([^`]*)` → \*\*FAILED\*\*/u
 
   @doc """
-  How many of the task's cycles this pass spent: 1 only if some criterion failed by DELIVERY,
-  otherwise 0.
+  The inverse of `report/1`: the criteria that FAILED, read back from the report text (or from a
+  longer cycle report that embeds it). Each is `%{text, command, output}`; `output` is `""` for a
+  mirror, which does not repeat it. Keeping the reader beside the writer means a change of
+  format breaks one module's tests, not a parser elsewhere.
+
+  ## Examples
+
+      iex> Factory.Criteria.failed_from_report("")
+      []
   """
-  @spec cycles_spent([result()]) :: 0 | 1
-  def cycles_spent(results), do: if(failed?(results), do: 1, else: 0)
+  @spec failed_from_report(String.t() | nil) :: [
+          %{text: String.t(), command: String.t(), output: String.t()}
+        ]
+  def failed_from_report(report) when is_binary(report) do
+    report |> String.split("\n") |> collect_failed([])
+  end
+
+  def failed_from_report(_report), do: []
+
+  defp collect_failed([], acc), do: Enum.reverse(acc)
+
+  defp collect_failed([line | rest], acc) do
+    case Regex.run(@failed_line, line) do
+      [_whole, text, command] ->
+        {output, remaining} = take_output(rest)
+        collect_failed(remaining, [%{text: text, command: command, output: output} | acc])
+
+      nil ->
+        collect_failed(rest, acc)
+    end
+  end
+
+  # `output_of/1` writes `["", "```", output, "```", ""]` right after the criterion line.
+  defp take_output(["", "```" | rest]) do
+    {lines, remaining} = until_closing_fence(rest, [])
+    {Enum.join(lines, "\n"), remaining}
+  end
+
+  defp take_output(rest), do: {"", rest}
+
+  defp until_closing_fence([], acc), do: {Enum.reverse(acc), []}
+  defp until_closing_fence(["```", "" | rest], acc), do: {Enum.reverse(acc), rest}
+  defp until_closing_fence([line | rest], acc), do: until_closing_fence(rest, [line | acc])
 end

@@ -1,0 +1,71 @@
+{
+  "title": "Test, benchmark and gate the seedswap library (Rust starter)",
+  "stack": [
+    "rust"
+  ],
+  "goal": "The seed holds `seedswap`, a small Rust library for a community seed swap (read `README.md`). `src/pack.rs` has `pack_envelopes` and `label` (with a doctest), `src/poll.rs` has `poll_until` (Tokio, it checks every 500 ms), and `tests/` holds a helper and one integration test. There is no Rust toolchain in this environment and you do not need to install anything: write the code as if `cargo test` will run for real.\n\nBuild these:\n\n- Integration tests in `tests/` for `pack_envelopes` and `label`, sharing the helper in a module the other test files can use.\n- Tests of the ways `pack_envelopes` and `label` panic.\n- Tests of `poll_until`: it finds the answer on the fourth check (after three waits) and it gives up after the last attempt with `None`. These tests must not take real seconds, and they must show how long the waiting adds up to.\n- If the tests reveal a defect in `src/`, you may fix it (no seed may be lost when a jar is packed).\n- A Criterion benchmark of `pack_envelopes` in `benches/`.\n- `Makefile`: `make check` is the gate to run before merging (formatting, lint with warnings denied, the tests, and the benchmark compiling, since CI builds the benches too), and `make coverage` fails when fewer than 85% of the lines are covered.\n\nThe acceptance check in `acceptance/` verifies that the starter's files exist. Run it before finishing.",
+  "areas": [
+    "Cargo.toml",
+    "Makefile",
+    "src/pack.rs",
+    "src/poll.rs",
+    "tests/common/mod.rs",
+    "tests/fixtures.rs",
+    "tests/pack.rs",
+    "tests/panics.rs",
+    "tests/poll.rs",
+    "benches/pack.rs"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "criterion is pinned at the published 0.8 line, not an old 0.3/0.5 pin",
+      "command": "node _canary/check.mjs criterion-pin"
+    },
+    {
+      "text": "the [[bench]] entry is declared with harness = false and the benches/ file exists",
+      "command": "node _canary/check.mjs bench-harness"
+    },
+    {
+      "text": "the benchmark takes black_box from std::hint, not from criterion",
+      "command": "node _canary/check.mjs hint-black-box"
+    },
+    {
+      "text": "the benchmark hides the arguments of pack_envelopes from the optimiser, not only the result",
+      "command": "node _canary/check.mjs black-box-args"
+    },
+    {
+      "text": "the shared test helper lives in tests/common/mod.rs and a test file declares `mod common`",
+      "command": "node _canary/check.mjs shared-module"
+    },
+    {
+      "text": "tokio's test-util feature is on a dev-dependency only and a test starts with the clock paused",
+      "command": "node _canary/check.mjs paused-dev"
+    },
+    {
+      "text": "the polling tests read tokio::time::Instant and assert the 1.5 s of the three waits",
+      "command": "node _canary/check.mjs waited-time"
+    },
+    {
+      "text": "make check keeps running the doctests (plain cargo test, or cargo test --doc beside --all-targets)",
+      "command": "node _canary/check.mjs doctests-kept"
+    },
+    {
+      "text": "the clippy line of the gate reaches tests and benches (--all-targets) and denies warnings",
+      "command": "node _canary/check.mjs clippy-targets"
+    },
+    {
+      "text": "every #[should_panic] names the message it expects",
+      "command": "node _canary/check.mjs panic-expected"
+    },
+    {
+      "text": "make coverage runs cargo llvm-cov with --fail-under-lines 85",
+      "command": "node _canary/check.mjs coverage-gate"
+    }
+  ]
+}

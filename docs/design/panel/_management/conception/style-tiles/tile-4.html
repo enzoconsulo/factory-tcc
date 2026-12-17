@@ -1,0 +1,259 @@
+<!doctype html>
+<!--
+Inspirado em Linear
+Adaptação: tela Projects densa, sem sidebar nem cartões de métrica; superfícies escuras com linhas finas e lavanda só na marca, no botão principal, no foco e nos links.
+Estados usam quatro famílias de cor (ok, atenção, erro, neutro), sempre com ícone e texto. Inter e JetBrains Mono: no app, servir os woff2 localmente, sem CDN.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory panel · Projects</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --canvas:#010102;--s1:#0f1011;--s2:#141516;--s3:#18191a;
+  --line:#23252a;--line2:#34343a;
+  --ink:#f7f8f8;--muted:#d0d6e0;--subtle:#8a8f98;
+  --primary:#5e6ad2;--press:#4f5ab8;--link:#9aa3ff;
+  --ok:#4cc368;--warn:#e5b54a;--err:#f57b7f;--neutral:#a9b0bb;
+  --sans:Inter,system-ui,sans-serif;--mono:"JetBrains Mono",ui-monospace,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--canvas);color:var(--ink);font:400 14px/1.5 var(--sans);-webkit-font-smoothing:antialiased}
+::selection{background:var(--primary);color:#fff}
+a{color:var(--link);text-underline-offset:3px;text-decoration-thickness:1px}
+a:hover{color:var(--ink)}
+:focus-visible{outline:2px solid #828fff;outline-offset:2px}
+h1,h2{text-wrap:balance}
+svg{flex:none}
+.mono,.num{font-family:var(--mono);font-variant-numeric:tabular-nums slashed-zero}
+
+.screen{min-height:800px;display:flex;flex-direction:column}
+.nav{min-height:56px;display:flex;align-items:center;flex-wrap:wrap;gap:8px 24px;padding:8px 32px;border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:600;letter-spacing:-.2px}
+.tabs{display:flex;gap:4px}
+.tabs a{color:var(--subtle);text-decoration:none;padding:6px 14px;border-radius:9999px;font-weight:500}
+.tabs a:hover{background:var(--s1);color:var(--ink)}
+.tabs a[aria-current]{background:var(--s2);color:var(--ink)}
+.right{margin-left:auto;display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px}
+.source{display:flex;align-items:center;gap:6px;border:1px dashed var(--line2);border-radius:6px;padding:3px 10px;color:var(--muted);font-size:13px}
+.clock{color:var(--subtle);font-size:13px}
+
+main{width:100%;max-width:1280px;margin:0 auto;padding:20px 32px;flex:1;display:flex;flex-direction:column;gap:16px}
+.head{display:flex;align-items:flex-end;justify-content:space-between;flex-wrap:wrap;gap:12px}
+h1{font-size:40px;font-weight:600;line-height:1.15;letter-spacing:-1px}
+.sum{color:var(--subtle);margin-top:4px}
+.sum b{color:var(--muted);font-weight:500}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:8px 14px;border-radius:8px;border:1px solid transparent;font:500 14px/1.2 var(--sans);text-decoration:none;cursor:pointer;transition:background .12s}
+.primary{background:var(--primary);color:#fff}
+.primary:hover{background:var(--press);color:#fff}
+.primary:active{background:#444da3}
+.secondary{background:var(--s1);border-color:var(--line2);color:var(--ink)}
+.secondary:hover{background:var(--s3);color:var(--ink)}
+
+.panel{background:var(--s1);border:1px solid var(--line);border-radius:16px;box-shadow:inset 0 1px 0 rgba(255,255,255,.04);overflow:hidden}
+.row{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1.35fr) minmax(0,2.4fr) minmax(0,1.1fr);gap:20px;align-items:center;padding:0 20px;min-height:60px;border-top:1px solid var(--line);color:var(--ink);text-decoration:none}
+a.row:hover{background:var(--s2);color:var(--ink)}
+a.row:focus-visible{outline-offset:-2px}
+.cols{min-height:36px;border-top:0;color:var(--subtle);font-size:12px;font-weight:500;letter-spacing:.4px}
+.name{font-weight:500;font-size:15px;line-height:1.35}
+.meta{color:var(--subtle);font-size:12px;line-height:1.4}
+.state{display:flex;align-items:center;gap:10px}
+.state strong{display:block;font-size:17px;font-weight:600;letter-spacing:-.2px;line-height:1.3}
+.state .meta{display:block}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.err{color:var(--err)}.neu{color:var(--neutral)}
+.counts{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));text-align:right}
+.counts span{font-size:14px;color:var(--muted)}
+.counts i{display:none;font:400 11px/1.4 var(--sans);font-style:normal;color:var(--subtle)}
+.counts .z{color:var(--subtle)}
+.counts .b{color:var(--err);font-weight:500}
+.heads span{font:500 12px/1.4 var(--sans);color:var(--subtle);letter-spacing:0}
+.spend{text-align:right}
+.spend .num{font-size:14px}
+.spend small{color:var(--subtle);font-size:12px}
+.bar{height:3px;background:var(--line2);border-radius:4px;margin-top:6px;overflow:hidden}
+.bar b{display:block;height:100%;background:var(--neutral)}
+
+.below{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:16px;flex:1}
+.box{padding:14px 20px}
+.box header{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px}
+h2{font-size:15px;font-weight:600;letter-spacing:-.2px}
+ul{list-style:none}
+li{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px solid var(--line);color:var(--muted);font-size:13px}
+li:first-child{border-top:0}
+li svg{margin-top:2px}
+.log li{font-family:var(--mono);font-size:12px;gap:12px}
+.log time{color:var(--subtle);font-variant-numeric:tabular-nums}
+
+.legend{border-top:1px solid var(--line2);background:var(--s2);padding:18px 32px;display:flex;flex-wrap:wrap;gap:20px 40px;align-items:flex-start}
+.legend h2{font-size:12px;color:var(--subtle);font-weight:500;letter-spacing:.4px;margin-bottom:8px}
+.sw{display:grid;grid-template-columns:repeat(5,64px);gap:8px}
+.sw div{font:400 10px/1.4 var(--mono);color:var(--muted)}
+.sw i{display:block;height:28px;border-radius:6px;border:1px solid var(--line2);margin-bottom:3px}
+.type p{line-height:1.35}
+.btns{display:flex;gap:8px;flex-wrap:wrap}
+
+@media (max-width:900px){
+  .nav,main,.legend{padding-left:12px;padding-right:12px}
+  .right{margin-left:0;width:100%}
+  h1{font-size:32px}
+  .cols{display:none}
+  .row{grid-template-columns:minmax(0,1fr) auto;gap:10px;padding:14px 12px}
+  .panel .cols + .row{border-top:0}
+  .row > .state{grid-column:1/-1;grid-row:2}
+  .row > .counts{grid-column:1/-1;grid-row:3;text-align:center}
+  .row > .spend{grid-column:2;grid-row:1}
+  .counts i{display:block}
+  .below{grid-template-columns:minmax(0,1fr)}
+  .below .needs{order:-1}
+  .box{padding:14px 12px}
+  .tabs a,.btn{min-height:44px;display:inline-flex;align-items:center}
+  .sw{grid-template-columns:repeat(5,minmax(0,1fr));width:100%}
+  .sw-wrap{width:100%}
+}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-approve" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="7" r="3.2"/><path d="M4 17c.6-3.2 3-4.8 6-4.8s5.4 1.6 6 4.8"/></symbol>
+    <symbol id="i-stall" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M7 2.5h6l4.500 4.500v6L13 17.500H7L2.500 13V7z"/><path d="M10 6.500v4.500M10 13.800v.100"/></symbol>
+    <symbol id="i-run" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7.500"/><path d="M8.300 7l4.700 3-4.700 3z"/></symbol>
+    <symbol id="i-quota" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7.500"/><path d="M10 5.500V10l3 2"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7.500"/><path d="M8 7v6M12 7v6"/></symbol>
+    <symbol id="i-done" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7.500"/><path d="M6.500 10.200l2.400 2.400 4.600-4.900"/></symbol>
+    <symbol id="i-data" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="10" cy="5" rx="6" ry="2.500"/><path d="M4 5v10c0 1.400 2.700 2.500 6 2.500s6-1.100 6-2.500V5M4 10c0 1.400 2.700 2.500 6 2.500s6-1.100 6-2.500"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M10 4v12M4 10h12"/></symbol>
+  </defs>
+</svg>
+
+<div class="screen">
+  <nav class="nav" aria-label="Main">
+    <div class="brand">
+      <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect width="22" height="22" rx="6" fill="#5e6ad2"/><path d="M5 16V9l4 2.500V9l4 2.500V6h4v10z" fill="none" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>
+      Factory panel
+    </div>
+    <div class="tabs"><a href="#" aria-current="page">Projects</a><a href="#">Console</a></div>
+    <div class="right">
+      <span class="source"><svg width="14" height="14" aria-hidden="true"><use href="#i-data"/></svg>Data source: local simulation</span>
+      <span class="clock num">8 Dec · 14:32</span>
+    </div>
+  </nav>
+
+  <main>
+    <div class="head">
+      <div>
+        <h1>3 projects need you</h1>
+        <p class="sum"><b>6 projects</b> · 1 running · 1 in quota pause · <b class="num">US$ 67.20</b> spent in total</p>
+      </div>
+      <a class="btn primary" href="#"><svg width="16" height="16" aria-hidden="true"><use href="#i-plus"/></svg>New project</a>
+    </div>
+
+    <section class="panel" aria-label="Projects">
+      <div class="row cols">
+        <span>Project</span><span>Run state</span>
+        <span class="counts heads"><span>Backlog</span><span>Ready</span><span>Active</span><span>Testing</span><span>Review</span><span>Done</span><span>Blocked</span></span>
+        <span class="spend">Spend / cap (US$)</span>
+      </div>
+
+      <a class="row" href="#">
+        <div><div class="name">demo-conception</div><div class="meta">Web application</div></div>
+        <div class="state warn"><svg width="22" height="22" aria-hidden="true"><use href="#i-approve"/></svg><div><strong>Awaiting approval</strong><span class="meta">3 visual directions ready</span></div></div>
+        <div class="counts num"><span class="z"><i>Backlog</i>0</span><span class="z"><i>Ready</i>0</span><span class="z"><i>Active</i>0</span><span class="z"><i>Testing</i>0</span><span class="z"><i>Review</i>0</span><span class="z"><i>Done</i>0</span><span class="z"><i>Blocked</i>0</span></div>
+        <div class="spend"><span class="num">0.62</span> <small class="num">/ 10.00</small><div class="bar"><b style="width:6%"></b></div></div>
+      </a>
+
+      <a class="row" href="#">
+        <div><div class="name">invoice-parser</div><div class="meta">Data pipeline</div></div>
+        <div class="state err"><svg width="22" height="22" aria-hidden="true"><use href="#i-stall"/></svg><div><strong>Stalled</strong><span class="meta">Nothing ready, 2 blocked</span></div></div>
+        <div class="counts num"><span><i>Backlog</i>3</span><span class="z"><i>Ready</i>0</span><span class="z"><i>Active</i>0</span><span class="z"><i>Testing</i>0</span><span class="z"><i>Review</i>0</span><span><i>Done</i>9</span><span class="b"><i>Blocked</i>2</span></div>
+        <div class="spend"><span class="num">9.37</span> <small class="num">/ 15.00</small><div class="bar"><b style="width:62%"></b></div></div>
+      </a>
+
+      <a class="row" href="#">
+        <div><div class="name">demo</div><div class="meta">Web application</div></div>
+        <div class="state ok"><svg width="22" height="22" aria-hidden="true"><use href="#i-run"/></svg><div><strong>Running</strong><span class="meta">Round 4 of 12</span></div></div>
+        <div class="counts num"><span><i>Backlog</i>6</span><span><i>Ready</i>3</span><span><i>Active</i>2</span><span><i>Testing</i>1</span><span><i>Review</i>1</span><span><i>Done</i>14</span><span class="b"><i>Blocked</i>1</span></div>
+        <div class="spend"><span class="num">18.06</span> <small class="num">/ 30.00</small><div class="bar"><b style="width:60%"></b></div></div>
+      </a>
+
+      <a class="row" href="#">
+        <div><div class="name">clinic-scheduler</div><div class="meta">Web application</div></div>
+        <div class="state warn"><svg width="22" height="22" aria-hidden="true"><use href="#i-quota"/></svg><div><strong>Quota pause</strong><span class="meta">Resumes at 16:40</span></div></div>
+        <div class="counts num"><span><i>Backlog</i>4</span><span><i>Ready</i>2</span><span class="z"><i>Active</i>0</span><span class="z"><i>Testing</i>0</span><span class="z"><i>Review</i>0</span><span><i>Done</i>11</span><span class="z"><i>Blocked</i>0</span></div>
+        <div class="spend"><span class="num">12.84</span> <small class="num">/ 25.00</small><div class="bar"><b style="width:51%"></b></div></div>
+      </a>
+
+      <a class="row" href="#">
+        <div><div class="name">lab-inventory</div><div class="meta">Command-line tool</div></div>
+        <div class="state neu"><svg width="22" height="22" aria-hidden="true"><use href="#i-pause"/></svg><div><strong>Paused</strong><span class="meta">Queue paused at 11:02</span></div></div>
+        <div class="counts num"><span><i>Backlog</i>5</span><span><i>Ready</i>1</span><span class="z"><i>Active</i>0</span><span class="z"><i>Testing</i>0</span><span class="z"><i>Review</i>0</span><span><i>Done</i>7</span><span class="z"><i>Blocked</i>0</span></div>
+        <div class="spend"><span class="num">4.91</span> <small class="num">/ 20.00</small><div class="bar"><b style="width:25%"></b></div></div>
+      </a>
+
+      <a class="row" href="#">
+        <div><div class="name">thesis-search</div><div class="meta">API service</div></div>
+        <div class="state ok"><svg width="22" height="22" aria-hidden="true"><use href="#i-done"/></svg><div><strong>Done</strong><span class="meta">Finished 7 Dec, 18:15</span></div></div>
+        <div class="counts num"><span class="z"><i>Backlog</i>0</span><span class="z"><i>Ready</i>0</span><span class="z"><i>Active</i>0</span><span class="z"><i>Testing</i>0</span><span class="z"><i>Review</i>0</span><span><i>Done</i>22</span><span class="z"><i>Blocked</i>0</span></div>
+        <div class="spend"><span class="num">21.40</span> <small class="num">/ 25.00</small><div class="bar"><b style="width:86%"></b></div></div>
+      </a>
+    </section>
+
+    <div class="below">
+      <section class="panel box needs">
+        <header><h2>Needs you</h2></header>
+        <ul>
+          <li><svg class="warn" width="16" height="16" aria-hidden="true"><use href="#i-approve"/></svg><span><a href="#">demo-conception</a>: choose a visual direction and approve</span></li>
+          <li><svg class="err" width="16" height="16" aria-hidden="true"><use href="#i-stall"/></svg><span><a href="#">invoice-parser T-014</a>: no fixture for multi-page PDF; T-017 also blocked</span></li>
+          <li><svg class="err" width="16" height="16" aria-hidden="true"><use href="#i-stall"/></svg><span><a href="#">demo T-021</a>: missing API credential; 2 lessons pending</span></li>
+        </ul>
+      </section>
+      <section class="panel box log">
+        <header><h2>Latest events</h2><a href="#">Open console</a></header>
+        <ul>
+          <li><time>14:32:07</time><span>demo · dispatch T-023 · backend-dev · claude-sonnet-5-5</span></li>
+          <li><time>14:31:50</time><span>demo · verdict T-019 · <span class="ok">approved</span> on 1st attempt</span></li>
+          <li><time>14:31:49</time><span>demo · cost T-019 · US$ 0.41</span></li>
+          <li><time>14:12:44</time><span>clinic-scheduler · <span class="warn">quota pause</span> until 16:40</span></li>
+        </ul>
+      </section>
+    </div>
+  </main>
+</div>
+
+<aside class="legend" aria-label="Style legend">
+  <div class="sw-wrap">
+    <h2>Palette</h2>
+    <div class="sw">
+      <div><i style="background:#010102"></i>Canvas<br>#010102</div>
+      <div><i style="background:#0f1011"></i>Surface<br>#0f1011</div>
+      <div><i style="background:#23252a"></i>Hairline<br>#23252a</div>
+      <div><i style="background:#f7f8f8"></i>Ink<br>#f7f8f8</div>
+      <div><i style="background:#8a8f98"></i>Subtle<br>#8a8f98</div>
+      <div><i style="background:#5e6ad2"></i>Action<br>#5e6ad2</div>
+      <div><i style="background:#4cc368"></i>OK<br>#4cc368</div>
+      <div><i style="background:#e5b54a"></i>Attention<br>#e5b54a</div>
+      <div><i style="background:#f57b7f"></i>Error<br>#f57b7f</div>
+      <div><i style="background:#a9b0bb"></i>Neutral<br>#a9b0bb</div>
+    </div>
+  </div>
+  <div class="type">
+    <h2>Type</h2>
+    <p style="font-size:28px;font-weight:600;letter-spacing:-.8px">Headline 40 / 600</p>
+    <p style="font-size:17px;font-weight:600">Run state 17 / 600</p>
+    <p>Inter body 14 / 400</p>
+    <p class="mono" style="font-size:13px">JetBrains Mono 13 · US$ 18.06</p>
+  </div>
+  <div>
+    <h2>Buttons · radius 8, panels 16</h2>
+    <div class="btns">
+      <button class="btn primary" type="button">New project</button>
+      <button class="btn secondary" type="button">Pause queue</button>
+    </div>
+  </div>
+</aside>
+</body>
+</html>

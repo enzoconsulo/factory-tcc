@@ -33,6 +33,18 @@ defmodule FactoryWeb.ConnCase do
 
   setup tags do
     Factory.DataCase.setup_sandbox(tags)
+    unless tags[:async], do: on_exit(&stop_pilots/0)
     {:ok, conn: Phoenix.ConnTest.build_conn()}
+  end
+
+  # The project page starts the project's autopilot under the app's `DynamicSupervisor`, which
+  # outlives the test: left alive, it keeps listening to every later dispatch and queries the
+  # sandbox with an owner that is already gone, and the crash it takes drags the next test's
+  # connection down with it (R-CI32: plan_test lost its ownership). Sync modules run alone, so
+  # stopping every child is safe; runs BEFORE the sandbox owner is stopped (on_exit is LIFO).
+  defp stop_pilots do
+    for {_, pid, _, _} <- DynamicSupervisor.which_children(Factory.Autopilot.Supervisor),
+        is_pid(pid),
+        do: DynamicSupervisor.terminate_child(Factory.Autopilot.Supervisor, pid)
   end
 end

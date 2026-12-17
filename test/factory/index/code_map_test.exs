@@ -7,18 +7,20 @@ defmodule Factory.Index.CodeMapTest do
   use ExUnit.Case, async: true
 
   alias Factory.Index.CodeMap
+  alias Factory.RawFile
 
   setup do
     root = Path.join(System.tmp_dir!(), "code-map-#{System.unique_integer([:positive])}")
-    File.mkdir_p!(Path.join(root, "lib"))
-    on_exit(fn -> File.rm_rf(root) end)
+    # Raw (FAB-503.5): a tree per test, never queued on file_server_2.
+    RawFile.mkdir_p!(Path.join(root, "lib"))
+    on_exit(fn -> RawFile.rm_rf(root) end)
     {:ok, root: root}
   end
 
   defp source(root, name, content) do
     path = Path.join([root, "lib", name])
-    File.mkdir_p!(Path.dirname(path))
-    File.write!(path, content)
+    RawFile.mkdir_p!(Path.dirname(path))
+    File.write!(path, content, [:raw])
   end
 
   describe "determinism — the property the cache relies on" do
@@ -288,6 +290,233 @@ defmodule Factory.Index.CodeMapTest do
 
       assert content =~ "`Outer`"
       assert content =~ "`Inner`"
+    end
+  end
+
+  describe "no repeated information (FAB-303.1)" do
+    test "a file with one module does not repeat its path under the module; a shared file does",
+         %{root: root} do
+      source(root, "solo.ex", "defmodule Solo do
+  @moduledoc \"s\"
+  def one, do: 1
+end
+")
+
+      source(root, "pair.ex", """
+      defmodule Pair do
+        @moduledoc "p"
+        def two, do: 2
+        defmodule Inner do
+          @moduledoc "i"
+          def three, do: 3
+        end
+      end
+      """)
+
+      map = [root: root] |> CodeMap.extract() |> CodeMap.render()
+
+      # the tree still lists both files
+      assert map =~ "- `lib/solo.ex`"
+      assert map =~ "- `lib/pair.ex`"
+      # one mention of the single-module file, two of the shared one (tree + each module)
+      assert length(String.split(map, "`lib/solo.ex`")) - 1 == 1
+      assert length(String.split(map, "`lib/pair.ex`")) - 1 == 3
+    end
+
+    test "a nested module's functions are listed under it only, not under the parent",
+         %{root: root} do
+      source(root, "nested.ex", """
+      defmodule Outer do
+        def outer_fun, do: 1
+        defmodule Inner do
+          @moduledoc "inner purpose"
+          def inner_fun, do: 2
+        end
+      end
+      """)
+
+      modules = CodeMap.extract(root: root)
+      outer = Enum.find(modules, &(&1.name == "Outer"))
+      inner = Enum.find(modules, &(&1.name == "Inner"))
+
+      assert Enum.map(outer.symbols, & &1.name) == [:outer_fun]
+      assert Enum.map(inner.symbols, & &1.name) == [:inner_fun]
+      # the parent has no moduledoc of its own and must not borrow the nested one
+      assert outer.doc == nil
+      assert inner.doc == "inner purpose"
+    end
+  end
+
+  describe "byte budget (FAB-303.1)" do
+    # 60 modules, 5 documented functions each; `Mod07` also cites `Mod33` by name.
+    defp big_project(root) do
+      for n <- 1..60 do
+        pad = String.pad_leading("#{n}", 2, "0")
+        cites = if n == 7, do: "  def link, do: Mod33.f1()\n", else: ""
+
+        funs =
+          Enum.map_join(1..5, "\n", fn f ->
+            "  @doc \"Function #{f} of module #{pad} does a thing.\"\n  def f#{f}, do: :ok"
+          end)
+
+        source(
+          root,
+          "d#{rem(n, 3)}/mod#{pad}.ex",
+          "defmodule Mod#{pad} do\n  @moduledoc \"Module #{pad}.\"\n#{funs}\n#{cites}end\n"
+        )
+      end
+    end
+
+    defp render_with(root, opts) do
+      [root: root] |> CodeMap.extract() |> CodeMap.render(Keyword.put_new(opts, :root, root))
+    end
+
+    test "above the budget the map fits, keeps the whole tree, the focus and says what it cut",
+         %{root: root} do
+      big_project(root)
+      full = render_with(root, budget: nil)
+      assert byte_size(full) > 12_000
+
+      map = render_with(root, budget: 12_000, focus: ["lib/d1/mod01.ex"])
+
+      assert byte_size(map) <= 12_000
+      assert map =~ "### `Mod01`"
+      assert map =~ "[symbols of "
+      assert map =~ " more files omitted; use search/read]"
+
+      for n <- 1..60 do
+        assert map =~ "- `lib/d#{rem(n, 3)}/mod#{String.pad_leading("#{n}", 2, "0")}.ex`"
+      end
+    end
+
+    test "priority: focus, then same directory, then cited, then the rest", %{root: root} do
+      big_project(root)
+      # room for the header+tree plus a handful of blocks
+      map = render_with(root, budget: 10_500, focus: ["lib/d1/mod01.ex"])
+
+      assert map =~ "### `Mod01`"
+      # same directory (d1) files come before files of other directories
+      assert map =~ "### `Mod04`"
+      # cited by the focus file? Mod07 is in d1; Mod33 (d0) is cited only by Mod07, not by focus
+      refute map =~ "### `Mod60`"
+    end
+
+    test "a file cited by name from a focus file beats the path order", %{root: root} do
+      big_project(root)
+      map = render_with(root, budget: 9_800, focus: ["lib/d1/mod07.ex"])
+
+      assert map =~ "### `Mod07`"
+      assert map =~ "### `Mod33`"
+      refute map =~ "### `Mod02`"
+    end
+
+    test "an area given as a directory focuses every file under it", %{root: root} do
+      big_project(root)
+      map = render_with(root, budget: 9_800, focus: ["lib/d2/"])
+
+      assert map =~ "### `Mod02`"
+      assert map =~ "### `Mod05`"
+    end
+
+    test "below the budget the output is byte for byte the unbudgeted one", %{root: root} do
+      source(root, "a.ex", "defmodule A do\n  @moduledoc \"a\"\n  def f, do: 1\nend\n")
+      modules = CodeMap.extract(root: root)
+
+      assert CodeMap.render(modules, budget: 24_000, focus: ["lib/a.ex"]) ==
+               CodeMap.render(modules)
+
+      refute CodeMap.render(modules, budget: 24_000) =~ "omitted"
+    end
+
+    test "same input, same bytes", %{root: root} do
+      big_project(root)
+      opts = [budget: 9_000, focus: ["lib/d1/mod07.ex", "lib/d0/"]]
+
+      assert render_with(root, opts) == render_with(root, opts)
+    end
+
+    test "budget nil never cuts", %{root: root} do
+      big_project(root)
+      map = render_with(root, budget: nil, focus: ["lib/d1/mod01.ex"])
+
+      refute map =~ "omitted"
+      assert map =~ "### `Mod60`"
+    end
+  end
+
+  describe "a project with no Elixir module (FAB-303.2)" do
+    defp touch(root, relative) do
+      path = Path.join(root, relative)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, "x")
+    end
+
+    defp node_map(root, opts \\ []) do
+      [root: root] |> CodeMap.extract() |> CodeMap.render(Keyword.put_new(opts, :root, root))
+    end
+
+    test "without git, the tree is the files minus the ignored directories", %{root: root} do
+      File.rm_rf!(Path.join(root, "lib"))
+      touch(root, "package.json")
+      touch(root, "src/app.js")
+      touch(root, "node_modules/x/index.js")
+      touch(root, "_management/MAP.md")
+
+      map = node_map(root)
+
+      assert map =~ "- `package.json`\n"
+      assert map =~ "- `src/app.js`\n"
+      refute map =~ "node_modules"
+      refute map =~ "_management"
+    end
+
+    test "with git, the tree respects the project's .gitignore", %{root: root} do
+      File.rm_rf!(Path.join(root, "lib"))
+      System.cmd("git", ["init", "-q"], cd: root)
+      touch(root, "src/app.js")
+      touch(root, "coverage/a.json")
+      touch(root, "secret.txt")
+      File.write!(Path.join(root, ".gitignore"), "coverage/\nsecret.txt\n")
+
+      map = node_map(root)
+
+      assert map =~ "- `src/app.js`\n"
+      refute map =~ "coverage"
+      refute map =~ "secret.txt"
+    end
+
+    test "with Elixir modules the bytes are the ones of the module tree", %{root: root} do
+      source(root, "a.ex", "defmodule A do\n  @moduledoc \"A.\"\n  def f, do: 1\nend\n")
+      touch(root, "package.json")
+
+      modules = CodeMap.extract(root: root)
+
+      assert CodeMap.render(modules, root: root) == CodeMap.render(modules)
+      refute CodeMap.render(modules, root: root) =~ "package.json"
+    end
+
+    test "over the budget the area comes first, the cut is said, and the bytes repeat", %{
+      root: root
+    } do
+      File.rm_rf!(Path.join(root, "lib"))
+
+      # One `mkdir_p` for the directory, then plain writes: a `touch/2` per file (a `mkdir_p` each)
+      # spent ~3.5 s of stat calls on Windows for these 600 files, the writes alone ~0.7 s.
+      pkg = Path.join(root, "pkg")
+      File.mkdir_p!(pkg)
+
+      for n <- 1..600,
+          do: File.write!(Path.join(pkg, "file-#{String.pad_leading("#{n}", 3, "0")}.js"), "x")
+
+      touch(root, "src/routes/users.js")
+
+      opts = [budget: 6_000, focus: ["src/routes/users.js"]]
+      map = node_map(root, opts)
+
+      assert byte_size(map) <= 6_000
+      assert map =~ "- `src/routes/users.js`\n"
+      assert map =~ ~r/\[\d+ more files not listed; use list\]/
+      assert map == node_map(root, opts)
     end
   end
 

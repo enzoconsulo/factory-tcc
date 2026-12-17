@@ -22,6 +22,8 @@ defmodule Factory.Tasks.Usage do
     field :cache_read_tokens, :integer, default: 0
     field :output_tokens, :integer, default: 0
     field :cost_usd, :decimal, default: Decimal.new(0)
+    # false when the model had no price: `cost_usd` is then a 0 that means "unknown".
+    field :cost_known, :boolean, default: true
     field :quota_units, :decimal, default: Decimal.new(0)
     field :duration_ms, :integer
 
@@ -31,7 +33,7 @@ defmodule Factory.Tasks.Usage do
   end
 
   @tokens [:input_tokens, :cache_write_tokens, :cache_read_tokens, :output_tokens]
-  @fields [:dispatch_id, :turn, :cost_usd, :quota_units, :duration_ms] ++ @tokens
+  @fields [:dispatch_id, :turn, :cost_usd, :cost_known, :quota_units, :duration_ms] ++ @tokens
 
   @doc "The four token fields, in accounting order."
   @spec token_fields() :: [atom()]

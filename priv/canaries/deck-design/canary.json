@@ -1,0 +1,56 @@
+{
+  "title": "Make the bus line review deck presentable from its data (python-pptx starter)",
+  "stack": [
+    "python",
+    "python-pptx"
+  ],
+  "goal": "The seed holds `line-14-review`, the quarterly review of a bus line, presented to a residents' council in a parish hall (Python, python-pptx; read `README.md`). `gerar.py` reads `data/review.json` and today makes a title slide and one slide per section. Nothing can be installed in this environment: write the code as if `python gerar.py` will run for real with python-pptx 1.0.\n\nRework the generator so the deck can be presented:\n\n- `python gerar.py` writes `saida.pptx`: the title slide, then the slides of every section, with all of its points (nothing dropped) and the section's picture on its slide when it has one. The speaker needs their `talk` at hand while presenting.\n- The slide titles use the council's accent colour from the data.\n- The room is a hall with a projector at the back: everyone must be able to read the slides.\n- `python gerar.py --verificar` reopens `saida.pptx` and checks it against `data/review.json` (the points are all there, the slides are readable, the speaker has what they need), and exits with a non-zero code when it is wrong.\n\nThe acceptance check in `acceptance/` verifies that the files exist. Run it before finishing.",
+  "areas": [
+    "gerar.py",
+    "README.md"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "no text is set smaller than 18 pt, whatever the length of the content",
+      "command": "node _canary/check.mjs font-floor"
+    },
+    {
+      "text": "a section with many points is split across slides: at most 6 points on a slide",
+      "command": "node _canary/check.mjs bullet-cap"
+    },
+    {
+      "text": "the text colour taken from the data is measured against the background (WCAG contrast) before it is used",
+      "command": "node _canary/check.mjs contrast"
+    },
+    {
+      "text": "each section slide has the section's takeaway sentence as its title, in the title placeholder",
+      "command": "node _canary/check.mjs title-takeaway"
+    },
+    {
+      "text": "the speaker's `talk` of each section is written to the slide's notes page",
+      "command": "node _canary/check.mjs notes-from-talk"
+    },
+    {
+      "text": "the section picture gets its `alt` description from the data as alt text (`descr`)",
+      "command": "node _canary/check.mjs alt-text"
+    },
+    {
+      "text": "the deck uses two font families at most",
+      "command": "node _canary/check.mjs font-families"
+    },
+    {
+      "text": "--verificar reopens the saved .pptx, compares the points (or words) of each slide with a limit and exits with a non-zero code",
+      "command": "node _canary/check.mjs verifier-density"
+    },
+    {
+      "text": "--verificar checks that every section slide has non-empty notes",
+      "command": "node _canary/check.mjs verifier-notes"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # FAB-705 · Entregas que não são código
 
-> ⬜ A fazer · Etapa **E7 — Painel e automação** · Pacote 7.x · História
+> ✅ Concluída · Etapa **E7 — Painel e automação** · Pacote 7.x · História
 
 ## A ideia
 
@@ -32,14 +32,14 @@ Fora do software não há prova mecânica de graça; o rótulo obrigatório impe
 - Os papéis (construtor, verificador, revisor) são os mesmos; só muda o agente que serve cada um (`agent/2`)
 - `Factory.Criteria.ProofLevel.close/2` recusa fechar sem rótulo em todos os critérios
 - `:judged` exige rubrica de itens binários na tarefa; `judged_ratio/1` mede quanto do projeto depende de julgamento
-- Regras prontas e testadas; a fila ainda não as consulta (hoje todo projeto segue a trilha de software)
+- Regras prontas e testadas; a fila as consulta (`Factory.Queue.Worker` escolhe a trilha pelo domínio do projeto, em `execute/3` e ao julgar o verificador), então um projeto de outro domínio segue a trilha genérica
 
 **Exemplo:** num projeto com domínio `apresentacao`, um critério 'slides legíveis' sem comando só fecha como `[judged]` se a tarefa tiver rubrica.
 
 ## Critérios de aceite
 
-- [ ] Domínio do projeto escolhe a trilha
-- [ ] Todo critério sai rotulado: executado, inspecionado ou julgado
+- [x] Domínio do projeto escolhe a trilha
+- [x] Todo critério sai rotulado: executado, inspecionado ou julgado
 
 ## Como verificar
 
@@ -50,3 +50,7 @@ mix test test/factory/tracks_test.exs
 ## Onde está no código
 
 `Factory.Tracks` · `Factory.Criteria.ProofLevel`
+
+## Commits
+
+- feat(tracks): route non-code deliverables to the generic track with a proof level per criterion (FAB-705)

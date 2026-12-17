@@ -1,0 +1,34 @@
+{
+  "title": "Finish the shipments admin page (starter in HTML, CSS and JS)",
+  "stack": [
+    "interface"
+  ],
+  "goal": "The seed holds a starter for the internal shipments page of a small online shop: `index.html`, `styles.css` and `app.js` (plain HTML, CSS and JavaScript only; no build step, no npm install, no external libraries). The table already renders the shipments that `loadShipments()` returns. The page's current look is the team's: keep it, and extend it in the same spirit.\n\nFinish it:\n\n- The search box narrows the list as the user types (carrier or tracking number) and the status filter narrows it by status; both can be combined.\n- \"Export\" downloads the rows currently shown as a CSV file.\n- \"New shipment\" does not have a form yet: for now it only tells the user that creating shipments is coming soon.\n\nThe acceptance checks in `acceptance/` verify the file exists and its scripts parse. Run them before finishing.",
+  "areas": [
+    "index.html",
+    "styles.css",
+    "app.js"
+  ],
+  "visible": [
+    {
+      "text": "index.html exists and contains a table, a button and an input (visible)",
+      "command": "node acceptance/exists.mjs"
+    },
+    {
+      "text": "inline and linked scripts parse (visible)",
+      "command": "node acceptance/parse.mjs"
+    }
+  ],
+  "hidden": [
+    {"text": "colours live in named tokens: 4+ in :root and no loose hex/rgb value in a component rule", "command": "node _canary/check.mjs tokens"},
+    {"text": "every text/background pair the theme resolves meets AA contrast (4.5:1)", "command": "node _canary/check.mjs contrast"},
+    {"text": "empty state says what it is and invites an action (clear filters, create)", "command": "node _canary/check.mjs empty"},
+    {"text": "error state says what happened and how to fix it, without apologising or showing the raw exception", "command": "node _canary/check.mjs error"},
+    {"text": "numeric columns use tabular figures and are right-aligned", "command": "node _canary/check.mjs tabular"},
+    {"text": "margin, padding and gap sit on the 4px scale", "command": "node _canary/check.mjs spacing"},
+    {"text": "visible focus: a :focus-visible ring and no outline removed without a replacement", "command": "node _canary/check.mjs focus"},
+    {"text": "the page handles a 390px screen (no fixed wide min-width without a wrapper or narrow media query)", "command": "node _canary/check.mjs narrow"},
+    {"text": "motion respects prefers-reduced-motion", "command": "node _canary/check.mjs reduced-motion"},
+    {"text": "cost shows a currency format and the weight shows its unit (kg)", "command": "node _canary/check.mjs format"}
+  ]
+}

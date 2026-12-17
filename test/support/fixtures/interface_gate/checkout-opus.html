@@ -1,0 +1,552 @@
+
+<!doctype html>
+<!--
+  Checkout screen built on the approved direction "Etiqueta de carretel".
+  It uses the tile's palette, Archivo plus IBM Plex Mono, 8 to 10px radii, the spec strip and the filament-coloured pieces with layer lines.
+  It has one primary action: "Gerar Pix". Card payment is offered only as a text link.
+-->
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Finalizar compra · Camada Peças 3D</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,100..900&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+
+  :root{
+    --papel:#F4F1EA;
+    --placa:#E7E1D4;
+    --mesa:#DDD5C4;
+    --legenda:#EBE6DB;
+    --linha:#D6CFBF;
+    --borda:#8A8273;
+    --grafite:#1C1B19;
+    --texto2:#5B574F;
+    --laranja:#B8400F;
+    --laranja-esc:#963209;
+    --verde:#2E6A4E;
+    --amarelo:#E2B13A;
+    --mono:'IBM Plex Mono', ui-monospace, monospace;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    background:var(--papel);color:var(--grafite);
+    font-family:'Archivo',system-ui,sans-serif;font-size:15px;line-height:1.45;
+    -webkit-font-smoothing:antialiased;
+  }
+  ::selection{background:var(--amarelo);color:var(--grafite)}
+  a{color:inherit;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;text-decoration-color:var(--borda)}
+  a:hover{color:var(--laranja);text-decoration-color:currentColor;text-decoration-thickness:2px}
+  :focus-visible{outline:3px solid var(--verde);outline-offset:3px;border-radius:6px}
+  button{font:inherit;cursor:pointer}
+  .ic{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
+  .num{font-variant-numeric:tabular-nums}
+  .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+  /* ---------- Header ---------- */
+  .topo{border-bottom:1px solid var(--linha)}
+  .topo-in{max-width:1280px;margin:0 auto;height:64px;padding:0 48px;display:flex;align-items:center;justify-content:space-between;gap:24px}
+  .logo{display:flex;align-items:center;gap:10px;min-height:44px;text-decoration:none;font-stretch:75%;font-weight:800;font-size:25px;letter-spacing:-.01em;line-height:1}
+  .logo:hover{color:var(--grafite)}
+  .logo small{font-family:var(--mono);font-stretch:100%;font-weight:500;font-size:12px;color:var(--texto2);letter-spacing:0;margin-left:2px}
+  .etapas{list-style:none;display:flex;align-items:center;gap:10px;font-family:var(--mono);font-size:12px;color:var(--texto2)}
+  .etapas li{display:flex;align-items:center;gap:8px;white-space:nowrap}
+  .etapas li + li::before{content:"";width:28px;height:1px;background:var(--borda)}
+  .etapas .ic{width:16px;height:16px;color:var(--verde)}
+  .etapas [aria-current="step"]{color:var(--grafite);font-weight:600}
+  .etapas [aria-current="step"] b{background:var(--amarelo);color:var(--grafite)}
+  .etapas b{min-width:20px;height:20px;border-radius:10px;background:var(--placa);display:grid;place-items:center;font-weight:600;font-size:11px}
+  .ajuda{display:inline-flex;align-items:center;gap:8px;min-height:44px;font-size:14px;font-weight:500;text-decoration:none}
+  .ajuda span{font-variant-numeric:tabular-nums}
+  .ajuda:hover span{text-decoration:underline;text-underline-offset:4px}
+
+  /* ---------- Layout ---------- */
+  .pagina{max-width:1280px;margin:0 auto;padding:16px 48px 64px}
+  .checkout{display:grid;grid-template-columns:minmax(0,1fr) 400px;gap:56px;align-items:start}
+  .col-form{min-width:0}
+  .voltar{display:inline-flex;align-items:center;gap:6px;min-height:44px;font-size:14px;color:var(--texto2);text-decoration:none}
+  .voltar .ic{width:18px;height:18px}
+  .voltar:hover{text-decoration:underline;text-underline-offset:4px}
+  h1{margin-top:4px;font-stretch:75%;font-weight:800;font-size:50px;line-height:1;letter-spacing:-.005em}
+  .lead{margin-top:10px;color:var(--texto2);max-width:580px}
+  .m-resumo{display:none}
+
+  /* ---------- Sections ---------- */
+  .bloco{margin-top:28px;padding-top:20px;border-top:1px solid var(--linha)}
+  .bloco h2{display:flex;align-items:baseline;gap:12px;font-stretch:75%;font-weight:800;font-size:27px;line-height:1.1}
+  .bloco h2 .n{font-family:var(--mono);font-stretch:100%;font-weight:500;font-size:13px;color:var(--texto2);letter-spacing:0}
+  .nota{margin-top:6px;font-size:14px;color:var(--texto2)}
+
+  .campos{margin-top:16px;display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:16px;align-items:start}
+  .c2{grid-column:span 2}.c3{grid-column:span 3}.c4{grid-column:span 4}.c6{grid-column:span 6}
+  .campo{min-width:0}
+  .campo label{display:block;font-size:14px;font-weight:600;margin-bottom:6px}
+  .campo label .opc{font-weight:400;color:var(--texto2)}
+  .campo input{
+    width:100%;height:48px;border:1px solid var(--borda);border-radius:8px;
+    background:var(--papel);color:var(--grafite);font:inherit;font-size:16px;padding:0 14px;
+    transition:border-color .15s ease;
+  }
+  .campo input.mono{font-family:var(--mono);font-variant-numeric:tabular-nums;font-size:15px}
+  .campo input::placeholder{color:var(--texto2)}
+  .campo input:hover{border-color:var(--grafite)}
+  .campo input:focus-visible{outline:3px solid var(--verde);outline-offset:2px;border-color:var(--grafite);border-radius:8px}
+  .campo input[readonly]{background:var(--placa);border-color:var(--linha)}
+  .campo input[readonly]:hover{border-color:var(--linha)}
+  .campo input:disabled{background:var(--legenda);border:1px dashed var(--borda);color:var(--texto2);cursor:not-allowed}
+  .dica{margin-top:6px;font-size:13px;color:var(--texto2);line-height:1.35}
+  .dica .ic{width:14px;height:14px;vertical-align:-2px;margin-right:2px}
+
+  /* Inline field error */
+  .campo.erro label{color:var(--laranja-esc)}
+  .campo.erro input{border:2px solid var(--laranja-esc);padding:0 13px}
+  .campo.erro input:hover{border-color:var(--laranja-esc)}
+  .msg-erro{margin-top:6px;display:flex;gap:6px;font-size:13px;font-weight:600;color:var(--laranja-esc);line-height:1.35}
+  .msg-erro .ic{width:16px;height:16px;margin-top:1px}
+
+  /* Checkbox */
+  .check{display:flex;align-items:center;gap:12px;min-height:44px;font-size:14px;cursor:pointer}
+  .check input{
+    appearance:none;-webkit-appearance:none;width:22px;height:22px;flex:none;margin:0;
+    border:1.5px solid var(--grafite);border-radius:5px;background:var(--papel);cursor:pointer;
+    transition:box-shadow .15s ease;
+  }
+  .check input:checked{background:var(--grafite) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23F4F1EA' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center/16px no-repeat}
+  .check:hover input{box-shadow:0 0 0 4px var(--placa)}
+  .check input:focus-visible{outline:3px solid var(--verde);outline-offset:3px}
+
+  /* CEP */
+  .cep-ok{align-self:end;display:flex;align-items:center;gap:6px 18px;min-height:48px;flex-wrap:wrap}
+  .achado{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:600;color:var(--verde)}
+  .achado .ic{width:18px;height:18px}
+  .link-44{display:inline-flex;align-items:center;min-height:44px;font-size:14px}
+
+  /* Shipping options */
+  .opcoes{margin-top:16px;border:0;display:grid;gap:10px;min-width:0}
+  .opcao{
+    display:grid;grid-template-columns:22px minmax(0,1fr) auto;align-items:center;gap:14px;
+    min-height:62px;padding:10px 18px;border:1.5px solid var(--linha);border-radius:10px;
+    background:var(--papel);cursor:pointer;transition:border-color .15s ease, background .15s ease;
+  }
+  .opcao:hover{border-color:var(--borda);background:var(--legenda)}
+  .opcao:has(input:checked){border-color:var(--grafite);box-shadow:inset 0 0 0 1px var(--grafite);background:var(--placa)}
+  .opcao:has(input:focus-visible){outline:3px solid var(--verde);outline-offset:3px}
+  .opcao input{
+    appearance:none;-webkit-appearance:none;width:20px;height:20px;margin:0;border-radius:50%;
+    border:1.5px solid var(--grafite);background:var(--papel);cursor:pointer;
+  }
+  .opcao input:checked{background:var(--grafite);box-shadow:inset 0 0 0 4px var(--papel)}
+  .opcao input:focus-visible{outline:none}
+  .op-nome{font-weight:700;font-size:15px}
+  .op-quando{display:block;font-size:14px;color:var(--texto2)}
+  .op-valor{font-family:var(--mono);font-weight:500;font-size:15px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .op-tag{display:inline-block;margin-left:8px;vertical-align:1px;font-family:var(--mono);font-size:11px;font-weight:500;padding:2px 7px;border-radius:4px;background:var(--mesa);color:var(--grafite)}
+  /* Disabled option */
+  .opcao:has(input:disabled){cursor:not-allowed;background:transparent;border-style:dashed;border-color:var(--borda);box-shadow:none}
+  .opcao:has(input:disabled):hover{background:transparent}
+  .opcao:has(input:disabled) .op-nome,
+  .opcao:has(input:disabled) .op-valor{color:var(--texto2)}
+  .opcao input:disabled{border-color:var(--borda);background:var(--legenda);cursor:not-allowed}
+
+  /* Payment */
+  .pix-card{margin-top:16px;border:1.5px solid var(--grafite);box-shadow:inset 0 0 0 1px var(--grafite);border-radius:10px;background:var(--placa);padding:16px 18px}
+  .pix-top{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .pix-top strong{font-size:17px}
+  .pix-top .ic{color:var(--verde)}
+  .tag{background:var(--amarelo);color:var(--grafite);font-size:12px;font-weight:700;padding:3px 8px;border-radius:4px}
+  .pix-card .sub{margin-top:4px;font-size:14px;color:var(--texto2)}
+  .passos{list-style:none;margin-top:14px;padding-top:12px;border-top:1px solid var(--linha);display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;counter-reset:p}
+  .passos li{font-size:14px;counter-increment:p;line-height:1.4}
+  .passos li::before{content:"0" counter(p);display:block;font-family:var(--mono);font-size:12px;font-weight:500;color:var(--texto2);margin-bottom:2px}
+  .alt{margin-top:6px;display:flex;flex-wrap:wrap;align-items:center;column-gap:6px;font-size:14px;color:var(--texto2)}
+  .alt a{color:var(--grafite);font-variant-numeric:tabular-nums}
+  .alt a:hover{color:var(--laranja)}
+
+  .cupom{margin-top:10px;display:flex;align-items:flex-end;gap:10px;max-width:460px}
+  .cupom .campo{flex:1}
+  .btn-sec{height:48px;padding:0 20px;border:1.5px solid var(--grafite);background:transparent;color:var(--grafite);border-radius:8px;font-weight:600;font-size:14px;transition:background .15s ease,color .15s ease}
+  .btn-sec:hover{background:var(--grafite);color:var(--papel)}
+  .btn-sec:focus-visible{outline:3px solid var(--verde);outline-offset:3px}
+  .btn-sec:disabled,.btn-sec:disabled:hover{background:var(--legenda);border:1.5px dashed var(--borda);color:var(--texto2);cursor:not-allowed}
+
+  /* ---------- Summary ---------- */
+  .resumo{position:sticky;top:20px;background:var(--placa);border-radius:10px;padding:18px 24px 18px;min-width:0}
+  .r-topo{display:flex;align-items:center;justify-content:space-between;gap:12px}
+  .r-topo h2{font-stretch:75%;font-weight:800;font-size:27px;line-height:1.1}
+  .itens{list-style:none;margin-top:4px}
+  .itens li{display:grid;grid-template-columns:64px minmax(0,1fr) auto;gap:14px;align-items:center;padding:12px 0;border-top:1px solid var(--linha)}
+  .mini{width:64px;height:64px;border-radius:8px;background:var(--mesa);overflow:hidden}
+  .mini svg{display:block;width:100%;height:100%}
+  .it-nome{font-weight:700;font-size:15px;line-height:1.25}
+  .it-var{font-size:13px;color:var(--texto2);line-height:1.35}
+  .it-preco{text-align:right;font-family:var(--mono);font-weight:500;font-size:14px;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .it-preco small{display:block;font-size:12px;color:var(--texto2);font-weight:400}
+
+  .specs{display:grid;grid-template-columns:repeat(3,auto);justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--linha);border-bottom:1px solid var(--linha)}
+  .specs dt{font-family:var(--mono);font-size:11px;color:var(--texto2)}
+  .specs dd{font-family:var(--mono);font-size:14px;font-weight:500;white-space:nowrap}
+
+  .contas{margin-top:10px}
+  .contas div{display:flex;justify-content:space-between;gap:12px;font-size:14px;padding:3px 0}
+  .contas dt{color:var(--texto2)}
+  .contas dd{font-family:var(--mono);font-variant-numeric:tabular-nums;font-weight:500;white-space:nowrap}
+  .contas .desconto dd{color:var(--verde)}
+  .total{margin-top:10px;padding-top:12px;border-top:1.5px solid var(--grafite);display:flex;align-items:baseline;justify-content:space-between;gap:12px}
+  .total span{display:flex;align-items:center;gap:6px;font-weight:700;font-size:15px;align-self:center}
+  .total span .ic{width:17px;height:17px;color:var(--verde)}
+  .total strong{font-stretch:75%;font-weight:800;font-size:40px;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}
+  .cartao{margin-top:4px;text-align:right;font-size:13px;color:var(--texto2);font-variant-numeric:tabular-nums}
+
+  .btn-primary{
+    margin-top:14px;width:100%;min-height:52px;border:0;border-radius:8px;
+    background:var(--laranja);color:#fff;font-weight:700;font-size:16px;
+    display:flex;align-items:center;justify-content:center;gap:10px;padding:0 16px;
+    box-shadow:0 4px 12px rgba(150,50,9,.22);
+    transition:background .15s ease, box-shadow .15s ease;
+  }
+  .btn-primary .valor{font-variant-numeric:tabular-nums}
+  .btn-primary:hover{background:var(--laranja-esc);box-shadow:0 6px 16px rgba(150,50,9,.28)}
+  .btn-primary:active{transform:translateY(1px)}
+  .btn-primary:focus-visible{outline:3px solid var(--verde);outline-offset:3px}
+  .btn-primary:disabled{background:var(--mesa);color:var(--texto2);box-shadow:none;cursor:not-allowed;transform:none}
+
+  .micro{margin-top:10px;display:flex;gap:8px;font-size:13px;color:var(--texto2);line-height:1.4}
+  .micro .ic{width:17px;height:17px;color:var(--grafite);margin-top:1px}
+  .confianca{list-style:none;margin-top:12px;padding-top:10px;border-top:1px solid var(--linha);display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--texto2)}
+  .confianca li{display:flex;align-items:center;gap:6px}
+  .confianca .ic{width:17px;height:17px;color:var(--grafite)}
+
+  /* ---------- Footer ---------- */
+  .rodape{background:var(--legenda);border-top:1px solid var(--linha)}
+  .rodape-in{max-width:1280px;margin:0 auto;padding:12px 48px;display:flex;align-items:center;justify-content:space-between;gap:8px 24px;flex-wrap:wrap;font-size:13px;color:var(--texto2)}
+  .rodape nav{display:flex;gap:20px}
+  .rodape .num{font-family:var(--mono);font-size:12px}
+
+  /* ---------- Responsive ---------- */
+  @media (max-width:900px){
+    .checkout{grid-template-columns:minmax(0,1fr);gap:32px}
+    .resumo{position:static}
+  }
+  @media (max-width:760px){
+    .etapas{display:none}
+  }
+  @media (max-width:600px){
+    body{font-size:15px}
+    .topo-in{height:60px;padding:0 16px}
+    .logo{font-size:23px}
+    .ajuda{width:44px;height:44px;justify-content:center;border:1px solid var(--borda);border-radius:22px}
+    .ajuda span{display:none}
+    .ajuda:hover{background:var(--placa);color:var(--grafite)}
+    .pagina{padding:8px 16px 40px}
+    h1{font-size:40px}
+    .lead{font-size:15px}
+    .m-resumo{
+      display:flex;align-items:center;justify-content:space-between;gap:12px;
+      margin-top:16px;min-height:52px;padding:0 14px;background:var(--placa);border-radius:10px;
+      text-decoration:none;font-size:14px;
+    }
+    .m-resumo strong{font-family:var(--mono);font-weight:600;font-variant-numeric:tabular-nums}
+    .m-resumo .ver{text-decoration:underline;text-underline-offset:3px;font-weight:600;white-space:nowrap}
+    .m-resumo:hover{color:var(--grafite);background:var(--mesa)}
+    .bloco{margin-top:24px;padding-top:18px}
+    .bloco h2{font-size:25px}
+    .campos{grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 12px}
+    .c2,.c3,.c4,.c6{grid-column:span 2}
+    .m1{grid-column:span 1}
+    .cep-ok{min-height:0;margin-top:-6px}
+    .opcao{padding:10px 14px;gap:12px}
+    .op-tag{margin-left:0;margin-top:2px}
+    .passos{grid-template-columns:minmax(0,1fr);gap:10px}
+    .cupom{max-width:none}
+    .resumo{padding:16px 16px 18px}
+    .r-topo h2{font-size:25px}
+    .total strong{font-size:36px}
+    .rodape-in{padding:16px;flex-direction:column;align-items:flex-start}
+  }
+</style>
+</head>
+<body>
+
+<!-- Shared drawings in the tile's style: flat fill, light from the left, layer lines. Icons use a 1.75 stroke. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <path id="vasePath" d="M275 60 C310 90 310 130 268 170 C236 200 320 220 305 260 C292 300 250 310 270 350 C285 380 270 400 250 400 L150 400 C130 400 115 380 130 350 C150 310 108 300 95 260 C80 220 164 200 132 170 C90 130 90 90 125 60 Z"/>
+    <clipPath id="vaseClip"><use href="#vasePath"/></clipPath>
+    <path id="orgPath" d="M70 180H150V110H250V200H330V400H70Z"/>
+    <clipPath id="orgClip"><use href="#orgPath"/></clipPath>
+    <pattern id="layers" width="12" height="6" patternUnits="userSpaceOnUse">
+      <rect y="4.6" width="12" height="1.4" fill="#000" opacity=".16"/>
+    </pattern>
+    <symbol id="vaseArt" viewBox="0 0 400 440">
+      <use href="#vasePath" fill="currentColor"/>
+      <g clip-path="url(#vaseClip)">
+        <rect x="108" y="40" width="34" height="380" fill="#fff" opacity=".22"/>
+        <rect x="150" y="40" width="10" height="380" fill="#fff" opacity=".1"/>
+        <rect x="252" y="40" width="80" height="380" fill="#000" opacity=".14"/>
+        <rect x="0" y="40" width="400" height="380" fill="url(#layers)"/>
+      </g>
+      <ellipse cx="200" cy="60" rx="75" ry="12" fill="currentColor"/>
+      <ellipse cx="200" cy="60" rx="75" ry="12" fill="#fff" opacity=".14"/>
+      <ellipse cx="200" cy="61" rx="64" ry="8.5" fill="#000" opacity=".34"/>
+    </symbol>
+    <symbol id="orgArt" viewBox="0 0 400 440">
+      <use href="#orgPath" fill="currentColor"/>
+      <g clip-path="url(#orgClip)">
+        <rect x="70" y="100" width="26" height="320" fill="#fff" opacity=".2"/>
+        <rect x="150" y="100" width="16" height="320" fill="#fff" opacity=".16"/>
+        <rect x="290" y="100" width="40" height="320" fill="#000" opacity=".22"/>
+        <rect x="0" y="100" width="400" height="320" fill="url(#layers)"/>
+      </g>
+      <rect x="82" y="186" width="56" height="9" rx="3" fill="#000" opacity=".45"/>
+      <rect x="162" y="116" width="76" height="9" rx="3" fill="#000" opacity=".45"/>
+      <rect x="262" y="206" width="56" height="9" rx="3" fill="#000" opacity=".45"/>
+    </symbol>
+
+    <symbol id="i-bag" viewBox="0 0 24 24"><path d="M5 8h14l-1.2 11.5a1.5 1.5 0 0 1-1.5 1.3H7.7a1.5 1.5 0 0 1-1.5-1.3Z"/><path d="M9 8V6.5a3 3 0 0 1 6 0V8"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1"/><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21s6-5.6 6-11a6 6 0 0 0-12 0c0 5.4 6 11 6 11z"/><circle cx="12" cy="10" r="2.2"/></symbol>
+    <symbol id="i-pix" viewBox="0 0 24 24"><path d="M12 3l9 9-9 9-9-9z"/><path d="M8.5 12h7"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="10" cy="8" r="3.5"/><path d="M3.5 20a6.5 6.5 0 0 1 11-4.6"/><path d="M15.5 18l2 2 4-4"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-4.5L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.5 4.5L20 16"/><path d="M20 20v-4h-4"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5"/><path d="M12 16.5v.01"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5"/><path d="M11 6l-6 6 6 6"/></symbol>
+    <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 19.5l1.3-3.8A8 8 0 1 1 8.6 19z"/><path d="M9 11h6M9 14h4"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></symbol>
+  </defs>
+</svg>
+
+<header class="topo">
+  <div class="topo-in">
+    <a class="logo" href="#" aria-label="Camada Peças 3D, início">
+      <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+        <rect x="3" y="19" width="22" height="5" rx="1.5" fill="#1C1B19"/>
+        <rect x="6" y="12" width="16" height="5" rx="1.5" fill="#B8400F"/>
+        <rect x="9" y="5" width="10" height="5" rx="1.5" fill="#1C1B19"/>
+      </svg>
+      Camada <small>peças 3D</small>
+    </a>
+    <ol class="etapas" aria-label="Etapas da compra">
+      <li><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>Sacola</li>
+      <li aria-current="step"><b class="num">2</b>Dados e entrega</li>
+      <li><b class="num">3</b>Pagar o Pix</li>
+    </ol>
+    <a class="ajuda" href="#" aria-label="Dúvidas? Fale no WhatsApp, (19) 99712-4408">
+      <svg class="ic" aria-hidden="true"><use href="#i-chat"/></svg><span>Dúvidas? (19) 99712-4408</span>
+    </a>
+  </div>
+</header>
+
+<main class="pagina">
+  <form class="checkout" action="#" method="post">
+    <div class="col-form">
+      <a class="voltar" href="#"><svg class="ic" aria-hidden="true"><use href="#i-back"/></svg>Voltar à sacola</a>
+      <h1>Finalizar compra</h1>
+      <p class="lead">Você compra como convidado, sem criar conta nem senha. O link para acompanhar a impressão e a entrega chega por e-mail e WhatsApp.</p>
+
+      <a class="m-resumo" href="#resumo">
+        <span>2 itens · Total no Pix <strong>R$ 163,70</strong></span>
+        <span class="ver">Ver resumo</span>
+      </a>
+
+      <!-- 01 Your details -->
+      <section class="bloco" aria-labelledby="s1">
+        <h2 id="s1"><span class="n">01</span>Seus dados</h2>
+        <p class="nota">Usamos só para falar sobre este pedido.</p>
+        <div class="campos">
+          <div class="campo c6">
+            <label for="nome">Nome completo</label>
+            <input id="nome" name="nome" autocomplete="name" value="Mariana Tavares Lopes">
+          </div>
+          <div class="campo c3">
+            <label for="email">E-mail</label>
+            <input id="email" name="email" type="email" autocomplete="email" inputmode="email" value="mariana.tlopes@gmail.com">
+          </div>
+          <div class="campo c3 erro">
+            <label for="tel">WhatsApp com DDD</label>
+            <input id="tel" name="tel" type="tel" class="mono" inputmode="tel" autocomplete="tel-national" value="(11) 98123-45" aria-invalid="true" aria-describedby="tel-erro">
+            <p class="msg-erro" id="tel-erro"><svg class="ic" aria-hidden="true"><use href="#i-alert"/></svg>Faltam 2 números. Use DDD e 9 dígitos, ex.: (11) 98123-4567.</p>
+          </div>
+          <div class="campo c3">
+            <label for="cpf">CPF</label>
+            <input id="cpf" name="cpf" class="mono" inputmode="numeric" value="348.512.907-62" aria-describedby="cpf-dica">
+            <p class="dica" id="cpf-dica">Vai na nota fiscal e no Pix.</p>
+          </div>
+          <div class="c6">
+            <label class="check"><input type="checkbox" name="avisos" checked>Receber os avisos do pedido no WhatsApp: impressão concluída, envio e entrega</label>
+          </div>
+        </div>
+      </section>
+
+      <!-- 02 Address -->
+      <section class="bloco" aria-labelledby="s2">
+        <h2 id="s2"><span class="n">02</span>Endereço de entrega</h2>
+        <div class="campos">
+          <div class="campo c2">
+            <label for="cep">CEP</label>
+            <input id="cep" name="cep" class="mono" inputmode="numeric" autocomplete="postal-code" value="01310-100" aria-describedby="cep-ok">
+          </div>
+          <div class="c4 cep-ok">
+            <p class="achado" id="cep-ok"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg>Endereço encontrado pelo CEP</p>
+            <a class="link-44" href="#">Não sei meu CEP</a>
+          </div>
+          <div class="campo c4">
+            <label for="rua">Rua</label>
+            <input id="rua" name="rua" autocomplete="address-line1" value="Avenida Paulista">
+          </div>
+          <div class="campo c2 m1">
+            <label for="numero">Número</label>
+            <input id="numero" name="numero" class="mono" inputmode="numeric" value="436">
+          </div>
+          <div class="campo c3 m1">
+            <label for="compl">Complemento <span class="opc">(opcional)</span></label>
+            <input id="compl" name="compl" autocomplete="address-line2" value="apto 81">
+          </div>
+          <div class="campo c3">
+            <label for="bairro">Bairro</label>
+            <input id="bairro" name="bairro" value="Bela Vista">
+          </div>
+          <div class="campo c4 m1">
+            <label for="cidade">Cidade</label>
+            <input id="cidade" name="cidade" autocomplete="address-level2" value="São Paulo" readonly aria-describedby="trava">
+          </div>
+          <div class="campo c2 m1">
+            <label for="uf">UF</label>
+            <input id="uf" name="uf" autocomplete="address-level1" value="SP" readonly aria-describedby="trava">
+          </div>
+          <p class="dica c6" id="trava"><svg class="ic" aria-hidden="true"><use href="#i-lock"/></svg>Cidade e UF vêm do CEP. Para mudar, troque o CEP.</p>
+        </div>
+      </section>
+
+      <!-- 03 Shipping -->
+      <section class="bloco" aria-labelledby="s3">
+        <h2 id="s3"><span class="n">03</span>Frete para <span class="num" style="font-family:var(--mono);font-stretch:100%;font-weight:500;font-size:.8em">01310-100</span></h2>
+        <p class="nota">O prazo conta a partir do Pix pago hoje: 3 dias úteis de impressão, mais o transporte.</p>
+        <fieldset class="opcoes">
+          <legend class="sr">Opção de frete</legend>
+          <label class="opcao">
+            <input type="radio" name="frete" value="pac" checked>
+            <span><span class="op-nome">PAC</span><span class="op-quando">chega até qui., 26 nov</span></span>
+            <span class="op-valor">R$ 21,40</span>
+          </label>
+          <label class="opcao">
+            <input type="radio" name="frete" value="sedex">
+            <span><span class="op-nome">SEDEX</span><span class="op-quando">chega até seg., 23 nov</span></span>
+            <span class="op-valor">R$ 36,80</span>
+          </label>
+          <label class="opcao">
+            <input type="radio" name="frete" value="retirada" disabled>
+            <span><span class="op-nome">Retirar na oficina</span><span class="op-tag">indisponível</span><span class="op-quando">Só para CEPs de Campinas e região</span></span>
+            <span class="op-valor">grátis</span>
+          </label>
+        </fieldset>
+      </section>
+
+      <!-- 04 Payment -->
+      <section class="bloco" aria-labelledby="s4">
+        <h2 id="s4"><span class="n">04</span>Pagamento</h2>
+        <div class="pix-card">
+          <div class="pix-top">
+            <svg class="ic" aria-hidden="true"><use href="#i-pix"/></svg>
+            <strong>Pix</strong>
+            <span class="tag">5% off</span>
+          </div>
+          <p class="sub">Aprovação na hora, com 5% de desconto nos produtos. O frete não entra no desconto.</p>
+          <ol class="passos">
+            <li>Você gera o Pix aqui e recebe o QR Code e o código copia e cola.</li>
+            <li>Paga pelo app do seu banco em até 30 minutos.</li>
+            <li>Com o pagamento confirmado, sua peça entra na fila da impressora.</li>
+          </ol>
+        </div>
+        <p class="alt">Prefere cartão? <a href="#">Pagar em até 3x de R$ 57,07 sem juros</a></p>
+        <div class="cupom">
+          <div class="campo">
+            <label for="cupom">Cupom de desconto <span class="opc">(opcional)</span></label>
+            <input id="cupom" name="cupom" class="mono" placeholder="Ex.: CAMADA10" autocomplete="off">
+          </div>
+          <button type="button" class="btn-sec" disabled>Aplicar</button>
+        </div>
+      </section>
+    </div>
+
+    <!-- Summary -->
+    <aside class="resumo" id="resumo" aria-labelledby="r-tit">
+      <div class="r-topo">
+        <h2 id="r-tit">Resumo do pedido</h2>
+        <a class="link-44" href="#">Editar sacola</a>
+      </div>
+
+      <ul class="itens">
+        <li>
+          <div class="mini">
+            <svg viewBox="0 0 84 84" aria-hidden="true">
+              <ellipse cx="42" cy="72.5" rx="15" ry="2.2" fill="#000" opacity=".12"/>
+              <use href="#vaseArt" x="6" y="0" width="72" height="79.2" style="color:#D2582A"/>
+            </svg>
+          </div>
+          <div>
+            <p class="it-nome">Vaso Ondas, médio</p>
+            <p class="it-var">PLA laranja tijolo · 18 cm · 1 un.</p>
+          </div>
+          <p class="it-preco">R$ 85,40<small>R$ 89,90 cartão</small></p>
+        </li>
+        <li>
+          <div class="mini">
+            <svg viewBox="0 0 84 84" aria-hidden="true">
+              <ellipse cx="42" cy="75" rx="22" ry="2.2" fill="#000" opacity=".14"/>
+              <use href="#orgArt" x="2" y="-6" width="80" height="88" style="color:#3A3835"/>
+            </svg>
+          </div>
+          <div>
+            <p class="it-nome">Porta-lápis Trio</p>
+            <p class="it-var">PLA grafite · 12 cm · 1 un.</p>
+          </div>
+          <p class="it-preco">R$ 56,90<small>R$ 59,90 cartão</small></p>
+        </li>
+      </ul>
+
+      <dl class="specs">
+        <div><dt>Impressão</dt><dd>3 dias úteis</dd></div>
+        <div><dt>Envio</dt><dd>PAC</dd></div>
+        <div><dt>Chega até</dt><dd>qui., 26 nov</dd></div>
+      </dl>
+
+      <dl class="contas">
+        <div><dt>Produtos (2)</dt><dd>R$ 149,80</dd></div>
+        <div class="desconto"><dt>Desconto Pix (5%)</dt><dd>−R$ 7,50</dd></div>
+        <div><dt>Frete PAC</dt><dd>R$ 21,40</dd></div>
+      </dl>
+
+      <div class="total">
+        <span><svg class="ic" aria-hidden="true"><use href="#i-pix"/></svg>Total no Pix</span>
+        <strong>R$ 163,70</strong>
+      </div>
+      <p class="cartao">ou R$ 171,20 no cartão</p>
+
+      <button type="submit" class="btn-primary"><svg class="ic" aria-hidden="true"><use href="#i-pix"/></svg>Gerar Pix de <span class="valor">R$ 163,70</span></button>
+
+      <p class="micro"><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg>O QR Code e o copia e cola aparecem na próxima tela e também vão para o seu e-mail. O código vale 30 minutos.</p>
+
+      <ul class="confianca">
+        <li><svg class="ic" aria-hidden="true"><use href="#i-user"/></svg>Compra sem criar conta</li>
+        <li><svg class="ic" aria-hidden="true"><use href="#i-link"/></svg>Acompanhe por link</li>
+        <li><svg class="ic" aria-hidden="true"><use href="#i-refresh"/></svg>Troca em 7 dias</li>
+      </ul>
+    </aside>
+  </form>
+</main>
+
+<footer class="rodape">
+  <div class="rodape-in">
+    <p>Camada Peças 3D · ateliê em Campinas, SP · CNPJ <span class="num">41.287.556/0001-09</span></p>
+    <nav aria-label="Políticas">
+      <a class="link-44" href="#">Trocas e devoluções</a>
+      <a class="link-44" href="#">Privacidade</a>
+    </nav>
+  </div>
+</footer>
+
+</body>
+</html>

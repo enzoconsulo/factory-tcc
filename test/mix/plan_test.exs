@@ -13,6 +13,7 @@ defmodule Factory.PlanTaskTest do
   alias Factory.Provider.Fake
   alias Factory.Repo
   alias Factory.Tasks.Task
+  alias Factory.Tools.Command
   alias Mix.Tasks.Factory.Plan
 
   setup do
@@ -28,7 +29,12 @@ defmodule Factory.PlanTaskTest do
       "title" => Keyword.get(opts, :title, "task #{id}"),
       "goal" => Keyword.get(opts, :goal, "part #{id} of the system exists"),
       "context" => Keyword.get(opts, :context, "builds on what already exists"),
-      "areas" => Keyword.get(opts, :areas, ["lib/example_#{id}.ex"]),
+      "areas" =>
+        Keyword.get(opts, :areas, [
+          "lib/example_#{id}.ex",
+          "test/example_#{id}_test.exs"
+          | if(id == 1, do: ["_management/ci.json"], else: [])
+        ]),
       "criteria" =>
         Keyword.get(opts, :criteria, [
           %{
@@ -45,8 +51,10 @@ defmodule Factory.PlanTaskTest do
     %{"tasks" => tasks}
   end
 
+  # Through `Command`, which waits for the end of the stream: `System.cmd/3` now and then hands
+  # back git's output empty on Windows (FAB-503.5).
   defp git!(root, args) do
-    {output, 0} = System.cmd("git", args, cd: root, stderr_to_stdout: true)
+    {:ok, %{code: 0, stdout: output}} = Command.run(root, "git", args)
     output
   end
 
@@ -126,6 +134,58 @@ defmodule Factory.PlanTaskTest do
   end
 
   describe "plan/3 — project git repository" do
+    test "the initial .gitignore covers the caches the catalog's stacks generate", %{
+      root: root,
+      name: name
+    } do
+      needle = script!(valid_plan(8))
+      assert {:ok, _report} = Plan.plan("build something new", name, needle: needle, path: root)
+
+      for entry <- ~w(__pycache__/ *.pyc .pytest_cache/ .venv/ .mypy_cache/ .ruff_cache/
+                      node_modules/ dist/ coverage/ _build/ deps/ target/ .DS_Store Thumbs.db) do
+        assert File.read!(Path.join(root, ".gitignore")) =~ entry
+      end
+
+      File.mkdir_p!(Path.join(root, "tests/__pycache__"))
+      File.write!(Path.join(root, "tests/__pycache__/x.pyc"), "bytecode")
+      assert git!(root, ["status", "--porcelain", "--untracked-files=all"]) == ""
+    end
+
+    test "a new project checks text out in LF even under core.autocrlf=true (FAB-404.9)", %{
+      root: root,
+      name: name
+    } do
+      needle = script!(valid_plan(8))
+      assert {:ok, _report} = Plan.plan("build something new", name, needle: needle, path: root)
+
+      first = root |> git!(["rev-list", "--max-parents=0", "HEAD"]) |> String.trim()
+      assert git!(root, ["show", "--name-only", "--format=", first]) =~ ".gitattributes"
+      assert File.read!(Path.join(root, ".gitattributes")) =~ "* text=auto eol=lf"
+
+      git!(root, ["config", "core.autocrlf", "true"])
+      File.write!(Path.join(root, "note.txt"), "one\ntwo\n")
+      git!(root, ["add", "--", "note.txt"])
+      git!(root, ["commit", "--quiet", "-m", "note"])
+
+      tree = root <> "-lf"
+      on_exit(fn -> File.rm_rf(tree) end)
+      git!(root, ["worktree", "add", "--quiet", "--detach", tree])
+
+      assert File.read!(Path.join(tree, "note.txt")) == "one\ntwo\n"
+    end
+
+    test "a .gitattributes already in the directory is kept as it is (FAB-404.9)", %{
+      root: root,
+      name: name
+    } do
+      File.mkdir_p!(root)
+      File.write!(Path.join(root, ".gitattributes"), "*.bin binary\n")
+      needle = script!(valid_plan(8))
+      assert {:ok, _report} = Plan.plan("build something new", name, needle: needle, path: root)
+
+      assert File.read!(Path.join(root, ".gitattributes")) == "*.bin binary\n"
+    end
+
     test "a new project gets its own .git and one commit", %{root: root, name: name} do
       needle = script!(valid_plan(8))
 
@@ -196,7 +256,7 @@ defmodule Factory.PlanTaskTest do
   end
 
   describe "plan/3 — domain" do
-    test "a new project with a domain stores it", %{
+    test "a new project with a domain stores it and plans with the generic doctrine", %{
       root: root,
       name: name
     } do
@@ -210,6 +270,11 @@ defmodule Factory.PlanTaskTest do
                )
 
       assert report.project.domain == "presentation"
+
+      [request] = Fake.seen(needle)
+      prefix_text = Enum.map_join(request.prefix, "
+", & &1.text)
+      assert prefix_text =~ "GENERIC track"
     end
 
     test "without a domain, a new project is created as \"software\"", %{root: root, name: name} do
@@ -241,6 +306,97 @@ defmodule Factory.PlanTaskTest do
                )
 
       assert Repo.aggregate(Ecto.Query.where(Task, project_id: ^project.id), :count) == 0
+    end
+  end
+
+  describe "plan/3 — a project that already has a plan (FAB-407.9)" do
+    test "is refused BEFORE the planner runs, with a clear error", %{root: root, name: name} do
+      File.mkdir_p!(root)
+
+      project =
+        %Project{} |> Project.changeset(%{name: name, path: root}) |> Repo.insert!()
+
+      Repo.insert!(%Factory.Projects.Phase{
+        project_id: project.id,
+        version: "v0.1",
+        title: "first",
+        position: 1
+      })
+
+      # An empty script: if the planner were called it would fail with `:script_exhausted`.
+      {:ok, needle} = Fake.start(script: [])
+
+      assert {:error, {:project_already_exists, ^name}} =
+               Plan.plan("again", name, needle: needle, path: root)
+
+      assert Repo.aggregate(Ecto.Query.where(Task, project_id: ^project.id), :count) == 0
+    end
+  end
+
+  describe "plan/3 — a project with tasks but no phases (FAB-707.17)" do
+    test "is refused BEFORE the planner runs, instead of adding tasks on top", %{
+      root: root,
+      name: name
+    } do
+      File.mkdir_p!(root)
+
+      project =
+        %Project{} |> Project.changeset(%{name: name, path: root}) |> Repo.insert!()
+
+      Repo.insert!(%Task{project_id: project.id, code: "T-001", title: "x", status: :ready})
+
+      {:ok, needle} = Fake.start(script: [])
+
+      assert {:error, {:project_already_exists, ^name}} =
+               Plan.plan("again", name, needle: needle, path: root)
+
+      assert Repo.aggregate(Ecto.Query.where(Task, project_id: ^project.id), :count) == 1
+    end
+  end
+
+  describe "--defect: a defect report on a delivered project (FAB-407.6)" do
+    defp project_with!(root, name, status) do
+      File.mkdir_p!(root)
+      project = %Project{} |> Project.changeset(%{name: name, path: root}) |> Repo.insert!()
+      Repo.insert!(%Task{project_id: project.id, code: "T-001", title: "x", status: status})
+      project
+    end
+
+    test "a project without a done task is refused before the provider is called", %{
+      root: root,
+      name: name
+    } do
+      project_with!(root, name, :ready)
+      {:ok, needle} = Fake.start(script: [])
+
+      assert {:error, :defect_needs_delivered_project} =
+               Plan.plan("the total is wrong", name, needle: needle, defect: true)
+
+      assert Fake.seen(needle) == []
+    end
+
+    test "the CLI prints the refusal", %{root: root, name: name} do
+      project_with!(root, name, :ready)
+
+      assert_raise Mix.Error, ~r/defect_needs_delivered_project|delivered/, fn ->
+        Plan.run(["the total is wrong", "--project", name, "--defect"])
+      end
+    end
+
+    test "on a delivered project the request starts with DEFECT REPORT", %{
+      root: root,
+      name: name
+    } do
+      project = project_with!(root, name, :done)
+      needle = script!(valid_plan(1))
+
+      assert {:ok, %{tasks: 1}} =
+               Plan.plan("the total is wrong", name, needle: needle, defect: true)
+
+      [%{messages: [%{content: message}]}] = Fake.seen(needle)
+      assert String.starts_with?(message, "DEFECT REPORT: plan 1 to 3 corrective tasks")
+      assert message =~ "the total is wrong"
+      assert Repo.aggregate(Ecto.Query.where(Task, project_id: ^project.id), :count) == 2
     end
   end
 

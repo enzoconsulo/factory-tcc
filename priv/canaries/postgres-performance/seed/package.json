@@ -1,0 +1,13 @@
+{
+  "name": "potterystudio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "migrate": "node scripts/migrate.js",
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "pg": "^8.13.0"
+  }
+}

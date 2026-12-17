@@ -18,6 +18,9 @@ defmodule FactoryWeb.Router do
     pipe_through :browser
 
     get "/", PageController, :home
+    live "/board", BoardLive
+    live "/projects/new", NewProjectLive
+    live "/console", ConsoleLive
   end
 
   # Other scopes may use custom stacks.

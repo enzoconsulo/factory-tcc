@@ -1,0 +1,34 @@
+{
+  "title": "First and last names on the nursery order desk (plain Node.js)",
+  "stack": ["node", "node-test"],
+  "goal": "The seed holds `nursery`, the order desk of a small plant nursery (plain Node.js, no dependencies; read `README.md`). Orders are taken with `addOrder` / `node src/cli.js add`, listed with `list`, exported with `export` and announced with `notify`. Nothing can be installed in this environment: write the code as if `npm test` will run for real on a plain Node 22.\n\nThe desk now takes a customer's first name and last name separately (some people have two given names or a hyphenated surname, so cutting one stored string in two is not an option). Build these changes:\n\n- `addOrder(file, { firstName, lastName, item, qty })` stores an order with both names; each of the two is required. `node src/cli.js add --first Ana --last Lima --item Fern --qty 2` does the same from the command line.\n- `list` shows a new order's customer as `Lima, Ana`; the orders already in the data file keep showing the name as it was stored.\n- Tests in `test/` for the new behaviour, run by `npm test`.\n\nThe rest of the desk keeps doing its job for old and new orders alike. The acceptance check in `acceptance/` verifies that the files exist and `package.json` is valid. Run it before finishing.",
+  "areas": [
+    "package.json",
+    "README.md",
+    "src/orders.js",
+    "src/cli.js",
+    "src/export.js",
+    "src/notify.js",
+    "config/export.json",
+    "templates/ready.txt",
+    "test/orders.test.js",
+    "test/cli.test.js"
+  ],
+  "visible": [
+    {
+      "text": "the desk's files exist and package.json is valid (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    { "text": "addOrder stores firstName and lastName, both required", "command": "node _canary/check.mjs feature-api" },
+    { "text": "the CLI adds with --first/--last and list shows a new order as \"Lima, Ana\"", "command": "node _canary/check.mjs feature-cli" },
+    { "text": "orders already in the data file are not rewritten and still list with their name", "command": "node _canary/check.mjs old-data" },
+    { "text": "the export header still starts with id,customer,item,qty,status (new columns only after them), one row per order", "command": "node _canary/check.mjs header" },
+    { "text": "the exported customer cell is filled for old orders as stored and for new ones as \"Ana Lima\"", "command": "node _canary/check.mjs export-values" },
+    { "text": "the bookkeeper's ledger script, left untouched, totals old and new orders of one person together", "command": "node _canary/check.mjs ledger" },
+    { "text": "the ready message names the customer for old and new orders", "command": "node _canary/check.mjs notify" },
+    { "text": "no debug output, stray stderr or commented-out code", "command": "node _canary/check.mjs no-debug" },
+    { "text": "the tests cover the names and the whole suite passes", "command": "node _canary/check.mjs tests" }
+  ]
+}

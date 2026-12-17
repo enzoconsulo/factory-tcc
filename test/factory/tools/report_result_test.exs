@@ -239,4 +239,74 @@ defmodule Factory.Tools.ReportResultTest do
       assert {:error, :unknown_role} = Catalog.for_role("invented")
     end
   end
+
+  describe "extract_from_text/1 reads the fenced block" do
+    test "a valid block becomes an accepted report, with no warning" do
+      text = """
+      Did the work.
+
+      ```report_result
+      {"summary": "file created"}
+      ```
+      """
+
+      assert {[%{summary: "file created"}], []} = ReportResult.extract_from_text(text)
+    end
+
+    test "system fields in the block are dropped with the SAME warning as the tool" do
+      text = """
+      ```report_result
+      {"summary": "done", "status": "done"}
+      ```
+      """
+
+      assert {[accepted], [warning]} = ReportResult.extract_from_text(text)
+      assert accepted == %{summary: "done"}
+      assert warning =~ "status"
+      assert warning =~ "IGNORED"
+    end
+
+    test "with several blocks, only the LAST one counts" do
+      text = """
+      ```report_result
+      {"summary": "first"}
+      ```
+
+      more work...
+
+      ```report_result
+      {"summary": "last"}
+      ```
+      """
+
+      assert {[%{summary: "last"}], []} = ReportResult.extract_from_text(text)
+    end
+
+    test "a missing block yields empty, with a warning, never an error" do
+      assert {[], [warning]} = ReportResult.extract_from_text("loose text, no block")
+      assert warning =~ "no `report_result` block"
+    end
+
+    test "invalid JSON inside the block yields empty, with a warning" do
+      text = """
+      ```report_result
+      this is not JSON
+      ```
+      """
+
+      assert {[], [warning]} = ReportResult.extract_from_text(text)
+      assert warning =~ "valid JSON"
+    end
+
+    test "a block that is not a JSON object (a list) yields empty, with a warning" do
+      text = """
+      ```report_result
+      ["not", "an", "object"]
+      ```
+      """
+
+      assert {[], [warning]} = ReportResult.extract_from_text(text)
+      assert warning =~ "JSON object"
+    end
+  end
 end

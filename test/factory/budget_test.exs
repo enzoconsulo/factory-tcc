@@ -63,13 +63,50 @@ defmodule Factory.BudgetTest do
     end
   end
 
+  describe "a zero estimate does not free the batch" do
+    test "fit_batch with a zero estimate uses the default, so the cap still limits" do
+      assert Budget.fit_batch(0.0, 1.0, 0.0, 0) == 2
+      assert Budget.fit_batch(0.0, 1.0, 0.0, 1) == 1
+      assert Budget.fit_batch(0.5, 1.0, 0.0, 0) == 1
+      assert Budget.fit_batch(1.0, 1.0, 0.0, 0) == 0
+    end
+
+    test "costs that all read zero estimate the default" do
+      assert Budget.estimate_next_task([0.0, 0.0]) == 0.36
+    end
+  end
+
   describe "without own measurements, the estimate falls back to the declared default" do
     test "an empty list returns the default" do
-      assert Budget.estimate_next_task([]) == 11.04
+      assert Budget.estimate_next_task([]) == 0.36
     end
 
     test "default_estimate/0 exposes the same constant" do
-      assert Budget.default_estimate() == 11.04
+      assert Budget.default_estimate() == 0.36
+    end
+  end
+
+  describe "cascade of estimates and the redispatch cap" do
+    test "round mean, else history, else empty (default)" do
+      assert Budget.cascade([4.0], [0.33]) == [4.0]
+      assert Budget.cascade([], [0.33]) == [0.33]
+      assert Budget.cascade([], []) == []
+    end
+
+    test "redispatch cap is the smaller of the fraction and 10x the mean" do
+      assert Budget.redispatch_cap(20.0, 0.33) == 10 * 0.33
+      assert Budget.redispatch_cap(20.0, 5.0) == 6.0
+    end
+
+    test "without a mean, only the fraction" do
+      assert Budget.redispatch_cap(20.0, nil) == Budget.task_cap(20.0)
+    end
+
+    test "a task that already spent 10x the mean is not redispatched" do
+      cap = Budget.redispatch_cap(100.0, 0.33)
+
+      assert Budget.check_task(3.5, cap) == {:stop, :task_budget}
+      assert Budget.check_task(3.0, cap) == :ok
     end
   end
 end

@@ -1,0 +1,38 @@
+[
+  {
+    "kind": "authored",
+    "name": "Authored direction 1",
+    "number": 1,
+    "preset": null
+  },
+  {
+    "kind": "authored",
+    "name": "Authored direction 2",
+    "number": 2,
+    "preset": null
+  },
+  {
+    "kind": "authored",
+    "name": "Authored direction 3",
+    "number": 3,
+    "preset": null
+  },
+  {
+    "kind": "preset",
+    "name": "Linear",
+    "number": 4,
+    "preset": "linear.app"
+  },
+  {
+    "kind": "preset",
+    "name": "Accessible & Ethical",
+    "number": 5,
+    "preset": "accessible-and-ethical"
+  },
+  {
+    "kind": "preset",
+    "name": "Apple Native Experience",
+    "number": 6,
+    "preset": "apple-native-experience"
+  }
+]

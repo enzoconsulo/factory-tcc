@@ -47,8 +47,9 @@ defmodule Factory.Gates.ReviewerTest do
       assert Reviewer.parse_conformance(nil) == :conforming
     end
 
-    test "a malformed line (no reason after the dash) is ignored instead of failing" do
-      assert Reviewer.parse_conformance("[conformance] nonconforming") == :conforming
+    test "a nonconforming line with no reason still fails, with a stated reason" do
+      assert {:nonconforming, "no reason given"} =
+               Reviewer.parse_conformance("[conformance] nonconforming")
     end
 
     test "surrounding prose is ignored" do
@@ -61,6 +62,89 @@ defmodule Factory.Gates.ReviewerTest do
       """
 
       assert Reviewer.parse_conformance(text) == :conforming
+    end
+  end
+
+  describe "any [conformance] line is a verdict, read tolerantly (FAB-404.6)" do
+    @nonconforming [
+      {"[conformance] nonconforming – x", "x"},
+      {"[conformance] nonconforming: x", "x"},
+      {"[conformance] non conforming — x", "x"},
+      {"[conformance] nonconforming", "no reason given"},
+      {"**[conformance]** nonconforming — x", "x"},
+      {"[conformance] non_conforming, x", "x"},
+      {"  1. [conformance] Nonconforming - x", "x"}
+    ]
+
+    for {line, reason} <- @nonconforming do
+      test "#{inspect(line)} is nonconforming" do
+        assert {:nonconforming, unquote(reason)} = Reviewer.parse_conformance(unquote(line))
+      end
+    end
+
+    test "an unreadable line is never silent: it fails, quoting the raw text, and logs" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:nonconforming, "unreadable conformance line: [conformance] partial"} =
+                   Reviewer.parse_conformance("[conformance] partial")
+        end)
+
+      assert log =~ "conformance line is unreadable"
+    end
+
+    test "a justification after conforming is ignored, and a list marker is allowed" do
+      assert Reviewer.parse_conformance("[conformance] conforming — matches the criteria") ==
+               :conforming
+
+      assert Reviewer.parse_conformance("- [conformance] conforming") == :conforming
+      assert Reviewer.parse_conformance("**[conformance]** conforming") == :conforming
+    end
+
+    test "conforming and then a nonconforming line with a medium dash: the last one wins" do
+      text = """
+      [conformance] conforming
+      [conformance] nonconforming – the endpoint returns 200, the criterion asks for 201
+      """
+
+      assert {:nonconforming, "the endpoint returns 200, the criterion asks for 201"} =
+               Reviewer.parse_conformance(text)
+    end
+
+    test "conformance_declared?/1 reads the same lines" do
+      assert Reviewer.conformance_declared?("[conformance] conforming — because")
+      assert Reviewer.conformance_declared?("[conformance] nonconforming")
+      assert Reviewer.conformance_declared?("[conformance] partial")
+      refute Reviewer.conformance_declared?("see [conformance] conforming above")
+    end
+  end
+
+  describe "a negated verdict rejects; the first verdict word on the line decides (FAB-404.6)" do
+    @negated [
+      {"[conformance] not conforming — x", "x"},
+      {"[conformance] NOT conforming: x", "x"},
+      {"[conformance] does not conform to the task — x", "x"},
+      {"[conformance] doesn't conform", "no reason given"},
+      {"[conformance] fails to conform — x", "x"},
+      {"[conformance] partially conforming — x", "x"},
+      {"[conformance] unconforming", "no reason given"}
+    ]
+
+    for {line, reason} <- @negated do
+      test "#{inspect(line)} is nonconforming" do
+        assert {:nonconforming, unquote(reason)} = Reviewer.parse_conformance(unquote(line))
+      end
+    end
+
+    @affirmed [
+      "[conformance] conforming — nothing nonconforming found",
+      "[conformance] conforming — matches the criteria",
+      "[conformance] conforming (not a single gap)"
+    ]
+
+    for line <- @affirmed do
+      test "#{inspect(line)} is conforming" do
+        assert Reviewer.parse_conformance(unquote(line)) == :conforming
+      end
     end
   end
 

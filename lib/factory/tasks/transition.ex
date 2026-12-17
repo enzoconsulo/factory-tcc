@@ -12,6 +12,7 @@ defmodule Factory.Tasks.Transition do
   | a row in `cycles` | when `:role` is given | the stage's report |
   | a row in `dispatches` | when `:dispatch` is given | provider and model |
   | N rows in `usages` | when `:usages` is given | one per turn |
+  | N rows in `lessons` | only when entering `done` | `Factory.Team.Lessons.propose/2`, from the rejected cycles already written |
 
   None of these is required together (handing a task to the builder has no report yet), but
   a report or a cost is never written without the status change that explains it.
@@ -25,6 +26,11 @@ defmodule Factory.Tasks.Transition do
 
   The task row is read `FOR UPDATE` inside the transaction, so concurrent transitions on the
   same task serialize.
+
+  The free text it writes (`:report`, `:outcome`, the strings of `:dispatch`) often comes from
+  outside: a command's output, an exception's message. It goes through
+  `Factory.Tools.Output.storable/1` first, so a byte that is not UTF-8 is recorded as a marker
+  instead of failing the `INSERT` and undoing the whole transition.
   """
 
   # `apply/3` is this module's public name; the Kernel function of the same arity is unused.
@@ -32,12 +38,16 @@ defmodule Factory.Tasks.Transition do
   import Ecto.Query, only: [from: 2]
 
   alias Ecto.Multi
+  alias Factory.Events
   alias Factory.Repo
   alias Factory.Tasks.Cycle
   alias Factory.Tasks.Dispatch
+  alias Factory.Tasks.Scheduler
   alias Factory.Tasks.StateMachine
   alias Factory.Tasks.Task
   alias Factory.Tasks.Usage
+  alias Factory.Team.Lessons
+  alias Factory.Tools.Output
 
   @type error ::
           {:invalid_transition, atom(), atom()}
@@ -73,9 +83,29 @@ defmodule Factory.Tasks.Transition do
       id
       |> build(to, opts)
       |> Repo.transaction()
+      |> announce()
       |> translate()
     end
   end
+
+  @doc """
+  Emits `[:factory, :task, :transition]` for a transaction result, ONLY if it committed.
+
+  `append/4` runs inside someone else's `Ecto.Multi`, so the event cannot leave from here: a
+  rollback would announce a change that never happened. Whoever runs the Multi passes the
+  `Repo.transaction/1` result through this function, which hands it back unchanged. A result
+  that is an error, or a Multi without a transition step, emits nothing. The event carries the
+  task's `project_id`, so a listener can tell its own project's transitions without a query.
+  """
+  @spec announce(term()) :: term()
+  def announce(
+        {:ok, %{checked: {from, to}, task: %Task{id: id, project_id: project_id}}} = result
+      ) do
+    Events.task_transition(%{task_id: id, project_id: project_id, from: from, to: to})
+    result
+  end
+
+  def announce(result), do: result
 
   @doc """
   The transition's `Ecto.Multi`, without running it. Public so tests can inspect a failed
@@ -97,6 +127,7 @@ defmodule Factory.Tasks.Transition do
     |> maybe_cycle(opts)
     |> maybe_dispatch(opts)
     |> usages(opts)
+    |> maybe_lessons(to)
   end
 
   # Read inside the transaction with a row lock: the status checked and the attempts
@@ -142,8 +173,8 @@ defmodule Factory.Tasks.Transition do
       # Before the increment (see the moduledoc).
       number: max(task.attempts, 1),
       role: role,
-      outcome: Keyword.get(opts, :outcome),
-      report: Keyword.get(opts, :report)
+      outcome: Output.storable(Keyword.get(opts, :outcome)),
+      report: Output.storable(Keyword.get(opts, :report))
     })
   end
 
@@ -154,10 +185,13 @@ defmodule Factory.Tasks.Transition do
 
       attrs ->
         Multi.insert(multi, :dispatch, fn %{cycle: cycle} ->
-          Dispatch.changeset(%Dispatch{}, Map.put(attrs, :cycle_id, cycle.id))
+          Dispatch.changeset(%Dispatch{}, attrs |> storable() |> Map.put(:cycle_id, cycle.id))
         end)
     end
   end
+
+  # Only the top-level strings (provider, model, outcome): the entry lists are the system's.
+  defp storable(attrs), do: Map.new(attrs, fn {key, value} -> {key, Output.storable(value)} end)
 
   defp usages(multi, opts) do
     opts
@@ -169,6 +203,15 @@ defmodule Factory.Tasks.Transition do
       end)
     end)
   end
+
+  # Reaching `done` is the ONLY trigger of the specialist lessons. Generation lives in
+  # `Factory.Team.Lessons`; this transition only calls it, inside the SAME transaction that
+  # closes the task - the proposal is born (or not) together with the state that causes it.
+  defp maybe_lessons(multi, :done) do
+    Multi.run(multi, :lessons, fn repo, %{task: task} -> {:ok, Lessons.propose(repo, task)} end)
+  end
+
+  defp maybe_lessons(multi, _to), do: multi
 
   defp with_dispatch(attrs, dispatch, position) do
     attrs
@@ -188,6 +231,22 @@ defmodule Factory.Tasks.Transition do
       has_dispatch? and not has_cycle? -> {:error, :dispatch_without_cycle}
       has_usage? and not has_dispatch? -> {:error, :usage_without_dispatch}
       true -> :ok
+    end
+  end
+
+  @doc """
+  Promotes to `:ready` the `:backlog` tasks (among `tasks`, loaded with `:areas` and
+  `:dependencies`) whose dependencies are all done. Returns how many were promoted; a cycle or
+  unloaded association promotes nothing (0). Shared by `mix factory.plan` and the roadmap phases.
+  """
+  @spec promote_ready([Task.t()]) :: non_neg_integer()
+  def promote_ready(tasks) do
+    case Scheduler.promote(tasks) do
+      {:ok, %{promote: promotable}} ->
+        Enum.count(promotable, &match?({:ok, _}, __MODULE__.apply(&1, :ready)))
+
+      {:error, _reason} ->
+        0
     end
   end
 

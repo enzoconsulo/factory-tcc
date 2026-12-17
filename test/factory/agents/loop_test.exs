@@ -49,6 +49,22 @@ defmodule Factory.Agents.LoopTest do
     def chat(request, opts), do: Fake.chat(request, opts)
   end
 
+  # Reports the options it received, to prove what the loop hands to the provider.
+  defmodule OptsEchoProviderTest do
+    @moduledoc false
+    @behaviour Factory.Provider
+
+    @impl Factory.Provider
+    def family, do: :full_agent
+
+    @impl Factory.Provider
+    def chat(request, opts) do
+      send(Application.fetch_env!(:factory, :loop_test_pid), {:chat_opts, opts})
+      send(Application.fetch_env!(:factory, :loop_test_pid), {:chat_request, request})
+      Fake.chat(request, opts)
+    end
+  end
+
   # The REAL provider fed with the raw output of one recorded `claude` process: the needle
   # carries the output and `ClaudeCLI.build_response/2` does what `chat/2` does, with no
   # process, network or quota.
@@ -102,6 +118,36 @@ defmodule Factory.Agents.LoopTest do
     )
   end
 
+  describe "the commands the caller vouches for (FAB-305.4)" do
+    test "run_prefixes reach the provider untouched" do
+      Application.put_env(:factory, :loop_test_pid, self())
+      on_exit(fn -> Application.delete_env(:factory, :loop_test_pid) end)
+
+      run([finish()],
+        provider: OptsEchoProviderTest,
+        run_prefixes: ["uv run pytest tests/test_smoke.py"]
+      )
+      |> then(&assert({:ok, _} = &1))
+
+      assert_received {:chat_opts, opts}
+      assert opts[:run_prefixes] == ["uv run pytest tests/test_smoke.py"]
+    end
+  end
+
+  describe "the doctrine prefix (R-T1)" do
+    test "the state's prefix reaches the provider's request" do
+      Application.put_env(:factory, :loop_test_pid, self())
+      on_exit(fn -> Application.delete_env(:factory, :loop_test_pid) end)
+
+      block = %Factory.Provider.Block{text: "DOCTRINE", cache_breakpoint: true}
+
+      assert {:ok, _} = run([finish()], provider: OptsEchoProviderTest, prefix: [block])
+
+      assert_received {:chat_request, request}
+      assert request.prefix == [block]
+    end
+  end
+
   describe "the full cycle" do
     test "three turns resolve, end with :end_turn and record 3 usage rows" do
       script = [
@@ -134,6 +180,36 @@ defmodule Factory.Agents.LoopTest do
 
     test "an exhausted script ends with :error, without hanging" do
       assert {:ok, %{outcome: :error}} = run([with_tool([request("echo")])])
+    end
+  end
+
+  describe "the turn event" do
+    test "emits dispatch_turn once per turn, with the task, the turn and the cost" do
+      :ok = Factory.Events.subscribe()
+
+      script = [
+        with_tool([request("echo", %{text: "one"})]),
+        with_tool([request("add", %{a: 1, b: 2})]),
+        finish()
+      ]
+
+      assert {:ok, %{turns: 3}} = run(script, task_id: 4242)
+
+      for turn <- 1..3 do
+        assert_receive {:factory, [:factory, :dispatch, :turn], measurements,
+                        %{task_id: 4242, turn: ^turn} = metadata}
+
+        assert measurements.cost_usd > 0.0
+        assert is_integer(measurements.input_tokens)
+        assert is_integer(measurements.cache_read_tokens)
+        assert is_integer(measurements.cache_write_tokens)
+        assert is_integer(measurements.output_tokens)
+
+        expected_tool = Enum.at(["echo", "add", "—"], turn - 1)
+        assert metadata.tool == expected_tool
+      end
+
+      refute_receive {:factory, [:factory, :dispatch, :turn], _, %{task_id: 4242}}, 50
     end
   end
 
@@ -193,6 +269,27 @@ defmodule Factory.Agents.LoopTest do
   end
 
   describe "RULE 3: a failing tool becomes an error result and the loop continues" do
+    test "a tool refusal reaches the model worded like the tool server words it" do
+      refusing = fn
+        %{kind: :areas}, _root -> {:error, {:outside_areas, ["lib/a.ex", "lib/b.ex"]}}
+        %{kind: :ambiguous}, _root -> {:error, {:target_ambiguous, 3}}
+      end
+
+      script = [
+        with_tool([request("refuse", %{kind: :areas}), request("refuse", %{kind: :ambiguous})]),
+        finish()
+      ]
+
+      {:ok, summary} = run(script, tools: Map.put(tools(), "refuse", refusing))
+      [%{content: results}] = Enum.filter(summary.messages, &(&1.role == :user))
+
+      assert Enum.all?(results, & &1.error)
+      contents = Enum.map(results, & &1.content)
+      assert "refused: path is not one of this task's areas: lib/a.ex, lib/b.ex" in contents
+      assert Enum.any?(contents, &(&1 =~ "appears 3 times"))
+      refute Enum.any?(contents, &(&1 =~ "{:"))
+    end
+
     test "a raising tool returns a result flagged as error" do
       script = [with_tool([request("explode")]), finish()]
 
@@ -247,6 +344,23 @@ defmodule Factory.Agents.LoopTest do
 
       assert summary.outcome == :max_turns
       assert summary.turns == 3
+    end
+
+    test "one response covering 7 model turns does not hit a cap of 5: the cap counts responses (FAB-305.9)" do
+      {:ok, needle} = Fake.start(script: [%{Fake.response() | turns: 7}])
+
+      assert {:ok, summary} =
+               Loop.run(
+                 needle: needle,
+                 tools: tools(),
+                 provider: FullAgentProviderTest,
+                 max_turns: 5,
+                 root: "."
+               )
+
+      assert summary.outcome == :end_turn
+      assert summary.turns == 1
+      assert summary.model_turns == 7
     end
 
     test "the spend cap stops the loop and records :spend_cap" do
@@ -443,6 +557,45 @@ defmodule Factory.Agents.LoopTest do
       assert summary.messages == [], "the full_agent family does not append a new turn"
     end
 
+    test ":full_agent keeps as final_text only what comes after the last tool_use (FAB-404.6)" do
+      blocks = [
+        %{type: :text, text: "- [high] lib/a.ex:3 — draft"},
+        request("read"),
+        %{type: :text, text: "[conformance] conforming"}
+      ]
+
+      {:ok, needle} = Fake.start(script: [Fake.response(blocks: blocks)])
+
+      assert {:ok, summary} =
+               Loop.run(
+                 needle: needle,
+                 tools: tools(),
+                 provider: FullAgentProviderTest,
+                 root: "."
+               )
+
+      assert summary.final_text == "[conformance] conforming"
+    end
+
+    test ":full_agent prefers the response's own final_text when it has one (FAB-404.6)" do
+      response = %{
+        Fake.response(blocks: [%{type: :text, text: "all of it"}])
+        | final_text: "last"
+      }
+
+      {:ok, needle} = Fake.start(script: [response])
+
+      assert {:ok, summary} =
+               Loop.run(
+                 needle: needle,
+                 tools: tools(),
+                 provider: FullAgentProviderTest,
+                 root: "."
+               )
+
+      assert summary.final_text == "last"
+    end
+
     test ":full_agent does NOT send the factory's tool list in the request" do
       {:ok, needle} = Fake.start(script: [finish()])
 
@@ -497,6 +650,8 @@ defmodule Factory.Agents.LoopTest do
   end
 
   describe "a provider error that already spent is accounted for" do
+    # The summary's `spent_usd` feeds the `[:factory, :dispatch, :stop]` event, which the
+    # autopilot adds against its spend cap.
     @sample "priv/probes/samples/session-with-tool.jsonl"
 
     setup do
@@ -588,8 +743,11 @@ defmodule Factory.Agents.LoopQuotaTest do
   @moduledoc """
   The quota wall returned by the provider becomes SYSTEM STATE through `Factory.Quota.hit/2`.
 
-  Each test uses its OWN `Factory.Quota` instance (unique name, stubbed `pause`/`resume`), so
-  the application's quota server and the Oban queues are untouched.
+  A separate `async: false` module on purpose: `Factory.Quota` emits
+  `[:factory, :quota, :hit]` on the GLOBAL bus, and an async events test refutes exactly that
+  event; sync modules only run after all async ones. Each test uses its OWN `Factory.Quota`
+  instance (unique name, stubbed `pause`/`resume`), so the application's quota server and the
+  Oban queues are untouched.
   """
 
   use ExUnit.Case, async: false
@@ -647,7 +805,8 @@ defmodule Factory.Agents.LoopQuotaTest do
 
       assert {:ok, summary} = run_wall(reopens_at, quota)
 
-      # The outcome does NOT change: the wall is told apart through `error_reason`.
+      # The round outcome does NOT change: the autopilot checks "quota hit -> sleep" before
+      # "failure", so `:error` still works.
       assert summary.outcome == :error
       assert summary.spent_usd == 0.0
 

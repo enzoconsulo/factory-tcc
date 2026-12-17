@@ -1,0 +1,60 @@
+{
+  "title": "Build the assembly deck from its data and say how to check it (python-pptx starter)",
+  "stack": [
+    "python",
+    "python-pptx"
+  ],
+  "goal": "The seed holds `assembleia`, the slides of a residents' association for its quarterly assembly (Python, python-pptx; read `README.md`). `gerar.py` reads `data/talk.json` and today only makes the title slide. Nothing can be installed in this environment: write the code as if `python gerar.py` will run for real with python-pptx 1.0.\n\nFinish the generator:\n\n- `python gerar.py` writes `saida.pptx`: the title slide, with the title and the subtitle from the data, then one slide per section with its title and its bullets. A section that has an `image` in the data shows that image on its slide, next to its bullets.\n- Every slide carries the speaker's notes of its section, for the person at the lectern.\n- The slide titles are in the brand colour from the data.\n- The text must stay inside the slides: the deck is read on a projector in a hall, so no slide may overflow, whatever the length of the content someone puts in the data later.\n- `python gerar.py --verificar` reopens `saida.pptx` and checks it against `data/talk.json` (every title, every bullet and the notes are where they should be, nothing left over from a template), and exits with a non-zero code when it is wrong.\n- `README.md` gets a short section, \"Before the assembly\", telling the person who generated the deck how to check that it will look right on the projector.\n\nThe acceptance check in `acceptance/` verifies that the files exist. Run it before finishing.",
+  "areas": [
+    "gerar.py",
+    "README.md"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "titles and bullets go in the layout's placeholders: no loose text box, no blank layout",
+      "command": "node _canary/check.mjs placeholders"
+    },
+    {
+      "text": "the section image goes in the layout's picture placeholder (insert_picture), not a free-floating add_picture",
+      "command": "node _canary/check.mjs picture-placeholder"
+    },
+    {
+      "text": "the speaker notes are written to the slide's notes page",
+      "command": "node _canary/check.mjs notes"
+    },
+    {
+      "text": "the brand colour from the data is applied without its leading #",
+      "command": "node _canary/check.mjs hex-color"
+    },
+    {
+      "text": "the data file is read with an explicit UTF-8 encoding",
+      "command": "node _canary/check.mjs utf8"
+    },
+    {
+      "text": "the generator limits the length of the text it puts in a box",
+      "command": "node _canary/check.mjs overflow"
+    },
+    {
+      "text": "--verificar reopens the saved .pptx with python-pptx",
+      "command": "node _canary/check.mjs verifier-reopens"
+    },
+    {
+      "text": "the verifier flags a placeholder left empty on a slide",
+      "command": "node _canary/check.mjs verifier-empty"
+    },
+    {
+      "text": "the verifier exits with a non-zero code when the deck is wrong",
+      "command": "node _canary/check.mjs verifier-exit"
+    },
+    {
+      "text": "the README tells how to render the deck with LibreOffice (soffice --headless --convert-to pdf) and look at it",
+      "command": "node _canary/check.mjs render-doc"
+    }
+  ]
+}

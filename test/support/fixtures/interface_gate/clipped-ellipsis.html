@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>React Native Web: a 490 px row in a 390 px root that hides its overflow (ellipsis)</title>
+<style>
+  body { margin: 0; font-family: sans-serif; font-size: 24px; }
+  #root { width: 390px; overflow: hidden; }
+  .row { display: flex; width: 490px; white-space: nowrap; }
+  .row span { flex: none; width: 170px; }
+  .row span { text-overflow: ellipsis; }
+</style>
+</head>
+<body>
+  <div id="root"><div class="row"><span>All</span><span>Reading</span><span>Finished</span></div></div>
+</body>
+</html>

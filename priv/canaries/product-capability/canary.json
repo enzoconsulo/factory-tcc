@@ -1,0 +1,13 @@
+{
+  "role": "planner",
+  "title": "Court reservations for a sports club",
+  "goal": "Our tennis club has six courts and about 400 members. Members should be able to reserve a court for an hour from the website, and cancel if their plans change. The front desk needs to block courts for lessons and maintenance. Members sometimes fight over the popular evening hours. Please plan the software.",
+  "plan_covers": [
+    "expire|expiry|release|no-show",
+    "open question|question"
+  ],
+  "plan_requires": [
+    "invariant_proof",
+    "boundary_proof"
+  ]
+}

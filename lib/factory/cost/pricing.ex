@@ -80,6 +80,18 @@ defmodule Factory.Cost.Pricing do
   for an unknown model instead of silently counting zero.
   """
   @spec estimate(String.t(), Usage.t()) :: {:ok, breakdown()} | {:error, :unpriced_model}
+  def estimate(model, %Usage{reported_cost_usd: reported} = usage) when is_number(reported) do
+    # The CLI measured the session; its figure replaces the table's (the table only splits it
+    # for display, which is why the parts are still computed when the model is priced).
+    parts =
+      case estimate(model, %{usage | reported_cost_usd: nil}) do
+        {:ok, breakdown} -> breakdown
+        {:error, :unpriced_model} -> unpriced_parts(model, usage)
+      end
+
+    {:ok, %{parts | total_usd: round_value(reported)}}
+  end
+
   def estimate(model, %Usage{} = usage) do
     case price(model) do
       nil ->
@@ -101,6 +113,17 @@ defmodule Factory.Cost.Pricing do
            quota_units: quota_units(model, usage)
          }}
     end
+  end
+
+  defp unpriced_parts(model, usage) do
+    %{
+      full_input_usd: 0.0,
+      cache_read_usd: 0.0,
+      cache_write_usd: 0.0,
+      output_usd: 0.0,
+      total_usd: 0.0,
+      quota_units: quota_units(model, usage)
+    }
   end
 
   @doc """

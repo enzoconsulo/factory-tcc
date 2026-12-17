@@ -17,11 +17,15 @@ defmodule Factory.Tasks.Scheduler do
 
   ## Queue order
 
-  Priority, then how many still-open tasks each one unblocks, then `code`. Without the
-  middle tie-breaker the order falls back to creation order, which in a mature phase puts
-  a task that unblocks others behind them. Only declared dependencies are seen.
+  Priority, then the LONGEST TAIL of still-open dependents (the critical path: how many tasks
+  in a row wait behind this one), then how many tasks it directly unblocks, then `code`. Starting
+  the longest chain first is what shortens the whole build; without it the order falls back to
+  creation order, which puts a task that unblocks others behind them. Only declared
+  dependencies are seen.
   """
 
+  alias Factory.Publishing.Worktree
+  alias Factory.Tasks.AreaPath
   alias Factory.Tasks.Task
 
   defmodule Step do
@@ -54,11 +58,18 @@ defmodule Factory.Tasks.Scheduler do
   def role_by_status, do: @role_by_status
 
   @doc """
-  Default limit of parallel builders, read from `config :factory, :max_builders` — the single
-  source shared by `next_steps/2` and `Factory.Queue.Exclusion.batch/2`.
+  Default limit of parallel builders — the single source shared by `next_steps/2` and
+  `Factory.Queue.Exclusion.batch/2`. `config :factory, :max_builders` as an integer
+  (`FACTORY_MAX_BUILDERS`) rules; `:auto` (the default) reads the plan `Factory.Capacity`
+  derived from the machine at boot.
   """
   @spec default_max_builders() :: pos_integer()
-  def default_max_builders, do: Application.get_env(:factory, :max_builders, 2)
+  def default_max_builders do
+    case Application.get_env(:factory, :max_builders, :auto) do
+      cap when is_integer(cap) -> cap
+      _auto -> Factory.Capacity.current().builders
+    end
+  end
 
   @doc """
   Which `backlog` tasks can become `ready`, and why the others cannot.
@@ -145,24 +156,37 @@ defmodule Factory.Tasks.Scheduler do
   @doc """
   The next dispatchable steps, with the three parallelism rules applied:
 
-  1. A verifier needs a quiet project: it goes alone, accompanied only by reviewers.
+  1. A verifier needs a quiet project: it goes alone, accompanied only by reviewers. Only in
+     `:shared` isolation: in `:worktree` every task has its own tree and the verifier integrates
+     under the project gate, so a pending verifier does not hold the builders back.
   2. Up to N builders in parallel, with disjoint `areas`. A task without declared `areas`
      may touch anything, so it runs alone among builders.
   3. Reviewers read the committed diff and run alongside anything.
+  4. Tasks already `in_progress` take their slot and areas before any `ready` one; a
+     task in review keeps its areas in both isolations (its rework returns to the same files),
+     and in `:worktree` so does a task in testing; neither takes a slot.
 
-  Accepts `:max_builders`; defaults to `default_max_builders/0`.
+  Accepts `:max_builders` (defaults to `default_max_builders/0`) and `:isolation` (`:shared` or
+  `:worktree`; defaults to `config :factory, :isolation`).
   """
   @spec next_steps([Task.t()], keyword()) :: [Step.t()]
   def next_steps(tasks, opts \\ []) do
     max = Keyword.get(opts, :max_builders, default_max_builders())
-    candidates = tasks |> Enum.flat_map(&step_for/1) |> sort(dependents(tasks))
+    open = Enum.reject(tasks, &(&1.status in [:done, :cancelled]))
+    candidates = tasks |> Enum.flat_map(&step_for/1) |> sort(dependents(open), tails(open))
 
     reviewers = Enum.filter(candidates, &(&1.role == :reviewer))
     verifiers = Enum.filter(candidates, &(&1.role == :verifier))
 
-    case verifiers do
-      [first | _] -> reviewers ++ [first]
-      [] -> reviewers ++ builders(candidates, max)
+    case {verifiers, Keyword.get(opts, :isolation) || Worktree.isolation()} do
+      {[first | _], :shared} ->
+        reviewers ++ [first]
+
+      {[first | _], :worktree} ->
+        reviewers ++ [first] ++ builders(candidates, max, held_areas(verifiers ++ reviewers))
+
+      {[], _isolation} ->
+        reviewers ++ builders(candidates, max, held_areas(reviewers))
     end
   end
 
@@ -175,31 +199,90 @@ defmodule Factory.Tasks.Scheduler do
 
   # How many still-open tasks wait on each task. Done and cancelled tasks do not count, or an
   # old task would look urgent forever.
-  defp dependents(tasks) do
-    tasks
-    |> Enum.reject(&(&1.status in [:done, :cancelled]))
+  defp dependents(open) do
+    open
     |> Enum.flat_map(& &1.dependencies)
     |> Enum.frequencies_by(& &1.depends_on_id)
   end
 
-  defp sort(candidates, dependents) do
+  defp sort(candidates, dependents, tails) do
     Enum.sort_by(candidates, fn %Step{task: task} ->
       {
         Map.get(@priority_order, task.priority, 1),
+        -Map.get(tails, task.id, 0),
         -Map.get(dependents, task.id, 0),
         task.code
       }
     end)
   end
 
-  defp builders(candidates, max) do
-    candidates
-    |> Enum.filter(&(&1.role == :builder))
-    |> Enum.reduce_while({[], MapSet.new()}, fn step, {chosen, taken} ->
-      choose(step, chosen, taken, max)
+  # id => length of the longest chain of still-open tasks waiting behind it (0 = nobody waits).
+  # `open` already excludes done and cancelled tasks. A loop in the graph cannot run forever.
+  defp tails(open) do
+    waiting =
+      open
+      |> Enum.flat_map(fn task -> Enum.map(task.dependencies, &{&1.depends_on_id, task.id}) end)
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    Enum.reduce(open, %{}, fn task, memo ->
+      {_known, memo} = tail(task.id, waiting, [], memo)
+      memo
     end)
-    |> then(fn {chosen, _taken} -> Enum.reverse(chosen) end)
   end
+
+  defp tail(id, waiting, path, memo) do
+    case memo do
+      %{^id => known} ->
+        {known, memo}
+
+      _unknown ->
+        {longest, memo} =
+          waiting
+          |> Map.get(id, [])
+          |> Enum.reject(&(&1 in [id | path]))
+          |> Enum.reduce({0, memo}, fn child, {longest, memo} ->
+            {below, memo} = tail(child, waiting, [id | path], memo)
+            {max(longest, below + 1), memo}
+          end)
+
+        {longest, Map.put(memo, id, longest)}
+    end
+  end
+
+  # The areas of tasks in review (rework returns to the same files) and in testing. In `:worktree`
+  # a tested branch is not in `main` yet, so a new
+  # builder on the same files would conflict at integration. They hold areas, not a slot. A list
+  # of paths, not a MapSet: passing a MapSet to a private function trips Dialyzer's opacity check.
+  defp held_areas(steps) do
+    steps
+    |> Enum.flat_map(& &1.task.areas)
+    |> Enum.map(& &1.path)
+  end
+
+  # Tasks already `in_progress` are running: they take their slot and areas BEFORE any `ready`
+  # one, whatever the priority order says. The `ready` ones fill what is left. A running task
+  # without declared `areas` may touch anything, so no `ready` task goes with it.
+  defp builders(candidates, max, held) do
+    {running, waiting} =
+      candidates
+      |> Enum.filter(&(&1.role == :builder))
+      |> Enum.split_with(&(&1.task.status == :in_progress))
+
+    running = Enum.take(running, max)
+    taken = Enum.reduce(running, MapSet.new(held), &MapSet.union(&2, step_paths(&1)))
+
+    if Enum.any?(running, &(MapSet.size(step_paths(&1)) == 0)) do
+      running
+    else
+      waiting
+      |> Enum.reduce_while({Enum.reverse(running), taken}, fn step, {chosen, taken} ->
+        choose(step, chosen, taken, max)
+      end)
+      |> then(fn {chosen, _taken} -> Enum.reverse(chosen) end)
+    end
+  end
+
+  defp step_paths(step), do: MapSet.new(step.task.areas, & &1.path)
 
   defp choose(step, chosen, taken, max) do
     paths = MapSet.new(step.task.areas, & &1.path)
@@ -214,7 +297,7 @@ defmodule Factory.Tasks.Scheduler do
           do: {:halt, {[step], taken}},
           else: {:halt, {chosen, taken}}
 
-      MapSet.disjoint?(paths, taken) ->
+      AreaPath.disjoint?(paths, taken) ->
         {:cont, {[step | chosen], MapSet.union(taken, paths)}}
 
       true ->

@@ -366,6 +366,93 @@ defmodule Factory.Tasks.TransitionTest do
     end
   end
 
+  describe "the state-change event" do
+    setup do
+      :ok = Factory.Events.subscribe()
+    end
+
+    test "a committed transition emits task_transition once, with from and to", %{
+      project: project
+    } do
+      task = task!(project, %{status: :backlog})
+
+      assert {:ok, _} = Transition.apply(task, :ready)
+
+      assert_receive {:factory, [:factory, :task, :transition], _,
+                      %{task_id: id, project_id: project_id, from: :backlog, to: :ready}}
+
+      assert id == task.id
+      assert project_id == project.id
+      refute_receive {:factory, [:factory, :task, :transition], _, %{task_id: ^id}}, 50
+    end
+
+    test "an illegal transition emits nothing", %{project: project} do
+      task = task!(project, %{status: :backlog})
+
+      id = task.id
+
+      assert {:error, {:invalid_transition, :backlog, :done}} = Transition.apply(task, :done)
+      refute_receive {:factory, [:factory, :task, :transition], _, %{task_id: ^id}}, 50
+    end
+
+    test "a rollback caused by outside work emits nothing", %{project: project} do
+      task = task!(project, %{status: :backlog})
+
+      result =
+        Ecto.Multi.new()
+        |> Transition.append(task.id, :ready)
+        |> Ecto.Multi.run(:boom, fn _repo, _done -> {:error, :boom} end)
+        |> Repo.transaction()
+        |> Transition.announce()
+
+      assert {:error, :boom, :boom, _} = result
+      assert Repo.get!(Task, task.id).status == :backlog
+      id = task.id
+      refute_receive {:factory, [:factory, :task, :transition], _, %{task_id: ^id}}, 50
+    end
+
+    test "append/4 emits only when the caller announces the committed result", %{
+      project: project
+    } do
+      task = task!(project, %{status: :backlog})
+
+      multi = Transition.append(Ecto.Multi.new(), task.id, :ready)
+      assert {:ok, _} = Repo.transaction(multi)
+      id = task.id
+      refute_receive {:factory, [:factory, :task, :transition], _, %{task_id: ^id}}, 50
+
+      other = task!(project, %{status: :backlog})
+
+      assert {:ok, _} =
+               Ecto.Multi.new()
+               |> Transition.append(other.id, :ready)
+               |> Repo.transaction()
+               |> Transition.announce()
+
+      assert_receive {:factory, [:factory, :task, :transition], _, %{from: :backlog, to: :ready}}
+    end
+  end
+
+  describe "two completions promote the same dependent at once (FAB-503.2)" do
+    test "the second promotion is an error value (the worker only warns), nobody raises", %{
+      project: project
+    } do
+      dependent = task!(project, %{status: :backlog})
+
+      results =
+        1..2
+        |> Enum.map(fn _ -> Elixir.Task.async(fn -> Transition.apply(dependent, :ready) end) end)
+        |> Enum.map(&Elixir.Task.await/1)
+
+      assert Enum.count(results, &match?({:ok, %Task{status: :ready}}, &1)) == 1
+
+      assert Enum.count(results, &match?({:error, {:invalid_transition, :ready, :ready}}, &1)) ==
+               1
+
+      assert Repo.get!(Task, dependent.id).status == :ready
+    end
+  end
+
   describe "the cycle number" do
     test "a rejecting report lands on the cycle that failed, not the next one", %{
       project: project
@@ -453,6 +540,74 @@ defmodule Factory.Tasks.TransitionTest do
       # Nothing leaves it anymore.
       assert {:error, {:invalid_transition, :cancelled, :ready}} =
                Transition.apply(task, :ready)
+    end
+  end
+
+  describe "text from outside never fails the insert (R-N2)" do
+    # What `cmd` in pt-BR prints for a missing command: "não é" in CP850, not UTF-8.
+    @cp850 "'vitest' n" <> <<0xC6>> <> "o " <> <<0x82>> <> " reconhecido"
+
+    test "a report with bytes that are not UTF-8 is recorded with the invalid ones marked",
+         %{project: project} do
+      task = task!(project, %{status: :in_testing, attempts: 1})
+
+      assert {:ok, _} =
+               Transition.apply(task, :in_progress,
+                 role: "verifier",
+                 outcome: "criterion_failed",
+                 report: @cp850
+               )
+
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert String.valid?(cycle.report)
+      assert cycle.report == "'vitest' n\uFFFDo \uFFFD reconhecido"
+    end
+
+    test "a report in valid UTF-8 is recorded byte for byte", %{project: project} do
+      task = task!(project, %{status: :in_testing, attempts: 1})
+      report = "'vitest' não é reconhecido como um comando interno — ação 日本"
+
+      assert {:ok, _} =
+               Transition.apply(task, :in_progress, role: "verifier", report: report)
+
+      assert [%Cycle{report: ^report}] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+    end
+
+    test "a NUL byte, which Postgres refuses in text, is marked too", %{project: project} do
+      task = task!(project, %{status: :in_testing, attempts: 1})
+
+      assert {:ok, _} =
+               Transition.apply(task, :in_progress,
+                 role: "verifier",
+                 report: "before" <> <<0>> <> "after"
+               )
+
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.report == "before\uFFFDafter"
+    end
+
+    test "the motive of a block and the outcomes go through the same cleaning",
+         %{project: project} do
+      task = task!(project, %{status: :in_testing, attempts: 1})
+
+      assert {:ok, %Task{status: :blocked}} =
+               Transition.apply(task, :blocked,
+                 role: "ladder",
+                 outcome: "blocked" <> <<0xC6>>,
+                 report: "the verifier raised: " <> @cp850,
+                 dispatch: %{
+                   provider: "fake",
+                   model: "none",
+                   turns: 0,
+                   outcome: "error" <> <<0x82>>
+                 }
+               )
+
+      assert [cycle] = Repo.all(from(c in Cycle, where: c.task_id == ^task.id))
+      assert cycle.outcome == "blocked\uFFFD"
+      assert cycle.report =~ "the verifier raised: 'vitest' n\uFFFDo"
+      assert [dispatch] = Repo.all(from(d in Dispatch, where: d.cycle_id == ^cycle.id))
+      assert dispatch.outcome == "error\uFFFD"
     end
   end
 end

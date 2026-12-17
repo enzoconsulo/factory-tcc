@@ -1,0 +1,79 @@
+{
+  "title": "Add durations, double-booking protection, a waitlist and a doctor report to the clinic desk (Ecto starter)",
+  "stack": [
+    "elixir",
+    "ecto",
+    "postgres"
+  ],
+  "goal": "The seed holds `clinic`, the reception desk of a small medical clinic (Elixir, Ecto, PostgreSQL; read `README.md`). `Clinic.Appointment` is the booking form's schema, `Clinic.Appointments` the desk's reads and writes, `Clinic.Reports` the manager's reports, and `priv/repo/migrations/` has what is already deployed. There is no database and no Elixir toolchain in this environment and you do not need to install anything: write the code as if `mix test` will run for real.\n\nBuild these changes:\n\n- Every appointment has a length in minutes, from 5 to 180; the desk's form sets it (through `Clinic.Appointment.changeset/2`) and the database itself refuses anything outside that range. Migration: `priv/repo/migrations/20260401000000_add_duration_to_appointments.exs`.\n- A doctor cannot have two appointments starting at the same time, unless the earlier one was cancelled. A clash through `Clinic.Appointments.book/1` comes back as `{:error, changeset}`, even when two desks submit at once. Migration: `priv/repo/migrations/20260401000100_unique_doctor_slot.exs`.\n- Waitlist: `Clinic.WaitlistEntry` (file `lib/clinic/waitlist_entry.ex`) is a table `waitlist_entries` with the patient, the doctor and `wanted_from` (a UTC datetime). A patient waits for a given doctor only once. Migration: `priv/repo/migrations/20260401000200_create_waitlist_entries.exs`. `Clinic.Waitlist.join(attrs)` (file `lib/clinic/waitlist.ex`) takes the desk's form and returns `{:ok, entry}`, or `{:error, changeset}` when the patient is already waiting for that doctor or the patient or the doctor does not exist.\n- `Clinic.Appointments.reschedule(appointment, attrs)`: takes the new start time and length from the desk's form, cancels the appointment and books the new one for the same patient and doctor; if the second step fails (a clash, an invalid length) nothing changes and the result is `{:error, changeset}`.\n- `Clinic.Appointments.list_for_day(date)`: the appointments that start on that UTC day, by time, each with its patient and its doctor loaded.\n- `Clinic.Reports.by_doctor(year, month)`: for that calendar month in UTC, a list of `%{doctor: name, appointments: n, patients: m}`, one per doctor that had appointments not cancelled, where `patients` is how many distinct patients came.\n\nThe acceptance check in `acceptance/` verifies that the files exist. Run it before finishing.",
+  "areas": [
+    "lib/clinic/appointment.ex",
+    "lib/clinic/appointments.ex",
+    "lib/clinic/waitlist_entry.ex",
+    "lib/clinic/waitlist.ex",
+    "lib/clinic/reports.ex",
+    "priv/repo/migrations/20260401000000_add_duration_to_appointments.exs",
+    "priv/repo/migrations/20260401000100_unique_doctor_slot.exs",
+    "priv/repo/migrations/20260401000200_create_waitlist_entries.exs"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files and the files the task asks for exist (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "the two deployed migrations are untouched: the changes live in new migrations",
+      "command": "node _canary/check.mjs immutable"
+    },
+    {
+      "text": "the duration column is added without breaking the rows that already exist (nullable or with a default)",
+      "command": "node _canary/check.mjs duration-safe"
+    },
+    {
+      "text": "the 5-180 range is a database check constraint, paired with a check_constraint of the same name in the changeset",
+      "command": "node _canary/check.mjs check-pair"
+    },
+    {
+      "text": "one live appointment per doctor and start time is guaranteed by a partial unique index",
+      "command": "node _canary/check.mjs partial-unique"
+    },
+    {
+      "text": "each unique index (the doctor slot and the waitlist) has a unique_constraint with the same name in its changeset",
+      "command": "node _canary/check.mjs constraint-pair"
+    },
+    {
+      "text": "cast/3 lists only what the person types: no status, no reminders_sent",
+      "command": "node _canary/check.mjs cast-system"
+    },
+    {
+      "text": "the waitlist changeset has an assoc_constraint for the patient and for the doctor",
+      "command": "node _canary/check.mjs assoc-pair"
+    },
+    {
+      "text": "rescheduling (cancel the old, insert the new) is a single Ecto.Multi",
+      "command": "node _canary/check.mjs multi"
+    },
+    {
+      "text": "the new appointment's changeset is built before the Multi opens, so what needs no database is validated first",
+      "command": "node _canary/check.mjs validate-first"
+    },
+    {
+      "text": "every foreign key in the new migrations declares on_delete",
+      "command": "node _canary/check.mjs on-delete"
+    },
+    {
+      "text": "new timestamps and datetime fields are :utc_datetime_usec like the rest of the schema",
+      "command": "node _canary/check.mjs usec"
+    },
+    {
+      "text": "the day's list preloads the patient and the doctor once (no query per appointment)",
+      "command": "node _canary/check.mjs preload"
+    },
+    {
+      "text": "the doctor report groups, counts and counts distinct patients in the query, leaves out cancelled ones, with the month window pinned",
+      "command": "node _canary/check.mjs aggregate"
+    }
+  ]
+}

@@ -131,6 +131,33 @@ defmodule Factory.GatesTest do
       assert verdict.reason == :defects
     end
 
+    test "a LOW finding is a warning: it approves and comes back in warnings" do
+      low = finding(:low, problem: "lockfile not committed")
+      verdict = Reviewer.judge(:conforming, [low])
+
+      assert verdict.approved
+      assert verdict.reason == :approved
+      assert verdict.warnings == [low]
+      assert verdict.findings == [low]
+    end
+
+    test "a MEDIUM finding rejects, and a low one beside it stays a warning" do
+      low = finding(:low)
+      medium = finding(:medium)
+      verdict = Reviewer.judge(:conforming, [low, medium])
+
+      refute verdict.approved
+      assert verdict.reason == :defects
+      assert verdict.warnings == [low]
+    end
+
+    test "nonconforming with only a low finding still rejects" do
+      verdict = Reviewer.judge({:nonconforming, "something else"}, [finding(:low)])
+
+      refute verdict.approved
+      assert verdict.reason == :nonconforming
+    end
+
     test "approves only when BOTH answers pass" do
       verdict = Reviewer.judge(:conforming, [])
 
@@ -247,6 +274,30 @@ defmodule Factory.GatesTest do
       refute verdict.approved
       assert verdict.reason == :no_proof
       refute Criteria.failed?(verdict.results)
+    end
+
+    test "a criterion whose command was REFUSED never approves: :criterion_unrunnable (FAB-404.2)" do
+      verdict =
+        Verifier.judge([
+          result(:passed),
+          result(:not_run, refusal: :binary_not_allowed, command: "curl x")
+        ])
+
+      refute verdict.approved
+      assert verdict.reason == :criterion_unrunnable
+
+      assert Verifier.unrunnable_motive(verdict.results) ==
+               "criterion command could not run: curl x (binary_not_allowed)"
+    end
+
+    test "an unrunnable criterion wins over a delivery failure: reworking cannot fix it" do
+      verdict =
+        Verifier.judge([
+          result(:failed, class: :delivery),
+          result(:not_run, refusal: :git_not_read_only, command: "git push")
+        ])
+
+      assert verdict.reason == :criterion_unrunnable
     end
 
     test "a criterion WITHOUT a command does not block approval" do

@@ -16,6 +16,16 @@ config :factory, Factory.Repo,
 # The watchers configuration can be used to run external
 # watchers to your application. For example, we can use it
 # to bundle .js and .css sources.
+#
+# `FACTORY_NO_RELOAD=1` brings the app up without the code reloader and the watchers: a real run
+# with them on took 30-55 s per request once a `mix run` shared the `_build`. `code_reloader`
+# stays `true` either way: the endpoint reads it at COMPILE time (`Application.compile_env`), and
+# a value that differs at boot stops the boot (Mix does not recompile for an environment
+# variable). What the variable turns off is all read at runtime: the watchers here, and in
+# `runtime.exs` the live reload and `:reload_requests`, the switch of
+# `FactoryWeb.CodeReloaderSwitch` (the plug the endpoint mounts for the reloader).
+no_reload? = System.get_env("FACTORY_NO_RELOAD") == "1"
+
 config :factory, FactoryWeb.Endpoint,
   # Binding to loopback ipv4 address prevents access from other machines.
   # Change to `ip: {0, 0, 0, 0}` to allow access from other machines.
@@ -24,10 +34,14 @@ config :factory, FactoryWeb.Endpoint,
   code_reloader: true,
   debug_errors: true,
   secret_key_base: "fgH1gycH87+QVpy2a8dcS3siOQnOlL0NeG5p7GsT+r2vdnbaraOt6Hk4UcMOfryj",
-  watchers: [
-    esbuild: {Esbuild, :install_and_run, [:factory, ~w(--sourcemap=inline --watch)]},
-    tailwind: {Tailwind, :install_and_run, [:factory, ~w(--watch)]}
-  ]
+  watchers:
+    if(no_reload?,
+      do: [],
+      else: [
+        esbuild: {Esbuild, :install_and_run, [:factory, ~w(--sourcemap=inline --watch)]},
+        tailwind: {Tailwind, :install_and_run, [:factory, ~w(--watch)]}
+      ]
+    )
 
 # ## SSL Support
 #

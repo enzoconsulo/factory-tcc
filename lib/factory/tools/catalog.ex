@@ -15,25 +15,41 @@ defmodule Factory.Tools.Catalog do
   @type power :: :read | :write | :execute | :report
 
   @tools %{
-    "read" => %{power: :read, description: "reads a project file"},
-    "list" => %{power: :read, description: "lists the project files"},
-    "search" => %{power: :read, description: "searches for text in the project files"},
+    "read" => %{
+      power: :read,
+      description: "reads a project file; optional offset and limit (lines) read a window"
+    },
+    "list" => %{
+      power: :read,
+      description: "lists the project files, skipping build and dependency directories"
+    },
+    "search" => %{
+      power: :read,
+      description: "searches for text in the text files of the project, skipping dependencies"
+    },
     "write" => %{power: :write, description: "writes a project file"},
     "edit" => %{power: :write, description: "replaces one exact occurrence in a file"},
+    "delete" => %{power: :write, description: "deletes one project file inside the task's areas"},
+    "catalog" => %{
+      power: :read,
+      description: "returns the body of one catalog entry announced in the index, by id"
+    },
     "run" => %{power: :execute, description: "runs a command in the project directory"},
     "report_result" => %{
       power: :report,
-      description: "reports what was done. Does NOT change state: the system does"
+      description:
+        "reports what was done (a verifier also reports `levels`, one item per criterion). " <>
+          "Does NOT change state: the system does"
     }
   }
 
   @by_role %{
-    "builder" => ~w[read list search write edit run report_result],
-    "verifier" => ~w[read list search run report_result],
-    "reviewer" => ~w[read list search report_result],
-    "planner" => ~w[read list search report_result],
-    "documenter" => ~w[read list search write edit report_result],
-    "researcher" => ~w[read list search report_result]
+    "builder" => ~w[read list search catalog write edit delete run report_result],
+    "verifier" => ~w[read list search catalog run report_result],
+    "reviewer" => ~w[read list search catalog report_result],
+    "planner" => ~w[read list search catalog report_result],
+    "documenter" => ~w[read list search catalog write edit delete report_result],
+    "researcher" => ~w[read list search catalog report_result]
   }
 
   @doc "The roles the factory dispatches."

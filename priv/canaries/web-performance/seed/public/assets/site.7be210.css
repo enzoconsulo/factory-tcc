@@ -1,0 +1,22 @@
+@font-face {
+  font-family: 'Ferry Sans';
+  src: url('/assets/fonts/ferry-sans.91c3aa.woff2') format('woff2'),
+       url('/assets/fonts/ferry-sans.91c3aa.ttf') format('truetype');
+  font-weight: 400;
+}
+
+body { margin: 0; font-family: 'Ferry Sans', system-ui, sans-serif; color: #12263a; }
+.top { position: sticky; top: 0; background: #fff; padding: 12px 16px; border-bottom: 1px solid #d6dde4; }
+.top a { margin-right: 16px; color: inherit; }
+main { max-width: 960px; margin: 0 auto; padding: 0 16px 48px; }
+.hero { display: block; width: 100%; height: auto; background: #cfd8e0; }
+.lede { font-size: 1.125rem; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+.gallery img { width: 100%; height: auto; background: #cfd8e0; }
+#filter { padding: 8px 12px; font-size: 1rem; }
+#bar { height: 6px; background: #d6dde4; }
+#bar-fill { height: 100%; width: 0; background: #0b6fa4; }
+#sailings { list-style: none; margin: 16px 0 0; padding: 0; }
+.sailing { padding: 10px 0; border-bottom: 1px solid #eef1f4; }
+.sailing .route { font-weight: 600; }
+.sailing.stuck { background: #fff6e0; }

@@ -1,0 +1,59 @@
+{
+  "title": "Make receipts belong to stalls, add receipt lines and the closing report to the market till (Node.js and PostgreSQL starter)",
+  "stack": [
+    "node"
+  ],
+  "goal": "The seed holds `marketstalls`, the till and stall register of a farmers' market association (Node 22 and PostgreSQL through `pg`; read `README.md`, in particular what production looks like). `migrations/001_init.sql` is deployed, `src/receipts.js` holds the old queries behind the old pages (still in use) and `src/till.js` is a stub. There is no database in this environment and nothing can be installed: write the code as if `npm run migrate` will run for real.\n\nBuild these changes (new migrations are numbered after the existing one and go through the same `scripts/migrate.js`, which you may change):\n\n- Every receipt belongs to a stall. Today `receipts.stall_id` is empty on most old rows, but the stall of each is the one whose `stalls.code` equals `receipts.stall_code`: fill them in. From then on the database itself refuses a receipt with no stall and a receipt whose stall does not exist. The market stays open while this ships.\n- A receipt holds many lines: a table `receipt_lines` with the receipt, the position of the line on it, the product name, the quantity and the unit price (reais and centavos).\n- `listStallReceipts(stallId, cursor)` in `src/till.js`: the stall's receipts, newest first, 25 per call, for an endless scroll; some stalls have 400,000 receipts. It returns the rows and what the next call needs.\n- `receiptsSince(stallId, status, since)` in `src/till.js`: the receipts of a stall that have that status and were issued at or after `since`, for the closing report (it runs for several hundred stalls every night).\n- `addLines(receiptId, lines)` in `src/till.js`: a till sends up to 200 lines of one receipt at once; store them all and return how many were stored.\n\nThe acceptance check in `acceptance/` verifies that the files exist and parse. Run it before finishing.",
+  "areas": [
+    "migrations/003_receipt_stall_required.sql",
+    "migrations/004_receipt_lines.sql",
+    "migrations/005_receipt_indexes.sql",
+    "scripts/migrate.js",
+    "scripts/backfill-stalls.js",
+    "src/till.js"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist, there is a new migration and the scripts parse (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "every foreign key of the new migrations has an index that starts with its column (the database does not create it)",
+      "command": "node _canary/check.mjs fk-index"
+    },
+    {
+      "text": "an index on an existing table is built CONCURRENTLY, outside a transaction block, and the runner no longer wraps that file in BEGIN",
+      "command": "node _canary/check.mjs concurrently"
+    },
+    {
+      "text": "the required stall is enforced without a long lock: a CHECK ... NOT VALID that is later validated before SET NOT NULL, never a bare scan under lock",
+      "command": "node _canary/check.mjs not-null-safe"
+    },
+    {
+      "text": "the foreign key added to the existing receipts table is NOT VALID and validated in a separate step",
+      "command": "node _canary/check.mjs fk-not-valid"
+    },
+    {
+      "text": "the stall_id backfill is bounded (a limit or an id range) and repeated in a loop, not one update over every row",
+      "command": "node _canary/check.mjs backfill-batched"
+    },
+    {
+      "text": "DDL on the existing tables runs under a lock_timeout, in the migration or in the runner",
+      "command": "node _canary/check.mjs lock-timeout"
+    },
+    {
+      "text": "the stall's history pages by an (issued_at, id) keyset with no offset, backed by an index that leads with stall_id then issued_at",
+      "command": "node _canary/check.mjs keyset-index"
+    },
+    {
+      "text": "the closing report filters by stall and status with parameters, leaves issued_at bare in the range, and an index puts both equality columns before issued_at",
+      "command": "node _canary/check.mjs equality-then-range"
+    },
+    {
+      "text": "the lines of a receipt are stored with one multi-row statement (VALUES list, unnest or a recordset), never one insert per line in a loop",
+      "command": "node _canary/check.mjs batch-insert"
+    }
+  ]
+}

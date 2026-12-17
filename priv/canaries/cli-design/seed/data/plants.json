@@ -1,0 +1,7 @@
+[
+  { "id": 1, "name": "Basil", "qty": 2 },
+  { "id": 2, "name": "Lavender", "qty": 12 },
+  { "id": 3, "name": "Fern", "qty": 4 },
+  { "id": 4, "name": "Rosemary", "qty": 0 },
+  { "id": 5, "name": "Mint", "qty": 9 }
+]

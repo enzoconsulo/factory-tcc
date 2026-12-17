@@ -1,0 +1,850 @@
+[
+ {
+  "id": "m-wise-convert",
+  "company": "Wise",
+  "size": "large",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "finance",
+  "source_url": "https://apps.apple.com/br/app/wise-conta-international/id612261027",
+  "why": [
+   "The transfer form puts the two amounts (4.000 BRL / 616 EUR) in very large numerals aligned right, so the data dominates while labels stay small and grey.",
+   "Fee breakdown rows use consistent icon + label + right-aligned value structure, with tiny pill buttons ('Mudar', 'Agendar') as secondary actions.",
+   "Marketing frame uses a lime-green field with a heavy condensed headline, giving a bold brand signature without touching the legibility of the real UI."
+  ],
+  "style": "Lime green and near-black, ultra-bold condensed headlines over clean white app UI with rounded cards.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-airbnb-home",
+  "company": "Airbnb",
+  "size": "large",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "travel",
+  "source_url": "https://apps.apple.com/br/app/airbnb/id401626263",
+  "why": [
+   "Photography carries the interface: rounded image cards in horizontal carousels with tiny two-line captions (title, price, rating) show a strong, repeated card rhythm.",
+   "A single pill search bar with soft shadow floats above the content and a row of category chips with emoji-like 3D icons sits below it, a clear entry hierarchy.",
+   "Warm off-white background, black text and almost no accent colour let the photos provide all the colour."
+  ],
+  "style": "Warm cream canvas, black type, photo-led rounded cards with soft shadows; editorial headline above the device.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-spotify-playlist",
+  "company": "Spotify",
+  "size": "large",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "music",
+  "source_url": "https://apps.apple.com/br/app/spotify-m%C3%BAsicas-e-podcasts/id324684580",
+  "why": [
+   "The cover photo fills the header and fades into the dark list below, so the colour changes with each playlist while the list stays consistent.",
+   "Huge bold title, small metadata line and a single green circular play button create an unmistakable primary action on a dark surface.",
+   "Track rows use a fixed 3-column pattern (thumb, title/artist, overflow) with two-tone text (white/grey) for readable density."
+  ],
+  "style": "Dark mode, full-bleed cover photo fading into a dark list, tight bold sans type, one saturated green accent.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-duolingo-lesson",
+  "company": "Duolingo",
+  "size": "large",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "education",
+  "source_url": "https://apps.apple.com/br/app/duolingo-aprenda-idiomas/id570060128",
+  "why": [
+   "The exercise screen has a thin progress bar, one question and a 2x2 grid of large illustrated answer cards; selected state is shown by a blue tint and border, not by extra chrome.",
+   "Feedback bar at the bottom turns solid green with 'Na mosca!' and a chunky 3D 'Continuar' button, so state and next action are one glance.",
+   "Rounded rounded-display type, flat illustration and a saturated blue backdrop form a coherent playful system."
+  ],
+  "style": "Playful flat illustration, rounded sans type, saturated solid-colour backdrops, chunky bottom-pressed buttons.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-notion-travel",
+  "company": "Notion",
+  "size": "large",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "productivity",
+  "source_url": "https://apps.apple.com/br/app/notion-notas-tarefas-e-ia/id1232780281",
+  "why": [
+   "A list database uses one emoji icon per row, a title and a quiet grey date range; the big emoji + 'Viagem' page title gives a strong editorial anchor.",
+   "Near-monochrome interface with hairline structure and a single blue add button keeps attention on content.",
+   "Even row spacing and consistent small toolbar icons (search, filter) show a disciplined, document-like density."
+  ],
+  "style": "Minimal black-on-white, editorial page title with emoji, hairline separators, one blue action.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-headspace-sleep",
+  "company": "Headspace",
+  "size": "large",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "health",
+  "source_url": "https://apps.apple.com/br/app/headspace-sono-e-medita%C3%A7%C3%A3o/id493145008",
+  "why": [
+   "A dark navy detail screen with a flat illustration of a rainy house sets the mood of the content; text is reduced to title, metadata and a short description.",
+   "One saturated blue 'Reproduzir' pill is the only action, anchored at the bottom with plenty of dark space around it.",
+   "The illustration style (flat shapes, closed-eye faces, limited palette) is consistent across all screens and the marketing frame."
+  ],
+  "style": "Illustrated, friendly flat style; deep purple/navy night theme with a single blue CTA.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-streaks-habits",
+  "company": "Streaks",
+  "size": "medium",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "habit",
+  "source_url": "https://apps.apple.com/br/app/streaks-habit-tracker/id963034692",
+  "why": [
+   "Each habit is a full-width pastel card with icon, name, target and a check circle; the colour per habit makes the list scannable without extra labels.",
+   "A week strip of circles on top shows the status of each day at a glance, with the current day outlined.",
+   "Soft pink canvas, white device and consistent corner radii make a coherent, friendly system, although denser than the large-company references."
+  ],
+  "style": "Pastel pink with per-item colour cards, rounded everything, light and playful.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-citymapper-route",
+  "company": "Citymapper",
+  "size": "medium",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "map",
+  "source_url": "https://apps.apple.com/br/app/citymapper-transit-navigation/id469463298",
+  "why": [
+   "The map is stripped to a muted grey base so the blue route line, start/end pins and green Start and End tags carry the information.",
+   "A bottom sheet lists leg-by-leg steps with tiny icons, times and a floating 'in 6 min' badge, an excellent use of layered depth and data density.",
+   "A big 'GO' button in brand green is the only filled control on the map, with unmistakable priority."
+  ],
+  "style": "Brand green field with white device, muted map tiles, mascot illustration, high-contrast route colours.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-strava-progress",
+  "company": "Strava",
+  "size": "large",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "sports",
+  "source_url": "https://apps.apple.com/br/app/strava-corrida-pedal-trilha/id426826309",
+  "why": [
+   "Two big comparison figures (618,9 km +12% vs 470,1 km) lead the screen, followed by a clean area chart with a faint fill and few gridlines.",
+   "Filter chips use orange outline for the selected one only; the same orange appears in the bottom tab, so one accent colour ties the app together.",
+   "A short summary card below the chart explains the trend in plain language, balancing data and narrative."
+  ],
+  "style": "Light UI with single orange accent, thin line charts, orange marketing frame with white type.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-nyt-today",
+  "company": "The New York Times",
+  "size": "large",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "news",
+  "source_url": "https://apps.apple.com/br/app/nytimes-us-and-world-news/id284862083",
+  "why": [
+   "Serif headline in bold italic over a regular serif standfirst gives a clear editorial hierarchy; the wordmark in blackletter is the only brand cue.",
+   "A red 'LIVE' label with an update time and a 'Poll Tracker' link sit in a thin row above the headline, adding data without clutter.",
+   "Full-bleed photography under the text block and ample white margins are classic newspaper composition adapted to a phone."
+  ],
+  "style": "Editorial serif on white with black frames and tiny red accent, newspaper layout.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-carrot-radar",
+  "company": "CARROT Weather",
+  "size": "medium",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "weather",
+  "source_url": "https://apps.apple.com/br/app/carrot-weather-alerts-radar/id961390574",
+  "why": [
+   "A big temperature numeral with illustrated sun and a one-line summary sits on a flat blue gradient with a tiny pixel-art landscape, a distinctive and memorable signature.",
+   "The hourly forecast is a smooth line chart with temperatures at points and chips (Temp, Feels Like, Precip) to switch data in the same card.",
+   "The white rounded sheet slides above the blue backdrop, giving depth, while the icon tab bar floats at the bottom."
+  ],
+  "style": "Saturated blue gradient with playful illustration and white cards; high-contrast data.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-khan-kids-library",
+  "company": "Khan Academy Kids",
+  "size": "medium",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "kids",
+  "source_url": "https://apps.apple.com/br/app/khan-academy-kids/id1378467217",
+  "why": [
+   "The library screen shows a grid of covers grouped by section under a row of large round category icons, a simple structure a child can scan.",
+   "A single character illustration style (bears, foxes, elephants) repeats in every screen and gives a unified identity.",
+   "The screen sits on an orange colour-blocked backdrop while the interface itself stays white and light."
+  ],
+  "style": "Flat illustrated characters, big rounded targets, colour-blocked backdrops, children-first.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-mercadolivre-list",
+  "company": "Mercado Livre",
+  "size": "large",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "shop",
+  "source_url": "https://apps.apple.com/br/app/mercado-livre-compras-12-12/id463350009",
+  "why": [
+   "Product grid with two columns uses a consistent card: photo, name, price in large bold and a green delivery badge, giving a precise information hierarchy.",
+   "Small coloured tags ('OFERTA DO DIA', 'MAIS VENDIDO') have distinct colours and a consistent size; the brand yellow stays in the header and frame.",
+   "Clean white cards on light grey and well aligned prices make a very dense catalogue still scannable."
+  ],
+  "style": "Brand yellow frame and header, white cards, bold prices, small coloured status tags.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "t-btop",
+  "company": "btop++ (aristocratos)",
+  "size": "medium",
+  "surface": "terminal",
+  "kind": "product",
+  "category": "system monitor",
+  "source_url": "https://github.com/aristocratos/btop",
+  "why": [
+   "Panels are boxed with box-drawing borders whose titles are embedded in the frame, so cpu, mem, disks, net and processes are separable at a glance.",
+   "Braille-character graphs and meters encode load and history densely in few cells, with numbers right-aligned in columns.",
+   "The layout fills the whole terminal with a deliberate grid: a wide cpu panel on top, memory, disks and network in a column on the left and the process list beside them."
+  ],
+  "style": "Dense dark terminal dashboard, thin box borders, per-panel colour gradients.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "t-k9s",
+  "company": "k9s (derailed)",
+  "size": "medium",
+  "surface": "terminal",
+  "kind": "product",
+  "category": "kubernetes cli",
+  "source_url": "https://github.com/derailed/k9s",
+  "why": [
+   "A header block with context/cluster info on the left, key hints in the middle and ASCII logo on the right frames a main table with a cyan inverted header row.",
+   "Table columns are aligned and the row colour (green for healthy, white for default) carries status without extra symbols.",
+   "Keyboard shortcut hints use accent colours (blue and magenta keys, grey labels), making the interface self-documenting."
+  ],
+  "style": "Black terminal, cyan header bar, green status rows, ASCII logo.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "t-fzf",
+  "company": "fzf (junegunn)",
+  "size": "medium",
+  "surface": "terminal",
+  "kind": "product",
+  "category": "fuzzy finder",
+  "source_url": "https://github.com/junegunn/fzf",
+  "why": [
+   "Rounded-border panes split the screen into list, preview and prompt, with the list's current row marked by a single left bar in the accent colour.",
+   "The preview pane has syntax highlighting and a dim line-number gutter, and the counter '46/133' sits at the right of the prompt.",
+   "A restrained dark palette with pink and blue accents and generous padding inside borders makes a terminal tool look composed."
+  ],
+  "style": "Dark grey, rounded borders, pastel syntax colours, mac-style window dots.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "t-bat",
+  "company": "bat (sharkdp)",
+  "size": "medium",
+  "surface": "terminal",
+  "kind": "product",
+  "category": "cat clone",
+  "source_url": "https://github.com/sharkdp/bat",
+  "why": [
+   "File header with 'File' label and a grid of thin rules, then a line-number gutter with git change marks (~ and +) in the margin.",
+   "Syntax highlighting uses a coherent pink/green/cyan palette against a dark grey background, readable at a glance.",
+   "Generous line height and consistent indentation show how typography alone, with no widgets, can look polished."
+  ],
+  "style": "Dark grey, thin separator rules, git gutter marks, monokai-like syntax colours.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "d-vscode",
+  "company": "Microsoft (Visual Studio Code)",
+  "size": "large",
+  "surface": "desktop",
+  "kind": "product",
+  "category": "code editor",
+  "source_url": "https://code.visualstudio.com",
+  "why": [
+   "Four clearly separated regions (activity bar, side panel, editor, terminal) are distinguished only by subtle background steps of dark grey, so depth comes from tone, not borders.",
+   "The blue status bar is the single saturated element, anchoring the window; syntax colours in the editor are muted and consistent, with the selected autocomplete row as the only highlight.",
+   "Extension list rows use a uniform icon, name, publisher and install-count structure with a green Install button, a dense but perfectly aligned list."
+  ],
+  "style": "Dark desktop IDE, tonal panels, one blue status strip, small tight UI type.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "d-github-desktop",
+  "company": "GitHub (GitHub Desktop)",
+  "size": "large",
+  "surface": "desktop",
+  "kind": "product",
+  "category": "version control",
+  "source_url": "https://desktop.github.com",
+  "why": [
+   "A top toolbar with three labelled segments (repository, branch, fetch) over a two-column body: file list with checkboxes on the left, diff on the right.",
+   "The diff uses a light green fill with a darker blue gutter for the selected lines, so state is read from colour and line numbers rather than icons.",
+   "A single blue 'Commit to branch' button at the bottom of the left column is the only primary action, with hairline separators between the regions."
+  ],
+  "style": "Light native-looking desktop UI, hairline rules, green and blue diff accents, dark title bar.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "d-notion-calendar",
+  "company": "Notion (Notion Calendar)",
+  "size": "large",
+  "surface": "desktop",
+  "kind": "product",
+  "category": "calendar",
+  "source_url": "https://www.notion.com/product/calendar",
+  "why": [
+   "Events are tinted pastel blocks with a darker left edge and text in a darker shade of the same hue, so colour identifies the calendar while text stays readable.",
+   "Three-pane structure: mini month on the left, time grid in the middle, quiet shortcut panel on the right, with the current day marked by a single red chip.",
+   "Overlapping events are laid out side by side without collisions and with consistent time labels, which shows precise spacing and alignment on a dense grid."
+  ],
+  "style": "White, airy, pastel event colours, hairline grid, one red 'today' marker.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "d-sublime-text",
+  "company": "Sublime HQ (Sublime Text)",
+  "size": "medium",
+  "surface": "desktop",
+  "kind": "product",
+  "category": "code editor",
+  "source_url": "https://www.sublimetext.com",
+  "why": [
+   "A split view of two Markdown files with a dim minimap on the right and sidebar file tree, set on a muted purple-blue gradient that frames the window.",
+   "Syntax highlighting is restrained to about five colours on a slate background, which keeps long text readable.",
+   "The macOS window frame with a soft shadow and the product wordmark above give a clean, confident product shot."
+  ],
+  "style": "Dark slate editor on a purple-blue gradient, mono type, macOS chrome.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-moonlitt-calendar",
+  "company": "Moonlitt",
+  "size": "medium",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "science/calendar",
+  "source_url": "https://apps.apple.com/us/app/moonlitt-moon-phase-tracker/id6444718902",
+  "why": [
+   "A month grid of moon-phase discs replaces numbers-only cells: each day is a small rendered sphere with a tiny astrological glyph below, so the data is the decoration.",
+   "Deep indigo background with tonal steps for the cells keeps a night-sky mood with strong contrast for the white numerals; the selected day is a warm orange disc, the only warm spot.",
+   "Top controls are small round buttons and two pills (month, time), with a bottom segmented switcher, leaving the whole centre for the calendar."
+  ],
+  "style": "Dark indigo night-sky UI, photoreal moon discs, thin glyphs, rounded translucent pills.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-guitarwiz-tuner",
+  "company": "Guitar Wiz",
+  "size": "medium",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "music/tools",
+  "source_url": "https://apps.apple.com/us/app/guitar-wiz-tuner-chords/id6740015002",
+  "why": [
+   "The tuner centres a large note name (G3) with Hertz and cents on either side and an arc gauge with fine ticks, so the primary value is huge and the supporting data is small and symmetrical.",
+   "The in-tune state is communicated by a green tint for the whole screen plus a check and text 'In Tune', redundant coding that works without colour alone.",
+   "A row of six string pills at the bottom with the active one highlighted in green gives a clear, thumb-sized control strip."
+  ],
+  "style": "Dark green-tinted screen, glowing arc gauge, rounded pills, large numerals.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-bevel-strain",
+  "company": "Bevel",
+  "size": "medium",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "health",
+  "source_url": "https://apps.apple.com/us/app/bevel-ai-health-coach/id6456176249",
+  "why": [
+   "A big '65%' score with a normal-range note sits above a smooth area chart with orange line and dotted reference band, so the number and its context are read together.",
+   "Segmented tabs (Strain score, Exercise duration, Daytime HR) switch the chart in place, and cards below repeat the same typographic pattern (small label, large value, tiny sparkline).",
+   "Warm orange used only for strain data on a white and soft-grey base keeps the screen calm despite high density."
+  ],
+  "style": "Light, soft-grey cards, single warm accent per metric, big numerals, smooth area charts.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-things3-today",
+  "company": "Cultured Code (Things 3)",
+  "size": "medium",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "productivity",
+  "source_url": "https://apps.apple.com/us/app/things-3/id904237743",
+  "why": [
+   "The Today list uses a star icon title, a quiet calendar-events block at the top and one-line to-dos with a hollow checkbox, project name in small grey beneath each; nothing else.",
+   "Very restrained blue accent (the add button) and generous row spacing give the calmest density of the set; the only other colour is a small red 'today' flag.",
+   "'This Evening' appears as a labelled section with a moon icon, a small piece of personality inside a strict system."
+  ],
+  "style": "Light, extremely restrained lists, one blue accent, SF type.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-revolut-savings",
+  "company": "Revolut",
+  "size": "large",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "finance",
+  "source_url": "https://apps.apple.com/us/app/revolut-send-spend-and-save/id932493382",
+  "why": [
+   "A full-bleed photo header carries a huge balance (£5,120) in white, with a ghost pill 'Accounts' and four circular actions beneath, so the personal goal image and the money share one hero.",
+   "The list below uses dark grey cards with small icon chips and two lines per row (label, amount and a quiet sub-line), readable on black.",
+   "Near-black canvas, one typeface family and very few colours make a premium, consistent system."
+  ],
+  "style": "Black UI with photographic card headers, white large numerals, dark-grey list cards.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-monzo-home",
+  "company": "Monzo",
+  "size": "large",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "finance",
+  "source_url": "https://apps.apple.com/us/app/monzo-bank-mobile-banking/id1052238659",
+  "why": [
+   "The coral card with balance £1,234.56 sits as a single colour block above a white list of transactions, so brand colour appears once and the data stays neutral.",
+   "Each transaction row has a round logo, name, sub-label and right-aligned amount with green for income, a perfectly regular rhythm.",
+   "Coral frame, white device, big two-line headline and floating sparkles give a friendly voice without distorting the real UI."
+  ],
+  "style": "Coral red frame, white UI, rounded cards, friendly tone.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-commbank-insights",
+  "company": "Commonwealth Bank of Australia (CommBank)",
+  "size": "large",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "finance",
+  "source_url": "https://apps.apple.com/us/app/commbank/id310251202",
+  "why": [
+   "The Insights tab opens with a plain-language sentence ('You're spending less than usual. Nice.') followed by a four-bar chart in distinct brand colours, narrative and data together.",
+   "Yellow is the brand but used sparingly (first bar, highlights); everything else is warm white and grey, which keeps the dense financial view calm.",
+   "Large page title, an Overview/Insights tab switch with an underline and a repeated card pattern for 'Spending & bills' give a consistent hierarchy."
+  ],
+  "style": "Warm off-white UI with canary yellow brand accent, rounded cards, friendly copy.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-bbva-home",
+  "company": "BBVA",
+  "size": "large",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "finance",
+  "source_url": "https://apps.apple.com/us/app/bbva-m%C3%A9xico/id374824226",
+  "why": [
+   "Account rows pair a bold name and masked number on the left with the available amount right-aligned in a large weight, which makes totals instantly comparable.",
+   "A segmented control (Destacados / Tus productos) with a dark navy active pill, and a total at the top of each section, give two levels of navigation without clutter.",
+   "Deep navy, light blue and white are the only colours, and the headline in a serif face above the device gives a recognisable brand voice."
+  ],
+  "style": "Navy and white fintech UI with serif headlines on royal-blue and sky-blue frames.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-kayak-flights",
+  "company": "KAYAK",
+  "size": "large",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "travel",
+  "source_url": "https://apps.apple.com/us/app/kayak-flights-hotels-cars/id305204535",
+  "why": [
+   "A price calendar colours dates by cost with a green highlighted range for the cheapest window and a floating '$' tooltip, which shows data directly in the date picker.",
+   "The date range is drawn as a continuous band with darker start and end, a clear state model for a hard control.",
+   "A dark neutral dim behind the picker focuses attention, and the date cells are the only colour, so the orange brand accent stays out of the way."
+  ],
+  "style": "Light UI on white frame with orange brand accent and bold grotesque headlines; dense but ordered.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "m-walmart-store",
+  "company": "Walmart",
+  "size": "large",
+  "surface": "mobile",
+  "kind": "product",
+  "category": "shop",
+  "source_url": "https://apps.apple.com/us/app/walmart-shopping-savings/id338137227",
+  "why": [
+   "A grid of tool tiles (Store savings, Shopping list, Store map, then Walmart Pay and Scan & Go) uses one icon style and one label size, so each action has the same weight.",
+   "A contextual banner ('Looking for something? Ask Sparky...') and offer cards below show hierarchy: tools first, then help, then deals.",
+   "Walmart blue is the brand field and the icon colour; the tiles and cards on it are white, so the interface feels functional and trustworthy."
+  ],
+  "style": "White cards, single blue brand colour, simple icon tiles, bright blue marketing frame.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "w-linear",
+  "company": "Linear",
+  "size": "medium",
+  "surface": "web",
+  "kind": "site",
+  "category": "dev tool / project management",
+  "source_url": "https://linear.app",
+  "why": [
+   "Near-black canvas with a single large white headline and two pill buttons; the product window below is cropped by the fold so the interface itself becomes the hero image.",
+   "The embedded app shows real hierarchy: a quiet sidebar, tab chips, an issue with status, priority and assignee, and a floating prompt panel one step lighter in tone for depth.",
+   "Type is one grotesque in two sizes with muted grey for secondary text; no gradients or stock imagery, so contrast and spacing carry the polish."
+  ],
+  "style": "Dark, monochrome, product-led hero with layered translucent panels.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "w-raycast",
+  "company": "Raycast",
+  "size": "medium",
+  "surface": "web",
+  "kind": "site",
+  "category": "productivity tool",
+  "source_url": "https://www.raycast.com",
+  "why": [
+   "A centred headline in a bold sans sits on a black field with a diagonal red glass-like shape, a bold single visual instead of a screenshot.",
+   "Navigation is a floating translucent bar with small grey items, and the only filled control is the Download button, so there is one clear action.",
+   "The red-on-black palette is held strictly across the page, which gives a strong identity and extra depth through the soft noise on the shape."
+  ],
+  "style": "Black, red accent, dramatic 3D-like shape, centred type.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "w-ramp",
+  "company": "Ramp",
+  "size": "large",
+  "surface": "web",
+  "kind": "site",
+  "category": "finance / spend management",
+  "source_url": "https://ramp.com",
+  "why": [
+   "The headline 'Time is money. Save both.' is set very large in black on white with a lime-yellow button as the single colour accent.",
+   "Beneath it a product frame shows an approvals flow with a receipt, amounts and a mobile card side by side, so data (amounts, vendors, statuses) proves the claim.",
+   "A thin ticker of live counters at the bottom (receipts processed, expenses reviewed) adds credibility and rhythm with tiny monospaced type."
+  ],
+  "style": "Stark white and black with neon lime accent, big grotesque headline, product frame.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "w-notion",
+  "company": "Notion",
+  "size": "large",
+  "surface": "web",
+  "kind": "site",
+  "category": "productivity SaaS",
+  "source_url": "https://www.notion.com",
+  "why": [
+   "Centred two-line headline in a tight bold grotesque with plenty of white space and one black pill button as the call to action.",
+   "The product screenshot sits on a photographic green backdrop, a distinct framing that adds warmth and depth without clutter.",
+   "A slim announcement bar and a quiet nav keep the top calm, so the hierarchy reads headline, button, product."
+  ],
+  "style": "Airy white, black type, soft gradient product frame, friendly.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "w-coursera",
+  "company": "Coursera",
+  "size": "large",
+  "surface": "web",
+  "kind": "site",
+  "category": "education",
+  "source_url": "https://www.coursera.org",
+  "why": [
+   "A search-first header with a long rounded input and four-link audience bar establishes the main task immediately.",
+   "Below, carousels of cards with partner logo, course title, rating and type label repeat a consistent structure over three columns, making a dense catalogue easy to scan.",
+   "A saturated blue-pink hero banner with a photo is the only large colour area; the rest is white with a single blue accent."
+  ],
+  "style": "White, blue accent, dense card grids, one gradient hero.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "w-allbirds",
+  "company": "Allbirds",
+  "size": "medium",
+  "surface": "web",
+  "kind": "site",
+  "category": "shop",
+  "source_url": "https://www.allbirds.com",
+  "why": [
+   "A full-bleed, perfectly styled product photograph (shoes among wrapped gifts) fills the first screen, with a warm burgundy-and-cream palette that matches the products.",
+   "The header is a floating white pill with only four links and icons, so the photo remains the focus; two small white buttons sit on the image for Men and Women.",
+   "Small caps tracking labels and a short copy line give a restrained editorial tone."
+  ],
+  "style": "Seasonal full-bleed photography, floating pill header, warm earthy palette.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "w-eataly",
+  "company": "Eataly",
+  "size": "medium",
+  "surface": "web",
+  "kind": "site",
+  "category": "food / restaurant",
+  "source_url": "https://www.eataly.com",
+  "why": [
+   "A bento grid of five photo tiles (one large 'Holidays' tile, four equal small ones for Restaurants, Shop Online, Classes and Store Events) with serif captions on dark gradient overlays.",
+   "A dark wine-brown announcement bar, a white page and a spaced-letter wordmark give a clear food-retail identity.",
+   "A second section titled 'More to Explore' continues with a row of small square photos, repeating the rounded-corner tile system."
+  ],
+  "style": "Warm photographic tiles, serif captions, wine red and white.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "w-getty",
+  "company": "Getty Center",
+  "size": "large",
+  "surface": "web",
+  "kind": "site",
+  "category": "culture / museum",
+  "source_url": "https://www.getty.edu",
+  "why": [
+   "The hero is an expressive abstract painting at full bleed with the museum wordmark and a geometric logo in white, so the brand and the art are the same image.",
+   "The navigation is a single thin row of white labels over the picture with a yellow closure notice above, high contrast and minimal.",
+   "The colour range (red, orange, purple, green) is wide but is held together by the white overlay type."
+  ],
+  "style": "Full-bleed painting, white geometric logo, thin nav.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "w-propublica",
+  "company": "ProPublica",
+  "size": "medium",
+  "surface": "web",
+  "kind": "site",
+  "category": "news / editorial",
+  "source_url": "https://www.propublica.org",
+  "why": [
+   "The wordmark is set enormous in black condensed serif, then a clear headline stack, with bold serif story titles, a small photo and a sans-serif deck for each item.",
+   "A pale-blue donation banner at the top uses the same serif, and a coral Donate button in the header is the only warm accent.",
+   "Thin dividing rules, a three-column reading grid and generous gutters follow classic newspaper hierarchy."
+  ],
+  "style": "Editorial newspaper layout, black serif on white, one orange accent.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "w-compass",
+  "company": "Compass",
+  "size": "large",
+  "surface": "web",
+  "kind": "site",
+  "category": "real estate",
+  "source_url": "https://www.compass.com",
+  "why": [
+   "A full-width photograph of a house under a dark navy gradient carries a serif headline and a compact tabbed search box (Buy, Rent, Sell).",
+   "Below the fold, listing cards show a photo, a 'See it first' tag and a black promo card, a consistent card system.",
+   "Only black, white and photographs are used, giving a luxury feel and strong contrast."
+  ],
+  "style": "Photographic hero, serif headline, black and white palette.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "w-walmart",
+  "company": "Walmart",
+  "size": "large",
+  "surface": "web",
+  "kind": "site",
+  "category": "e-commerce",
+  "source_url": "https://www.walmart.com",
+  "why": [
+   "Tall seasonal promo tiles (one soft pink, two deep red) with product photography and bold headlines create a strong, regular visual rhythm across the first screen.",
+   "Below, a row of illustrated category icons with labels (Grocery, Household, Fashion...) is a clear second navigation level with a consistent icon size.",
+   "The yellow spark logo and the white search pill on a blue header give brand colour without competing with the content."
+  ],
+  "style": "Seasonal red photographic tiles, blue search bar, icon category row.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "w-nubank",
+  "company": "Nubank",
+  "size": "large",
+  "surface": "web",
+  "kind": "site",
+  "category": "finance (Brazil)",
+  "source_url": "https://nubank.com.br",
+  "why": [
+   "A full-bleed lifestyle photograph with huge white sans-serif headline ('Caixinhas: dinheiro seguro e rendimento diário') gives an emotional, confident first impression.",
+   "A translucent glass card with a single CPF input and a purple 'Continuar' button places the main action in the lower right with strong contrast.",
+   "The purple appears only in the logo block and the buttons, keeping the brand colour disciplined."
+  ],
+  "style": "Photographic hero, huge white type, frosted-glass form, purple accent.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "w-vacasa",
+  "company": "Vacasa",
+  "size": "medium",
+  "surface": "web",
+  "kind": "site",
+  "category": "hotel / travel",
+  "source_url": "https://www.vacasa.com",
+  "why": [
+   "A full-bleed mountain-cabin photo in snow with a navy search block overlapping it at the bottom left, a clear focal point and one yellow arrow button.",
+   "The search block is a single row of four inputs (where, in, out, guests) with chevron separators, easy to understand.",
+   "A white section follows with a large serif heading 'Ski vacation destinations' and a restrained grid, so the transition from image to content is clean."
+  ],
+  "style": "Seasonal cabin photograph, navy search block, serif section heads.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "w-parsley",
+  "company": "Parsley Health",
+  "size": "medium",
+  "surface": "web",
+  "kind": "site",
+  "category": "health / clinic",
+  "source_url": "https://www.parsleyhealth.com",
+  "why": [
+   "A warm, soft portrait photo fills the right half with a large light serif headline on the left over a sand colour, which is calming and trustworthy for healthcare.",
+   "Two buttons (filled dark green and outlined) follow a short paragraph, clear primary and secondary actions.",
+   "A thin teal announcement bar and a dark-green nav are the only cool colours, bounding the warm hero."
+  ],
+  "style": "Warm sand and deep green palette, light serif headline, soft portrait photograph.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "w-tablet",
+  "company": "Tablet Hotels",
+  "size": "medium",
+  "surface": "web",
+  "kind": "site",
+  "category": "hotel / travel",
+  "source_url": "https://www.tablethotels.com",
+  "why": [
+   "A moving cinematic hero (ornate ceiling with glowing lamps) is overlaid by a white pill search bar with three small-label fields and a dark search button.",
+   "A single line of centred sans-serif tagline is the only text on the image, and a small caption credits the film, an editorial touch.",
+   "The white section below uses a dark rounded card for a gift offer, showing consistent corner radii and tight spacing. A small sign-in prompt floats top right (not a cookie notice)."
+  ],
+  "style": "Cinematic photography, white pill search, dark cards, editorial captions.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "w-loewe",
+  "company": "LOEWE",
+  "size": "large",
+  "surface": "web",
+  "kind": "site",
+  "category": "fashion",
+  "source_url": "https://www.loewe.com",
+  "why": [
+   "A single product shot of a cream bag with chrome spheres on a seamless grey set is the whole first screen, with a giant black wordmark overlapping the photo.",
+   "Navigation is a thin row of small black labels on white, a stark contrast with the huge logo that creates scale and drama.",
+   "Plain white page, a thin cyan promotional strip on top and very light type below the image keep the focus on the object."
+  ],
+  "style": "Luxury minimal, oversized wordmark, studio product photography.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "wp-plausible",
+  "company": "Plausible Analytics",
+  "size": "medium",
+  "surface": "web",
+  "kind": "product",
+  "category": "web analytics",
+  "source_url": "https://plausible.io/plausible.io",
+  "why": [
+   "A strip of five KPI tiles (visitors, visits, pageviews, per visit, bounce) each with value and a coloured percentage delta, then one big line chart, so the question 'how are we doing' is answered at the top.",
+   "Tables below use inline horizontal bars as row backgrounds (pale blue for sources, pale orange for pages), encoding magnitude without extra columns.",
+   "Almost monochrome: indigo for the line and active tab, everything else grey on white with fine rules, in very tight but readable type."
+  ],
+  "style": "Light, minimal, indigo accent, tiny KPI tiles, inline bar tables.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "wp-umami",
+  "company": "Umami",
+  "size": "medium",
+  "surface": "web",
+  "kind": "product",
+  "category": "web analytics",
+  "source_url": "https://eu.umami.is/share/LGazGOecbDtaIwDr/umami.is",
+  "why": [
+   "Five bordered KPI cells (visitors, visits, views, bounce, duration) with small delta chips, then a stacked bar chart of visitors versus views with two blues, the chart legend and axis tidy.",
+   "Left sidebar groups the app into labelled sections (Traffic, Behavior, Growth, Monitoring) with small icons and a clear hover and selected state.",
+   "Cards for Pages and Sources start below the fold with tabs and consistent padding throughout."
+  ],
+  "style": "Light grey-white UI, blue chart palette, grouped sidebar, compact tabs.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "wp-grafana",
+  "company": "Grafana (Play)",
+  "size": "large",
+  "surface": "web",
+  "kind": "product",
+  "category": "monitoring dashboard",
+  "source_url": "https://play.grafana.org/d/appenv-svc-adservice/ad-service?orgId=1",
+  "why": [
+   "A dark observability dashboard where each panel is a bordered card with a title, and the series use a small set of data colours (blue, yellow, green).",
+   "Time series have axes in short units (0.3 req/s, 400 ms), subtle grid lines and a legend row, so a dense chart is still legible.",
+   "Left navigation uses an orange selection highlight and thin icons, with breadcrumbs and a time-range control at the top, a complete application frame."
+  ],
+  "style": "Dark, data-dense, tonal panels, blue/yellow/green series, orange selection.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "wp-github-repo",
+  "company": "GitHub",
+  "size": "large",
+  "surface": "web",
+  "kind": "product",
+  "category": "repository view",
+  "source_url": "https://github.com/facebook/react",
+  "why": [
+   "A repository page with a dense file table (name, last commit message, age) and a side column of About, topics, releases and stats, many information types in clear zones.",
+   "A single green Code button and blue links, with grey metadata, give the hierarchy; tabs with counters (Issues 908, PRs 813) sit in a thin line.",
+   "Tiny icons, hairline rules and a consistent 8-12px rhythm make a very high density page still orderly."
+  ],
+  "style": "Light, hairline rules, blue links, one green primary button, black global header.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "wp-github-status",
+  "company": "GitHub Status",
+  "size": "medium",
+  "surface": "web",
+  "kind": "product",
+  "category": "status page",
+  "source_url": "https://www.githubstatus.com",
+  "why": [
+   "A green banner 'All Systems Operational' is the dominant element, so the answer to the page's one question is immediate.",
+   "Each component has a 90-day uptime bar of thin vertical stripes (green with a few yellow/red), a direct small multiple that shows history at a glance.",
+   "A playful illustrated header sits on top of a very plain white grid, adding personality while the data area stays sober."
+  ],
+  "style": "White grid with green status bar, small-multiple uptime stripes, illustrated header.",
+  "captured_at": "2026-12-10"
+ },
+ {
+  "id": "wp-huggingface",
+  "company": "Hugging Face",
+  "size": "large",
+  "surface": "web",
+  "kind": "product",
+  "category": "model catalogue",
+  "source_url": "https://huggingface.co/models",
+  "why": [
+   "A two-pane catalogue: left filter rail (tasks, libraries, parameters slider, apps, providers) with small pills and icons, right a list of model cards.",
+   "Each model row has name, task chip, size, last update and stats (downloads, likes) in grey micro type, a lot of metadata in a regular pattern.",
+   "Subtle borders, white background and a few tinted pills keep the page calm despite the volume of information."
+  ],
+  "style": "Light, dense filter rail and list, tiny metadata, subtle borders.",
+  "captured_at": "2026-12-10"
+ }
+]

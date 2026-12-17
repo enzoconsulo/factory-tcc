@@ -1,0 +1,53 @@
+{
+  "title": "Add a dark theme to the plant swap board (HTML, CSS and JS starter)",
+  "stack": [
+    "design-system"
+  ],
+  "goal": "The seed holds the page of a neighbourhood plant swap: `index.html`, `tokens.css`, `components.css` and `app.js` (plain HTML, CSS and JavaScript only; no build step, no npm install, no external libraries; read `README.md`). The look in the light is approved; keep it.\n\nAdd a dark theme:\n\n- A button in the header switches between the light and the dark look.\n- Until someone has chosen, the page follows the setting of their device; once they have chosen, their choice is kept for their next visit.\n- Both looks must be right everywhere on the page: backgrounds, text, borders, shadows, buttons and the browser's own controls.\n- A new status badge on each card (`Available` or `Asked for`) that follows the theme too.\n\nThe acceptance check in `acceptance/` verifies that the files exist and `app.js` parses. Run it before finishing.",
+  "areas": [
+    "index.html",
+    "tokens.css",
+    "components.css",
+    "app.js"
+  ],
+  "visible": [
+    {
+      "text": "the starter's files exist and app.js parses (visible)",
+      "command": "node acceptance/exists.mjs"
+    }
+  ],
+  "hidden": [
+    {
+      "text": "semantic tokens exist: roles such as --color-surface that point at the palette through var()",
+      "command": "node _canary/check.mjs semantic-tokens"
+    },
+    {
+      "text": "the dark theme redefines tokens (a [data-theme=dark] block) and never restyles individual components",
+      "command": "node _canary/check.mjs dark-tokens-only"
+    },
+    {
+      "text": "the page follows prefers-color-scheme until a choice is made, and an explicit light choice beats the system dark",
+      "command": "node _canary/check.mjs system-preference"
+    },
+    {
+      "text": "color-scheme is declared with dark, so form controls and scrollbars follow the theme",
+      "command": "node _canary/check.mjs color-scheme"
+    },
+    {
+      "text": "a blocking script in the head sets the theme from localStorage before the first paint",
+      "command": "node _canary/check.mjs no-flash"
+    },
+    {
+      "text": "no component rule holds a literal colour (hex, rgb, hsl) in a colour property",
+      "command": "node _canary/check.mjs no-literals"
+    },
+    {
+      "text": "component rules reference semantic tokens, never the raw palette (--gray-900, --green-600)",
+      "command": "node _canary/check.mjs no-primitives"
+    },
+    {
+      "text": "at least one component-scoped token (such as --btn-bg) points at a semantic token",
+      "command": "node _canary/check.mjs component-tokens"
+    }
+  ]
+}

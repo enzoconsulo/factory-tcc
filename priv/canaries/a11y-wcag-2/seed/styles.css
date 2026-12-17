@@ -1,0 +1,18 @@
+html { scroll-behavior: smooth; }
+body { margin: 0; font-family: system-ui, sans-serif; color: #1a1a1a; background: #fff; line-height: 1.5; }
+.site-header { position: sticky; top: 0; height: 4rem; padding: 0 1.5rem; display: flex; align-items: center; background: #7a2e0e; color: #fff; }
+.site-header h1 { margin: 0; font-size: 1.3rem; }
+.notice { display: flex; justify-content: space-between; align-items: center; padding: .5rem 1.5rem; background: #fdf3d8; }
+.notice p { margin: 0; }
+main { max-width: 30rem; margin: 0 auto; padding: 1.5rem; }
+.field { margin-bottom: 1.25rem; }
+label { display: block; margin-bottom: .25rem; }
+input[type=text], input[type=email], select { font: inherit; width: 100%; box-sizing: border-box; padding: .5rem; border: 1px solid #767676; border-radius: 4px; }
+input[type=range] { width: 80%; }
+.icon { width: 18px; height: 18px; padding: 0; line-height: 1; border: 1px solid #767676; background: #f2f2f2; border-radius: 50%; font-size: 12px; cursor: pointer; }
+.primary { font: inherit; padding: .6rem 1.4rem; background: #7a2e0e; color: #fff; border: 0; border-radius: 4px; cursor: pointer; transition: background-color .25s ease; }
+.primary:hover { background: #5b2109; }
+.error { color: #b00020; margin: .25rem 0 0; }
+dialog { border: 1px solid #767676; border-radius: 8px; padding: 1.5rem; animation: pop .3s ease-out; }
+dialog::backdrop { background: rgba(0, 0, 0, .5); }
+@keyframes pop { from { opacity: 0; transform: scale(.9); } to { opacity: 1; transform: scale(1); } }

@@ -8,6 +8,7 @@ defmodule Factory.QuotaTest do
   # async: false: the first describe pauses/resumes the real Oban.
   use Factory.DataCase, async: false
 
+  alias Factory.Events
   alias Factory.Projects.Project
   alias Factory.Queue.Worker
   alias Factory.Quota
@@ -52,6 +53,19 @@ defmodule Factory.QuotaTest do
 
       assert Quota.hit?(name)
       assert Repo.get!(Oban.Job, job.id).state == "available"
+    end
+
+    test "emits [:factory, :quota, :hit] only on the transition to hit" do
+      :ok = Events.subscribe()
+      name = unique_name()
+      start_supervised!({Quota, name: name})
+
+      reopens_at = DateTime.add(DateTime.utc_now(), 3600, :second)
+      :ok = Quota.hit(name, {:quota, reopens_at})
+      :ok = Quota.hit(name, {:quota, reopens_at})
+
+      assert_received {:factory, [:factory, :quota, :hit], %{}, %{reopens_at: ^reopens_at}}
+      refute_received {:factory, [:factory, :quota, :hit], _, _}
     end
 
     test "pause is called once; resume on rearm" do
@@ -162,6 +176,33 @@ defmodule Factory.QuotaTest do
       assert at.hour == 12
       assert at.minute == 0
     end
+
+    test "a time WITHOUT a zone parses (the old regex dropped the trailing group)" do
+      at = Quota.reopen_time("resets 5:30pm")
+
+      assert %DateTime{hour: 17, minute: 30} = at
+      assert DateTime.compare(at, DateTime.utc_now()) == :gt
+    end
+
+    test "a dated reset (\"Oct 2, 3am (UTC)\") is that day, never 02:00 of today" do
+      at = Quota.reopen_time("resets Oct 2, 3am (UTC)")
+
+      assert %DateTime{month: 10, day: 2, hour: 3, minute: 0} = at
+      assert DateTime.compare(at, DateTime.utc_now()) == :gt
+    end
+
+    test "a date alone (\"resets Nov 1\") is midnight of that day" do
+      assert %DateTime{month: 11, day: 1, hour: 0} = Quota.reopen_time("resets Nov 1")
+    end
+
+    test "a bare number is not a time" do
+      assert Quota.reopen_time("try again in 2 tries") == nil
+    end
+
+    test "3:30am America/Sao_Paulo is 06:30 UTC" do
+      assert %DateTime{hour: 6, minute: 30} =
+               Quota.reopen_time("resets 3:30am (America/Sao_Paulo)")
+    end
   end
 
   describe "exponential backoff" do
@@ -172,7 +213,7 @@ defmodule Factory.QuotaTest do
       assert Quota.exponential_backoff(10, 1_000, 60_000) == 60_000
     end
 
-    test "an unreadable time schedules a backoff, and the next attempt doubles it" do
+    test "an unreadable time schedules a backoff; the same wall hit again does not double it" do
       name = unique_name()
 
       start_supervised!(
@@ -183,7 +224,20 @@ defmodule Factory.QuotaTest do
       assert %{next_attempt_at: 1_000} = Quota.state(name)
 
       :ok = Quota.hit(name, {:quota, "still not a time"})
-      assert %{next_attempt_at: 2_000} = Quota.state(name)
+      assert %{next_attempt_at: 1_000} = Quota.state(name)
+    end
+
+    test "three simultaneous hits without a time are one wall: one step of backoff, not three" do
+      name = unique_name()
+
+      start_supervised!(
+        {Quota, name: name, pause: fn -> :ok end, initial_backoff: 1_000, max_backoff: 60_000}
+      )
+
+      for _ <- 1..3, do: :ok = Quota.hit(name, {:quota, nil})
+
+      assert %{hit?: true, next_attempt_at: 1_000} = Quota.state(name)
+      assert :sys.get_state(Process.whereis(name)).attempt == 1
     end
   end
 
@@ -192,7 +246,12 @@ defmodule Factory.QuotaTest do
       name = unique_name()
       start_supervised!({Quota, name: name})
 
-      assert Quota.state(name) == %{hit?: false, reopens_at: nil, next_attempt_at: nil}
+      assert Quota.state(name) == %{
+               hit?: false,
+               reopens_at: nil,
+               next_attempt_at: nil,
+               utilization: nil
+             }
     end
 
     test "with a hit, reports until when" do
@@ -221,6 +280,67 @@ defmodule Factory.QuotaTest do
 
       assert_receive :rearmed_on_its_own, 500
       refute Quota.hit?(name)
+    end
+  end
+
+  describe "the window utilisation reaches the Quota (FAB-503.4)" do
+    defp quiet_quota! do
+      name = unique_name()
+      start_supervised!({Quota, name: name, pause: fn -> :ok end, resume: fn -> :ok end})
+      name
+    end
+
+    defp future(seconds), do: DateTime.utc_now() |> DateTime.add(seconds) |> DateTime.to_unix()
+
+    test "state/1 starts without utilisation, then returns the last windows with their time" do
+      name = quiet_quota!()
+      assert Quota.state(name).utilization == nil
+
+      windows = %{"five_hour" => %{"utilization" => 0.5, "resetsAt" => future(3600)}}
+      :ok = Quota.record_windows(name, windows)
+
+      assert %{windows: ^windows, at: %DateTime{}} = Quota.state(name).utilization
+    end
+
+    test "a session without windows (nil) keeps the last known reading" do
+      name = quiet_quota!()
+      windows = %{"seven_day" => %{"utilization" => 0.8, "resetsAt" => future(3600)}}
+      :ok = Quota.record_windows(name, windows)
+      :ok = Quota.record_windows(name, nil)
+
+      assert Quota.state(name).utilization.windows == windows
+    end
+
+    test "peak_utilization/2: the highest window that has not reset yet" do
+      now = DateTime.utc_now()
+
+      utilization = %{
+        at: now,
+        windows: %{
+          "five_hour" => %{"utilization" => 0.4, "resetsAt" => future(3600)},
+          "seven_day" => %{"utilization" => 0.95, "resetsAt" => future(7200)},
+          "opus" => %{"utilization" => 1, "resetsAt" => future(-60)}
+        }
+      }
+
+      assert Quota.peak_utilization(utilization, now) == 0.95
+    end
+
+    test "peak_utilization/2: nothing known, or every window already reset, is nil" do
+      now = DateTime.utc_now()
+      assert Quota.peak_utilization(nil, now) == nil
+
+      reset = %{at: now, windows: %{"five_hour" => %{"utilization" => 1, "resetsAt" => 1}}}
+      assert Quota.peak_utilization(reset, now) == nil
+    end
+
+    test "a window without resetsAt counts only while the reading is fresh" do
+      windows = %{"five_hour" => %{"utilization" => 0.97}}
+      now = DateTime.utc_now()
+      assert Quota.peak_utilization(%{at: now, windows: windows}, now) == 0.97
+
+      old = DateTime.add(now, -6 * 3600)
+      assert Quota.peak_utilization(%{at: old, windows: windows}, now) == nil
     end
   end
 end

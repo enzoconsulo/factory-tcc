@@ -1,6 +1,6 @@
 # FAB-706 · Secret scanning before publishing
 
-> ⬜ To do · Stage **E7 — Dashboard and automation** · Package 7.5 · Story
+> ✅ Done · Stage **E7 — Dashboard and automation** · Package 7.5 · Story
 
 ## The idea
 
@@ -19,7 +19,7 @@ flowchart LR
 
 ## What was done
 
-Scans content about to be committed or published for API keys and credentials, and refuses when it finds one. Known false positives are cleared one by one, with a recorded reason. The rule is ready and tested; the automatic commit does not call it yet.
+Scans content about to be committed or published for API keys and credentials, and refuses when it finds one. Known false positives are cleared one by one, with a recorded reason. The automatic commit calls it (FAB-706.1).
 
 ## Why it exists
 
@@ -30,14 +30,14 @@ The system commits on its own; a leaked secret stays in git history and is pract
 - `Factory.Security.scan/1` takes a `{path, content}` list and returns `:ok` or `{:refused, findings}` — no third shape
 - `patterns/0` lists the patterns: Anthropic, OpenAI, AWS, Google and GitHub keys, private key, password in a connection URL and a committed `.env` file
 - `allowed/0` forgives only the exact finding (file, pattern, excerpt, reason), never a whole pattern
-- The module does not read the disk or decide what gets committed; the caller passes the content — and it still has to be wired into the commit (`Factory.Publishing.Git`)
+- The module does not read the disk or decide what gets committed; the caller passes the content — `Factory.Publishing.Git.commit/3` passes it the changed files (FAB-706.1)
 
 **Example:** a file containing something shaped like `sk-ant-...` comes back as `{:refused, [...]}`, while `.env.example` passes as a template.
 
 ## Acceptance criteria
 
-- [ ] A known secret in content to be published is refused
-- [ ] A common false positive does not block
+- [x] A known secret in content to be published is refused
+- [x] A common false positive does not block
 
 ## How to verify
 
@@ -48,3 +48,7 @@ mix test test/factory/security_test.exs
 ## Where it lives in the code
 
 `Factory.Security`
+
+## Commits
+
+- feat(security): scan for secrets and refuse to publish what leaks them (FAB-706)

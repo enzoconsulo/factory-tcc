@@ -334,7 +334,8 @@ defmodule Factory.Cost.PricingTest do
   end
 
   describe "the CLI's short aliases are priced" do
-    # An unpriced alias would count as zero cost per turn.
+    # An unpriced alias would count as zero cost per turn and the autopilot's spend cap would
+    # silently stop braking.
     for {alias_name, internal} <- [
           {"sonnet", "sonnet-5"},
           {"opus", "opus-5"},
@@ -381,9 +382,53 @@ defmodule Factory.Cost.PricingTest do
       end
     end
 
-    test "an unpriced model prevents the write instead of recording zero" do
-      assert {:error, :unpriced_model} =
-               Cost.to_record("does-not-exist", usage(), dispatch_id: 1, turn: 1)
+    test "an unpriced model is still recorded, with its tokens and the cost marked unknown" do
+      assert {:ok, attrs} =
+               Cost.to_record("does-not-exist", usage(input: 700, output: 30),
+                 dispatch_id: 1,
+                 turn: 1
+               )
+
+      assert attrs.input_tokens == 700
+      assert attrs.output_tokens == 30
+      assert attrs.cost_known == false
+      assert Decimal.eq?(attrs.cost_usd, 0)
+    end
+
+    test "a priced model is recorded with the cost known" do
+      {:ok, attrs} = Cost.to_record("sonnet-5", usage(input: 10), dispatch_id: 1, turn: 1)
+      assert attrs.cost_known == true
+    end
+
+    test "the cost the CLI reports is the cost recorded, whatever the table would say" do
+      reported = %{usage(input: 1_000_000) | reported_cost_usd: 0.0123}
+
+      assert Pricing.estimate("sonnet-5", usage(input: 1_000_000))
+             |> elem(1)
+             |> Map.get(:total_usd) == 2.0
+
+      assert {:ok, %{total_usd: 0.0123}} = Pricing.estimate("sonnet-5", reported)
+
+      {:ok, attrs} = Cost.to_record("sonnet-5", reported, dispatch_id: 1, turn: 1)
+      assert Decimal.eq?(attrs.cost_usd, Decimal.from_float(0.0123))
+      assert attrs.cost_known == true
+    end
+
+    test "a result event with total_cost_usd becomes the usage's reported cost" do
+      line =
+        Jason.encode!(%{
+          "type" => "result",
+          "subtype" => "success",
+          "is_error" => false,
+          "result" => "ok",
+          "total_cost_usd" => 0.0123,
+          "usage" => %{"input_tokens" => 1_000_000, "output_tokens" => 0}
+        })
+
+      assert {:ok, %{usage: %Usage{reported_cost_usd: 0.0123} = parsed}} =
+               ClaudeCLI.parse(%{stdout: line, stderr: ""})
+
+      assert {:ok, %{total_usd: 0.0123}} = Pricing.estimate("sonnet-5", parsed)
     end
 
     test "sums tokens without touching prices" do

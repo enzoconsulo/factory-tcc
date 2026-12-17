@@ -68,11 +68,25 @@ defmodule Factory.Queue.Rescue do
   defp rescue_jobs(%__MODULE__{conf: conf, rescue_after: rescue_after}) do
     cut = DateTime.add(DateTime.utc_now(), -rescue_after, :millisecond)
 
-    query =
-      Job
-      |> Ecto.Query.where([j], j.state == "executing" and j.attempted_at < ^cut)
+    do_release(conf, cut)
+  end
 
-    Repo.update_all(conf, query, set: [state: "available"], inc: [attempt: -1])
+  @doc """
+  Returns to `available` every job still `executing` whose attempt started before `before`,
+  and answers how many. This is the same sweep the plugin does, with the cut chosen by the
+  caller: `Factory.Boot` passes the boot time, because on a single node no job started before
+  the boot can still be alive. `oban` is the Oban instance (name).
+  """
+  @spec release_executing(Oban.name(), DateTime.t()) :: non_neg_integer()
+  def release_executing(oban \\ Oban, before) do
+    oban |> Oban.config() |> do_release(before)
+  end
+
+  defp do_release(conf, cut) do
+    query = Ecto.Query.where(Job, [j], j.state == "executing" and j.attempted_at < ^cut)
+
+    {count, _} = Repo.update_all(conf, query, set: [state: "available"], inc: [attempt: -1])
+    count
   end
 
   defp schedule_rescue(state) do

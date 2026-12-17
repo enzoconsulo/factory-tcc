@@ -23,7 +23,81 @@ end
 config :factory, FactoryWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
-if config_env() == :dev do
+# The default provider is the fake one (test suite and dev, no spend); the real CLI is
+# switched on through the environment.
+if System.get_env("FACTORY_PROVIDER") == "claude_cli" do
+  config :factory, :provider, Factory.Provider.ClaudeCLI
+end
+
+# The directory the Claude CLI keeps its session files in (`CLAUDE_CONFIG_DIR`, else `~/.claude`):
+# `Factory.Provider.ClaudeCLI` lets the model read what the CLI saved under it (tool-results).
+# Read here, not in `lib/`: the network adapter is the only module that reads the environment.
+config :factory,
+       :claude_config_dir,
+       System.get_env("CLAUDE_CONFIG_DIR") || Path.join(System.user_home!(), ".claude")
+
+# The builder cap. `config.exs` sets `:auto` (derived from the machine by `Factory.Capacity` at
+# boot); `FACTORY_MAX_BUILDERS` (1 to 16) overrides
+# the scheduler/exclusion limit AND the Oban `builder` and `reviewer` queues, which have to move
+# together (the 8 GB profile runs with 2; a reviewer queue narrower than the builders that feed
+# it is the bottleneck). An invalid value is ignored, with a warning.
+with value when is_binary(value) <- System.get_env("FACTORY_MAX_BUILDERS") do
+  case Integer.parse(value) do
+    {builders, ""} when builders in 1..16 ->
+      config :factory, :max_builders, builders
+
+      # Config deep-merges keyword lists, so only these two change in the other queues' list.
+      config :factory, Oban, queues: [builder: builders, reviewer: builders]
+
+    _invalid ->
+      IO.warn("FACTORY_MAX_BUILDERS=#{inspect(value)} ignored: expected an integer from 1 to 16")
+  end
+end
+
+# The free photo bank of the conception (FAB-407.34, `Factory.Photos`): Pexels with this key,
+# Openverse (no key) without it. Never read in the test suite.
+if config_env() != :test do
+  config :factory, :pexels_key, System.get_env("PEXELS_API_KEY")
+end
+
+# The isolation. `config.exs` sets `:worktree` (each task in its own tree);
+# `FACTORY_ISOLATION=shared` picks the reserve, the single shared tree, for this boot, with no
+# versioned file edited. `worktree` names the default in full. Any other value is ignored, with a
+# warning.
+with value when is_binary(value) <- System.get_env("FACTORY_ISOLATION") do
+  case value do
+    "shared" ->
+      config :factory, :isolation, :shared
+
+    "worktree" ->
+      config :factory, :isolation, :worktree
+
+    _invalid ->
+      IO.warn("FACTORY_ISOLATION=#{inspect(value)} ignored: expected shared or worktree")
+  end
+end
+
+# `FACTORY_QUIET=1` (FAB-505.2): the mode of the command-line tasks (`Factory.Quiet`) for
+# `mix run` and `iex -S mix`. No boot recovery (no orphaned job given back, no task given a job,
+# no autopilot restarted, no sweep) and Oban with no queue and no plugin: a job inserted here
+# stays `available` for a running factory. `false` replaces the lists (`[]` would deep-merge into
+# them and keep them). Last of the Oban settings, so it also wins over `FACTORY_MAX_BUILDERS`.
+# Without the variable a server boots as before. Not in `:test` (R-CI21): an exported variable
+# must not change what `mix test` reads; a quiet test sets `:quiet` in the application config.
+if config_env() != :test and System.get_env("FACTORY_QUIET") == "1" do
+  config :factory, :quiet, true
+  config :factory, :boot_recovery, false
+  config :factory, Oban, queues: false, plugins: false
+end
+
+# `FACTORY_NO_RELOAD=1` (see `dev.exs`): no request goes through `Phoenix.CodeReloader`
+# (`FactoryWeb.CodeReloaderSwitch` reads `:reload_requests` on every request), and no live reload
+# either. Both are runtime, so alternating the variable needs no recompile.
+if config_env() == :dev and System.get_env("FACTORY_NO_RELOAD") == "1" do
+  config :factory, :reload_requests, false
+end
+
+if config_env() == :dev and System.get_env("FACTORY_NO_RELOAD") != "1" do
   # Reload browser tabs when matching files change.
   config :factory, FactoryWeb.Endpoint,
     live_reload: [
@@ -114,4 +188,9 @@ if config_env() == :prod do
   #       force_ssl: [hsts: true]
   #
   # Check `Plug.SSL` for all available options in `force_ssl`.
+end
+
+# The folder of the reference images of the craft judge (not versioned); see `Factory.Design.References`.
+with dir when is_binary(dir) <- System.get_env("DESIGN_REFERENCES_DIR") do
+  config :factory, :design_references, dir: dir
 end

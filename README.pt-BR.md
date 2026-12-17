@@ -36,34 +36,58 @@ na `main`.
 
 ## Pilha
 
-- Elixir 1.19 / Erlang/OTP 28, Phoenix 1.8 + LiveView
+- Elixir 1.19 / Erlang/OTP 28, Phoenix 1.8 + LiveView (quadro e console)
 - PostgreSQL 18 com pgvector (estado, contabilidade de custo, busca híbrida na memória)
 - Oban (fila durável no mesmo banco), Req (adaptadores HTTP)
 - Fornecedores do modelo: CLI do fornecedor (padrão), API por token e um falso determinístico para os testes
 
 ## Como rodar
 
-Exige o PostgreSQL 18. A pasta dos binários vem de `FACTORY_PG_BIN` (padrão
-`C:/pgsql/18/bin`) e a pasta de dados do cluster de `FACTORY_PG_DATA` (padrão
-`C:/pgsql/data`).
+### Do zero (Windows)
+
+Dê dois cliques em `START.bat` (ou rode `.\start.ps1`). Ele confere Elixir, git, PostgreSQL, Ollama e
+o CLI do Claude Code, sobe o banco e o Ollama se estiverem parados, roda `mix setup` na primeira
+vez (depois, só as migrações), sobe o servidor como o nó `factory` com o fornecedor real
+(`FACTORY_PROVIDER=claude_cli`) e abre o quadro no navegador. Pode rodar de novo sem medo: ele só
+refaz o que falta.
+
+| Opção | Efeito |
+|---|---|
+| `-FakeProvider` | nada é enviado ao Claude; bom para experimentar a tela |
+| `-Port <n>` | porta HTTP (padrão 4000) |
+| `-NoBrowser` | não abre o navegador |
+
+`FACTORY_PG_BIN` e `FACTORY_PG_DATA` apontam para os binários do PostgreSQL (padrão
+`C:\pgsql\18\bin`) e para a pasta de dados (padrão `C:\pgsql\data`).
+
+### À mão
+
+Exige o PostgreSQL 18 em `127.0.0.1:5432`. Os caminhos vêm de `FACTORY_PG_BIN` e `FACTORY_PG_DATA`
+(padrões acima).
 
 ```
 mix factory.db init    # uma vez, em máquina nova: cria o cluster
 mix factory.db start   # sobe o PostgreSQL em 127.0.0.1:5432
 mix setup              # dependências, banco e assets
-mix phx.server         # http://localhost:4000
+mix phx.server         # http://localhost:4000  (/board, /projects/new, /console)
 mix factory.db stop    # ao terminar
 ```
+
+A página do projeto opera a fábrica: o quadro em colunas, o piloto automático (ligado com um teto
+de gasto e um máximo de rodadas; mostra o que gastou e por que parou) e o controle de pausar e
+retomar as filas. `/projects/new` cria e planeja um projeto a partir de um pedido. Sem
+`FACTORY_PROVIDER=claude_cli`, o fornecedor é o falso.
 
 ## Como verificar
 
 ```
 mix factory.ci          # todos os estágios de _management/ci.json
-mix factory.ci --fast   # pula o Dialyzer
+mix factory.ci --fast   # pula a prova de fundação e o Dialyzer
 ```
 
 Os estágios rodam em ordem e a primeira falha interrompe os seguintes: formatação, compilação
-(aviso conta como erro), Credo estrito, testes, Dialyzer e o ciclo isolado de backup e restauração
+(aviso conta como erro), Credo estrito, o catálogo de especialistas, testes, a prova de fundação
+(`mix factory.foundation`), Dialyzer e o ciclo isolado de backup e restauração
 (`mix test.backup`). A suíte roda sem internet: toda requisição HTTP levanta erro, e o fornecedor e
 o embedder configurados são falsos.
 
@@ -75,7 +99,8 @@ o embedder configurados são falsos.
 | E3 | `mix run priv/probes/milestone_e3_agent.exs` — um agente real resolve uma tarefa real; uma linha de consumo por volta (gasta cota) |
 | E4 | `mix test test/factory/milestone_e4_test.exs` — seis estados, reprovada de propósito, refeita num modelo mais forte, concluída |
 | E5 | `mix test test/factory/milestone_e5_test.exs` — três agentes em voo; matar um não afeta os outros |
-| E6 | `mix test test/factory/memory/` — histórico ingerido, busca híbrida, bloco de contexto com a fonte, avaliação de qualidade; o marco de ponta a ponta (um agente real cita a decisão anterior) está pendente: a fila ainda não anexa o bloco |
+| E6 | `mix test test/factory/memory/` — ingestão do histórico, busca híbrida, contexto citado, avaliação |
+| E7 | `mix phx.server` → `/board` e `/console`; `test/factory_web/` e `test/factory/autopilot/` (marco do projeto inteiro pendente) |
 
 ## Outras tarefas
 
@@ -83,3 +108,4 @@ o embedder configurados são falsos.
 - `mix factory.db start | stop | status | init` — o cluster PostgreSQL local
 - `mix factory.backup` / `mix factory.restore --latest` — dump e restauração do banco
 - `mix factory.map` — gera o índice denso do projeto
+- `mix factory.syntax <arquivo>` — confere a sintaxe de um arquivo sem rodá-lo
